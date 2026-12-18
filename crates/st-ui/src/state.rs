@@ -103,6 +103,18 @@ pub enum InfoSeverity {
 pub struct BannerNotice {
     pub severity: InfoSeverity,
     pub message: String,
+    pub created_at: std::time::Instant,
+}
+
+impl BannerNotice {
+    pub fn is_expired(&self) -> bool {
+        let ttl_secs = match self.severity {
+            InfoSeverity::Error => 6.0,
+            InfoSeverity::Warning => 5.0,
+            InfoSeverity::Info | InfoSeverity::Success => 4.0,
+        };
+        self.created_at.elapsed().as_secs_f32() >= ttl_secs
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -384,9 +396,12 @@ pub struct AppState {
     pub tl_test_output: String,
     pub tl_test_latency_ms: Option<u128>,
     pub key_override_asr_tab: AsrBackendTab,
+    pub key_override_asr_model_id: String,
     pub key_override_provider: String,
     pub key_override_show_incompat: bool,
     pub key_override_editing_code: Option<String>,
+    pub cloud_asr_testing: bool,
+    pub cloud_asr_test_status: String,
     pub selected_hallucination_pack_id: String,
     pub hal_lang_filter: String,
     pub editing_toolbar_item_id: Option<String>,
@@ -565,11 +580,14 @@ impl AppState {
             tl_test_output: String::new(),
             tl_test_latency_ms: None,
             key_override_asr_tab: AsrBackendTab::WhisperCpp,
-            key_override_provider: "google".into(),
+            key_override_asr_model_id: String::new(),
+            key_override_provider: "web:google".into(),
             key_override_show_incompat: true,
             key_override_editing_code: None,
+            cloud_asr_testing: false,
+            cloud_asr_test_status: String::new(),
             selected_hallucination_pack_id: sel_pack,
-            hal_lang_filter: "english".into(),
+            hal_lang_filter: "all".into(),
             editing_toolbar_item_id: None,
             editing_toolbar_modal_tab: 0,
             selected_custom_task_id: sel_task,
@@ -634,12 +652,12 @@ impl AppState {
             .asr_profiles
             .iter()
             .filter(|p| {
-                if let Some(m) = self.registry.get(&p.model_id) {
-                    if m.spec.runtime.is_local() {
-                        m.state.is_ready()
-                    } else {
-                        true
-                    }
+                if p.backend == AsrBackendTab::CloudOpenAi {
+                    p.verified
+                        && !p.base_url.trim().is_empty()
+                        && !p.remote_model.trim().is_empty()
+                } else if let Some(m) = self.registry.get(&p.model_id) {
+                    m.state.is_ready()
                 } else {
                     false
                 }
@@ -735,6 +753,7 @@ impl AppState {
         self.notice = Some(BannerNotice {
             severity,
             message: msg,
+            created_at: std::time::Instant::now(),
         });
         self.notify_ui();
     }
@@ -838,14 +857,23 @@ impl AppState {
         let ready = self.ready_asr_profiles();
         if ready.is_empty() {
             return Some(
-                "No ASR model downloaded yet. Download a local model or configure a Cloud API in Settings -> Speech & ASR.".into(),
+                "No ASR engine ready yet. Download a local model or test a Cloud API endpoint in Settings -> Speech & ASR.".into(),
             );
         }
         let asr = self.profiles.active_asr();
+        if asr.backend == AsrBackendTab::CloudOpenAi {
+            if !asr.verified {
+                return Some(format!(
+                    "Test connection for '{}' in Settings -> Speech & ASR before starting capture.",
+                    asr.name
+                ));
+            }
+            return None;
+        }
         let Some(model) = self.registry.get(&asr.model_id) else {
-            return Some(format!("Model '{}' is missing from the registry.", asr.model_id));
+            return Some(format!("Model '{}' is missing from the catalog.", asr.model_id));
         };
-        if model.spec.runtime.is_local() && !model.state.is_ready() {
+        if !model.state.is_ready() {
             return Some(format!(
                 "Download '{}' in Settings -> Speech & ASR before starting capture.",
                 model.spec.display_name

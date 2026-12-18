@@ -390,6 +390,14 @@ impl SpeechTranslateApp {
                                     dirty = true;
                                 }
 
+                                {
+                                    let mut s = this.state.lock();
+                                    if s.notice.as_ref().map(|n| n.is_expired()).unwrap_or(false) {
+                                        s.notice = None;
+                                        dirty = true;
+                                    }
+                                }
+
                                 let perf_visible = this.active_page == NavPage::Settings
                                     && this.state.lock().settings_section == SettingsSection::Performance
                                     && tick_count % 12 == 0;
@@ -1066,12 +1074,96 @@ impl SpeechTranslateApp {
             if !name.is_empty() {
                 p.name = name;
             }
+            let conn_changed = p.base_url != url || p.api_key != key || p.remote_model != remote;
             p.base_url = url;
             p.api_key = key;
             p.remote_model = remote;
+            if p.backend == st_core::AsrBackendTab::CloudOpenAi && conn_changed {
+                p.verified = false;
+                s.cloud_asr_test_status = "Connection settings changed — click Test connection to verify.".into();
+            }
             s.save_all();
             s.set_notice(InfoSeverity::Success, "Saved ASR profile settings.");
         }
+    }
+
+    /// Tests a Cloud / OpenAI-Compatible ASR profile endpoint (`/models`) off-thread.
+    /// A Cloud ASR profile is marked `verified = true` (Ready) ONLY after this live test passes!
+    pub fn test_cloud_asr_connection(&self, cx: &App) {
+        self.save_asr_profile_inputs(cx);
+        let (prof_id, base_url, api_key, remote_model, proxy_url, rt) = {
+            let mut s = self.state.lock();
+            let sel_id = s.settings_selected_asr_profile_id.clone();
+            let Some(p) = s.profiles.asr_profiles.iter().find(|x| x.id == sel_id).cloned() else {
+                return;
+            };
+            if p.base_url.trim().is_empty() || p.remote_model.trim().is_empty() {
+                s.cloud_asr_test_status = "Enter both API base URL and Model ID before testing.".into();
+                s.set_notice(InfoSeverity::Warning, "Enter API base URL and Model ID first.");
+                return;
+            }
+            s.cloud_asr_testing = true;
+            s.cloud_asr_test_status = format!("Testing {} ...", p.base_url);
+            let proxy = s.config.proxy.first_proxy_url(&s.config.proxy.asr_cloud);
+            (p.id, p.base_url, p.api_key, p.remote_model, proxy, s.tokio_rt.clone())
+        };
+
+        let st = Arc::clone(&self.state);
+        rt.spawn(async move {
+            let mut builder = reqwest::Client::builder()
+                .timeout(Duration::from_secs(12))
+                .user_agent("Speech-Translate/2.0");
+            if let Some(p_url) = proxy_url {
+                if let Ok(prx) = reqwest::Proxy::all(&p_url) {
+                    builder = builder.proxy(prx);
+                }
+            }
+            let client = builder.build().unwrap_or_default();
+            let endpoint = format!("{}/models", base_url.trim_end_matches('/'));
+            let mut req = client.get(&endpoint);
+            if !api_key.trim().is_empty() {
+                req = req.bearer_auth(api_key.trim());
+            }
+
+            let res = req.send().await;
+            let mut s = st.lock();
+            s.cloud_asr_testing = false;
+            match res {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == prof_id) {
+                        p.verified = true;
+                    }
+                    let _ = s.profiles.set_active_asr(&prof_id);
+                    s.cloud_asr_test_status = format!(
+                        "Verified & Ready (HTTP {} · model '{}'). Now available in the main ASR dropdown.",
+                        resp.status().as_u16(),
+                        remote_model
+                    );
+                    s.save_all();
+                    s.set_notice(InfoSeverity::Success, "Cloud ASR endpoint verified and ready.");
+                }
+                Ok(resp) => {
+                    let code = resp.status();
+                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == prof_id) {
+                        p.verified = false;
+                    }
+                    s.cloud_asr_test_status = format!(
+                        "Connection failed (HTTP {code}). Check API base URL and API key."
+                    );
+                    s.save_all();
+                    s.set_notice(InfoSeverity::Error, format!("Cloud ASR test failed: HTTP {code}"));
+                }
+                Err(e) => {
+                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == prof_id) {
+                        p.verified = false;
+                    }
+                    s.cloud_asr_test_status = format!("Connection error: {e}");
+                    s.save_all();
+                    s.set_notice(InfoSeverity::Error, format!("Cloud ASR test failed: {e}"));
+                }
+            }
+            s.notify_ui();
+        });
     }
 
     pub fn save_tl_profile_inputs(&self, cx: &App) {
@@ -1589,7 +1681,10 @@ impl Render for SpeechTranslateApp {
             mic_reason,
             spk_reason,
         ) = {
-            let s = self.state.lock();
+            let mut s = self.state.lock();
+            if s.notice.as_ref().map(|n| n.is_expired()).unwrap_or(false) {
+                s.notice = None;
+            }
             (
                 s.config.theme,
                 s.config.enable_mica_backdrop,

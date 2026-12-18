@@ -74,6 +74,9 @@ pub struct AsrEngineProfile {
     /// Multi-select list of Hallucination Filter Pack IDs applied to this ASR profile.
     #[serde(default = "default_hallucination_pack_ids")]
     pub hallucination_pack_ids: Vec<String>,
+    /// For Cloud / OpenAI-Compatible endpoints: true ONLY after "Test connection" succeeds.
+    #[serde(default)]
+    pub verified: bool,
 }
 
 fn default_hallucination_pack_ids() -> Vec<String> {
@@ -221,6 +224,7 @@ impl Default for ProfileStore {
                 enable_forced_alignment: false,
                 enable_diarization: false,
                 hallucination_pack_ids: default_hallucination_pack_ids(),
+                verified: false,
             },
             AsrEngineProfile {
                 id: "whisper-turbo-gpu".into(),
@@ -235,6 +239,7 @@ impl Default for ProfileStore {
                 enable_forced_alignment: true,
                 enable_diarization: false,
                 hallucination_pack_ids: default_hallucination_pack_ids(),
+                verified: false,
             },
             AsrEngineProfile {
                 id: "whisper-distil-en".into(),
@@ -249,6 +254,7 @@ impl Default for ProfileStore {
                 enable_forced_alignment: false,
                 enable_diarization: false,
                 hallucination_pack_ids: default_hallucination_pack_ids(),
+                verified: false,
             },
             AsrEngineProfile {
                 id: "onnx-parakeet-v2".into(),
@@ -263,6 +269,7 @@ impl Default for ProfileStore {
                 enable_forced_alignment: false,
                 enable_diarization: false,
                 hallucination_pack_ids: vec!["base-filter".into()],
+                verified: false,
             },
             AsrEngineProfile {
                 id: "onnx-sensevoice".into(),
@@ -277,20 +284,22 @@ impl Default for ProfileStore {
                 enable_forced_alignment: false,
                 enable_diarization: false,
                 hallucination_pack_ids: vec!["base-filter".into()],
+                verified: false,
             },
             AsrEngineProfile {
-                id: "cloud-groq-turbo".into(),
-                name: "Groq Whisper Large-v3-Turbo".into(),
+                id: "cloud-openai-compat".into(),
+                name: "OpenAI-Compatible Server (Local / Custom)".into(),
                 backend: AsrBackendTab::CloudOpenAi,
-                model_id: "cloud-groq-whisper-large-v3-turbo".into(),
-                base_url: "https://api.groq.com/openai/v1".into(),
+                model_id: "cloud-custom-openai-whisper".into(),
+                base_url: "http://127.0.0.1:8000/v1".into(),
                 api_key: String::new(),
-                remote_model: "whisper-large-v3-turbo".into(),
+                remote_model: "whisper-1".into(),
                 params: ModelInferenceParams::default(),
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
                 hallucination_pack_ids: default_hallucination_pack_ids(),
+                verified: false,
             },
         ];
 
