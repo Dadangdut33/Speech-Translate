@@ -1,0 +1,15 @@
+[package]
+name = "st-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+st-core.workspace = true
+serde.workspace = true
+cpal.workspace = true
+symphonia.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
