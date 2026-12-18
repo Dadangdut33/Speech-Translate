@@ -1,23 +1,59 @@
 use crate::app_view::SpeechTranslateApp;
 use crate::fluent::*;
+use crate::state::OpenDropdown;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-/// Monospace Terminal Log Viewer matching Screen Translate v3.8.0 (Image #5).
+/// Monospace Terminal Log Viewer with true floating Level dropdown and guarded Copy/Clear buttons.
 pub fn render_log_page(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (logs, level_filter, auto_scroll, wrap_text) = {
+    let (logs, level_filter, auto_scroll, wrap_text, open_dd) = {
         let s = app.state.lock();
         (
             s.logs.clone(),
             s.log_level_filter.clone(),
             s.log_auto_scroll,
             s.log_wrap_text,
+            s.open_dropdown,
         )
     };
 
+    let popup_p = app.animator.popup_enter.value();
+    let lvl_dropdown = if open_dd == Some(OpenDropdown::LogLevel) {
+        let items: Vec<AnyElement> = ["DEBUG", "INFO", "WARN", "ERROR"]
+            .into_iter()
+            .map(|lvl| {
+                let is_sel = level_filter == lvl;
+                div()
+                    .id(SharedString::from(format!("dd-log-{lvl}")))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .when(is_sel, |d| d.bg(t.bg_control))
+                    .hover(move |s| s.bg(t.bg_control_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.log_level_filter = lvl.to_string();
+                        s.open_dropdown = None;
+                        cx.notify();
+                    }))
+                    .child(div().text_xs().text_color(t.text_primary).child(lvl))
+                    .into_any_element()
+            })
+            .collect();
+        Some(floating_dropdown(t, "dd-log-scroll", 110.0, 180.0, popup_p, items))
+    } else {
+        None
+    };
+
+    let has_logs = !logs.is_empty();
     let mut lines = div().flex().flex_col().gap(px(2.0));
     for entry in logs.iter() {
         if level_filter == "INFO" && entry.level == "DEBUG" {
@@ -53,7 +89,6 @@ pub fn render_log_page(
         .flex()
         .flex_col()
         .gap(px(10.0))
-        // Top toolbar matching Image #5
         .child(
             div()
                 .flex()
@@ -67,19 +102,23 @@ pub fn render_log_page(
                         .gap(px(12.0))
                         .child(div().text_xs().text_color(t.text_secondary).child("Level:"))
                         .child(
-                            combo_trigger(t, level_filter.clone(), false)
-                                .id("log-cycle-lvl")
-                                .w(px(100.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.log_level_filter = match s.log_level_filter.as_str() {
-                                        "DEBUG" => "INFO".into(),
-                                        "INFO" => "WARN".into(),
-                                        "WARN" => "ERROR".into(),
-                                        _ => "DEBUG".into(),
-                                    };
-                                    cx.notify();
-                                })),
+                            div()
+                                .relative()
+                                .w(px(110.0))
+                                .child(
+                                    combo_trigger(
+                                        t,
+                                        level_filter.clone(),
+                                        open_dd == Some(OpenDropdown::LogLevel),
+                                    )
+                                    .id("log-lvl-trigger")
+                                    .w_full()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_dropdown(OpenDropdown::LogLevel, cx);
+                                    })),
+                                )
+                                .when_some(lvl_dropdown, |d, pop| d.child(pop)),
                         )
                         .child(
                             div()
@@ -102,9 +141,16 @@ pub fn render_log_page(
                                 .child(fluent_checkbox(t, wrap_text, "Wrap text")),
                         )
                         .child(
-                            fluent_btn(t, false)
-                                .id("log-copy")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            guarded_btn(
+                                t,
+                                "log-copy",
+                                false,
+                                ActionGuard::check(
+                                    has_logs,
+                                    "Copy all log entries to clipboard",
+                                    "No log lines available to copy",
+                                ),
+                                cx.listener(|this, _, _, cx| {
                                     let dump: String = this
                                         .state
                                         .lock()
@@ -114,23 +160,31 @@ pub fn render_log_page(
                                         .collect::<Vec<_>>()
                                         .join("\n");
                                     cx.write_to_clipboard(ClipboardItem::new_string(dump));
-                                }))
-                                .child(fluent_icon("copy", 13.0, t.text_primary))
-                                .child("Copy"),
+                                }),
+                            )
+                            .child(fluent_icon("copy", 13.0, t.text_primary))
+                            .child("Copy"),
                         )
                         .child(
-                            fluent_btn(t, false)
-                                .id("log-clear")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            guarded_btn(
+                                t,
+                                "log-clear",
+                                false,
+                                ActionGuard::check(
+                                    has_logs,
+                                    "Clear log buffer",
+                                    "Log buffer is already empty",
+                                ),
+                                cx.listener(|this, _, _, cx| {
                                     this.state.lock().logs.clear();
                                     cx.notify();
-                                }))
-                                .child(fluent_icon("trash", 13.0, t.text_primary))
-                                .child("Clear"),
+                                }),
+                            )
+                            .child(fluent_icon("trash", 13.0, t.text_primary))
+                            .child("Clear"),
                         ),
                 ),
         )
-        // Dark Terminal Output Box
         .child(
             div()
                 .id("log-scroll")

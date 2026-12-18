@@ -2,7 +2,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::ThemeMode;
 
-/// Exact PyQt-Fluent-Widgets / Screen Translate v3.8.0 semantic palette & tokens.
+/// Exact PyQt-Fluent-Widgets / Screen Translate semantic palette & design tokens.
 #[derive(Debug, Clone, Copy)]
 pub struct FluentTheme {
     pub is_dark: bool,
@@ -36,7 +36,6 @@ impl FluentTheme {
         }
     }
 
-    /// Exact dark charcoal + electric cyan Fluent palette matching Screen Translate v3.8.0.
     pub fn dark() -> Self {
         Self {
             is_dark: true,
@@ -100,7 +99,96 @@ pub fn parse_hex_color(hex: &str, fallback: Rgba) -> Rgba {
     fallback
 }
 
-/// Crisp monochrome Fluent SVG icon helper (14–16px standard).
+/// Precondition guard attached to interactive buttons so unavailable actions render disabled
+/// with a clear explanatory tooltip telling the user why the action cannot run yet.
+#[derive(Debug, Clone)]
+pub struct ActionGuard {
+    pub enabled: bool,
+    pub tooltip: SharedString,
+}
+
+impl ActionGuard {
+    pub fn ready(tooltip: impl Into<SharedString>) -> Self {
+        Self {
+            enabled: true,
+            tooltip: tooltip.into(),
+        }
+    }
+
+    pub fn disabled(reason: impl Into<SharedString>) -> Self {
+        Self {
+            enabled: false,
+            tooltip: reason.into(),
+        }
+    }
+
+    pub fn check(
+        cond: bool,
+        ready_tip: impl Into<SharedString>,
+        disabled_reason: impl Into<SharedString>,
+    ) -> Self {
+        if cond {
+            Self::ready(ready_tip)
+        } else {
+            Self::disabled(disabled_reason)
+        }
+    }
+}
+
+/// Crisp floating Fluent tooltip view rendered by GPUI's native `.tooltip(...)` hook.
+pub struct FluentTooltip {
+    theme: FluentTheme,
+    text: SharedString,
+    is_disabled_reason: bool,
+}
+
+impl FluentTooltip {
+    pub fn new(theme: FluentTheme, text: impl Into<SharedString>, is_disabled_reason: bool) -> Self {
+        Self {
+            theme,
+            text: text.into(),
+            is_disabled_reason,
+        }
+    }
+}
+
+impl Render for FluentTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .px(px(10.0))
+            .py(px(6.0))
+            .max_w(px(300.0))
+            .rounded(px(6.0))
+            .bg(t.bg_popup)
+            .border_1()
+            .border_color(if self.is_disabled_reason {
+                t.warning
+            } else {
+                t.border_control
+            })
+            .shadow_md()
+            .text_size(px(11.0))
+            .text_color(t.text_primary)
+            .child(self.text.clone())
+    }
+}
+
+pub fn with_fluent_tooltip<E: StatefulInteractiveElement>(
+    el: E,
+    t: FluentTheme,
+    text: impl Into<SharedString>,
+    is_disabled_reason: bool,
+) -> E {
+    let tip: SharedString = text.into();
+    el.tooltip(move |_window, cx| {
+        let tip = tip.clone();
+        cx.new(move |_| FluentTooltip::new(t, tip, is_disabled_reason))
+            .into()
+    })
+}
+
+/// Crisp monochrome Fluent SVG icon helper.
 pub fn fluent_icon(name: &str, size_px: f32, color: Rgba) -> Svg {
     svg()
         .path(SharedString::from(format!("icons/{name}.svg")))
@@ -167,7 +255,7 @@ pub fn setting_card(
         .child(control)
 }
 
-/// Compact `32x32` monochrome icon toolbar button (exact match to Screen Translate Image #1).
+/// Compact `32x32` monochrome icon toolbar button.
 pub fn toolbar_icon_btn(t: FluentTheme, icon_name: &str, active: bool) -> Div {
     div()
         .w(px(32.0))
@@ -188,6 +276,52 @@ pub fn toolbar_icon_btn(t: FluentTheme, icon_name: &str, active: bool) -> Div {
                 .hover(move |s| s.bg(t.bg_control_hover))
                 .child(fluent_icon(icon_name, 15.0, t.text_primary))
         })
+}
+
+/// Guarded `32x32` toolbar icon button: dims when disabled, ignores clicks, and always displays a tooltip.
+pub fn guarded_icon_btn(
+    t: FluentTheme,
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    active: bool,
+    guard: ActionGuard,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let enabled = guard.enabled;
+    let tip = guard.tooltip;
+    let base = div()
+        .id(id)
+        .w(px(32.0))
+        .h(px(32.0))
+        .rounded(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(!enabled, |d| {
+            d.bg(t.bg_control)
+                .border_1()
+                .border_color(t.border_subtle)
+                .opacity(0.42)
+                .cursor_default()
+                .child(fluent_icon(icon_name, 15.0, t.text_muted))
+        })
+        .when(enabled && active, |d| {
+            d.bg(t.accent)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.accent_hover))
+                .child(fluent_icon(icon_name, 15.0, t.accent_text))
+        })
+        .when(enabled && !active, |d| {
+            d.bg(t.bg_control)
+                .border_1()
+                .border_color(t.border_control)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.bg_control_hover))
+                .child(fluent_icon(icon_name, 15.0, t.text_primary))
+        })
+        .when(enabled, |d| d.on_click(on_click));
+
+    with_fluent_tooltip(base, t, tip, !enabled)
 }
 
 /// Standard Fluent button (subtle dark `#323232` or electric cyan primary CTA).
@@ -227,7 +361,41 @@ pub fn fluent_btn(t: FluentTheme, primary: bool) -> Div {
     }
 }
 
-/// Exact PyQt-Fluent-Widgets ComboBox trigger with right chevron & cyan bottom focus bar.
+/// Guarded Fluent button: dims and blocks clicks when `!guard.enabled`, showing an explanatory tooltip on hover.
+pub fn guarded_btn(
+    t: FluentTheme,
+    id: impl Into<ElementId>,
+    primary: bool,
+    guard: ActionGuard,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let enabled = guard.enabled;
+    let tip = guard.tooltip;
+    let base = if !enabled {
+        div()
+            .id(id)
+            .h(px(30.0))
+            .px(px(12.0))
+            .rounded(px(5.0))
+            .bg(t.bg_control)
+            .border_1()
+            .border_color(t.border_subtle)
+            .text_color(t.text_muted)
+            .opacity(0.45)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .cursor_default()
+    } else {
+        fluent_btn(t, primary).id(id).on_click(on_click)
+    };
+    with_fluent_tooltip(base, t, tip, !enabled)
+}
+
+/// Exact PyQt-Fluent-Widgets ComboBox trigger with right chevron & cyan active border.
 pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bool) -> Div {
     div()
         .h(px(32.0))
@@ -251,6 +419,51 @@ pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bo
                 .child(label.into()),
         )
         .child(fluent_icon("chevron-down", 13.0, t.text_secondary))
+}
+
+/// True floating dropdown menu using GPUI `deferred(...).with_priority(15)` positioned directly
+/// below a `relative()` parent ComboBox trigger. Never shifts page layout!
+pub fn floating_dropdown(
+    t: FluentTheme,
+    scroll_id: impl Into<ElementId>,
+    min_w_px: f32,
+    max_h_px: f32,
+    anim_progress: f32,
+    items: Vec<AnyElement>,
+) -> Deferred {
+    let p = anim_progress.clamp(0.0, 1.0);
+    let y_offset = 35.0 - ((1.0 - p) * 6.0);
+    let mut list = div()
+        .id(scroll_id)
+        .max_h(px(max_h_px))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
+    for it in items {
+        list = list.child(it);
+    }
+
+    deferred(
+        div()
+            .absolute()
+            .top(px(y_offset))
+            .left_0()
+            .min_w(px(min_w_px))
+            .w_full()
+            .opacity(0.25 + 0.75 * p)
+            .rounded(px(6.0))
+            .bg(t.bg_popup)
+            .border_1()
+            .border_color(t.border_control)
+            .shadow_lg()
+            .p(px(4.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(list),
+    )
+    .with_priority(15)
 }
 
 /// Exact PyQt-Fluent-Widgets Checkbox (`16x16` cyan box with dark check + label).
@@ -295,6 +508,12 @@ pub fn fluent_switch(t: FluentTheme, on: bool) -> Div {
         .cursor_pointer()
         .child(
             div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(if on { "On" } else { "Off" }),
+        )
+        .child(
+            div()
                 .w(px(38.0))
                 .h(px(19.0))
                 .rounded(px(999.0))
@@ -314,15 +533,9 @@ pub fn fluent_switch(t: FluentTheme, on: bool) -> Div {
                         .child(div().w(px(11.0)).h(px(11.0)).rounded(px(999.0)).bg(t.text_muted))
                 }),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.text_secondary)
-                .child(if on { "On" } else { "Off" }),
-        )
 }
 
-/// Exact horizontal provider pivot tab with cyan active underline (Images #3, #8, #9, #10, #11).
+/// Exact horizontal provider pivot tab with cyan active underline.
 pub fn pivot_tab(t: FluentTheme, label: impl Into<SharedString>, active: bool) -> Div {
     div()
         .flex_1()
@@ -353,7 +566,7 @@ pub fn pivot_tab(t: FluentTheme, label: impl Into<SharedString>, active: bool) -
         )
 }
 
-/// 3-Step Readiness Stepper card (Images #11 & #12: `Step 1 · Runtime → Step 2 · Models → Ready`).
+/// 3-Step Readiness Stepper card (`Step 1 Runtime -> Step 2 Models -> Ready`).
 pub fn stepper_step(
     t: FluentTheme,
     step_num: &str,

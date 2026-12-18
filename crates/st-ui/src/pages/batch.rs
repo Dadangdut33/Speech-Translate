@@ -14,7 +14,7 @@ pub fn render_batch_files(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (queue, batch_running, formats, asr_label, tl_label, exports_dir) = {
+    let (queue, batch_running, formats, asr_label, tl_label, exports_dir, asr_reason) = {
         let s = app.state.lock();
         (
             s.batch_queue.clone(),
@@ -23,7 +23,16 @@ pub fn render_batch_files(
             s.profiles.active_asr().dropdown_label(),
             s.profiles.active_translator().dropdown_label(),
             s.paths.exports_dir.display().to_string(),
+            s.asr_readiness_reason(),
         )
+    };
+
+    let run_guard = if queue.is_empty() {
+        ActionGuard::disabled("Import at least one audio or video file before running batch transcription")
+    } else if let Some(reason) = asr_reason {
+        ActionGuard::disabled(reason)
+    } else {
+        ActionGuard::ready("Transcribe and export all queued files")
     };
 
     let mut fmt_row = div().flex().items_center().gap(px(14.0)).flex_wrap();
@@ -56,7 +65,7 @@ pub fn render_batch_files(
                 .p(px(18.0))
                 .text_xs()
                 .text_color(t.text_muted)
-                .child("No audio or video files queued. Supports .opus (#70), .mp3, .wav, .flac, .ogg, .m4a, .mp4, .mkv, .webm."),
+                .child("No audio or video files queued. Supports .opus, .mp3, .wav, .flac, .ogg, .m4a, .mp4, .mkv, and .webm."),
         );
     } else {
         for (idx, item) in queue.iter().enumerate() {
@@ -70,12 +79,7 @@ pub fn render_batch_files(
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.text_primary)
-                            .child(item.path.clone()),
-                    )
+                    .child(div().text_xs().text_color(t.text_primary).child(item.path.clone()))
                     .child(
                         div()
                             .flex()
@@ -84,17 +88,22 @@ pub fn render_batch_files(
                             .child(badge(rgba(0x22d3ee1f), t.accent, item.status.clone()))
                             .when(!batch_running, |d| {
                                 d.child(
-                                    toolbar_icon_btn(t, "trash", false)
-                                        .id(SharedString::from(format!("b-rm-{idx}")))
-                                        .w(px(26.0))
-                                        .h(px(26.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    guarded_icon_btn(
+                                        t,
+                                        SharedString::from(format!("b-rm-{idx}")),
+                                        "trash",
+                                        false,
+                                        ActionGuard::ready("Remove file from batch queue"),
+                                        cx.listener(move |this, _, _, cx| {
                                             let mut s = this.state.lock();
                                             if idx < s.batch_queue.len() {
                                                 s.batch_queue.remove(idx);
                                             }
                                             cx.notify();
-                                        })),
+                                        }),
+                                    )
+                                    .w(px(26.0))
+                                    .h(px(26.0)),
                                 )
                             }),
                     ),
@@ -128,7 +137,7 @@ pub fn render_batch_files(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child(format!("Active pipeline: {asr_label}  →  {tl_label}")),
+                                .child(format!("Active pipeline: {asr_label}  ->  {tl_label}")),
                         ),
                 )
                 .child(
@@ -137,9 +146,12 @@ pub fn render_batch_files(
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            fluent_btn(t, false)
-                                .id("b-add-files")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            guarded_btn(
+                                t,
+                                "b-add-files",
+                                false,
+                                ActionGuard::ready("Select one or more audio or video files to transcribe"),
+                                cx.listener(|this, _, _, cx| {
                                     if let Some(files) = rfd::FileDialog::new()
                                         .set_title("Import Audio / Video Files")
                                         .add_filter(
@@ -163,39 +175,52 @@ pub fn render_batch_files(
                                         s.set_notice(InfoSeverity::Info, format!("Queued {qlen} file(s)"));
                                         cx.notify();
                                     }
-                                }))
-                                .child(fluent_icon("plus", 13.0, t.text_primary))
-                                .child("Import Files..."),
+                                }),
+                            )
+                            .child(fluent_icon("plus", 13.0, t.text_primary))
+                            .child("Import Files..."),
                         )
                         .child(
-                            fluent_btn(t, false)
-                                .id("b-open-nle")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            guarded_btn(
+                                t,
+                                "b-open-nle",
+                                false,
+                                ActionGuard::ready("Launch dedicated Subtitle Editor window for fine alignment"),
+                                cx.listener(|this, _, _, cx| {
                                     SubtitleEditorWindow::open(this.state.clone(), cx);
-                                }))
-                                .child(fluent_icon("editor", 13.0, t.text_primary))
-                                .child("Open Subtitle Editor"),
+                                }),
+                            )
+                            .child(fluent_icon("editor", 13.0, t.text_primary))
+                            .child("Open Subtitle Editor"),
                         )
                         .child(
-                            fluent_btn(t, false)
-                                .id("b-open-dir")
-                                .on_click(cx.listener(|this, _, _, _| {
+                            guarded_btn(
+                                t,
+                                "b-open-dir",
+                                false,
+                                ActionGuard::ready("Open the exports directory in your file manager"),
+                                cx.listener(|this, _, _, _| {
                                     let dir = this.state.lock().paths.exports_dir.clone();
                                     let _ = open::that(dir);
-                                }))
-                                .child(fluent_icon("folder", 13.0, t.text_primary))
-                                .child("Exports"),
+                                }),
+                            )
+                            .child(fluent_icon("folder", 13.0, t.text_primary))
+                            .child("Exports"),
                         )
                         .when(!batch_running, |d| {
                             d.child(
-                                fluent_btn(t, true)
-                                    .id("b-run")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                guarded_btn(
+                                    t,
+                                    "b-run",
+                                    true,
+                                    run_guard,
+                                    cx.listener(|this, _, _, cx| {
                                         start_batch(this);
                                         cx.notify();
-                                    }))
-                                    .child(fluent_icon("play", 13.0, t.accent_text))
-                                    .child("Run Batch"),
+                                    }),
+                                )
+                                .child(fluent_icon("play", 13.0, t.accent_text))
+                                .child("Run Batch"),
                             )
                         })
                         .when(batch_running, |d| {
@@ -235,7 +260,7 @@ pub fn render_batch_files(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .child("Output Formats (Atomic Writer · Includes .LRC #89)"),
+                        .child("Output Formats (Atomic Export · SRT / VTT / ASS / LRC / TXT / CSV / TSV / JSON)"),
                 )
                 .child(fmt_row)
                 .child(
@@ -264,7 +289,7 @@ pub fn render_batch_files(
                         .text_color(t.text_secondary)
                         .child(format!("File Queue ({})", queue.len())),
                 )
-                .child(rows),
+                .child(div().id("batch-queue-scroll").flex_1().overflow_y_scroll().child(rows)),
         )
 }
 
@@ -345,7 +370,7 @@ fn start_batch(app: &SpeechTranslateApp) {
                     s.editor.selected_index = Some(0);
                     s.set_notice(
                         InfoSeverity::Success,
-                        format!("Finished ({cue_count} cues) — click 'Open Subtitle Editor' to refine."),
+                        format!("Finished ({cue_count} cues) — open Subtitle Editor to align and export."),
                     );
                 }
                 Err(e) => {

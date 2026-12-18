@@ -2,15 +2,15 @@ use crate::app_view::SpeechTranslateApp;
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
-use crate::state::{InfoSeverity, LANGUAGES, NavPage, OpenDropdown, SettingsSection, language_display};
+use crate::state::{LANGUAGES, OpenDropdown, SettingsSection, language_display};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::AudioCaptureMode;
 
-/// Main `Transcribe` workspace — faithful to Screen Translate v3.8.0 (Images #1, #2, #17):
-/// Row 1: Compact monochrome icon toolbar + dynamic ASR Profile ComboBox + dynamic Translator Profile ComboBox + Refresh
-/// Row 2: From / To Language ComboBoxes + Swap / Diarize / S2S / Overlay actions
-/// Body: Two large clean dark split panels (Transcribed Speech on top, Translated Speech on bottom).
+/// Primary Transcribe workspace with:
+/// - True floating `deferred()` ComboBox popovers (zero layout reflow!)
+/// - Draggable top/bottom split-pane resizer persisted to SQLite
+/// - Precondition `ActionGuard` disabled states & explanatory tooltips on every control
 pub fn render_transcribe_page(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -20,392 +20,400 @@ pub fn render_transcribe_page(
         is_recording,
         capture_mode,
         active_asr,
-        asr_profiles,
         active_tl,
+        asr_profiles,
         tl_profiles,
         src_lang,
         tgt_lang,
-        open_dd,
-        metrics,
         segments,
         speakers,
-        diarize_on,
+        open_dd,
         s2s_on,
+        diarize_on,
+        split_ratio,
+        mic_reason,
+        spk_reason,
+        metrics,
     ) = {
         let s = app.state.lock();
-        let met = s
+        let m = s
             .capture_handle
             .as_ref()
-            .map(|h| *h.metrics.lock())
+            .map(|h| h.metrics.lock().clone())
             .unwrap_or_default();
         (
             s.is_recording,
             s.config.capture_mode,
             s.profiles.active_asr().clone(),
-            s.profiles.asr_profiles.clone(),
             s.profiles.active_translator().clone(),
+            s.profiles.asr_profiles.clone(),
             s.profiles.translator_profiles.clone(),
             s.config.source_language.clone(),
             s.config.target_language.clone(),
-            s.open_dropdown,
-            met,
             s.live_transcript.segments.clone(),
             s.live_transcript.speakers.clone(),
-            s.profiles.active_asr().enable_diarization,
+            s.open_dropdown,
             s.config.s2s.enabled,
+            s.profiles.active_asr().enable_diarization,
+            s.config.transcribe_split_ratio.clamp(0.20, 0.80),
+            s.capture_readiness_reason(AudioCaptureMode::Microphone),
+            s.capture_readiness_reason(AudioCaptureMode::SystemLoopback),
+            m,
         )
     };
 
+    let popup_p = app.animator.popup_enter.value();
     let meter_pct = ((metrics.rms_db + 70.0) / 70.0).clamp(0.0, 1.0);
 
-    // Floating dropdown popover (if one of the 4 main ComboBoxes is open)
-    let dropdown_overlay = match open_dd {
-        Some(OpenDropdown::MainAsrProfile) => {
-            let mut menu = div()
-                .id("dd-asr-scroll")
-                .w(px(340.0))
-                .max_h(px(320.0))
-                .overflow_y_scroll()
-                .rounded(px(6.0))
-                .bg(t.bg_popup)
-                .border_1()
-                .border_color(t.border_control)
-                .shadow_lg()
-                .p(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-            for p in &asr_profiles {
+    // ---- True floating dropdowns anchored cleanly under each trigger ----
+    let asr_dropdown = if open_dd == Some(OpenDropdown::MainAsrProfile) {
+        let items: Vec<AnyElement> = asr_profiles
+            .iter()
+            .map(|p| {
                 let is_sel = p.id == active_asr.id;
                 let pid = p.id.clone();
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("dd-asr-{pid}")))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .when(is_sel, |d| d.bg(t.bg_control))
-                        .hover(move |s| s.bg(t.bg_control_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            let _ = s.profiles.set_active_asr(&pid);
-                            s.open_dropdown = None;
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(3.0))
-                                .h(px(14.0))
-                                .rounded(px(999.0))
-                                .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                        )
-                        .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label())),
-                );
-            }
-            Some(("ASR Engine Profiles", menu))
-        }
-        Some(OpenDropdown::MainTranslatorProfile) => {
-            let mut menu = div()
-                .id("dd-tl-scroll")
-                .w(px(340.0))
-                .max_h(px(320.0))
-                .overflow_y_scroll()
-                .rounded(px(6.0))
-                .bg(t.bg_popup)
-                .border_1()
-                .border_color(t.border_control)
-                .shadow_lg()
-                .p(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-            for p in &tl_profiles {
-                let is_sel = p.id == active_tl.id;
-                let pid = p.id.clone();
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("dd-tl-{pid}")))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .when(is_sel, |d| d.bg(t.bg_control))
-                        .hover(move |s| s.bg(t.bg_control_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            let _ = s.profiles.set_active_translator(&pid);
-                            s.open_dropdown = None;
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(3.0))
-                                .h(px(14.0))
-                                .rounded(px(999.0))
-                                .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                        )
-                        .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label())),
-                );
-            }
-            Some(("Translation Profiles", menu))
-        }
-        Some(OpenDropdown::SourceLanguage) | Some(OpenDropdown::TargetLanguage) => {
-            let is_src = open_dd == Some(OpenDropdown::SourceLanguage);
-            let current = if is_src { &src_lang } else { &tgt_lang };
-            let mut menu = div()
-                .id("dd-lang-scroll")
-                .w(px(280.0))
-                .max_h(px(320.0))
-                .overflow_y_scroll()
-                .rounded(px(6.0))
-                .bg(t.bg_popup)
-                .border_1()
-                .border_color(t.border_control)
-                .shadow_lg()
-                .p(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-            for (code, label) in LANGUAGES {
-                if !is_src && *code == "auto" {
-                    continue;
-                }
-                let is_sel = current.eq_ignore_ascii_case(code);
-                let code_owned = (*code).to_string();
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("dd-lang-{is_src}-{code}")))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .when(is_sel, |d| d.bg(t.bg_control))
-                        .hover(move |s| s.bg(t.bg_control_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            if is_src {
-                                s.config.source_language = code_owned.clone();
-                            } else {
-                                s.config.target_language = code_owned.clone();
-                            }
-                            s.open_dropdown = None;
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(3.0))
-                                .h(px(14.0))
-                                .rounded(px(999.0))
-                                .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                        )
-                        .child(div().text_xs().text_color(t.text_primary).child(*label)),
-                );
-            }
-            Some((if is_src { "Source Language" } else { "Target Language" }, menu))
-        }
-        _ => None,
+                div()
+                    .id(SharedString::from(format!("dd-asr-{pid}")))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .when(is_sel, |d| d.bg(t.bg_control))
+                    .hover(move |s| s.bg(t.bg_control_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        let _ = s.profiles.set_active_asr(&pid);
+                        s.open_dropdown = None;
+                        s.save_all();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .h(px(14.0))
+                            .rounded(px(999.0))
+                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
+                    )
+                    .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label()))
+                    .into_any_element()
+            })
+            .collect();
+        Some(floating_dropdown(t, "dd-asr-scroll", 300.0, 320.0, popup_p, items))
+    } else {
+        None
     };
 
-    // Transcribed & Translated panels
-    let mut tc_body = div().flex().flex_col().gap(px(6.0));
-    let mut tl_body = div().flex().flex_col().gap(px(6.0));
+    let tl_dropdown = if open_dd == Some(OpenDropdown::MainTranslatorProfile) {
+        let items: Vec<AnyElement> = tl_profiles
+            .iter()
+            .map(|p| {
+                let is_sel = p.id == active_tl.id;
+                let pid = p.id.clone();
+                div()
+                    .id(SharedString::from(format!("dd-tl-{pid}")))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .when(is_sel, |d| d.bg(t.bg_control))
+                    .hover(move |s| s.bg(t.bg_control_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        let _ = s.profiles.set_active_translator(&pid);
+                        s.open_dropdown = None;
+                        s.save_all();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .h(px(14.0))
+                            .rounded(px(999.0))
+                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
+                    )
+                    .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label()))
+                    .into_any_element()
+            })
+            .collect();
+        Some(floating_dropdown(t, "dd-tl-scroll", 300.0, 320.0, popup_p, items))
+    } else {
+        None
+    };
+
+    let build_lang_dropdown = |is_src: bool, cx: &mut Context<SpeechTranslateApp>| {
+        let current = if is_src { &src_lang } else { &tgt_lang };
+        let items: Vec<AnyElement> = LANGUAGES
+            .iter()
+            .filter(|(c, _)| is_src || *c != "auto")
+            .map(|(code, label)| {
+                let is_sel = current.eq_ignore_ascii_case(code);
+                let code_owned = (*code).to_string();
+                div()
+                    .id(SharedString::from(format!("dd-lang-{is_src}-{code}")))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .when(is_sel, |d| d.bg(t.bg_control))
+                    .hover(move |s| s.bg(t.bg_control_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        if is_src {
+                            s.config.source_language = code_owned.clone();
+                        } else {
+                            s.config.target_language = code_owned.clone();
+                        }
+                        s.open_dropdown = None;
+                        s.save_all();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .h(px(13.0))
+                            .rounded(px(999.0))
+                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
+                    )
+                    .child(div().text_xs().text_color(t.text_primary).child(*label))
+                    .into_any_element()
+            })
+            .collect();
+        floating_dropdown(
+            t,
+            if is_src { "dd-src-lang-scroll" } else { "dd-tgt-lang-scroll" },
+            240.0,
+            300.0,
+            popup_p,
+            items,
+        )
+    };
+
+    let src_dropdown = (open_dd == Some(OpenDropdown::SourceLanguage))
+        .then(|| build_lang_dropdown(true, cx));
+    let tgt_dropdown = (open_dd == Some(OpenDropdown::TargetLanguage))
+        .then(|| build_lang_dropdown(false, cx));
+
+    // ---- Action Guards with explanatory tooltips ----
+    let mic_guard = if is_recording && capture_mode == AudioCaptureMode::Microphone {
+        ActionGuard::ready("Stop Microphone capture")
+    } else if let Some(reason) = mic_reason {
+        ActionGuard::disabled(reason)
+    } else {
+        ActionGuard::ready("Start live Microphone transcription")
+    };
+
+    let spk_guard = if is_recording && capture_mode == AudioCaptureMode::SystemLoopback {
+        ActionGuard::ready("Stop System Audio capture")
+    } else if let Some(reason) = spk_reason {
+        ActionGuard::disabled(reason)
+    } else {
+        ActionGuard::ready("Start live System Audio / Loopback transcription")
+    };
+
+    let clear_guard = ActionGuard::check(
+        !segments.is_empty(),
+        "Clear current live transcript & subtitles",
+        "Transcript is already empty",
+    );
+
+    let swap_guard = ActionGuard::check(
+        src_lang != "auto",
+        "Swap Source and Target languages",
+        "Cannot swap languages while Source is set to Auto Detect",
+    );
+
+    // ---- Top & Bottom text panels ----
+    let mut orig_content = div().flex().flex_col().gap(px(6.0));
+    let mut tl_content = div().flex().flex_col().gap(px(6.0));
+
     if segments.is_empty() {
-        tc_body = tc_body.child(
+        orig_content = orig_content.child(
             div()
                 .text_xs()
                 .text_color(t.text_muted)
-                .child("Start Mic or Speaker recording to transcribe speech here..."),
+                .child("Start Mic or Speaker capture to transcribe speech here..."),
         );
-        tl_body = tl_body.child(
+        tl_content = tl_content.child(
             div()
                 .text_xs()
                 .text_color(t.text_muted)
                 .child("Translation result will appear here..."),
         );
     } else {
-        for seg in &segments {
-            let sp_label = seg.speaker_id.as_deref().map(|sid| {
-                speakers
-                    .iter()
-                    .find(|x| x.id == sid)
-                    .map(|x| x.display_name.clone())
-                    .unwrap_or_else(|| sid.to_string())
+        for seg in segments.iter().rev() {
+            let speaker_meta = seg.speaker_id.as_ref().map(|sid| {
+                let sp = speakers.iter().find(|x| &x.id == sid);
+                let name = sp.map(|x| x.display_name.clone()).unwrap_or_else(|| sid.clone());
+                let col = sp
+                    .map(|x| parse_hex_color(&x.color_hex, t.accent))
+                    .unwrap_or(t.accent);
+                (name, col)
             });
-            tc_body = tc_body.child(
+
+            let mut orig_row = div().flex().items_center().gap(px(8.0));
+            if let Some((ref name, col)) = speaker_meta {
+                orig_row = orig_row.child(badge(Rgba { a: 0.20, ..col }, col, name.clone()));
+            }
+            orig_row = orig_row.child(
                 div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(8.0))
-                    .when_some(sp_label.clone(), |d, sp| {
-                        d.child(badge(rgba(0x22d3ee22), t.accent, sp))
-                    })
-                    .child(div().text_sm().text_color(t.text_primary).child(seg.text.clone())),
+                    .text_sm()
+                    .text_color(t.text_primary)
+                    .child(seg.text.clone()),
             );
-            tl_body = tl_body.child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(8.0))
-                    .when_some(sp_label, |d, sp| {
-                        d.child(badge(rgba(0x4ade8022), t.success, sp))
-                    })
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(t.text_primary)
-                            .child(seg.translated_text.clone().unwrap_or_else(|| "…".into())),
-                    ),
-            );
+            orig_content = orig_content.child(orig_row);
+
+            if let Some(tl) = &seg.translated_text {
+                let mut tl_row = div().flex().items_center().gap(px(8.0));
+                if let Some((name, col)) = speaker_meta {
+                    tl_row = tl_row.child(badge(Rgba { a: 0.20, ..col }, col, name));
+                }
+                tl_row = tl_row.child(div().text_sm().text_color(t.accent).child(tl.clone()));
+                tl_content = tl_content.child(tl_row);
+            }
         }
     }
+
+    let top_weight = split_ratio;
+    let bot_weight = (1.0 - split_ratio).max(0.20);
+    let dragging_split = app.dragging_split;
 
     div()
         .size_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        // Row 1: Compact Action Toolbar + ASR Profile ComboBox + Translator Profile ComboBox
+        .gap(px(8.0))
+        // Row 1: Compact icon toolbar + ASR Engine Profile ComboBox + Translator Profile ComboBox + Refresh
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    toolbar_icon_btn(
-                        t,
-                        "mic",
-                        is_recording && capture_mode == AudioCaptureMode::Microphone,
-                    )
-                    .id("tb-rec-mic")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let need_restart = {
-                            let mut s = this.state.lock();
-                            let switched = s.config.capture_mode != AudioCaptureMode::Microphone;
-                            s.config.capture_mode = AudioCaptureMode::Microphone;
-                            s.save_all();
-                            switched && s.is_recording
-                        };
-                        if need_restart {
-                            this.toggle_live_recording(cx);
-                        }
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-mic",
+                    "mic",
+                    is_recording && capture_mode == AudioCaptureMode::Microphone,
+                    mic_guard,
+                    cx.listener(|this, _, _, cx| {
+                        this.state.lock().config.capture_mode = AudioCaptureMode::Microphone;
                         this.toggle_live_recording(cx);
-                    })),
-                )
-                .child(
-                    toolbar_icon_btn(
-                        t,
-                        "speaker",
-                        is_recording && capture_mode == AudioCaptureMode::SystemLoopback,
-                    )
-                    .id("tb-rec-speaker")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let need_restart = {
-                            let mut s = this.state.lock();
-                            let switched = s.config.capture_mode != AudioCaptureMode::SystemLoopback;
-                            s.config.capture_mode = AudioCaptureMode::SystemLoopback;
-                            s.save_all();
-                            switched && s.is_recording
-                        };
-                        if need_restart {
-                            this.toggle_live_recording(cx);
-                        }
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-spk",
+                    "speaker",
+                    is_recording && capture_mode == AudioCaptureMode::SystemLoopback,
+                    spk_guard,
+                    cx.listener(|this, _, _, cx| {
+                        this.state.lock().config.capture_mode = AudioCaptureMode::SystemLoopback;
                         this.toggle_live_recording(cx);
-                    })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "overlay", false)
-                        .id("tb-overlay")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mode = this.state.lock().config.overlay_mode;
-                            SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
-                        })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "editor", false)
-                        .id("tb-editor")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            SubtitleEditorWindow::open(this.state.clone(), cx);
-                        })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "clear", false)
-                        .id("tb-clear")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.lock().clear_live_subtitles();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "settings", false)
-                        .id("tb-asr-settings")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.lock().settings_section = SettingsSection::SpeechAsr;
-                            this.active_page = NavPage::Settings;
-                            cx.notify();
-                        })),
-                )
-                // Dynamic ASR Engine Profile ComboBox (populated by Settings -> Speech & ASR profiles!)
-                .child(
-                    combo_trigger(
-                        t,
-                        active_asr.dropdown_label(),
-                        open_dd == Some(OpenDropdown::MainAsrProfile),
-                    )
-                    .id("cb-main-asr")
-                    .w(px(270.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.open_dropdown = if s.open_dropdown == Some(OpenDropdown::MainAsrProfile) {
-                            None
-                        } else {
-                            Some(OpenDropdown::MainAsrProfile)
-                        };
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-overlay",
+                    "overlay",
+                    false,
+                    ActionGuard::ready("Open floating Subtitle Overlay window"),
+                    cx.listener(|this, _, _, cx| {
+                        let mode = this.state.lock().config.overlay_mode;
+                        SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-editor-win",
+                    "editor",
+                    false,
+                    ActionGuard::ready("Open dedicated Subtitle Editor window"),
+                    cx.listener(|this, _, _, cx| {
+                        SubtitleEditorWindow::open(this.state.clone(), cx);
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-clear",
+                    "clear",
+                    false,
+                    clear_guard,
+                    cx.listener(|this, _, _, cx| {
+                        this.state.lock().clear_live_subtitles();
                         cx.notify();
-                    })),
-                )
-                // Dynamic Translator Profile ComboBox (populated by Settings -> Translation profiles!)
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-settings",
+                    "settings",
+                    false,
+                    ActionGuard::ready("Configure ASR & Translation profiles"),
+                    cx.listener(|this, _, _, cx| {
+                        this.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
+                    }),
+                ))
+                // ASR Engine Profile ComboBox (relative parent for deferred floating popover)
                 .child(
-                    combo_trigger(
-                        t,
-                        active_tl.dropdown_label(),
-                        open_dd == Some(OpenDropdown::MainTranslatorProfile),
-                    )
-                    .id("cb-main-tl")
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.open_dropdown =
-                            if s.open_dropdown == Some(OpenDropdown::MainTranslatorProfile) {
-                                None
-                            } else {
-                                Some(OpenDropdown::MainTranslatorProfile)
-                            };
+                    div()
+                        .relative()
+                        .w(px(270.0))
+                        .child(
+                            combo_trigger(
+                                t,
+                                active_asr.dropdown_label(),
+                                open_dd == Some(OpenDropdown::MainAsrProfile),
+                            )
+                            .id("cb-asr-profile")
+                            .w_full()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_dropdown(OpenDropdown::MainAsrProfile, cx);
+                            })),
+                        )
+                        .when_some(asr_dropdown, |d, pop| d.child(pop)),
+                )
+                // Translator Profile ComboBox
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .child(
+                            combo_trigger(
+                                t,
+                                active_tl.dropdown_label(),
+                                open_dd == Some(OpenDropdown::MainTranslatorProfile),
+                            )
+                            .id("cb-tl-profile")
+                            .w_full()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_dropdown(OpenDropdown::MainTranslatorProfile, cx);
+                            })),
+                        )
+                        .when_some(tl_dropdown, |d, pop| d.child(pop)),
+                )
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-refresh",
+                    "refresh",
+                    false,
+                    ActionGuard::ready("Refresh audio devices, GPU telemetry & model status"),
+                    cx.listener(|this, _, _, cx| {
+                        this.state.lock().refresh_hardware();
                         cx.notify();
-                    })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "refresh", false)
-                        .id("tb-refresh")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.lock().refresh_hardware();
-                            cx.notify();
-                        })),
-                ),
+                    }),
+                )),
         )
-        // Row 2: From / To Language ComboBoxes + Swap + Quick Feature Toggles (Image #1 & #17)
+        // Row 2: From / To language ComboBoxes + Swap + Diarize + S2S
         .child(
             div()
                 .flex()
@@ -413,189 +421,200 @@ pub fn render_transcribe_page(
                 .gap(px(8.0))
                 .child(div().text_xs().text_color(t.text_secondary).child("From:"))
                 .child(
-                    combo_trigger(
-                        t,
-                        language_display(&src_lang),
-                        open_dd == Some(OpenDropdown::SourceLanguage),
-                    )
-                    .id("cb-lang-from")
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.open_dropdown = if s.open_dropdown == Some(OpenDropdown::SourceLanguage) {
-                            None
-                        } else {
-                            Some(OpenDropdown::SourceLanguage)
-                        };
-                        cx.notify();
-                    })),
+                    div()
+                        .relative()
+                        .flex_1()
+                        .child(
+                            combo_trigger(
+                                t,
+                                language_display(&src_lang),
+                                open_dd == Some(OpenDropdown::SourceLanguage),
+                            )
+                            .id("cb-src-lang")
+                            .w_full()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_dropdown(OpenDropdown::SourceLanguage, cx);
+                            })),
+                        )
+                        .when_some(src_dropdown, |d, pop| d.child(pop)),
                 )
                 .child(div().text_xs().text_color(t.text_secondary).child("To:"))
                 .child(
-                    combo_trigger(
-                        t,
-                        language_display(&tgt_lang),
-                        open_dd == Some(OpenDropdown::TargetLanguage),
-                    )
-                    .id("cb-lang-to")
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .child(
+                            combo_trigger(
+                                t,
+                                language_display(&tgt_lang),
+                                open_dd == Some(OpenDropdown::TargetLanguage),
+                            )
+                            .id("cb-tgt-lang")
+                            .w_full()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_dropdown(OpenDropdown::TargetLanguage, cx);
+                            })),
+                        )
+                        .when_some(tgt_dropdown, |d, pop| d.child(pop)),
+                )
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-lang-swap",
+                    "swap",
+                    false,
+                    swap_guard,
+                    cx.listener(|this, _, _, cx| {
                         let mut s = this.state.lock();
-                        s.open_dropdown = if s.open_dropdown == Some(OpenDropdown::TargetLanguage) {
-                            None
-                        } else {
-                            Some(OpenDropdown::TargetLanguage)
-                        };
+                        if s.config.source_language != "auto" {
+                            let cfg = &mut s.config;
+                            std::mem::swap(&mut cfg.source_language, &mut cfg.target_language);
+                            s.save_all();
+                        }
                         cx.notify();
-                    })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "swap", false)
-                        .id("tb-lang-swap")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            if s.config.source_language != "auto" {
-                                let cfg = &mut s.config;
-                                std::mem::swap(&mut cfg.source_language, &mut cfg.target_language);
-                                s.save_all();
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "waveform", diarize_on)
-                        .id("tb-toggle-diar")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            let v = !s.profiles.active_asr().enable_diarization;
-                            s.profiles.active_asr_mut().enable_diarization = v;
-                            s.save_all();
-                            s.set_notice(
-                                InfoSeverity::Info,
-                                format!("Speaker Diarization: {}", if v { "On" } else { "Off" }),
-                            );
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    toolbar_icon_btn(t, "headphones", s2s_on)
-                        .id("tb-toggle-s2s")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.s2s.enabled = !s.config.s2s.enabled;
-                            let v = s.config.s2s.enabled;
-                            s.save_all();
-                            s.set_notice(
-                                InfoSeverity::Info,
-                                format!("Live Speech-to-Speech TTS: {}", if v { "On" } else { "Off" }),
-                            );
-                            cx.notify();
-                        })),
-                ),
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-toggle-diar",
+                    "waveform",
+                    diarize_on,
+                    ActionGuard::ready(if diarize_on {
+                        "Speaker Diarization: ON (click to disable)"
+                    } else {
+                        "Speaker Diarization: OFF (click to enable)"
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        let next = !s.profiles.active_asr().enable_diarization;
+                        s.profiles.active_asr_mut().enable_diarization = next;
+                        s.save_all();
+                        cx.notify();
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-toggle-s2s",
+                    "headphones",
+                    s2s_on,
+                    ActionGuard::ready(if s2s_on {
+                        "Live Speech-to-Speech TTS: ON (click to disable)"
+                    } else {
+                        "Live Speech-to-Speech TTS: OFF (click to enable)"
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.config.s2s.enabled = !s.config.s2s.enabled;
+                        s.save_all();
+                        cx.notify();
+                    }),
+                )),
         )
-        // Optional Inline Dropdown Drawer (renders cleanly above the text panels when a ComboBox is open)
-        .when_some(dropdown_overlay, |d, (title, menu)| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_size(px(11.0))
-                            .text_color(t.text_muted)
-                            .child(title)
-                            .child(
-                                div()
-                                    .id("dd-close")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.lock().open_dropdown = None;
-                                        cx.notify();
-                                    }))
-                                    .child("Close"),
-                            ),
-                    )
-                    .child(menu),
-            )
-        })
-        // Subtle live Audio/VAD bar (only visible when recording)
+        // Live VU / VAD bar (only when capturing)
         .when(is_recording, |d| {
             d.child(
                 div()
-                    .h(px(22.0))
-                    .px(px(10.0))
-                    .rounded(px(5.0))
+                    .h(px(4.0))
+                    .w_full()
+                    .rounded(px(999.0))
                     .bg(t.bg_input)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                    .overflow_hidden()
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(if metrics.is_speech { t.success } else { t.accent })
-                            .child(format!(
-                                "LIVE ({:?}) {:.0} dB {}",
-                                capture_mode,
-                                metrics.rms_db,
-                                if metrics.is_speech { "• VOICE" } else { "" }
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(4.0))
-                            .rounded(px(999.0))
-                            .bg(t.bg_control)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(meter_pct))
-                                    .rounded(px(999.0))
-                                    .bg(if metrics.is_speech { t.success } else { t.accent }),
-                            ),
+                            .h_full()
+                            .w(relative(meter_pct))
+                            .bg(if metrics.is_speech {
+                                t.accent
+                            } else {
+                                t.text_muted
+                            }),
                     ),
             )
         })
-        // Large Upper Panel: Transcribed Speech (matching Image #1)
+        // Resizable Split Pane Container (Top Transcribed + Drag Divider + Bottom Translated)
         .child(
             div()
-                .id("tc-panel-scroll")
                 .flex_1()
-                .min_h(px(140.0))
-                .rounded(px(6.0))
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_subtle)
-                .p(px(14.0))
-                .overflow_y_scroll()
-                .child(tc_body),
-        )
-        // Subtle horizontal splitter pill (exact detail from Screen Translate Image #1!)
-        .child(
-            div()
-                .w_full()
+                .min_h(px(0.0))
                 .flex()
-                .justify_center()
-                .child(div().w(px(32.0)).h(px(3.0)).rounded(px(999.0)).bg(t.border_control)),
-        )
-        // Large Lower Panel: Translation Result (matching Image #1)
-        .child(
-            div()
-                .id("tl-panel-scroll")
-                .flex_1()
-                .min_h(px(140.0))
-                .rounded(px(6.0))
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_subtle)
-                .p(px(14.0))
-                .overflow_y_scroll()
-                .child(tl_body),
+                .flex_col()
+                // Top Panel: Transcribed speech
+                .child(
+                    div()
+                        .id("panel-orig-scroll")
+                        .flex_grow(top_weight)
+                        .flex_basis(px(0.0))
+                        .min_h(px(90.0))
+                        .rounded(px(6.0))
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .p(px(12.0))
+                        .overflow_y_scroll()
+                        .child(orig_content),
+                )
+                // Draggable Resizer Handle (drag vertically to resize, double-click to reset 50/50)
+                .child(
+                    with_fluent_tooltip(
+                        div()
+                            .id("transcribe-split-handle")
+                            .h(px(14.0))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::ResizeUpDown)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    if ev.click_count >= 2 {
+                                        let mut s = this.state.lock();
+                                        s.config.transcribe_split_ratio = 0.50;
+                                        s.save_all();
+                                        this.dragging_split = false;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.dragging_split = true;
+                                    this.split_drag_start_y = f32::from(ev.position.y);
+                                    this.split_drag_start_ratio =
+                                        this.state.lock().config.transcribe_split_ratio;
+                                    let win_h = f32::from(window.viewport_size().height);
+                                    this.split_drag_avail_h = (win_h - 170.0).max(200.0);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(if dragging_split { px(56.0) } else { px(38.0) })
+                                    .h(px(4.0))
+                                    .rounded(px(999.0))
+                                    .bg(if dragging_split {
+                                        t.accent
+                                    } else {
+                                        t.border_control
+                                    }),
+                            ),
+                        t,
+                        "Drag to resize panels · Double-click to reset 50/50",
+                        false,
+                    ),
+                )
+                // Bottom Panel: Translated result
+                .child(
+                    div()
+                        .id("panel-tl-scroll")
+                        .flex_grow(bot_weight)
+                        .flex_basis(px(0.0))
+                        .min_h(px(90.0))
+                        .rounded(px(6.0))
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .p(px(12.0))
+                        .overflow_y_scroll()
+                        .child(tl_content),
+                ),
         )
 }

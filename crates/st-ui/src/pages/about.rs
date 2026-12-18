@@ -2,20 +2,21 @@ use crate::app_view::SpeechTranslateApp;
 use crate::fluent::*;
 use gpui::*;
 
-/// About page matching Screen Translate v3.8.0 (Image #7):
-/// Header card + Environment card with Open buttons + Attributions & Credits table.
+/// About page with Header card, unified Base Directory Environment card, and Open-Source Attributions.
 pub fn render_about_page(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     let paths = app.state.lock().paths.clone();
-    let cfg_dir = paths.config_dir.clone();
+    let base_dir = paths.base_dir.clone();
+    let db_path = paths.db_file();
     let mdl_dir = paths.models_dir.clone();
-    let exp_dir = paths.exports_dir.clone();
+    let rt_dir = paths.runtimes_dir.clone();
 
     let libs = [
         ("gpui", "0.3.0", "https://www.gpui.rs"),
+        ("rusqlite (bundled SQLite)", "0.37.0", "https://github.com/rusqlite/rusqlite"),
         ("whisper-rs (whisper.cpp)", "0.16.0", "https://github.com/tazz4843/whisper-rs"),
         ("ort (ONNX Runtime)", "2.0.0-rc.15", "https://ort.pyke.io"),
         ("cpal", "0.18.2", "https://github.com/RustAudio/cpal"),
@@ -46,7 +47,6 @@ pub fn render_about_page(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        // Header Card
         .child(
             group_box(t)
                 .flex()
@@ -64,12 +64,17 @@ pub fn render_about_page(
                                 .text_color(t.text_primary)
                                 .child("Speech Translate"),
                         )
-                        .child(div().text_xs().text_color(t.text_secondary).child("Version 2.0.0-alpha.1 (Rust + GPUI)"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Version 2.0.0 (Rust · GPUI · SQLite · Managed Native Workers)"),
+                        )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child("Cross-platform real-time speech transcription, translation, diarization, Speech-to-Speech, and subtitle alignment."),
+                                .child("Cross-platform real-time speech transcription, translation, speaker diarization, Speech-to-Speech, and NLE subtitle alignment."),
                         ),
                 )
                 .child(
@@ -94,7 +99,6 @@ pub fn render_about_page(
                         ),
                 ),
         )
-        // Environment Card
         .child(
             group_box(t)
                 .flex()
@@ -109,11 +113,31 @@ pub fn render_about_page(
                 )
                 .child(env_row(
                     t,
-                    "Settings directory:",
-                    cfg_dir.display().to_string(),
-                    "abt-open-cfg",
+                    "Base directory:",
+                    base_dir.display().to_string(),
+                    "abt-open-base",
                     cx.listener(move |_, _, _, _| {
-                        let _ = open::that(&cfg_dir);
+                        let _ = open::that(&base_dir);
+                    }),
+                ))
+                .child(env_row(
+                    t,
+                    "SQLite database:",
+                    db_path.display().to_string(),
+                    "abt-open-db",
+                    cx.listener(move |_, _, _, _| {
+                        if let Some(p) = db_path.parent() {
+                            let _ = open::that(p);
+                        }
+                    }),
+                ))
+                .child(env_row(
+                    t,
+                    "Managed runtimes:",
+                    rt_dir.display().to_string(),
+                    "abt-open-rt",
+                    cx.listener(move |_, _, _, _| {
+                        let _ = open::that(&rt_dir);
                     }),
                 ))
                 .child(env_row(
@@ -124,18 +148,8 @@ pub fn render_about_page(
                     cx.listener(move |_, _, _, _| {
                         let _ = open::that(&mdl_dir);
                     }),
-                ))
-                .child(env_row(
-                    t,
-                    "Exports directory:",
-                    exp_dir.display().to_string(),
-                    "abt-open-exp",
-                    cx.listener(move |_, _, _, _| {
-                        let _ = open::that(&exp_dir);
-                    }),
                 )),
         )
-        // Attributions Table
         .child(
             group_box(t)
                 .flex_1()

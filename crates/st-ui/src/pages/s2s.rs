@@ -1,10 +1,10 @@
 use crate::app_view::SpeechTranslateApp;
 use crate::fluent::*;
-use crate::state::{InfoSeverity, NavPage, SettingsSection};
+use crate::state::{InfoSeverity, SettingsSection};
 use gpui::*;
 use st_audio::AudioDeviceKind;
 
-/// Speech-to-Speech & Text-to-Speech page (#65) with monochrome Fluent controls.
+/// Speech-to-Speech & Text-to-Speech page with monochrome Fluent controls and ActionGuards.
 pub fn render_s2s_studio(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -20,6 +20,18 @@ pub fn render_s2s_studio(
             .collect();
         (s.config.s2s.clone(), s.profiles.active_tts().clone(), outs)
     };
+
+    let phrase_empty = app.s2s_test_input.read(cx).value().trim().is_empty();
+    let speak_guard = ActionGuard::check(
+        !phrase_empty,
+        "Synthesize and play text on the selected output device",
+        "Enter some text above before clicking Speak",
+    );
+    let switch_out_guard = ActionGuard::check(
+        !outputs.is_empty(),
+        "Cycle through detected audio output / virtual microphone devices",
+        "No audio output devices detected — refresh hardware in Settings",
+    );
 
     div()
         .size_full()
@@ -47,19 +59,21 @@ pub fn render_s2s_studio(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child("Real-time translated voice output routed to Speakers or a Virtual Microphone (#65)."),
+                                .child("Real-time translated voice output routed to speakers or a virtual microphone."),
                         ),
                 )
                 .child(
-                    fluent_btn(t, false)
-                        .id("s2s-go-settings")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.lock().settings_section = SettingsSection::TtsS2s;
-                            this.active_page = NavPage::Settings;
-                            cx.notify();
-                        }))
-                        .child(fluent_icon("settings", 13.0, t.text_primary))
-                        .child("TTS Profiles"),
+                    guarded_btn(
+                        t,
+                        "s2s-go-settings",
+                        false,
+                        ActionGuard::ready("Manage TTS voice profiles and engine settings"),
+                        cx.listener(|this, _, _, cx| {
+                            this.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
+                        }),
+                    )
+                    .child(fluent_icon("settings", 13.0, t.text_primary))
+                    .child("TTS Profiles"),
                 ),
         )
         .child(setting_card(
@@ -87,7 +101,10 @@ pub fn render_s2s_studio(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .child(format!("Test Synthesis • Profile: {} ({})", active_tts.name, active_tts.voice)),
+                        .child(format!(
+                            "Test Synthesis · Profile: {} ({})",
+                            active_tts.name, active_tts.voice
+                        )),
                 )
                 .child(
                     div()
@@ -96,9 +113,12 @@ pub fn render_s2s_studio(
                         .gap(px(8.0))
                         .child(div().flex_1().child(app.s2s_test_input.clone()))
                         .child(
-                            fluent_btn(t, true)
-                                .id("s2s-speak-now")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            guarded_btn(
+                                t,
+                                "s2s-speak-now",
+                                true,
+                                speak_guard,
+                                cx.listener(|this, _, _, cx| {
                                     let phrase = this.s2s_test_input.read(cx).value().to_string();
                                     let (spec_opt, api_key, voice, speed, out_dev, rt) = {
                                         let s = this.state.lock();
@@ -107,7 +127,11 @@ pub fn render_s2s_studio(
                                         let key = if !tts.api_key.is_empty() {
                                             Some(tts.api_key.clone())
                                         } else {
-                                            s.config.translator.cloud_api_keys.get("openai_api_key").cloned()
+                                            s.config
+                                                .translator
+                                                .cloud_api_keys
+                                                .get("openai_api_key")
+                                                .cloned()
                                         };
                                         (
                                             spec,
@@ -132,15 +156,20 @@ pub fn render_s2s_studio(
                                             )
                                             .await
                                             {
-                                                Ok(_) => st.lock().set_notice(InfoSeverity::Success, "Finished speaking."),
-                                                Err(e) => st.lock().set_notice(InfoSeverity::Error, format!("TTS error: {e}")),
+                                                Ok(_) => st
+                                                    .lock()
+                                                    .set_notice(InfoSeverity::Success, "Finished speaking."),
+                                                Err(e) => st
+                                                    .lock()
+                                                    .set_notice(InfoSeverity::Error, format!("TTS error: {e}")),
                                             }
                                         });
                                     }
                                     cx.notify();
-                                }))
-                                .child(fluent_icon("speaker", 13.0, t.accent_text))
-                                .child("Speak"),
+                                }),
+                            )
+                            .child(fluent_icon("speaker", 13.0, t.accent_text))
+                            .child("Speak"),
                         ),
                 ),
         )
@@ -150,12 +179,18 @@ pub fn render_s2s_studio(
             "Output Device / Virtual Microphone",
             format!(
                 "Selected: {} ({} detected)",
-                s2s_cfg.output_device.as_deref().unwrap_or("System Default Output"),
+                s2s_cfg
+                    .output_device
+                    .as_deref()
+                    .unwrap_or("System Default Output"),
                 outputs.len()
             ),
-            fluent_btn(t, false)
-                .id("s2s-cycle-out")
-                .on_click(cx.listener(move |this, _, _, cx| {
+            guarded_btn(
+                t,
+                "s2s-cycle-out",
+                false,
+                switch_out_guard,
+                cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
                     if !outputs.is_empty() {
                         let cur = s.config.s2s.output_device.clone();
@@ -168,7 +203,8 @@ pub fn render_s2s_studio(
                         s.save_all();
                     }
                     cx.notify();
-                }))
-                .child("Switch Output"),
+                }),
+            )
+            .child("Switch Output"),
         ))
 }
