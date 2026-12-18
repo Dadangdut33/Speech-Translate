@@ -142,10 +142,18 @@ impl ProxySettings {
         if !self.enabled {
             return None;
         }
+        let resolved_id = match collection_id {
+            "use_tl_default" => self.tl_default.as_str(),
+            "use_asr_default" => self.asr_default.as_str(),
+            other => other,
+        };
+        if resolved_id == "direct" || resolved_id.is_empty() {
+            return None;
+        }
         let col = self
             .collections
             .iter()
-            .find(|c| c.id == collection_id)
+            .find(|c| c.id == resolved_id)
             .or_else(|| self.collections.first())?;
         col.https_proxies
             .lines()
