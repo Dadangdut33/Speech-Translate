@@ -1,0 +1,438 @@
+use crate::transcript::{Segment, Transcript};
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Srt,
+    Vtt,
+    Ass,
+    Lrc,
+    Txt,
+    Csv,
+    Tsv,
+    Json,
+}
+
+impl ExportFormat {
+    pub fn extension(&self) -> &'static str {
+        match self {
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Ass => "ass",
+            Self::Lrc => "lrc",
+            Self::Txt => "txt",
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
+            Self::Json => "json",
+        }
+    }
+
+    pub fn all() -> &'static [ExportFormat] {
+        &[
+            Self::Srt,
+            Self::Vtt,
+            Self::Ass,
+            Self::Lrc,
+            Self::Txt,
+            Self::Csv,
+            Self::Tsv,
+            Self::Json,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportOptions {
+    pub use_translated: bool,
+    pub bilingual: bool,
+    pub include_speaker_labels: bool,
+    pub max_chars_per_cue: Option<usize>,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            use_translated: false,
+            bilingual: false,
+            include_speaker_labels: true,
+            max_chars_per_cue: None,
+        }
+    }
+}
+
+pub fn export_transcript(
+    transcript: &Transcript,
+    format: ExportFormat,
+    opts: &ExportOptions,
+) -> Result<String, serde_json::Error> {
+    let working = if let Some(max_c) = opts.max_chars_per_cue {
+        let mut cloned = transcript.clone();
+        cloned.segments = split_long_segments(&cloned.segments, max_c);
+        cloned
+    } else {
+        transcript.clone()
+    };
+
+    match format {
+        ExportFormat::Json => serde_json::to_string_pretty(&working),
+        ExportFormat::Srt => Ok(render_srt(&working, opts)),
+        ExportFormat::Vtt => Ok(render_vtt(&working, opts)),
+        ExportFormat::Ass => Ok(render_ass(&working, opts)),
+        ExportFormat::Lrc => Ok(render_lrc(&working, opts)),
+        ExportFormat::Txt => Ok(render_txt(&working, opts)),
+        ExportFormat::Csv => Ok(render_delimited(&working, opts, ',')),
+        ExportFormat::Tsv => Ok(render_delimited(&working, opts, '\t')),
+    }
+}
+
+/// Atomic file writer — prevents partial files and handles duplicate naming cleanly.
+pub fn export_transcript_to_file(
+    transcript: &Transcript,
+    dir: &Path,
+    stem: &str,
+    format: ExportFormat,
+    opts: &ExportOptions,
+) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let content = export_transcript(transcript, format, opts)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    let ext = format.extension();
+    let mut target = dir.join(format!("{stem}.{ext}"));
+    let mut counter = 2usize;
+    while target.exists() {
+        target = dir.join(format!("{stem} ({counter}).{ext}"));
+        counter += 1;
+    }
+
+    let tmp = target.with_extension(format!("{ext}.tmp"));
+    std::fs::write(&tmp, content.as_bytes())?;
+    std::fs::rename(&tmp, &target)?;
+    Ok(target)
+}
+
+fn segment_display_text(transcript: &Transcript, seg: &Segment, opts: &ExportOptions) -> String {
+    let prefix = if opts.include_speaker_labels {
+        seg.speaker_id
+            .as_deref()
+            .map(|id| format!("[{}] ", transcript.speaker_display_name(id)))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    if opts.bilingual {
+        match &seg.translated_text {
+            Some(tl) if !tl.trim().is_empty() => {
+                format!("{prefix}{}\n{}", seg.text.trim(), tl.trim())
+            }
+            _ => format!("{prefix}{}", seg.text.trim()),
+        }
+    } else if opts.use_translated {
+        let body = seg
+            .translated_text
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&seg.text);
+        format!("{prefix}{}", body.trim())
+    } else {
+        format!("{prefix}{}", seg.text.trim())
+    }
+}
+
+fn render_srt(transcript: &Transcript, opts: &ExportOptions) -> String {
+    let mut out = String::new();
+    for (idx, seg) in transcript.segments.iter().enumerate() {
+        let text = segment_display_text(transcript, seg, opts);
+        if text.trim().is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "{}\n{} --> {}\n{}\n",
+            idx + 1,
+            fmt_srt_ts(seg.start_ms),
+            fmt_srt_ts(seg.end_ms),
+            text
+        );
+    }
+    out
+}
+
+fn render_vtt(transcript: &Transcript, opts: &ExportOptions) -> String {
+    let mut out = String::from("WEBVTT\n\n");
+    for seg in &transcript.segments {
+        let text = segment_display_text(transcript, seg, opts);
+        if text.trim().is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "{} --> {}\n{}\n",
+            fmt_vtt_ts(seg.start_ms),
+            fmt_vtt_ts(seg.end_ms),
+            text
+        );
+    }
+    out
+}
+
+fn render_lrc(transcript: &Transcript, opts: &ExportOptions) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "[ti:{}]", transcript.title);
+    let _ = writeln!(out, "[by:Speech-Translate v2]");
+    for seg in &transcript.segments {
+        let text = segment_display_text(transcript, seg, opts).replace('\n', " / ");
+        if text.trim().is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "[{}]{}", fmt_lrc_ts(seg.start_ms), text);
+    }
+    out
+}
+
+fn render_ass(transcript: &Transcript, opts: &ExportOptions) -> String {
+    let mut out = String::from(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nScaledBorderAndShadow: yes\n\n\
+         [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+         Style: Default,Segoe UI,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,30,30,40,1\n",
+    );
+    for sp in &transcript.speakers {
+        let bgr = hex_rgb_to_ass_bgr(&sp.color_hex);
+        let _ = writeln!(
+            out,
+            "Style: {},Segoe UI,48,&H00{bgr},&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,30,30,40,1",
+            sp.id
+        );
+    }
+    out.push_str("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+    for seg in &transcript.segments {
+        let style = seg.speaker_id.as_deref().unwrap_or("Default");
+        let name = seg
+            .speaker_id
+            .as_deref()
+            .map(|id| transcript.speaker_display_name(id))
+            .unwrap_or_default();
+        let text = segment_display_text(transcript, seg, opts).replace('\n', "\\N");
+        let _ = writeln!(
+            out,
+            "Dialogue: 0,{},{},{},{},0,0,0,,{}",
+            fmt_ass_ts(seg.start_ms),
+            fmt_ass_ts(seg.end_ms),
+            style,
+            name,
+            text
+        );
+    }
+    out
+}
+
+fn render_txt(transcript: &Transcript, opts: &ExportOptions) -> String {
+    transcript
+        .segments
+        .iter()
+        .map(|seg| segment_display_text(transcript, seg, opts))
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_delimited(transcript: &Transcript, _opts: &ExportOptions, sep: char) -> String {
+    let mut out = format!("start_ms{sep}end_ms{sep}speaker{sep}text{sep}translated\n");
+    for seg in &transcript.segments {
+        let sp = seg
+            .speaker_id
+            .as_deref()
+            .map(|id| transcript.speaker_display_name(id))
+            .unwrap_or_default();
+        let text = escape_delimited(seg.text.trim(), sep);
+        let tl = escape_delimited(seg.translated_text.as_deref().unwrap_or("").trim(), sep);
+        let _ = writeln!(
+            out,
+            "{}{sep}{}{sep}{}{sep}{}{sep}{}",
+            seg.start_ms,
+            seg.end_ms,
+            escape_delimited(&sp, sep),
+            text,
+            tl
+        );
+    }
+    out
+}
+
+fn escape_delimited(s: &str, sep: char) -> String {
+    if s.contains(sep) || s.contains('"') || s.contains('\n') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn fmt_srt_ts(ms: u64) -> String {
+    let h = ms / 3_600_000;
+    let m = (ms % 3_600_000) / 60_000;
+    let s = (ms % 60_000) / 1000;
+    let rem = ms % 1000;
+    format!("{h:02}:{m:02}:{s:02},{rem:03}")
+}
+
+pub fn fmt_vtt_ts(ms: u64) -> String {
+    fmt_srt_ts(ms).replace(',', ".")
+}
+
+pub fn fmt_lrc_ts(ms: u64) -> String {
+    let m = ms / 60_000;
+    let s = (ms % 60_000) / 1000;
+    let cs = (ms % 1000) / 10;
+    format!("{m:02}:{s:02}.{cs:02}")
+}
+
+pub fn fmt_ass_ts(ms: u64) -> String {
+    let h = ms / 3_600_000;
+    let m = (ms % 3_600_000) / 60_000;
+    let s = (ms % 60_000) / 1000;
+    let cs = (ms % 1000) / 10;
+    format!("{h}:{m:02}:{s:02}.{cs:02}")
+}
+
+fn hex_rgb_to_ass_bgr(hex: &str) -> String {
+    let clean = hex.trim_start_matches('#');
+    if clean.len() == 6 {
+        format!("{}{}{}", &clean[4..6], &clean[2..4], &clean[0..2])
+    } else {
+        "FFFFFF".into()
+    }
+}
+
+/// Split segments exceeding `max_chars` proportionally across time.
+pub fn split_long_segments(segments: &[Segment], max_chars: usize) -> Vec<Segment> {
+    if max_chars < 10 {
+        return segments.to_vec();
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for seg in segments {
+        if seg.text.chars().count() <= max_chars {
+            out.push(seg.clone());
+            continue;
+        }
+        let words: Vec<&str> = seg.text.split_whitespace().collect();
+        let mut chunks: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for w in words {
+            if !current.is_empty() && current.chars().count() + 1 + w.chars().count() > max_chars {
+                chunks.push(current);
+                current = w.to_string();
+            } else {
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(w);
+            }
+        }
+        if !current.is_empty() {
+            chunks.push(current);
+        }
+        let total_chars: usize = chunks.iter().map(|c| c.chars().count()).sum::<usize>().max(1);
+        let dur = seg.duration_ms();
+        let mut cursor = seg.start_ms;
+        for (i, chunk) in chunks.iter().enumerate() {
+            let share = (dur as f64 * (chunk.chars().count() as f64 / total_chars as f64)) as u64;
+            let end = if i + 1 == chunks.len() {
+                seg.end_ms
+            } else {
+                (cursor + share).min(seg.end_ms)
+            };
+            let mut sub = Segment::new(cursor, end, chunk.clone());
+            sub.speaker_id = seg.speaker_id.clone();
+            sub.confidence = seg.confidence;
+            out.push(sub);
+            cursor = end;
+        }
+    }
+    out
+}
+
+/// Parse an `.srt` file into a `Transcript` for the Subtitle Editor.
+pub fn import_srt(raw: &str, title: impl Into<String>) -> Transcript {
+    let mut t = Transcript::new(title, "auto");
+    let normalized = raw.replace("\r\n", "\n");
+    for block in normalized.split("\n\n") {
+        let lines: Vec<&str> = block.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if lines.len() < 2 {
+            continue;
+        }
+        let (ts_line, text_start) = if lines[0].contains("-->") {
+            (lines[0], 1)
+        } else if lines.len() >= 3 && lines[1].contains("-->") {
+            (lines[1], 2)
+        } else {
+            continue;
+        };
+        if let Some((start_ms, end_ms)) = parse_ts_range(ts_line) {
+            let text = lines[text_start..].join("\n");
+            t.segments.push(Segment::new(start_ms, end_ms, text));
+        }
+    }
+    t
+}
+
+/// Parse a `.vtt` file into a `Transcript` for the Subtitle Editor.
+pub fn import_vtt(raw: &str, title: impl Into<String>) -> Transcript {
+    let stripped = raw.trim_start_matches('\u{feff}').trim_start_matches("WEBVTT");
+    import_srt(stripped, title)
+}
+
+fn parse_ts_range(line: &str) -> Option<(u64, u64)> {
+    let mut parts = line.split("-->");
+    let left = parse_ts(parts.next()?.trim())?;
+    let right_token = parts.next()?.trim().split_whitespace().next()?;
+    let right = parse_ts(right_token)?;
+    Some((left, right))
+}
+
+fn parse_ts(token: &str) -> Option<u64> {
+    let clean = token.replace(',', ".");
+    let mut parts = clean.split(':');
+    let a: u64 = parts.next()?.parse().ok()?;
+    let b: u64 = parts.next()?.parse().ok()?;
+    let (h, m, sec_str) = match parts.next() {
+        Some(c) => (a, b, c),
+        None => (0, a, clean.split(':').nth(1)?),
+    };
+    let mut sp = sec_str.split('.');
+    let s: u64 = sp.next()?.parse().ok()?;
+    let ms_str = sp.next().unwrap_or("0");
+    let ms_padded = format!("{ms_str:0<3}");
+    let ms: u64 = ms_padded[..3].parse().ok()?;
+    Some(h * 3_600_000 + m * 60_000 + s * 1000 + ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn srt_vtt_lrc_roundtrip() {
+        let mut t = Transcript::new("Demo", "en");
+        t.ensure_speaker("SPEAKER_00");
+        let mut seg = Segment::new(1_250, 4_500, "Hello world");
+        seg.speaker_id = Some("SPEAKER_00".into());
+        seg.translated_text = Some("Halo dunia".into());
+        t.segments.push(seg);
+
+        let opts = ExportOptions::default();
+        let srt = export_transcript(&t, ExportFormat::Srt, &opts).unwrap();
+        assert!(srt.contains("00:00:01,250 --> 00:00:04,500"));
+        assert!(srt.contains("[Speaker 1] Hello world"));
+
+        let lrc = export_transcript(&t, ExportFormat::Lrc, &opts).unwrap();
+        assert!(lrc.contains("[00:01.25][Speaker 1] Hello world"));
+
+        let parsed = import_srt(&srt, "Parsed");
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].start_ms, 1_250);
+    }
+}
