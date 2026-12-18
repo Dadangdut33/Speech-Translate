@@ -1,0 +1,10 @@
+[package]
+name = "st-hotkeys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+st-core.workspace = true
+global-hotkey.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "st-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "stctl"
+path = "src/main.rs"
+
+[dependencies]
+st-core.workspace = true
+st-models.workspace = true
+st-ipc.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
