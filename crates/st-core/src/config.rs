@@ -661,6 +661,18 @@ pub struct ShortcutConfig {
     pub clear_subtitles: String,
     pub switch_input_mode: String,
     pub toggle_s2s_mute: String,
+    #[serde(default = "default_hotkey_entries")]
+    pub entries: Vec<crate::custom_tasks::HotkeyTaskEntry>,
+    #[serde(default = "default_true_sc")]
+    pub notify_when_not_ready: bool,
+}
+
+fn default_hotkey_entries() -> Vec<crate::custom_tasks::HotkeyTaskEntry> {
+    crate::custom_tasks::HotkeyTaskEntry::default_entries()
+}
+
+fn default_true_sc() -> bool {
+    true
 }
 
 impl Default for ShortcutConfig {
@@ -673,6 +685,8 @@ impl Default for ShortcutConfig {
             clear_subtitles: "Alt+Shift+X".into(),
             switch_input_mode: "Alt+Shift+M".into(),
             toggle_s2s_mute: "Alt+Shift+T".into(),
+            entries: default_hotkey_entries(),
+            notify_when_not_ready: true,
         }
     }
 }

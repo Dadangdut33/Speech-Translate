@@ -365,15 +365,21 @@ impl CustomTaskStep {
     }
 }
 
-/// ShareX-style Custom Task Preset (strictly user-created presets with per-task overrides,
-/// completely separate from built-in app actions & hotkeys).
+/// ShareX-style Custom Task multi-step pipeline (strictly user-created workflows,
+/// bindable to any Global Hotkey, IPC action, or Overlay Toolbar button).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomTask {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(default = "default_task_icon")]
+    pub icon: String,
     #[serde(default)]
     pub hotkey: String,
+    #[serde(default = "default_sound_mode")]
+    pub sound_mode: String,
+    #[serde(default = "default_sound_cue")]
+    pub sound_id: String,
     #[serde(default)]
     pub override_capture: bool,
     #[serde(default)]
@@ -402,13 +408,28 @@ pub struct CustomTask {
     pub after_workflow: AfterCaptureWorkflow,
 }
 
+fn default_task_icon() -> String {
+    "star".into()
+}
+
+fn default_sound_mode() -> String {
+    "default".into()
+}
+
+fn default_sound_cue() -> String {
+    "done".into()
+}
+
 impl Default for CustomTask {
     fn default() -> Self {
         Self {
             id: "custom-task-1".into(),
             name: "New Custom Task".into(),
             description: String::new(),
+            icon: "star".into(),
             hotkey: String::new(),
+            sound_mode: "default".into(),
+            sound_id: "done".into(),
             override_capture: false,
             capture_source: "mic".into(),
             override_asr: false,
@@ -427,9 +448,210 @@ impl Default for CustomTask {
 }
 
 impl CustomTask {
-    /// Returns an empty list by default so Custom Tasks are strictly user-created presets
+    /// Returns an empty list by default so Custom Tasks are strictly user-created workflows
     /// and never mixed with built-in original app actions.
     pub fn default_tasks() -> Vec<Self> {
         Vec::new()
+    }
+
+    /// Starter presets available from the "Load Starter Preset" button inside the Custom Task editor.
+    pub fn starter_presets() -> Vec<Self> {
+        vec![
+            Self {
+                id: "preset-silent-grab".into(),
+                name: "Silent Mic Capture & Copy".into(),
+                description: "Clear subtitles, capture mic, and copy latest translation.".into(),
+                icon: "mic".into(),
+                sound_mode: "none".into(),
+                steps: vec![
+                    CustomTaskStep::ClearSubtitles,
+                    CustomTaskStep::StartMicCapture,
+                    CustomTaskStep::DelayMs { ms: 4000 },
+                    CustomTaskStep::StopCapture,
+                    CustomTaskStep::CopyLatestTranslated,
+                ],
+                ..Self::default()
+            },
+            Self {
+                id: "preset-speaker-overlay".into(),
+                name: "System Audio to Overlay + TTS".into(),
+                description: "Show overlay, capture system audio, and speak translation.".into(),
+                icon: "speaker".into(),
+                steps: vec![
+                    CustomTaskStep::ToggleOverlay,
+                    CustomTaskStep::StartSpeakerCapture,
+                    CustomTaskStep::SpeakLatestTranslated,
+                ],
+                ..Self::default()
+            },
+            Self {
+                id: "preset-quick-copy".into(),
+                name: "Copy & Speak Latest Translation".into(),
+                description: "Copy the last translated line to clipboard and speak it aloud.".into(),
+                icon: "copy".into(),
+                steps: vec![
+                    CustomTaskStep::CopyLatestTranslated,
+                    CustomTaskStep::SpeakLatestTranslated,
+                ],
+                ..Self::default()
+            },
+        ]
+    }
+}
+
+/// Built-in hotkey task catalog: `(task_id, display_label, icon_name)`.
+pub fn builtin_hotkey_tasks() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("toggle_mic", "Toggle Microphone Capture", "mic"),
+        ("toggle_speaker", "Toggle System Audio Capture", "speaker"),
+        ("toggle_overlay", "Subtitle Overlay: Show / Hide", "overlay"),
+        ("toggle_click_through", "Subtitle Overlay: Click-Through", "lock"),
+        ("clear_subtitles", "Clear Live Subtitles", "trash"),
+        ("toggle_s2s", "Toggle Speech-to-Speech (TTS)", "headphones"),
+        ("copy_translated", "Copy Latest Translation", "copy"),
+        ("copy_original", "Copy Latest Original Text", "copy"),
+        ("open_editor", "Open Subtitle Editor Window", "editor"),
+        ("show_main_window", "Show / Focus Main Window", "layout"),
+    ]
+}
+
+/// Resolve display label & icon for any built-in or `"custom:<id>"` hotkey task target.
+pub fn resolve_hotkey_task_meta(task_id: &str, custom_tasks: &[CustomTask]) -> (String, String) {
+    if let Some(cid) = task_id.strip_prefix("custom:") {
+        if let Some(ct) = custom_tasks.iter().find(|t| t.id == cid) {
+            return (format!("Custom: {}", ct.name), ct.icon.clone());
+        }
+        return (format!("Custom Task ({cid})"), "star".into());
+    }
+    for (id, label, icon) in builtin_hotkey_tasks() {
+        if id == task_id {
+            return (label.to_string(), icon.to_string());
+        }
+    }
+    (task_id.to_string(), "zap".into())
+}
+
+/// Configurable Global Hotkey row matching Screen Translate's Global Hotkeys table & Task Settings modal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotkeyTaskEntry {
+    pub id: String,
+    pub enabled: bool,
+    pub task_id: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub hotkey: String,
+    #[serde(default)]
+    pub ipc_name: String,
+    #[serde(default = "default_task_icon")]
+    pub icon: String,
+    #[serde(default)]
+    pub delay_ms: u32,
+    // After-capture workflow override
+    #[serde(default)]
+    pub override_after_capture: bool,
+    #[serde(default = "default_direct_action")]
+    pub direct_action: String,
+    #[serde(default = "default_tri_state")]
+    pub copy_original_mode: String,
+    #[serde(default = "default_tri_state")]
+    pub copy_translated_mode: String,
+    #[serde(default = "default_tri_state")]
+    pub speak_tts_mode: String,
+    #[serde(default = "default_tri_state")]
+    pub save_history_mode: String,
+    // Window visibility override
+    #[serde(default)]
+    pub override_window_vis: bool,
+    #[serde(default)]
+    pub hide_main_on_trigger: bool,
+    #[serde(default)]
+    pub show_overlay_on_trigger: bool,
+    // ASR & Translation override
+    #[serde(default)]
+    pub override_asr_tl: bool,
+    #[serde(default)]
+    pub asr_profile_id: String,
+    #[serde(default)]
+    pub translator_id: String,
+    #[serde(default)]
+    pub source_language: String,
+    #[serde(default)]
+    pub target_language: String,
+    // Sound feedback override
+    #[serde(default)]
+    pub override_sound: bool,
+    #[serde(default = "default_sound_mode")]
+    pub sound_mode: String,
+    #[serde(default = "default_sound_cue")]
+    pub sound_id: String,
+}
+
+fn default_direct_action() -> String {
+    "transcribe_translate".into()
+}
+
+fn default_tri_state() -> String {
+    "default".into()
+}
+
+impl HotkeyTaskEntry {
+    pub fn new_default(id: &str, enabled: bool, task_id: &str, hotkey: &str, icon: &str) -> Self {
+        Self {
+            id: id.into(),
+            enabled,
+            task_id: task_id.into(),
+            description: String::new(),
+            hotkey: hotkey.into(),
+            ipc_name: String::new(),
+            icon: icon.into(),
+            delay_ms: 0,
+            override_after_capture: false,
+            direct_action: "transcribe_translate".into(),
+            copy_original_mode: "default".into(),
+            copy_translated_mode: "default".into(),
+            speak_tts_mode: "default".into(),
+            save_history_mode: "default".into(),
+            override_window_vis: false,
+            hide_main_on_trigger: false,
+            show_overlay_on_trigger: false,
+            override_asr_tl: false,
+            asr_profile_id: String::new(),
+            translator_id: String::new(),
+            source_language: "auto".into(),
+            target_language: "en".into(),
+            override_sound: false,
+            sound_mode: "default".into(),
+            sound_id: "start".into(),
+        }
+    }
+
+    pub fn effective_ipc_display(&self) -> String {
+        if self.ipc_name.trim().is_empty() {
+            format!("auto: {}", self.id)
+        } else {
+            self.ipc_name.trim().to_string()
+        }
+    }
+
+    pub fn effective_ipc_cli_name(&self) -> String {
+        if self.ipc_name.trim().is_empty() {
+            self.id.clone()
+        } else {
+            self.ipc_name.trim().to_string()
+        }
+    }
+
+    pub fn default_entries() -> Vec<Self> {
+        vec![
+            Self::new_default("toggle_mic", true, "toggle_mic", "shift+alt+r", "mic"),
+            Self::new_default("toggle_speaker", true, "toggle_speaker", "shift+alt+s", "speaker"),
+            Self::new_default("toggle_overlay", true, "toggle_overlay", "shift+alt+o", "overlay"),
+            Self::new_default("clear_subtitles", true, "clear_subtitles", "shift+alt+x", "trash"),
+            Self::new_default("copy_translated", true, "copy_translated", "shift+alt+c", "copy"),
+            Self::new_default("toggle_click_through", false, "toggle_click_through", "shift+alt+k", "lock"),
+            Self::new_default("toggle_s2s", false, "toggle_s2s", "shift+alt+t", "headphones"),
+            Self::new_default("open_editor", false, "open_editor", "shift+alt+e", "editor"),
+        ]
     }
 }

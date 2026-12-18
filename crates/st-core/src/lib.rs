@@ -16,7 +16,8 @@ pub use config::{
     TtsStudioSettings, VadConfig, WebTranslatorsParams, default_sound_actions,
 };
 pub use custom_tasks::{
-    AfterCaptureWorkflow, CustomTask, CustomTaskStep, OverlayToolbarAction, OverlayToolbarItem,
+    AfterCaptureWorkflow, CustomTask, CustomTaskStep, HotkeyTaskEntry, OverlayToolbarAction,
+    OverlayToolbarItem, builtin_hotkey_tasks, resolve_hotkey_task_meta,
 };
 pub use db::{AppDatabase, DbError, HistoryEntry};
 pub use filter::{
