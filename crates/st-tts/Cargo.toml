@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 st-core.workspace = true
+st-audio.workspace = true
+hound.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
