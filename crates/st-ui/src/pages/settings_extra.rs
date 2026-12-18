@@ -769,18 +769,19 @@ pub fn render_performance_settings(
 }
 
 // ---------------------------------------------------------------------------
-// HALLUCINATION FILTERS MANAGER (Multi-Pack CRUD + Per-Model Assignment)
+// HALLUCINATION FILTERS MANAGER (Real base_hallucination_filter.json + Custom Tags)
 // ---------------------------------------------------------------------------
 pub fn render_hallucination_filters_settings(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (packs, sel_pack_id, asr_profiles, global_on) = {
+    let (packs, sel_pack_id, lang_filter, asr_profiles, global_on) = {
         let s = app.state.lock();
         (
             s.hallucination_packs.clone(),
             s.selected_hallucination_pack_id.clone(),
+            s.hal_lang_filter.clone(),
             s.profiles.asr_profiles.clone(),
             s.config.enable_hallucination_filter,
         )
@@ -791,10 +792,12 @@ pub fn render_hallucination_filters_settings(
         .find(|p| p.id == sel_pack_id)
         .cloned()
         .or_else(|| packs.first().cloned())
-        .unwrap_or_else(|| HallucinationFilterPack::default_packs().remove(0));
+        .unwrap_or_else(HallucinationFilterPack::default_base_pack);
 
     let pack_name_empty = app.hal_pack_name_input.read(cx).value().trim().is_empty();
     let rule_pat_empty = app.hal_rule_pattern_input.read(cx).value().trim().is_empty();
+    let tag_empty = app.hal_tag_input.read(cx).value().trim().is_empty();
+    let rule_search = app.hal_rule_search_input.read(cx).value().trim().to_lowercase();
 
     let mut pack_tabs = div().flex().items_center().gap(px(6.0)).flex_wrap();
     for p in &packs {
@@ -816,112 +819,194 @@ pub fn render_hallucination_filters_settings(
     let sel_pid = selected_pack.id.clone();
     let del_pack_guard = ActionGuard::check(
         !selected_pack.builtin && packs.len() > 1,
-        "Delete this custom hallucination filter pack",
+        "Delete this custom filter list",
         if selected_pack.builtin {
-            "Built-in packs cannot be deleted (you can disable or edit their rules instead)"
+            "The Base Filter cannot be deleted (you can edit its rules or disable it)"
         } else {
-            "Cannot delete the last remaining filter pack"
+            "Cannot delete the last remaining filter list"
         },
     );
 
+    // Customizable Tags bar
+    let mut tags_row = div().flex().items_center().gap(px(6.0)).flex_wrap();
+    for (ti, tag) in selected_pack.tags.iter().enumerate() {
+        let pid_t = sel_pid.clone();
+        let tag_lbl = tag.clone();
+        tags_row = tags_row.child(
+            with_fluent_tooltip(
+                div()
+                    .id(SharedString::from(format!("hal-rmtag-{ti}")))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        if let Some(pk) = s.hallucination_packs.iter_mut().find(|p| p.id == pid_t) {
+                            pk.tags.retain(|x| x != &tag_lbl);
+                        }
+                        s.save_all();
+                        cx.notify();
+                    }))
+                    .child(badge(rgba(0x22d3ee1f), t.accent, format!("#{tag} ×"))),
+                t,
+                "Click to remove tag",
+                false,
+            ),
+        );
+    }
+
+    // Language filter quick pills from this pack's languages
+    let pack_langs = selected_pack.languages();
+    let mut lang_pills = div().flex().items_center().gap(px(4.0)).flex_wrap();
+    lang_pills = lang_pills.child(
+        fluent_btn(t, lang_filter == "all")
+            .id("hal-lang-all")
+            .h(px(24.0))
+            .px(px(8.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.lock().hal_lang_filter = "all".into();
+                cx.notify();
+            }))
+            .child(format!("All ({})", selected_pack.rules.len())),
+    );
+    for l in pack_langs.iter().take(18) {
+        let l_owned = l.clone();
+        let active = lang_filter.eq_ignore_ascii_case(l);
+        lang_pills = lang_pills.child(
+            fluent_btn(t, active)
+                .id(SharedString::from(format!("hal-lang-{l}")))
+                .h(px(24.0))
+                .px(px(8.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.lock().hal_lang_filter = l_owned.clone();
+                    cx.notify();
+                }))
+                .child(l.clone()),
+        );
+    }
+
     let mut rule_rows = div().flex().flex_col();
-    if selected_pack.rules.is_empty() {
+    let mut matched_total = 0usize;
+    let mut rendered = 0usize;
+    for (idx, rule) in selected_pack.rules.iter().enumerate() {
+        let lang_ok = lang_filter == "all" || rule.language.eq_ignore_ascii_case(&lang_filter);
+        let search_ok = rule_search.is_empty()
+            || rule.pattern.to_lowercase().contains(&rule_search)
+            || rule.language.to_lowercase().contains(&rule_search);
+        if !lang_ok || !search_ok {
+            continue;
+        }
+        matched_total += 1;
+        if rendered >= 60 {
+            continue;
+        }
+        rendered += 1;
+        let pid_t = sel_pid.clone();
+        let pid_m = sel_pid.clone();
+        let pid_d = sel_pid.clone();
+        rule_rows = rule_rows.child(
+            div()
+                .px(px(10.0))
+                .py(px(6.0))
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_xs()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("hal-ren-{idx}")))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            if let Some(pk) =
+                                s.hallucination_packs.iter_mut().find(|p| p.id == pid_t)
+                            {
+                                if let Some(r) = pk.rules.get_mut(idx) {
+                                    r.enabled = !r.enabled;
+                                }
+                            }
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(fluent_checkbox(t, rule.enabled, "")),
+                )
+                .child(badge(t.bg_control, t.text_secondary, rule.language.clone()))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("hal-rmode-{idx}")))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            if let Some(pk) =
+                                s.hallucination_packs.iter_mut().find(|p| p.id == pid_m)
+                            {
+                                if let Some(r) = pk.rules.get_mut(idx) {
+                                    r.match_mode = r.match_mode.cycle();
+                                }
+                            }
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(badge(rgba(0x22d3ee1f), t.accent, rule.match_mode.label())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .text_color(if rule.enabled {
+                            t.text_primary
+                        } else {
+                            t.text_muted
+                        })
+                        .child(rule.pattern.clone()),
+                )
+                .child(
+                    guarded_icon_btn(
+                        t,
+                        SharedString::from(format!("hal-rdel-{idx}")),
+                        "trash",
+                        false,
+                        ActionGuard::ready("Remove this hallucination rule"),
+                        cx.listener(move |this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            if let Some(pk) =
+                                s.hallucination_packs.iter_mut().find(|p| p.id == pid_d)
+                            {
+                                if idx < pk.rules.len() {
+                                    pk.rules.remove(idx);
+                                }
+                            }
+                            s.save_all();
+                            cx.notify();
+                        }),
+                    )
+                    .w(px(24.0))
+                    .h(px(24.0)),
+                ),
+        );
+    }
+    if matched_total == 0 {
         rule_rows = rule_rows.child(
             div()
                 .p(px(12.0))
                 .text_xs()
                 .text_color(t.text_muted)
-                .child("No rules in this pack yet. Add a phrase or regex pattern below."),
+                .child("No rules match the current language or search filter."),
         );
-    } else {
-        for (idx, rule) in selected_pack.rules.iter().enumerate() {
-            let pid_t = sel_pid.clone();
-            let pid_m = sel_pid.clone();
-            let pid_d = sel_pid.clone();
-            rule_rows = rule_rows.child(
-                div()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .border_b_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_xs()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("hal-ren-{idx}")))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                if let Some(pk) =
-                                    s.hallucination_packs.iter_mut().find(|p| p.id == pid_t)
-                                {
-                                    if let Some(r) = pk.rules.get_mut(idx) {
-                                        r.enabled = !r.enabled;
-                                    }
-                                }
-                                s.save_all();
-                                cx.notify();
-                            }))
-                            .child(fluent_checkbox(t, rule.enabled, "")),
-                    )
-                    .child(badge(t.bg_control, t.text_secondary, rule.language.clone()))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("hal-rmode-{idx}")))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                if let Some(pk) =
-                                    s.hallucination_packs.iter_mut().find(|p| p.id == pid_m)
-                                {
-                                    if let Some(r) = pk.rules.get_mut(idx) {
-                                        r.match_mode = r.match_mode.cycle();
-                                    }
-                                }
-                                s.save_all();
-                                cx.notify();
-                            }))
-                            .child(badge(rgba(0x22d3ee1f), t.accent, rule.match_mode.label())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(if rule.enabled {
-                                t.text_primary
-                            } else {
-                                t.text_muted
-                            })
-                            .child(rule.pattern.clone()),
-                    )
-                    .child(
-                        guarded_icon_btn(
-                            t,
-                            SharedString::from(format!("hal-rdel-{idx}")),
-                            "trash",
-                            false,
-                            ActionGuard::ready("Remove this hallucination rule"),
-                            cx.listener(move |this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                if let Some(pk) =
-                                    s.hallucination_packs.iter_mut().find(|p| p.id == pid_d)
-                                {
-                                    if idx < pk.rules.len() {
-                                        pk.rules.remove(idx);
-                                    }
-                                }
-                                s.save_all();
-                                cx.notify();
-                            }),
-                        )
-                        .w(px(24.0))
-                        .h(px(24.0)),
-                    ),
-            );
-        }
+    } else if matched_total > rendered {
+        rule_rows = rule_rows.child(
+            div()
+                .px(px(10.0))
+                .py(px(6.0))
+                .text_size(px(11.0))
+                .text_color(t.text_muted)
+                .child(format!(
+                    "Showing {rendered} of {matched_total} matching rules — narrow by language or search to inspect more."
+                )),
+        );
     }
 
-    // Per-Model / Profile Multi-Pack Assignment Matrix
+    // Per-Model / Profile Multi-Filter Assignment Matrix
     let mut assign_rows = div().flex().flex_col().gap(px(8.0));
     for prof in &asr_profiles {
         let prof_id = prof.id.clone();
@@ -976,6 +1061,7 @@ pub fn render_hallucination_filters_settings(
     let sel_pid_add = sel_pid.clone();
     let sel_pid_del = sel_pid.clone();
     let sel_pid_exp = sel_pid.clone();
+    let sel_pid_tag = sel_pid.clone();
 
     div()
         .flex()
@@ -984,8 +1070,8 @@ pub fn render_hallucination_filters_settings(
         .child(setting_card(
             t,
             "shield",
-            "Hallucination Filter Engine",
-            "Suppress known silence artifacts, caption credits, and regex patterns before displaying or translating subtitles.",
+            "Hallucination Filter",
+            "Loaded from base_hallucination_filter.json by default. Customize rules, add your own tags/lists, and assign one or more lists to each ASR model.",
             div()
                 .id("hal-global-toggle")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -996,7 +1082,6 @@ pub fn render_hallucination_filters_settings(
                 }))
                 .child(fluent_switch(t, global_on)),
         ))
-        // Filter Packs Card
         .child(
             group_box(t)
                 .flex()
@@ -1012,7 +1097,7 @@ pub fn render_hallucination_filters_settings(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .child("Filter Packs (SQLite + JSON Import/Export)"),
+                                .child("Filter Lists"),
                         )
                         .child(
                             div()
@@ -1024,10 +1109,10 @@ pub fn render_hallucination_filters_settings(
                                         t,
                                         "hal-import",
                                         false,
-                                        ActionGuard::ready("Import a hallucination filter pack from JSON"),
+                                        ActionGuard::ready("Import a filter pack or base_hallucination_filter.json map"),
                                         cx.listener(|this, _, _, cx| {
                                             if let Some(path) = rfd::FileDialog::new()
-                                                .set_title("Import Hallucination Filter Pack (.json)")
+                                                .set_title("Import Hallucination Filter (.json)")
                                                 .add_filter("JSON", &["json"])
                                                 .pick_file()
                                             {
@@ -1039,7 +1124,7 @@ pub fn render_hallucination_filters_settings(
                                                         s.hallucination_packs.push(pk);
                                                         s.selected_hallucination_pack_id = pid;
                                                         s.save_all();
-                                                        s.set_notice(InfoSeverity::Success, "Imported filter pack.");
+                                                        s.set_notice(InfoSeverity::Success, "Imported filter list.");
                                                     }
                                                     Err(e) => this.state.lock().set_notice(
                                                         InfoSeverity::Error,
@@ -1051,14 +1136,14 @@ pub fn render_hallucination_filters_settings(
                                         }),
                                     )
                                     .h(px(26.0))
-                                    .child("Import"),
+                                    .child("Import JSON"),
                                 )
                                 .child(
                                     guarded_btn(
                                         t,
                                         "hal-export",
                                         false,
-                                        ActionGuard::ready("Export the selected pack to {base_dir}/hallucinations/"),
+                                        ActionGuard::ready("Export the selected filter list to {base_dir}/hallucinations/"),
                                         cx.listener(move |this, _, _, cx| {
                                             let mut s = this.state.lock();
                                             if let Some(pk) = s
@@ -1074,7 +1159,7 @@ pub fn render_hallucination_filters_settings(
                                                 match pk.export_to_file(&dst) {
                                                     Ok(_) => s.set_notice(
                                                         InfoSeverity::Success,
-                                                        format!("Exported pack to {}", dst.display()),
+                                                        format!("Exported filter list to {}", dst.display()),
                                                     ),
                                                     Err(e) => s.set_notice(
                                                         InfoSeverity::Error,
@@ -1110,7 +1195,51 @@ pub fn render_hallucination_filters_settings(
                         ),
                 )
                 .child(pack_tabs)
-                // Create new pack row
+                // Customizable Tags Editor
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(div().text_xs().text_color(t.text_secondary).child("Tags:"))
+                        .child(tags_row)
+                        .child(div().w(px(140.0)).child(app.hal_tag_input.clone()))
+                        .child(
+                            guarded_btn(
+                                t,
+                                "hal-add-tag",
+                                false,
+                                ActionGuard::check(
+                                    !tag_empty,
+                                    "Attach a custom tag to this filter list",
+                                    "Type a tag name first",
+                                ),
+                                cx.listener(move |this, _, _, cx| {
+                                    let tg = this.hal_tag_input.read(cx).value().trim().to_string();
+                                    if !tg.is_empty() {
+                                        let mut s = this.state.lock();
+                                        if let Some(pk) = s
+                                            .hallucination_packs
+                                            .iter_mut()
+                                            .find(|p| p.id == sel_pid_tag)
+                                        {
+                                            if !pk.tags.contains(&tg) {
+                                                pk.tags.push(tg);
+                                            }
+                                        }
+                                        s.save_all();
+                                        drop(s);
+                                        this.hal_tag_input.update(cx, |i, cx| i.set_value("", cx));
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .h(px(26.0))
+                            .child("+ Tag"),
+                        ),
+                )
+                // Create new custom list row
                 .child(
                     div()
                         .flex()
@@ -1124,8 +1253,8 @@ pub fn render_hallucination_filters_settings(
                                 true,
                                 ActionGuard::check(
                                     !pack_name_empty,
-                                    "Create a new custom hallucination filter pack",
-                                    "Enter a name for the new filter pack first",
+                                    "Create a new custom hallucination filter list",
+                                    "Enter a name for the new filter list first",
                                 ),
                                 cx.listener(|this, _, _, cx| {
                                     let name = this.hal_pack_name_input.read(cx).value().trim().to_string();
@@ -1133,7 +1262,7 @@ pub fn render_hallucination_filters_settings(
                                         return;
                                     }
                                     let id = format!(
-                                        "pack-{}",
+                                        "filter-{}",
                                         name.to_lowercase().replace(' ', "-")
                                     );
                                     {
@@ -1141,7 +1270,8 @@ pub fn render_hallucination_filters_settings(
                                         s.hallucination_packs.push(HallucinationFilterPack {
                                             id: id.clone(),
                                             name,
-                                            description: "User-defined hallucination filter pack.".into(),
+                                            description: "Custom filter list".into(),
+                                            tags: vec!["custom".into()],
                                             enabled: true,
                                             builtin: false,
                                             case_sensitive: false,
@@ -1150,6 +1280,7 @@ pub fn render_hallucination_filters_settings(
                                             rules: Vec::new(),
                                         });
                                         s.selected_hallucination_pack_id = id;
+                                        s.hal_lang_filter = "all".into();
                                         s.save_all();
                                     }
                                     this.hal_pack_name_input.update(cx, |i, cx| i.set_value("", cx));
@@ -1157,10 +1288,13 @@ pub fn render_hallucination_filters_settings(
                                 }),
                             )
                             .h(px(28.0))
-                            .child("+ New Pack"),
+                            .child("+ New List"),
                         ),
                 )
-                // Rules Table for Selected Pack
+                // Search & Language Filter
+                .child(app.hal_rule_search_input.clone())
+                .child(lang_pills)
+                // Rules Table
                 .child(
                     div()
                         .rounded(px(5.0))
@@ -1179,8 +1313,10 @@ pub fn render_hallucination_filters_settings(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
                                 .child(format!(
-                                    "Rules in '{}' (click match badge to cycle Fuzzy / Exact / Contains / Regex)",
-                                    selected_pack.name
+                                    "Rules in '{}' ({} total · {} languages · click match badge to cycle mode)",
+                                    selected_pack.name,
+                                    selected_pack.rules.len(),
+                                    pack_langs.len()
                                 )),
                         )
                         .child(rule_rows),
@@ -1191,7 +1327,7 @@ pub fn render_hallucination_filters_settings(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().w(px(110.0)).child(app.hal_rule_lang_input.clone()))
+                        .child(div().w(px(120.0)).child(app.hal_rule_lang_input.clone()))
                         .child(div().flex_1().child(app.hal_rule_pattern_input.clone()))
                         .child(
                             guarded_btn(
@@ -1200,7 +1336,7 @@ pub fn render_hallucination_filters_settings(
                                 true,
                                 ActionGuard::check(
                                     !rule_pat_empty,
-                                    "Add rule to the selected filter pack",
+                                    "Add rule to the selected filter list",
                                     "Type a phrase or regex pattern first",
                                 ),
                                 cx.listener(move |this, _, _, cx| {
@@ -1247,13 +1383,7 @@ pub fn render_hallucination_filters_settings(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
-                        .child("Assign Filter Packs per ASR Model / Profile (Multi-Select)"),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child("Choose one or more hallucination packs to apply independently to each ASR engine profile."),
+                        .child("Apply Filter Lists per ASR Profile"),
                 )
                 .child(assign_rows),
         )

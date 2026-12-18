@@ -1,16 +1,16 @@
 use crate::app_view::SpeechTranslateApp;
 use crate::fluent::*;
-use crate::pages::settings_extra;
+use crate::pages::{settings_extra, settings_more};
 use crate::state::{InfoSeverity, OpenDropdown, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{
     AsrBackendTab, AsrEngineProfile, ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime,
     ModelSource, ModelSpec, Quantization, ThemeMode, TranslatorKind, TranslatorProfile,
-    TranslatorTab,
+    TranslatorTab, languages_for_asr_runtime,
 };
 use st_models::{DownloadEvent, InstalledState, ModelDownloader};
-use st_translate::{FREE_WEB_PROVIDERS, build_client, probe_free_provider, provider_display_name};
+use st_translate::FREE_WEB_PROVIDERS;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
@@ -81,16 +81,18 @@ pub fn render_settings_page(
         .when(show_labels, |d| d.child(section_label(t, "CORE")))
         .child(settings_nav_item(t, section, SettingsSection::General, "settings", "General", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::Appearance, "sliders", "Appearance", show_labels, cx))
+        .child(settings_nav_item(t, section, SettingsSection::Sound, "speaker", "Sound", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::Animations, "sparkles", "Animations", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::AudioVad, "mic", "Audio & VAD", show_labels, cx))
         .when(show_labels, |d| d.child(section_label(t, "SPEECH & MODELS")))
         .child(settings_nav_item(t, section, SettingsSection::SpeechAsr, "waveform", "Speech & ASR", show_labels, cx))
+        .child(settings_nav_item(t, section, SettingsSection::KeyOverrides, "sliders", "Key Overrides", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::HallucinationFilters, "shield", "Hallucination Filters", show_labels, cx))
         .when(show_labels, |d| d.child(section_label(t, "TRANSLATION & TTS")))
         .child(settings_nav_item(t, section, SettingsSection::Translation, "translate", "Translation", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::TtsS2s, "headphones", "TTS / S2S", show_labels, cx))
         .when(show_labels, |d| d.child(section_label(t, "NETWORK")))
-        .child(settings_nav_item(t, section, SettingsSection::Proxy, "globe", "Proxy & Mirrors", show_labels, cx))
+        .child(settings_nav_item(t, section, SettingsSection::Proxy, "globe", "Proxy", show_labels, cx))
         .when(show_labels, |d| d.child(section_label(t, "SHORTCUTS & OVERLAYS")))
         .child(settings_nav_item(t, section, SettingsSection::Hotkeys, "keyboard", "Hotkeys", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::Overlays, "overlay", "Subtitle Overlay", show_labels, cx))
@@ -105,15 +107,17 @@ pub fn render_settings_page(
     let content = match section {
         SettingsSection::General => render_general(app, t, cx),
         SettingsSection::Appearance => render_appearance(app, t, cx),
+        SettingsSection::Sound => settings_more::render_sound_settings(app, t, cx),
         SettingsSection::Animations => settings_extra::render_animations_settings(app, t, cx),
         SettingsSection::AudioVad => render_audio_vad(app, t, cx),
         SettingsSection::SpeechAsr => render_speech_asr(app, t, cx),
+        SettingsSection::KeyOverrides => settings_more::render_key_overrides_settings(app, t, cx),
         SettingsSection::HallucinationFilters => {
             settings_extra::render_hallucination_filters_settings(app, t, cx)
         }
         SettingsSection::Translation => render_translation(app, t, cx),
-        SettingsSection::TtsS2s => render_tts_s2s(app, t, cx),
-        SettingsSection::Proxy => render_proxy(app, t, cx),
+        SettingsSection::TtsS2s => settings_more::render_tts_studio_settings(app, t, cx),
+        SettingsSection::Proxy => settings_more::render_proxy_settings(app, t, cx),
         SettingsSection::Hotkeys => render_hotkeys(app, t, cx),
         SettingsSection::Overlays => render_overlays(app, t, cx),
         SettingsSection::OverlayToolbar => {
@@ -135,13 +139,14 @@ pub fn render_settings_page(
             div()
                 .id("settings-body-scroll")
                 .flex_1()
+                .min_w(px(0.0))
                 .h_full()
-                .overflow_y_scroll()
+                .overflow_scroll()
                 .opacity(0.4 + 0.6 * sec_p)
                 .pt(px(16.0 + sec_slide))
                 .px(px(16.0))
                 .pb(px(16.0))
-                .child(content),
+                .child(content.min_w(px(560.0))),
         )
 }
 
@@ -157,8 +162,9 @@ fn settings_nav_item(
     let active = current == target;
     let item = div()
         .id(SharedString::from(format!("snav-{target:?}")))
+        .relative()
         .h(px(30.0))
-        .px(if show_label { px(8.0) } else { px(0.0) })
+        .px(if show_label { px(10.0) } else { px(0.0) })
         .rounded(px(5.0))
         .flex()
         .items_center()
@@ -170,15 +176,6 @@ fn settings_nav_item(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.navigate_to_settings_section(target, cx);
         }))
-        .when(active, |d| {
-            d.child(
-                div()
-                    .w(px(3.0))
-                    .h(px(14.0))
-                    .rounded(px(999.0))
-                    .bg(t.accent),
-            )
-        })
         .child(fluent_icon(
             icon_name,
             14.0,
@@ -191,6 +188,19 @@ fn settings_nav_item(
                     .whitespace_nowrap()
                     .text_color(if active { t.text_primary } else { t.text_secondary })
                     .child(label.to_string()),
+            )
+        })
+        // Positioned absolutely on the left edge so active state NEVER shifts/pads icon or text
+        .when(active, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(1.0))
+                    .top(px(8.0))
+                    .w(px(3.0))
+                    .h(px(14.0))
+                    .rounded(px(999.0))
+                    .bg(t.accent),
             )
         });
     if !show_label {
@@ -219,6 +229,8 @@ fn render_speech_asr(
         models_dir,
         open_dd,
         vram_total,
+        custom_model_modal_open,
+        lang_cache,
     ) = {
         let s = app.state.lock();
         let tab = s.settings_asr_tab;
@@ -271,6 +283,8 @@ fn render_speech_asr(
             s.paths.models_dir.clone(),
             s.open_dropdown,
             s.telemetry_snapshot.primary_gpu().and_then(|g| g.vram_total_mb),
+            s.custom_model_modal_open,
+            s.lang_cache.clone(),
         )
     };
 
@@ -459,6 +473,80 @@ fn render_speech_asr(
     let sel_id_dup = selected_prof.id.clone();
     let sel_id_del = selected_prof.id.clone();
     let models_dir_open = models_dir.clone();
+
+    // Active download progress cards (Fluent Download Progress Card with elapsed/ETA/%)
+    let mut dl_cards = div().flex().flex_col().gap(px(6.0));
+    for (mid, prog) in &downloads {
+        let m_name = models
+            .iter()
+            .find(|m| &m.spec.id == mid)
+            .map(|m| m.spec.display_name.clone())
+            .unwrap_or_else(|| mid.clone());
+        let done_mb = prog.downloaded_bytes as f64 / (1024.0 * 1024.0);
+        let tot_mb = prog.total_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
+        let pct = prog.fraction();
+        let detail = if tot_mb > 0.0 {
+            format!("{done_mb:.1} MB / {tot_mb:.1} MB · {}", prog.filename)
+        } else {
+            format!("{done_mb:.1} MB · {}", prog.filename)
+        };
+        let pill = if pct >= 0.999 {
+            "Complete".to_string()
+        } else if prog.downloaded_bytes == 0 {
+            "Starting".to_string()
+        } else {
+            format!("{:.0}%", pct * 100.0)
+        };
+        dl_cards = dl_cards.child(fluent_download_progress_card(
+            t,
+            format!("Downloading {m_name}"),
+            pill,
+            detail,
+            pct,
+            pct >= 0.999,
+        ));
+    }
+
+    // Supported Languages table for selected ASR runtime (Image #5)
+    let bound_runtime = models
+        .iter()
+        .find(|m| m.spec.id == selected_prof.model_id)
+        .map(|m| m.spec.runtime.clone())
+        .unwrap_or(match tab {
+            AsrBackendTab::WhisperCpp => ModelRuntime::WhisperCpp,
+            AsrBackendTab::OnnxLocal => ModelRuntime::OnnxParakeet,
+            AsrBackendTab::CloudOpenAi => ModelRuntime::CloudOpenAi,
+        });
+    let model_langs = languages_for_asr_runtime(&bound_runtime, &lang_cache);
+    let lang_q = app.model_lang_search_input.read(cx).value().trim().to_lowercase();
+    let mut lang_rows = div().flex().flex_col();
+    let mut lang_shown = 0usize;
+    for l in &model_langs {
+        if !lang_q.is_empty()
+            && !l.code.to_lowercase().contains(&lang_q)
+            && !l.name.to_lowercase().contains(&lang_q)
+        {
+            continue;
+        }
+        if lang_shown >= 40 {
+            break;
+        }
+        lang_shown += 1;
+        lang_rows = lang_rows.child(
+            div()
+                .px(px(10.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .text_xs()
+                .child(div().w(px(60.0)).text_color(t.accent).child(l.code.to_uppercase()))
+                .child(div().flex_1().text_color(t.text_primary).child(l.name.clone()))
+                .child(div().w(px(90.0)).text_color(t.success).child("Supported")),
+        );
+    }
 
     div()
         .flex()
@@ -683,10 +771,7 @@ fn render_speech_asr(
                                             enable_vad: true,
                                             enable_forced_alignment: false,
                                             enable_diarization: false,
-                                            hallucination_pack_ids: vec![
-                                                "global-whisper".into(),
-                                                "en-broadcast".into(),
-                                            ],
+                                            hallucination_pack_ids: vec!["base-filter".into()],
                                         });
                                         s.settings_selected_asr_profile_id = id;
                                         s.save_all();
@@ -792,7 +877,7 @@ fn render_speech_asr(
                                     s.save_all();
                                     cx.notify();
                                 }))
-                                .child(fluent_checkbox(t, selected_prof.enable_forced_alignment, "WhisperX Alignment (#38)")),
+                                .child(fluent_checkbox(t, selected_prof.enable_forced_alignment, "WhisperX Word Alignment")),
                         )
                         .child(
                             div()
@@ -806,7 +891,7 @@ fn render_speech_asr(
                                     s.save_all();
                                     cx.notify();
                                 }))
-                                .child(fluent_checkbox(t, selected_prof.enable_diarization, "Speaker Diarization (#72/#94)")),
+                                .child(fluent_checkbox(t, selected_prof.enable_diarization, "Speaker Diarization")),
                         ),
                 )
                 .child(
@@ -894,13 +979,25 @@ fn render_speech_asr(
                                 .flex()
                                 .gap(px(6.0))
                                 .child(
+                                    fluent_btn(t, true)
+                                        .id("asr-add-custom-modal")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.custom_model_modal_open = !s.custom_model_modal_open;
+                                            s.custom_model_fetch_status.clear();
+                                            cx.notify();
+                                        }))
+                                        .child(fluent_icon("plus", 12.0, t.accent_text))
+                                        .child("Add Custom Model"),
+                                )
+                                .child(
                                     fluent_btn(t, false)
                                         .id("asr-import-local")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             import_local_model_dialog(this);
                                             cx.notify();
                                         }))
-                                        .child(fluent_icon("plus", 12.0, t.text_primary))
+                                        .child(fluent_icon("folder", 12.0, t.text_primary))
                                         .child("Import Local File..."),
                                 )
                                 .child(
@@ -938,6 +1035,10 @@ fn render_speech_asr(
                         .text_color(t.text_muted)
                         .child(format!("Location: {}", models_dir.display())),
                 )
+                .when(custom_model_modal_open, |d| {
+                    d.child(settings_more::render_custom_model_modal(app, t, cx))
+                })
+                .when(!downloads.is_empty(), |d| d.child(dl_cards))
                 .child(
                     div()
                         .rounded(px(5.0))
@@ -964,6 +1065,57 @@ fn render_speech_asr(
                                 .child(div().w(px(100.0)).child("Action")),
                         )
                         .child(model_rows),
+                ),
+        )
+        // Model Supported Languages table (Image #5)
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(format!(
+                                    "Supported Languages ({} for {})",
+                                    model_langs.len(),
+                                    bound_runtime.label()
+                                )),
+                        )
+                        .child(div().w(px(220.0)).child(app.model_lang_search_input.clone())),
+                )
+                .child(
+                    div()
+                        .rounded(px(5.0))
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .bg(t.bg_control)
+                                .border_b_1()
+                                .border_color(t.border_subtle)
+                                .flex()
+                                .gap(px(10.0))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_secondary)
+                                .child(div().w(px(60.0)).child("Code"))
+                                .child(div().flex_1().child("Language"))
+                                .child(div().w(px(90.0)).child("Status")),
+                        )
+                        .child(lang_rows),
                 ),
         )
 }
@@ -1006,12 +1158,12 @@ fn render_translation(
     };
 
     let popup_p = app.animator.popup_enter.value();
-    let (web_provider_sel, web_probe_status, free_fallback_on) = {
+    let (web_params, free_fallback_on, lang_count) = {
         let s = app.state.lock();
         (
-            s.settings_web_provider.clone(),
-            s.web_probe_status.clone(),
+            s.config.translator.web_params.clone(),
             s.config.translator.enable_free_fallback,
+            s.lang_cache.for_provider("default").len(),
         )
     };
 
@@ -1059,53 +1211,6 @@ fn render_translation(
         None
     };
 
-    let web_provider_menu = if open_dd == Some(OpenDropdown::SettingsWebProvider) {
-        let items: Vec<AnyElement> = FREE_WEB_PROVIDERS
-            .iter()
-            .map(|prov| {
-                let pid = prov.id.to_string();
-                let is_sel = web_provider_sel.eq_ignore_ascii_case(prov.id);
-                div()
-                    .id(SharedString::from(format!("s-webp-{}", prov.id)))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(is_sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.settings_web_provider = pid.clone();
-                        s.open_dropdown = None;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .w(px(3.0))
-                                    .h(px(13.0))
-                                    .rounded(px(999.0))
-                                    .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                            )
-                            .child(div().text_xs().text_color(t.text_primary).child(prov.display_name)),
-                    )
-                    .child(badge(t.bg_input, t.text_muted, format!("{} · {}", prov.region, prov.tier)))
-                    .into_any_element()
-            })
-            .collect();
-        Some(floating_dropdown(t, "dd-s-webp-scroll", 340.0, 320.0, popup_p, items))
-    } else {
-        None
-    };
-
     let sel_id_dup = selected_prof.id.clone();
     let sel_id_del = selected_prof.id.clone();
 
@@ -1113,7 +1218,7 @@ fn render_translation(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        // Horizontal Translation Provider Tabs (exact match to Images #8, #9, #10!)
+        // Horizontal Translation Provider Tabs
         .child(
             div()
                 .flex()
@@ -1126,7 +1231,7 @@ fn render_translation(
                 .child(tl_tab_btn(t, tab, TranslatorTab::OpenAiCompatible, cx))
                 .child(tl_tab_btn(t, tab, TranslatorTab::DeepL, cx)),
         )
-        // Provider Description Card (Image #9 & #10)
+        // Provider Description Card
         .child(
             group_box(t)
                 .flex()
@@ -1152,18 +1257,47 @@ fn render_translation(
                         .text_color(t.text_muted)
                         .child(match tab {
                             TranslatorTab::DeepL => "Official DeepL Free & Pro API. Add multiple account profiles and chain them when quota runs out.",
-                            TranslatorTab::OpenRouter => "LLM-backed subtitle translation via OpenRouter. Prompt templates support {{source_language}}, {{target_language}}, and {{text}}.",
+                            TranslatorTab::OpenRouter => "LLM translation via OpenRouter. Prompt templates support {{source_language}}, {{target_language}}, and {{text}}.",
                             TranslatorTab::OpenAiCompatible => "Any OpenAI-compatible chat-completions API (OpenAI, Gemini, DeepSeek, Groq, local Ollama / llama.cpp).",
                             TranslatorTab::LibreTranslate => "Self-hosted or public LibreTranslate REST endpoint.",
                             TranslatorTab::OfflineOnnxNmt => "Local offline NLLB-200 / Opus-MT neural translation via ONNX Runtime.",
-                            TranslatorTab::WebTranslators => "39 zero-API-key free web translators (Google, Bing, DeepL Web, Yandex Web, Lingva, MyMemory, Reverso, Papago, Baidu, and more) with automatic rate-limit fallback.",
+                            TranslatorTab::WebTranslators => "Built-in web translators (Google, Bing, DeepL Web, Yandex, Lingva, MyMemory, Reverso, Papago, Baidu, and 30 more). All 39 engines are listed directly in the main Translator dropdown — tune shared request parameters below.",
                         }),
                 ),
         )
-        // 39-Engine Free Web Translators Picker (when WebTranslators tab is active)
+        // Web Translators Shared Parameters (NO profiles — hardcoded built-in engines, tuning translators lib params)
         .when(tab == TranslatorTab::WebTranslators, |d| {
-            let prov_for_add = web_provider_sel.clone();
-            let prov_for_probe = web_provider_sel.clone();
+            let mut engine_chips = div().flex().flex_wrap().gap(px(5.0));
+            for prov in FREE_WEB_PROVIDERS {
+                let pid = format!("web:{}", prov.id);
+                engine_chips = engine_chips.child(
+                    div()
+                        .id(SharedString::from(format!("web-chip-{}", prov.id)))
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .text_size(px(11.0))
+                        .text_color(t.text_secondary)
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(t.accent).text_color(t.text_primary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.profiles.active_translator_profile_id = pid.clone();
+                            s.tl_test_engine = pid.clone();
+                            s.save_all();
+                            s.set_notice(
+                                InfoSeverity::Info,
+                                format!("Selected '{}' as active translator.", prov.display_name),
+                            );
+                            cx.notify();
+                        }))
+                        .child(prov.display_name),
+                );
+            }
+
             d.child(
                 group_box(t)
                     .flex()
@@ -1179,146 +1313,233 @@ fn render_translation(
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
-                                    .child("Free Web Translators Catalog (39 Engines · No API Key Required)"),
+                                    .child("Web Translators Parameters"),
                             )
-                            .child(badge(rgba(0x22d3ee1f), t.accent, "Zero-Key Ready")),
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("web-refresh-langs")
+                                    .h(px(26.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_dynamic_languages_cache();
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_icon("refresh", 12.0, t.text_primary))
+                                    .child(format!("Refresh Languages ({lang_count} cached)")),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
+                            .flex_wrap()
                             .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .child(
-                                        combo_trigger(
-                                            t,
-                                            format!(
-                                                "{} ({})",
-                                                provider_display_name(&web_provider_sel),
-                                                web_provider_sel
-                                            ),
-                                            open_dd == Some(OpenDropdown::SettingsWebProvider),
-                                        )
-                                        .id("s-web-prov-cb")
-                                        .w_full()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_dropdown(OpenDropdown::SettingsWebProvider, cx);
-                                        })),
-                                    )
-                                    .when_some(web_provider_menu, |d, pop| d.child(pop)),
-                            )
-                            .child(
-                                guarded_btn(
-                                    t,
-                                    "s-web-prov-add",
-                                    true,
-                                    ActionGuard::ready("Add this free web engine as a profile in the main Translator ComboBox"),
-                                    cx.listener(move |this, _, _, cx| {
-                                        {
-                                            let mut s = this.state.lock();
-                                            let disp = provider_display_name(&prov_for_add);
-                                            let id = format!(
-                                                "web-free-{}-{}",
-                                                prov_for_add,
-                                                s.profiles.translator_profiles.len() + 1
-                                            );
-                                            s.profiles.add_translator_profile(TranslatorProfile {
-                                                id: id.clone(),
-                                                name: format!("{disp} (Free)"),
-                                                tab: TranslatorTab::WebTranslators,
-                                                kind: TranslatorKind::WebFree {
-                                                    provider: prov_for_add.clone(),
-                                                },
-                                                base_url: String::new(),
-                                                api_key: String::new(),
-                                                model: prov_for_add.clone(),
-                                                timeout_secs: 15,
-                                                system_template: String::new(),
-                                                user_template: String::new(),
-                                                include_in_pool: false,
-                                                debug_logging: false,
-                                            });
-                                            s.settings_selected_tl_profile_id = id;
-                                            s.save_all();
-                                            s.set_notice(
-                                                InfoSeverity::Success,
-                                                format!("Added '{disp} (Free)' to Translator ComboBox."),
-                                            );
-                                        }
-                                        this.load_selected_settings_profiles_into_inputs(cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("+ Add to ComboBox"),
-                            )
-                            .child(
-                                guarded_btn(
-                                    t,
-                                    "s-web-prov-test",
-                                    false,
-                                    ActionGuard::ready("Test live connectivity and measure translation latency"),
-                                    cx.listener(move |this, _, _, cx| {
-                                        let (cfg, rt) = {
-                                            let mut s = this.state.lock();
-                                            s.web_probe_status = format!("Testing '{}'...", prov_for_probe);
-                                            (s.config.translator.clone(), s.tokio_rt.clone())
+                                fluent_btn(t, false)
+                                    .id("wp-timeout")
+                                    .h(px(28.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        let cur = s.config.translator.web_params.timeout_secs;
+                                        s.config.translator.web_params.timeout_secs = if cur < 12.0 {
+                                            15.0
+                                        } else if cur < 20.0 {
+                                            30.0
+                                        } else if cur < 45.0 {
+                                            60.0
+                                        } else {
+                                            10.0
                                         };
-                                        let st = this.state.clone();
-                                        let p = prov_for_probe.clone();
-                                        rt.spawn(async move {
-                                            if let Ok(client) = build_client(&cfg) {
-                                                let res = probe_free_provider(&client, &p).await;
-                                                let mut s = st.lock();
-                                                s.web_probe_status = if res.ok {
-                                                    format!(
-                                                        "OK ({} ms) · 'Hello, world!' -> '{}'",
-                                                        res.latency_ms, res.sample_output
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "Fallback ready ({} ms) · {}",
-                                                        res.latency_ms, res.sample_output
-                                                    )
-                                                };
-                                                s.notify_ui();
-                                            }
-                                        });
+                                        s.save_all();
                                         cx.notify();
-                                    }),
-                                )
-                                .child("Test Provider"),
+                                    }))
+                                    .child(format!("Timeout: {:.0}s", web_params.timeout_secs)),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("wp-sleep")
+                                    .h(px(28.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        let cur = s.config.translator.web_params.sleep_seconds;
+                                        s.config.translator.web_params.sleep_seconds = if cur < 0.05 {
+                                            0.5
+                                        } else if cur < 0.8 {
+                                            1.0
+                                        } else if cur < 1.8 {
+                                            2.0
+                                        } else {
+                                            0.0
+                                        };
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(format!("Sleep between requests: {:.1}s", web_params.sleep_seconds)),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("wp-limit")
+                                    .h(px(28.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.web_params.limit_of_length =
+                                            match s.config.translator.web_params.limit_of_length {
+                                                5000 => 10_000,
+                                                10_000 => 20_000,
+                                                20_000 => 2000,
+                                                _ => 5000,
+                                            };
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(format!("Max query length: {}", web_params.limit_of_length)),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("wp-sess-freq")
+                                    .h(px(28.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.web_params.update_session_after_freq =
+                                            match s.config.translator.web_params.update_session_after_freq {
+                                                1000 => 500,
+                                                500 => 100,
+                                                100 => 2000,
+                                                _ => 1000,
+                                            };
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(format!(
+                                        "Session refresh freq: {}",
+                                        web_params.update_session_after_freq
+                                    )),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("wp-sess-sec")
+                                    .h(px(28.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.web_params.update_session_after_seconds =
+                                            match s.config.translator.web_params.update_session_after_seconds {
+                                                1500 => 600,
+                                                600 => 300,
+                                                300 => 3600,
+                                                _ => 1500,
+                                            };
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(format!(
+                                        "Session TTL: {}s",
+                                        web_params.update_session_after_seconds
+                                    )),
                             ),
                     )
                     .child(
                         div()
-                            .id("s-web-fallback-cb")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                s.config.translator.enable_free_fallback =
-                                    !s.config.translator.enable_free_fallback;
-                                s.save_all();
-                                cx.notify();
-                            }))
-                            .child(fluent_checkbox(
-                                t,
-                                free_fallback_on,
-                                "Automatic fallback chain (Google -> Bing -> Lingva -> MyMemory -> DeepL Web) if rate-limited",
-                            )),
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("wp-preaccel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.web_params.if_use_preacceleration =
+                                            !s.config.translator.web_params.if_use_preacceleration;
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_checkbox(
+                                        t,
+                                        web_params.if_use_preacceleration,
+                                        "Pre-accelerate (probe fastest regional host before translating)",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("wp-ignore-len")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.web_params.if_ignore_limit_of_length =
+                                            !s.config.translator.web_params.if_ignore_limit_of_length;
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_checkbox(
+                                        t,
+                                        web_params.if_ignore_limit_of_length,
+                                        "Ignore query length limit (disable automatic truncation)",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("wp-ignore-empty")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.web_params.if_ignore_empty_query =
+                                            !s.config.translator.web_params.if_ignore_empty_query;
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_checkbox(
+                                        t,
+                                        web_params.if_ignore_empty_query,
+                                        "Ignore empty query strings without error",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("wp-detail")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.web_params.is_detail_result =
+                                            !s.config.translator.web_params.is_detail_result;
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_checkbox(
+                                        t,
+                                        web_params.is_detail_result,
+                                        "Include detailed raw provider metadata in debug log",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("s-web-fallback-cb")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.translator.enable_free_fallback =
+                                            !s.config.translator.enable_free_fallback;
+                                        s.save_all();
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_checkbox(
+                                        t,
+                                        free_fallback_on,
+                                        "Fallback chain (Google -> Bing -> Lingva -> MyMemory -> DeepL Web) on rate-limit",
+                                    )),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(t.text_secondary)
-                            .child(web_probe_status),
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_muted)
+                                    .child("All 39 built-in engines (click any to set active & load in tester below):"),
+                            )
+                            .child(engine_chips),
                     ),
             )
         })
-        // Per-Provider Profiles Bar (Images #9 & #10!)
-        .child(
+        // Per-Provider Profiles Bar (ONLY for API / Offline providers — NOT Web Translators)
+        .when(tab != TranslatorTab::WebTranslators, |d| {
+            d.child(
             group_box(t)
                 .flex()
                 .flex_col()
@@ -1497,8 +1718,9 @@ fn render_translation(
                                 .child("Save Profile"),
                         ),
                 ),
-        )
-        // DeepL Multi-Account Routing & Quota Bar (EXACTLY Image #9!)
+            )
+        })
+        // DeepL Multi-Account Routing & Quota Bar
         .when(tab == TranslatorTab::DeepL, |d| {
             d.child(
                 group_box(t)
@@ -1589,6 +1811,8 @@ fn render_translation(
                     ),
             )
         })
+        // Interactive Translator Tester (Point #23)
+        .child(settings_more::render_translator_tester_card(app, t, cx))
 }
 
 fn tl_tab_btn(
@@ -1975,6 +2199,21 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
+            "download",
+            "Check for updates on launch",
+            "Automatically check GitHub Releases for newer Speech Translate versions when the app starts.",
+            div()
+                .id("gen-check-upd")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.check_updates_on_start = !s.config.check_updates_on_start;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.check_updates_on_start)),
+        ))
+        .child(setting_card(
+            t,
             "folder",
             "SQLite Database & Config Mirror",
             format!("{} (JSON mirror: {})", db_path.display(), cfg_path.display()),
@@ -2054,86 +2293,6 @@ fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Conte
                     cx.notify();
                 }))
                 .child(fluent_switch(t, vad.enabled)),
-        ))
-}
-
-fn render_tts_s2s(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
-    let (s2s, tts_profiles, active_id) = {
-        let s = app.state.lock();
-        (
-            s.config.s2s.clone(),
-            s.profiles.tts_profiles.clone(),
-            s.profiles.active_tts_profile_id.clone(),
-        )
-    };
-    let mut rows = div().flex().flex_col().gap(px(6.0));
-    for p in tts_profiles {
-        let pid = p.id.clone();
-        let active = pid == active_id;
-        rows = rows.child(setting_card(
-            t,
-            "headphones",
-            p.name,
-            format!("Model: {} • Voice: {}", p.model_id, p.voice),
-            fluent_btn(t, active)
-                .id(SharedString::from(format!("tts-sel-{pid}")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.profiles.active_tts_profile_id = pid.clone();
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(if active { "Active" } else { "Select" }),
-        ));
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(div().text_lg().font_weight(FontWeight::BOLD).child("TTS & Speech-to-Speech"))
-        .child(setting_card(
-            t,
-            "speaker",
-            "Enable Live Speech-to-Speech Output",
-            format!("Speed: {:.1}x • Output: {}", s2s.speed, s2s.output_device.as_deref().unwrap_or("System Default")),
-            div()
-                .id("set-s2s-en")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.s2s.enabled = !s.config.s2s.enabled;
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(fluent_switch(t, s2s.enabled)),
-        ))
-        .child(rows)
-}
-
-fn render_proxy(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
-    let cfg = app.state.lock().config.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(div().text_lg().font_weight(FontWeight::BOLD).child("Proxy & Mirrors"))
-        .child(setting_card(
-            t,
-            "globe",
-            "HuggingFace Download Mirror",
-            format!("Current: {}", cfg.huggingface_mirror),
-            fluent_btn(t, false)
-                .id("prx-mirror-toggle")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.huggingface_mirror = if s.config.huggingface_mirror.contains("hf-mirror") {
-                        "https://huggingface.co".into()
-                    } else {
-                        "https://hf-mirror.com".into()
-                    };
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child("Toggle HF Mirror"),
         ))
 }
 
