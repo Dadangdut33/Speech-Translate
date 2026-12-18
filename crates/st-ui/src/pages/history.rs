@@ -9,10 +9,17 @@ pub fn render_history_page(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (records, selected_id) = {
+    let (records, selected_id, hist_page) = {
         let s = app.state.lock();
-        (s.history.clone(), s.selected_history_id)
+        (s.history.clone(), s.selected_history_id, s.history_page)
     };
+
+    let per_page = 20usize;
+    let total = records.len();
+    let total_pages = total.div_ceil(per_page).max(1);
+    let safe_page = hist_page.min(total_pages - 1);
+    let start = safe_page * per_page;
+    let end = (start + per_page).min(total);
 
     let del_guard = ActionGuard::check(
         selected_id.is_some(),
@@ -35,7 +42,7 @@ pub fn render_history_page(
                 .child("No transcription or translation history yet. Completed utterances are automatically saved to SQLite."),
         );
     } else {
-        for rec in &records {
+        for rec in &records[start..end] {
             let rid = rec.id;
             let is_sel = selected_id == Some(rid);
             rows = rows.child(
@@ -154,6 +161,31 @@ pub fn render_history_page(
                         .flex_1()
                         .overflow_y_scroll()
                         .child(rows),
-                ),
+                )
+                .child(fluent_pagination_bar(
+                    t,
+                    "hist",
+                    safe_page,
+                    per_page,
+                    total,
+                    cx.listener(|this, _, _, cx| {
+                        this.state.lock().history_page = 0;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.history_page = s.history_page.saturating_sub(1);
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.history_page = (s.history_page + 1).min(total_pages - 1);
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        this.state.lock().history_page = total_pages - 1;
+                        cx.notify();
+                    }),
+                )),
         )
 }

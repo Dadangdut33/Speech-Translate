@@ -342,11 +342,13 @@ impl SpeechTranslateApp {
                                         let h = this.state.lock().main_window_handle;
                                         if let Some(win_h) = h {
                                             let _ = win_h.update(cx, |_, win, _| {
+                                                crate::platform::show_window_from_tray(win);
                                                 win.activate_window();
                                             });
                                         }
                                     }
                                     UiEvent::QuitApp => {
+                                        this.state.lock().quitting = true;
                                         cx.quit();
                                     }
                                 }
@@ -1068,7 +1070,7 @@ impl SpeechTranslateApp {
         }
     }
 
-    /// Executes a ShareX-style Custom Task step sequence.
+    /// Executes a ShareX-style Custom Task preset (applying per-task overrides cleanly).
     pub fn run_custom_task(&mut self, task_id: &str, cx: &mut Context<Self>) {
         let task = {
             let s = self.state.lock();
@@ -1081,6 +1083,92 @@ impl SpeechTranslateApp {
             return;
         };
 
+        // 1. Apply ShareX-style task overrides
+        {
+            let mut s = self.state.lock();
+            if task.override_asr && !task.asr_profile_id.is_empty() {
+                let _ = s.profiles.set_active_asr(&task.asr_profile_id);
+            }
+            if task.override_translator && !task.translator_id.is_empty() {
+                s.profiles.active_translator_profile_id = task.translator_id.clone();
+            }
+            if task.override_languages {
+                if !task.source_language.is_empty() {
+                    s.config.source_language = task.source_language.clone();
+                }
+                if !task.target_language.is_empty() {
+                    s.config.target_language = task.target_language.clone();
+                }
+            }
+            if task.override_capture {
+                s.config.capture_mode = if task.capture_source == "speaker" {
+                    AudioCaptureMode::SystemLoopback
+                } else {
+                    AudioCaptureMode::Microphone
+                };
+            }
+            if task.override_overlay_mode {
+                s.config.overlay_mode = match task.overlay_mode.as_str() {
+                    "separate" => st_core::OverlayMode::Separate,
+                    "transcribe_only" => st_core::OverlayMode::TranscribeOnly,
+                    "translate_only" => st_core::OverlayMode::TranslateOnly,
+                    _ => st_core::OverlayMode::Bilingual,
+                };
+            }
+            s.save_all();
+        }
+
+        if task.override_overlay_mode {
+            let mode = self.state.lock().config.overlay_mode;
+            SubtitleOverlayWindow::open(self.state.clone(), mode, cx);
+        }
+        if task.override_capture && !self.state.lock().is_recording {
+            self.toggle_live_recording(cx);
+        }
+        if task.after_workflow.override_enabled {
+            if task.after_workflow.copy_original {
+                let txt = self
+                    .state
+                    .lock()
+                    .live_transcript
+                    .segments
+                    .last()
+                    .map(|s| s.text.clone())
+                    .unwrap_or_default();
+                if !txt.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                }
+            }
+            if task.after_workflow.copy_translated {
+                let txt = self
+                    .state
+                    .lock()
+                    .live_transcript
+                    .segments
+                    .last()
+                    .and_then(|s| s.translated_text.clone().or_else(|| Some(s.text.clone())))
+                    .unwrap_or_default();
+                if !txt.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                }
+            }
+            if !task.after_workflow.custom_shell_command.trim().is_empty() {
+                let cmd_owned = task.after_workflow.custom_shell_command.clone();
+                let rt = self.state.lock().tokio_rt.clone();
+                rt.spawn(async move {
+                    #[cfg(target_os = "windows")]
+                    let _ = tokio::process::Command::new("cmd")
+                        .args(["/C", &cmd_owned])
+                        .spawn();
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = tokio::process::Command::new("sh")
+                        .args(["-c", &cmd_owned])
+                        .spawn();
+                });
+            }
+        }
+
+        // 2. Also execute any legacy step sequence if present
         for step in &task.steps {
             match step {
                 CustomTaskStep::SwitchAsrProfile { profile_id } => {

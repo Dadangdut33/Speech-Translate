@@ -339,13 +339,28 @@ pub struct AppState {
     pub main_window_handle: Option<AnyWindowHandle>,
     pub main_win_bounds: (f32, f32, f32, f32),
     pub main_win_always_on_top: bool,
+    pub quitting: bool,
     pub combined_overlay_win: Option<AnyWindowHandle>,
     pub source_overlay_win: Option<AnyWindowHandle>,
     pub translated_overlay_win: Option<AnyWindowHandle>,
     pub overlay_toolbar_win: Option<AnyWindowHandle>,
     pub overlay_ctx_win: Option<AnyWindowHandle>,
     pub overlay_win_bounds: (f32, f32, f32, f32),
+    pub overlay_sub_hovered: bool,
+    pub overlay_tb_hovered: bool,
+    pub overlay_last_hover_at: Option<std::time::Instant>,
     pub editor_win: Option<AnyWindowHandle>,
+    pub dropdown_popup_win: Option<AnyWindowHandle>,
+    pub task_editor_win: Option<AnyWindowHandle>,
+    pub toolbar_editor_win: Option<AnyWindowHandle>,
+    // Table pagination cursors (every table is paginated!)
+    pub hal_page: usize,
+    pub key_override_page: usize,
+    pub model_lang_page: usize,
+    pub models_table_page: usize,
+    pub web_tl_page: usize,
+    pub history_page: usize,
+    pub audio_dev_page: usize,
     // Settings & modal state
     pub settings_section: SettingsSection,
     pub settings_asr_tab: AsrBackendTab,
@@ -485,13 +500,27 @@ impl AppState {
             main_window_handle: None,
             main_win_bounds: (160.0, 120.0, 1240.0, 760.0),
             main_win_always_on_top: false,
+            quitting: false,
             combined_overlay_win: None,
             source_overlay_win: None,
             translated_overlay_win: None,
             overlay_toolbar_win: None,
             overlay_ctx_win: None,
             overlay_win_bounds: (300.0, 560.0, 840.0, 180.0),
+            overlay_sub_hovered: false,
+            overlay_tb_hovered: false,
+            overlay_last_hover_at: None,
             editor_win: None,
+            dropdown_popup_win: None,
+            task_editor_win: None,
+            toolbar_editor_win: None,
+            hal_page: 0,
+            key_override_page: 0,
+            model_lang_page: 0,
+            models_table_page: 0,
+            web_tl_page: 0,
+            history_page: 0,
+            audio_dev_page: 0,
             settings_section: SettingsSection::SpeechAsr,
             settings_asr_tab: AsrBackendTab::WhisperCpp,
             settings_tl_tab: TranslatorTab::WebTranslators,
@@ -525,6 +554,31 @@ impl AppState {
 
     pub fn notify_ui(&self) {
         let _ = self.ui_tx.send(UiEvent::Refresh);
+    }
+
+    /// Returns the real source languages supported by the currently active ASR engine/model.
+    pub fn source_languages_for_active_asr(&self) -> Vec<st_core::LanguageEntry> {
+        let asr = self.profiles.active_asr();
+        if let Some(item) = self.registry.get(&asr.model_id) {
+            st_core::languages_for_asr_model(&item.spec, &self.lang_cache)
+        } else {
+            self.lang_cache.for_provider("whisper").to_vec()
+        }
+    }
+
+    /// Returns the real target languages supported by the currently active Translator method.
+    pub fn target_languages_for_active_translator(&self) -> Vec<st_core::LanguageEntry> {
+        let (kind, _) = self.resolve_translator_by_id(&self.profiles.active_translator_profile_id);
+        st_core::languages_for_translator(&kind, &self.lang_cache)
+            .into_iter()
+            .filter(|l| !l.code.eq_ignore_ascii_case("auto"))
+            .collect()
+    }
+
+    /// Returns the real languages supported by any specific translator id (`"web:deepl"`, profile id, etc.).
+    pub fn languages_for_translator_id(&self, id: &str) -> Vec<st_core::LanguageEntry> {
+        let (kind, _) = self.resolve_translator_by_id(id);
+        st_core::languages_for_translator(&kind, &self.lang_cache)
     }
 
     pub fn play_sound(&self, action_id: &str) {

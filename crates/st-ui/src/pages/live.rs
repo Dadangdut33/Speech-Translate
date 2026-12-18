@@ -1,16 +1,19 @@
 use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
-use crate::state::{OpenDropdown, SettingsSection};
+use crate::state::SettingsSection;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::AudioCaptureMode;
+use std::sync::Arc;
 
 /// Primary Transcribe workspace:
-/// - Searchable floating `deferred()` ComboBoxes (ASR only shows downloaded/ready models;
-///   Translator lists all 39 built-in Web Translators + all user API profiles;
-///   From/To languages come from the dynamic local `LanguageCache`)
+/// - True OS-window searchable ComboBox popups (`DropdownPopupWindow`, never clipped!)
+/// - Per-method languages: From = active ASR model's supported languages; To = active Translator's supported languages
 /// - Draggable top/bottom split-pane resizer persisted in SQLite
 /// - Precondition `ActionGuard` disabled states & explanatory tooltips
 pub fn render_transcribe_page(
@@ -26,14 +29,14 @@ pub fn render_transcribe_page(
         active_tl_id,
         active_tl_label,
         tl_entries,
-        cached_langs,
+        src_langs,
+        tgt_langs,
         src_lang,
         tgt_lang,
         src_disp,
         tgt_disp,
         segments,
         speakers,
-        open_dd,
         s2s_on,
         diarize_on,
         split_ratio,
@@ -55,14 +58,14 @@ pub fn render_transcribe_page(
             s.profiles.active_translator_profile_id.clone(),
             s.active_translator_display(),
             s.translator_combobox_entries(),
-            s.lang_cache.for_provider("default").to_vec(),
+            s.source_languages_for_active_asr(),
+            s.target_languages_for_active_translator(),
             s.config.source_language.clone(),
             s.config.target_language.clone(),
             s.language_display(&s.config.source_language),
             s.language_display(&s.config.target_language),
             s.live_transcript.segments.clone(),
             s.live_transcript.speakers.clone(),
-            s.open_dropdown,
             s.config.s2s.enabled,
             s.profiles.active_asr().enable_diarization,
             s.config.transcribe_split_ratio.clamp(0.20, 0.80),
@@ -72,213 +75,56 @@ pub fn render_transcribe_page(
         )
     };
 
-    let popup_p = app.animator.popup_enter.value();
-    let search_q = app.dropdown_search_input.read(cx).value().trim().to_lowercase();
     let meter_pct = ((metrics.rms_db + 70.0) / 70.0).clamp(0.0, 1.0);
 
-    let search_box = || {
-        div()
-            .pb(px(3.0))
-            .border_b_1()
-            .border_color(t.border_subtle)
-            .child(app.dropdown_search_input.clone())
-            .into_any_element()
-    };
-
-    // ---- 1. Searchable ASR Dropdown (strictly only downloaded/ready models!) ----
     let asr_trigger_label = if ready_asr_profiles.is_empty() {
-        "No ASR model downloaded yet — click to download".to_string()
+        "No ASR model downloaded — open Settings".to_string()
     } else if ready_asr_profiles.iter().any(|p| p.id == active_asr.id) {
         active_asr.dropdown_label()
     } else {
         ready_asr_profiles[0].dropdown_label()
     };
 
-    let asr_dropdown = if open_dd == Some(OpenDropdown::MainAsrProfile) {
-        let mut items: Vec<AnyElement> = ready_asr_profiles
-            .iter()
-            .filter(|p| {
-                search_q.is_empty() || p.dropdown_label().to_lowercase().contains(&search_q)
-            })
-            .map(|p| {
-                let is_sel = p.id == active_asr.id;
-                let pid = p.id.clone();
-                div()
-                    .id(SharedString::from(format!("dd-asr-{pid}")))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(is_sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        let _ = s.profiles.set_active_asr(&pid);
-                        s.open_dropdown = None;
-                        s.save_all();
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(3.0))
-                            .h(px(14.0))
-                            .rounded(px(999.0))
-                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                    )
-                    .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label()))
-                    .into_any_element()
-            })
-            .collect();
-        if ready_asr_profiles.is_empty() {
-            items.push(
-                div()
-                    .id("dd-asr-go-dl")
-                    .px(px(8.0))
-                    .py(px(7.0))
-                    .rounded(px(4.0))
-                    .bg(rgba(0x22d3ee1a))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
-                    }))
-                    .text_xs()
-                    .text_color(t.accent)
-                    .child("Open Settings -> Speech & ASR to download a local model")
-                    .into_any_element(),
-            );
-        }
-        Some(searchable_floating_dropdown(
-            t,
-            "dd-asr-scroll",
-            310.0,
-            320.0,
-            popup_p,
-            Some(search_box()),
-            items,
-        ))
+    // Build option lists for OS-window ComboBox popups
+    let asr_opts: Vec<DropdownOption> = if ready_asr_profiles.is_empty() {
+        vec![DropdownOption::simple(
+            "__open_asr_settings__",
+            "Open Settings -> Speech & ASR to download a model",
+            false,
+        )]
     } else {
-        None
-    };
-
-    // ---- 2. Searchable Translator Dropdown (All 39 built-in Web Translators + user API profiles!) ----
-    let tl_dropdown = if open_dd == Some(OpenDropdown::MainTranslatorProfile) {
-        let items: Vec<AnyElement> = tl_entries
+        ready_asr_profiles
             .iter()
-            .filter(|(id, label)| {
-                search_q.is_empty()
-                    || label.to_lowercase().contains(&search_q)
-                    || id.to_lowercase().contains(&search_q)
-            })
-            .map(|(id, label)| {
-                let is_sel = *id == active_tl_id;
-                let pid = id.clone();
-                div()
-                    .id(SharedString::from(format!("dd-tl-{pid}")))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(is_sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.profiles.active_translator_profile_id = pid.clone();
-                        s.open_dropdown = None;
-                        s.save_all();
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(3.0))
-                            .h(px(14.0))
-                            .rounded(px(999.0))
-                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                    )
-                    .child(div().text_xs().text_color(t.text_primary).child(label.clone()))
-                    .into_any_element()
-            })
-            .collect();
-        Some(searchable_floating_dropdown(
-            t,
-            "dd-tl-scroll",
-            320.0,
-            340.0,
-            popup_p,
-            Some(search_box()),
-            items,
-        ))
-    } else {
-        None
+            .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == active_asr.id))
+            .collect()
     };
+    let tl_opts: Vec<DropdownOption> = tl_entries
+        .iter()
+        .map(|(id, lbl)| DropdownOption::simple(id.clone(), lbl.clone(), *id == active_tl_id))
+        .collect();
+    let src_opts: Vec<DropdownOption> = src_langs
+        .iter()
+        .map(|l| {
+            DropdownOption::simple(
+                l.code.clone(),
+                l.display_label(),
+                src_lang.eq_ignore_ascii_case(&l.code),
+            )
+        })
+        .collect();
+    let tgt_opts: Vec<DropdownOption> = tgt_langs
+        .iter()
+        .map(|l| {
+            DropdownOption::simple(
+                l.code.clone(),
+                l.display_label(),
+                tgt_lang.eq_ignore_ascii_case(&l.code),
+            )
+        })
+        .collect();
 
-    // ---- 3. Searchable Dynamic Cached Language Dropdowns ----
-    let build_lang_dropdown = |is_src: bool, cx: &mut Context<SpeechTranslateApp>| {
-        let current = if is_src { &src_lang } else { &tgt_lang };
-        let items: Vec<AnyElement> = cached_langs
-            .iter()
-            .filter(|entry| is_src || !entry.code.eq_ignore_ascii_case("auto"))
-            .filter(|entry| {
-                search_q.is_empty()
-                    || entry.code.to_lowercase().contains(&search_q)
-                    || entry.name.to_lowercase().contains(&search_q)
-            })
-            .map(|entry| {
-                let is_sel = current.eq_ignore_ascii_case(&entry.code);
-                let code_owned = entry.code.clone();
-                div()
-                    .id(SharedString::from(format!("dd-lang-{is_src}-{}", entry.code)))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(is_sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        if is_src {
-                            s.config.source_language = code_owned.clone();
-                        } else {
-                            s.config.target_language = code_owned.clone();
-                        }
-                        s.open_dropdown = None;
-                        s.save_all();
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(3.0))
-                            .h(px(13.0))
-                            .rounded(px(999.0))
-                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                    )
-                    .child(div().text_xs().text_color(t.text_primary).child(entry.display_label()))
-                    .into_any_element()
-            })
-            .collect();
-        searchable_floating_dropdown(
-            t,
-            if is_src { "dd-src-lang-scroll" } else { "dd-tgt-lang-scroll" },
-            260.0,
-            320.0,
-            popup_p,
-            Some(search_box()),
-            items,
-        )
-    };
-
-    let src_dropdown =
-        (open_dd == Some(OpenDropdown::SourceLanguage)).then(|| build_lang_dropdown(true, cx));
-    let tgt_dropdown =
-        (open_dd == Some(OpenDropdown::TargetLanguage)).then(|| build_lang_dropdown(false, cx));
+    let src_count = src_opts.len();
+    let tgt_count = tgt_opts.len();
 
     // ---- Action Guards ----
     let mic_guard = if is_recording && capture_mode == AudioCaptureMode::Microphone {
@@ -441,43 +287,103 @@ pub fn render_transcribe_page(
                 ))
                 .child(
                     div()
-                        .relative()
                         .w(px(270.0))
                         .min_w(px(140.0))
                         .child(
-                            combo_trigger(
-                                t,
-                                asr_trigger_label,
-                                open_dd == Some(OpenDropdown::MainAsrProfile),
-                            )
-                            .id("cb-asr-profile")
-                            .w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_dropdown(OpenDropdown::MainAsrProfile, cx);
-                            })),
-                        )
-                        .when_some(asr_dropdown, |d, pop| d.child(pop)),
+                            combo_trigger(t, asr_trigger_label, false)
+                                .id("cb-asr-profile")
+                                .w_full()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    320.0,
+                                                ),
+                                                width: 320.0,
+                                                max_height: 340.0,
+                                                searchable: true,
+                                                options: asr_opts.clone(),
+                                                on_select: Arc::new(move |pid| {
+                                                    let mut s = st_cb.lock();
+                                                    if pid == "__open_asr_settings__" {
+                                                        let _ = s.ui_tx.send(
+                                                            crate::state::UiEvent::OpenSettingsSection(
+                                                                SettingsSection::SpeechAsr,
+                                                            ),
+                                                        );
+                                                    } else {
+                                                        let _ = s.profiles.set_active_asr(&pid);
+                                                        let valid_src = s.source_languages_for_active_asr();
+                                                        if !valid_src.iter().any(|l| {
+                                                            l.code.eq_ignore_ascii_case(&s.config.source_language)
+                                                        }) {
+                                                            if let Some(first) = valid_src.first() {
+                                                                s.config.source_language = first.code.clone();
+                                                            }
+                                                        }
+                                                        s.save_all();
+                                                    }
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
                 )
                 .child(
                     div()
-                        .relative()
                         .flex_1()
                         .min_w(px(140.0))
                         .child(
-                            combo_trigger(
-                                t,
-                                active_tl_label,
-                                open_dd == Some(OpenDropdown::MainTranslatorProfile),
-                            )
-                            .id("cb-tl-profile")
-                            .w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_dropdown(OpenDropdown::MainTranslatorProfile, cx);
-                            })),
-                        )
-                        .when_some(tl_dropdown, |d, pop| d.child(pop)),
+                            combo_trigger(t, active_tl_label, false)
+                                .id("cb-tl-profile")
+                                .w_full()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    340.0,
+                                                ),
+                                                width: 340.0,
+                                                max_height: 380.0,
+                                                searchable: true,
+                                                options: tl_opts.clone(),
+                                                on_select: Arc::new(move |pid| {
+                                                    let mut s = st_cb.lock();
+                                                    s.profiles.active_translator_profile_id = pid;
+                                                    let valid_tgt = s.target_languages_for_active_translator();
+                                                    if !valid_tgt.iter().any(|l| {
+                                                        l.code.eq_ignore_ascii_case(&s.config.target_language)
+                                                    }) {
+                                                        if let Some(first) = valid_tgt.first() {
+                                                            s.config.target_language = first.code.clone();
+                                                        }
+                                                    }
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
                 )
                 .child(guarded_icon_btn(
                     t,
@@ -498,47 +404,83 @@ pub fn render_transcribe_page(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().text_xs().text_color(t.text_secondary).child("From:"))
+                .child(div().text_xs().text_color(t.text_secondary).child(format!("From ({src_count}):")))
                 .child(
                     div()
-                        .relative()
                         .flex_1()
                         .min_w(px(120.0))
                         .child(
-                            combo_trigger(
-                                t,
-                                src_disp,
-                                open_dd == Some(OpenDropdown::SourceLanguage),
-                            )
-                            .id("cb-src-lang")
-                            .w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_dropdown(OpenDropdown::SourceLanguage, cx);
-                            })),
-                        )
-                        .when_some(src_dropdown, |d, pop| d.child(pop)),
+                            combo_trigger(t, src_disp, false)
+                                .id("cb-src-lang")
+                                .w_full()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    260.0,
+                                                ),
+                                                width: 260.0,
+                                                max_height: 340.0,
+                                                searchable: true,
+                                                options: src_opts.clone(),
+                                                on_select: Arc::new(move |code| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.source_language = code;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
                 )
-                .child(div().text_xs().text_color(t.text_secondary).child("To:"))
+                .child(div().text_xs().text_color(t.text_secondary).child(format!("To ({tgt_count}):")))
                 .child(
                     div()
-                        .relative()
                         .flex_1()
                         .min_w(px(120.0))
                         .child(
-                            combo_trigger(
-                                t,
-                                tgt_disp,
-                                open_dd == Some(OpenDropdown::TargetLanguage),
-                            )
-                            .id("cb-tgt-lang")
-                            .w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_dropdown(OpenDropdown::TargetLanguage, cx);
-                            })),
-                        )
-                        .when_some(tgt_dropdown, |d, pop| d.child(pop)),
+                            combo_trigger(t, tgt_disp, false)
+                                .id("cb-tgt-lang")
+                                .w_full()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    260.0,
+                                                ),
+                                                width: 260.0,
+                                                max_height: 340.0,
+                                                searchable: true,
+                                                options: tgt_opts.clone(),
+                                                on_select: Arc::new(move |code| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.target_language = code;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
                 )
                 .child(guarded_icon_btn(
                     t,
