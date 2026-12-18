@@ -1,0 +1,240 @@
+//! Headless GPUI UI render-sweep tests modeled after Screen Translate's offscreen Qt suite.
+//! Instantiates `SpeechTranslateApp` in an isolated temporary directory with zero live OS
+//! hotkeys/IPC/network calls and renders EVERY page, EVERY Settings section, EVERY ASR &
+//! Translator tab (including OpenRouter & Proxy with multi-line inputs), and EVERY modal window
+//! in both Dark and Light themes so layout/text-shaping panics are caught immediately.
+
+use gpui::TestAppContext;
+use st_core::{AsrBackendTab, ThemeMode, TranslatorTab};
+use st_ui::dropdown_window::{DropdownOption, DropdownPopupWindow, DropdownRequest};
+use st_ui::state::SettingsSection;
+use st_ui::task_editor_window::{
+    CustomTaskEditorWindow, CustomTasksManagerWindow, HotkeyTaskEditorWindow,
+    ToolbarItemEditorWindow,
+};
+use st_ui::{AppState, NavPage, SpeechTranslateApp, SubtitleEditorWindow};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+struct TempTestDir(PathBuf);
+
+impl TempTestDir {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("st-ui-test-{prefix}-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&dir);
+        Self(dir)
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[gpui::test]
+fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext) {
+    let tmp = TempTestDir::new("all-pages");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio test runtime");
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+
+    // Seed realistic multi-line proxy & OpenRouter prompt strings that previously panicked `shape_line`
+    {
+        let mut s = state.lock();
+        if let Some(col) = s.config.proxy.collections.first_mut() {
+            col.http_proxies = "http://127.0.0.1:8080\nhttp://10.0.0.2:8080".into();
+            col.https_proxies = "https://127.0.0.1:8443\nhttps://10.0.0.2:8443".into();
+            col.no_proxy = "localhost\n127.0.0.1\r\n::1".into();
+        }
+        for prof in &mut s.profiles.translator_profiles {
+            if prof.tab == TranslatorTab::OpenRouter {
+                prof.system_template = "Line 1: Translate cleanly.\nLine 2: Keep tone.\r\nLine 3: Output only translation.".into();
+            }
+        }
+        // Disable animations so render sweep completes cleanly in single frames
+        s.config.animations.enabled = false;
+    }
+
+    let state_for_app = Arc::clone(&state);
+    let (app_view, vcx) = cx.add_window_view(|_window, cx| {
+        SpeechTranslateApp::new_headless(state_for_app, cx)
+    });
+
+    let all_pages = [
+        NavPage::Transcribe,
+        NavPage::Tools,
+        NavPage::BatchFiles,
+        NavPage::SpeechToSpeech,
+        NavPage::History,
+        NavPage::Log,
+        NavPage::About,
+        NavPage::Settings,
+    ];
+
+    let all_sections = [
+        SettingsSection::General,
+        SettingsSection::Appearance,
+        SettingsSection::Sound,
+        SettingsSection::Animations,
+        SettingsSection::AudioVad,
+        SettingsSection::SpeechAsr,
+        SettingsSection::KeyOverrides,
+        SettingsSection::HallucinationFilters,
+        SettingsSection::Translation,
+        SettingsSection::TtsS2s,
+        SettingsSection::Proxy,
+        SettingsSection::Hotkeys,
+        SettingsSection::Overlays,
+        SettingsSection::OverlayToolbar,
+        SettingsSection::IpcBridge,
+        SettingsSection::Performance,
+        SettingsSection::Storage,
+        SettingsSection::HardwareDebug,
+    ];
+
+    let all_asr_tabs = [
+        AsrBackendTab::WhisperCpp,
+        AsrBackendTab::OnnxLocal,
+        AsrBackendTab::CloudOpenAi,
+    ];
+
+    let all_tl_tabs = [
+        TranslatorTab::WebTranslators,
+        TranslatorTab::OfflineOnnxNmt,
+        TranslatorTab::LibreTranslate,
+        TranslatorTab::OpenRouter,
+        TranslatorTab::OpenAiCompatible,
+        TranslatorTab::DeepL,
+    ];
+
+    for theme in [ThemeMode::Dark, ThemeMode::Light] {
+        state.lock().config.theme = theme;
+
+        // 1. Sweep all top-level navigation pages
+        for page in all_pages {
+            app_view.update(vcx, |app, cx| {
+                app.navigate_to_page(page, cx);
+            });
+            vcx.refresh().expect("render top-level page");
+        }
+
+        // 2. Sweep all Settings sections
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_page(NavPage::Settings, cx);
+        });
+        for section in all_sections {
+            app_view.update(vcx, |app, cx| {
+                app.navigate_to_settings_section(section, cx);
+            });
+            vcx.refresh().expect("render settings section");
+        }
+
+        // 3. Sweep all Speech & ASR provider tabs
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
+        });
+        for asr_tab in all_asr_tabs {
+            app_view.update(vcx, |app, cx| {
+                app.state.lock().settings_asr_tab = asr_tab;
+                app.load_selected_settings_profiles_into_inputs(cx);
+                cx.notify();
+            });
+            vcx.refresh().expect("render ASR tab");
+        }
+
+        // 4. Sweep all Translation provider tabs (specifically exercising OpenRouter & OfflineNmt)
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::Translation, cx);
+        });
+        for tl_tab in all_tl_tabs {
+            app_view.update(vcx, |app, cx| {
+                app.state.lock().settings_tl_tab = tl_tab;
+                app.load_selected_settings_profiles_into_inputs(cx);
+                cx.notify();
+            });
+            vcx.refresh().expect("render translator tab");
+        }
+
+        // 5. Render Global Hotkeys confirmation dialogs (Remove & Duplicate)
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::Hotkeys, cx);
+            let first_id = app
+                .state
+                .lock()
+                .config
+                .shortcuts
+                .entries
+                .first()
+                .map(|e| e.id.clone());
+            if let Some(id) = first_id {
+                app.state.lock().hotkey_confirm_dialog = Some((id, true));
+            }
+            cx.notify();
+        });
+        vcx.refresh().expect("render Remove Hotkey confirmation");
+
+        app_view.update(vcx, |app, cx| {
+            let cur = app.state.lock().hotkey_confirm_dialog.clone();
+            if let Some((id, _)) = cur {
+                app.state.lock().hotkey_confirm_dialog = Some((id, false));
+            }
+            cx.notify();
+        });
+        vcx.refresh().expect("render Duplicate Hotkey confirmation");
+        state.lock().hotkey_confirm_dialog = None;
+    }
+}
+
+#[gpui::test]
+fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
+    let tmp = TempTestDir::new("modals");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio test runtime");
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    state.lock().config.animations.enabled = false;
+
+    let first_tb_id = state
+        .lock()
+        .overlay_toolbar
+        .first()
+        .map(|i| i.id.clone())
+        .expect("default toolbar item");
+    let first_hk_id = state
+        .lock()
+        .config
+        .shortcuts
+        .entries
+        .first()
+        .map(|e| e.id.clone());
+
+    cx.update(|app| {
+        HotkeyTaskEditorWindow::open(Arc::clone(&state), first_hk_id, app);
+        CustomTasksManagerWindow::open(Arc::clone(&state), app);
+        CustomTaskEditorWindow::open(Arc::clone(&state), None, app);
+        ToolbarItemEditorWindow::open(Arc::clone(&state), first_tb_id, app);
+        SubtitleEditorWindow::open(Arc::clone(&state), app);
+        DropdownPopupWindow::open(
+            Arc::clone(&state),
+            DropdownRequest {
+                screen_origin: gpui::point(gpui::px(100.0), gpui::px(100.0)),
+                width: 240.0,
+                max_height: 240.0,
+                searchable: true,
+                options: vec![
+                    DropdownOption::with_icon("ko_fi", "Ko-fi", "coffee", false),
+                    DropdownOption::with_icon("paypal", "PayPal", "credit-card", true),
+                ],
+                on_select: Arc::new(|_| {}),
+            },
+            app,
+        );
+    });
+
+    cx.run_until_parked();
+    cx.refresh().expect("render all secondary & modal windows");
+}

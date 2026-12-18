@@ -88,6 +88,20 @@ pub struct SpeechTranslateApp {
 
 impl SpeechTranslateApp {
     pub fn new(state: Arc<Mutex<AppState>>, cx: &mut Context<Self>) -> Self {
+        Self::new_with_services(state, true, cx)
+    }
+
+    /// Headless constructor for `#[gpui::test]` UI regression tests: builds the complete GPUI
+    /// view tree without registering OS global hotkeys, binding live IPC sockets, or making network calls.
+    pub fn new_headless(state: Arc<Mutex<AppState>>, cx: &mut Context<Self>) -> Self {
+        Self::new_with_services(state, false, cx)
+    }
+
+    fn new_with_services(
+        state: Arc<Mutex<AppState>>,
+        start_services: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (shortcut_cfg, ipc_cfg, rt, sub_rx, ui_rx, init_asr, init_tl, init_prx, check_upd_on_start) = {
             let mut s = state.lock();
             let c = s.config.clone();
@@ -256,141 +270,152 @@ impl SpeechTranslateApp {
             FluentTextInput::new("", "Filter languages...", false, cx)
         });
 
-        let hotkeys = HotkeyService::new(&shortcut_cfg).ok();
+        let hotkeys = if start_services {
+            HotkeyService::new(&shortcut_cfg).ok()
+        } else {
+            None
+        };
 
-        // Cross-platform IPC server & optional OBS caption bridge
-        let state_ipc = Arc::clone(&state);
-        let ipc_cancel = CancellationToken::new();
-        if ipc_cfg.enabled {
-            let sock = ipc_cfg.socket_name.clone();
-            let cancel_clone = ipc_cancel.clone();
-            rt.spawn(async move {
-                if let Ok(mut rx) = start_ipc_server(&sock, cancel_clone).await {
-                    while let Some(call) = rx.recv().await {
-                        let resp = handle_ipc_command(&state_ipc, call.command);
-                        let _ = call.reply_tx.send(resp);
+        if start_services {
+            // Cross-platform IPC server & optional OBS caption bridge
+            let state_ipc = Arc::clone(&state);
+            let ipc_cancel = CancellationToken::new();
+            if ipc_cfg.enabled {
+                let sock = ipc_cfg.socket_name.clone();
+                let cancel_clone = ipc_cancel.clone();
+                rt.spawn(async move {
+                    if let Ok(mut rx) = start_ipc_server(&sock, cancel_clone).await {
+                        while let Some(call) = rx.recv().await {
+                            let resp = handle_ipc_command(&state_ipc, call.command);
+                            let _ = call.reply_tx.send(resp);
+                        }
                     }
-                }
-            });
-        }
-        if ipc_cfg.enable_obs_http_bridge {
-            let port = ipc_cfg.obs_bridge_port;
-            let cancel_obs = ipc_cancel.clone();
-            rt.spawn(async move {
-                let _ = start_obs_caption_bridge(port, sub_rx, cancel_obs).await;
-            });
-        }
-
-        // Background 1-second worker telemetry & idle auto-unload sampler
-        let state_perf = Arc::clone(&state);
-        rt.spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let mut s = state_perf.lock();
-                let policy = s.config.performance.clone();
-                let (snap, unloaded) = s.worker_manager.tick(&policy);
-                s.perf_snapshot = snap;
-                if !unloaded.is_empty() {
-                    s.push_log(
-                        "INFO",
-                        "st_models::workers",
-                        format!("Auto-unloaded {} idle worker(s) to reclaim RAM/VRAM", unloaded.len()),
-                    );
-                }
+                });
             }
-        });
+            if ipc_cfg.enable_obs_http_bridge {
+                let port = ipc_cfg.obs_bridge_port;
+                let cancel_obs = ipc_cancel.clone();
+                rt.spawn(async move {
+                    let _ = start_obs_caption_bridge(port, sub_rx, cancel_obs).await;
+                });
+            }
 
-        // Event-driven GPUI UI loop
-        if let Some(mut rx) = ui_rx {
-            cx.spawn(async move |weak, cx| {
-                let mut tick_count: u32 = 0;
+            // Background 1-second worker telemetry & idle auto-unload sampler
+            let state_perf = Arc::clone(&state);
+            rt.spawn(async move {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(80)).await;
-                    tick_count = tick_count.wrapping_add(1);
-                    let mut events = Vec::new();
-                    while let Ok(ev) = rx.try_recv() {
-                        events.push(ev);
-                    }
-                    let alive = weak
-                        .update(cx, |this, cx| {
-                            let mut dirty = !events.is_empty();
-                            for ev in events {
-                                match ev {
-                                    UiEvent::Refresh => {}
-                                    UiEvent::RecordToggle => this.toggle_live_recording(cx),
-                                    UiEvent::RecordStart => {
-                                        if !this.state.lock().is_recording {
-                                            this.toggle_live_recording(cx);
-                                        }
-                                    }
-                                    UiEvent::RecordStop => {
-                                        if this.state.lock().is_recording {
-                                            this.toggle_live_recording(cx);
-                                        }
-                                    }
-                                    UiEvent::ToggleOverlay => {
-                                        let mode = this.state.lock().config.overlay_mode;
-                                        SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
-                                    }
-                                    UiEvent::OpenSubtitleEditor => {
-                                        SubtitleEditorWindow::open(this.state.clone(), cx);
-                                    }
-                                    UiEvent::OpenSettingsSection(sec) => {
-                                        this.navigate_to_settings_section(sec, cx);
-                                    }
-                                    UiEvent::RunCustomTask(task_id) => {
-                                        this.run_custom_task(&task_id, cx);
-                                    }
-                                    UiEvent::ShowMainWindow => {
-                                        let h = this.state.lock().main_window_handle;
-                                        if let Some(win_h) = h {
-                                            let _ = win_h.update(cx, |_, win, _| {
-                                                crate::platform::show_window_from_tray(win);
-                                                win.activate_window();
-                                            });
-                                        }
-                                    }
-                                    UiEvent::QuitApp => {
-                                        this.state.lock().quitting = true;
-                                        cx.quit();
-                                    }
-                                }
-                            }
-
-                            let mut actions = Vec::new();
-                            if let Some(hk) = &this.hotkeys {
-                                while let Some(action) = hk.poll_action() {
-                                    actions.push(action);
-                                }
-                            }
-                            for action in actions {
-                                this.handle_hotkey(action, cx);
-                                dirty = true;
-                            }
-
-                            let perf_visible = this.active_page == NavPage::Settings
-                                && this.state.lock().settings_section == SettingsSection::Performance
-                                && tick_count % 12 == 0;
-
-                            let active_stream = {
-                                let s = this.state.lock();
-                                s.is_recording
-                                    || !s.active_downloads.is_empty()
-                                    || s.batch_running
-                                    || s.updater.downloading
-                                    || perf_visible
-                            };
-                            if dirty || active_stream {
-                                cx.notify();
-                            }
-                        })
-                        .is_ok();
-                    if !alive {
-                        break;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let mut s = state_perf.lock();
+                    let policy = s.config.performance.clone();
+                    let (snap, unloaded) = s.worker_manager.tick(&policy);
+                    s.perf_snapshot = snap;
+                    if !unloaded.is_empty() {
+                        s.push_log(
+                            "INFO",
+                            "st_models::workers",
+                            format!(
+                                "Auto-unloaded {} idle worker(s) to reclaim RAM/VRAM",
+                                unloaded.len()
+                            ),
+                        );
                     }
                 }
-            })
-            .detach();
+            });
+
+            // Event-driven GPUI UI loop
+            if let Some(mut rx) = ui_rx {
+                cx.spawn(async move |weak, cx| {
+                    let mut tick_count: u32 = 0;
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(80)).await;
+                        tick_count = tick_count.wrapping_add(1);
+                        let mut events = Vec::new();
+                        while let Ok(ev) = rx.try_recv() {
+                            events.push(ev);
+                        }
+                        let alive = weak
+                            .update(cx, |this, cx| {
+                                let mut dirty = !events.is_empty();
+                                for ev in events {
+                                    match ev {
+                                        UiEvent::Refresh => {}
+                                        UiEvent::RecordToggle => this.toggle_live_recording(cx),
+                                        UiEvent::RecordStart => {
+                                            if !this.state.lock().is_recording {
+                                                this.toggle_live_recording(cx);
+                                            }
+                                        }
+                                        UiEvent::RecordStop => {
+                                            if this.state.lock().is_recording {
+                                                this.toggle_live_recording(cx);
+                                            }
+                                        }
+                                        UiEvent::ToggleOverlay => {
+                                            let mode = this.state.lock().config.overlay_mode;
+                                            SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
+                                        }
+                                        UiEvent::OpenSubtitleEditor => {
+                                            SubtitleEditorWindow::open(this.state.clone(), cx);
+                                        }
+                                        UiEvent::OpenSettingsSection(sec) => {
+                                            this.navigate_to_settings_section(sec, cx);
+                                        }
+                                        UiEvent::RunCustomTask(task_id) => {
+                                            this.run_custom_task(&task_id, cx);
+                                        }
+                                        UiEvent::ShowMainWindow => {
+                                            let h = this.state.lock().main_window_handle;
+                                            if let Some(win_h) = h {
+                                                let _ = win_h.update(cx, |_, win, _| {
+                                                    crate::platform::show_window_from_tray(win);
+                                                    win.activate_window();
+                                                });
+                                            }
+                                        }
+                                        UiEvent::QuitApp => {
+                                            this.state.lock().quitting = true;
+                                            cx.quit();
+                                        }
+                                    }
+                                }
+
+                                let mut actions = Vec::new();
+                                if let Some(hk) = &this.hotkeys {
+                                    while let Some(action) = hk.poll_action() {
+                                        actions.push(action);
+                                    }
+                                }
+                                for action in actions {
+                                    this.handle_hotkey(action, cx);
+                                    dirty = true;
+                                }
+
+                                let perf_visible = this.active_page == NavPage::Settings
+                                    && this.state.lock().settings_section == SettingsSection::Performance
+                                    && tick_count % 12 == 0;
+
+                                let active_stream = {
+                                    let s = this.state.lock();
+                                    s.is_recording
+                                        || !s.active_downloads.is_empty()
+                                        || s.batch_running
+                                        || s.updater.downloading
+                                        || perf_visible
+                                };
+                                if dirty || active_stream {
+                                    cx.notify();
+                                }
+                            })
+                            .is_ok();
+                        if !alive {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        } else {
+            let _ = (shortcut_cfg, ipc_cfg, rt, sub_rx, ui_rx);
         }
 
         let app = Self {
@@ -444,7 +469,7 @@ impl SpeechTranslateApp {
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
         };
-        if check_upd_on_start {
+        if start_services && check_upd_on_start {
             app.check_for_updates(false);
         }
         app

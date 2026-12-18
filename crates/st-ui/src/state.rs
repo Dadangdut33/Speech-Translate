@@ -403,7 +403,19 @@ pub struct AppState {
 
 impl AppState {
     pub fn init(tokio_rt: tokio::runtime::Handle) -> Arc<Mutex<Self>> {
-        let initial_paths = AppPaths::resolve(None, None);
+        Self::init_in_dir(tokio_rt, None)
+    }
+
+    /// Initialize isolated application state rooted in `base_dir_override` (used by headless UI & integration tests
+    /// so tests never touch the user's live config, SQLite database, or models directory).
+    pub fn init_in_dir(
+        tokio_rt: tokio::runtime::Handle,
+        base_dir_override: Option<PathBuf>,
+    ) -> Arc<Mutex<Self>> {
+        let initial_paths = match &base_dir_override {
+            Some(dir) => AppPaths::resolve_from_base(dir.clone(), None, None),
+            None => AppPaths::resolve(None, None),
+        };
         let _ = initial_paths.ensure_dirs();
         let db = AppDatabase::open(&initial_paths.db_file()).ok();
 
@@ -411,7 +423,10 @@ impl AppState {
             .as_ref()
             .and_then(|d| d.load_config().ok().flatten())
             .unwrap_or_else(|| AppConfig::load_or_create(&initial_paths.config_file()));
-        let paths = config.paths();
+        let paths = match &base_dir_override {
+            Some(dir) => AppPaths::resolve_from_base(dir.clone(), None, None),
+            None => config.paths(),
+        };
         let _ = paths.ensure_dirs();
 
         let profiles = ProfileStore::load_or_create(&paths.profiles_file());
