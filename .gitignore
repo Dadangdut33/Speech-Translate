@@ -1,38 +1,26 @@
-__pycache__/
+# Rust / Cargo
+/target
+**/*.rs.bk
+*.pdb
 
-# Environments
+# App runtime data (local dev)
+/models/
+/exports/
+/logs/
+/temp/
+/debug/
+*.gguf
+*.bin
+*.onnx
+
+# Packaging
+/dist/
+/release/
+/build/
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
 .env
-.envcpu
-.envgpu
-.venv
-.venvcpu
-.venvgpu
-env/
-envcpu/
-envgpu/
-venv/
-venvcpu/
-venvgpu/
-ENV/
-env.bak/
-venv.bak/
-venvtest/
-
-# Project specific
-speech_translate/_user/
-speech_translate/temp/
-speech_translate/debug/
-speech_translate/export/
-speech_translate/log/
-build/
-dist/
-output/
-
-# ignore
-ignore/
-
-# created when building
-LICENSE.txt 
-requirements_temp.txt
-*.spec
-SpeechTranslate.egg-info/
