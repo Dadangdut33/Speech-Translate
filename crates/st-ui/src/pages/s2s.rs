@@ -1,6 +1,6 @@
 use crate::app_view::SpeechTranslateApp;
 use crate::fluent::*;
-use crate::state::NavPage;
+use crate::state::{InfoSeverity, NavPage};
 use gpui::*;
 use st_audio::AudioDeviceKind;
 
@@ -54,7 +54,7 @@ pub fn render_s2s_studio(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child("Real-time translated voice synthesis via local Kokoro-82M / Piper ONNX or Cloud TTS (#65)"),
+                                .child("Real-time translated voice synthesis routed to Speakers or Virtual Microphone (#65)"),
                         ),
                 )
                 .child(
@@ -89,6 +89,70 @@ pub fn render_s2s_studio(
                 }))
                 .child(fluent_switch_visual(t, s2s_enabled)),
         ))
+        // Live TTS Test Bench
+        .child(
+            fluent_card(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(t.text_secondary)
+                        .child("LIVE TTS SYNTHESIS TEST (Speaks directly to selected output / virtual mic)"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(app.s2s_test_input.clone()))
+                        .child(
+                            fluent_button_base(t, true)
+                                .id("s2s-test-speak")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let phrase = this.s2s_test_input.read(cx).value().to_string();
+                                    let (spec_opt, api_key, voice, speed, out_dev, rt) = {
+                                        let s = this.state.lock();
+                                        let p = s.profiles.active();
+                                        let tid = p.tts_model_id.as_deref().unwrap_or("kokoro-82m-onnx");
+                                        let spec = s.registry.get(tid).map(|m| m.spec);
+                                        let key = s.config.translator.cloud_api_keys.get("openai_api_key").cloned();
+                                        (
+                                            spec,
+                                            key,
+                                            p.tts_voice.clone(),
+                                            s.config.s2s.speed,
+                                            s.config.s2s.output_device.clone(),
+                                            s.tokio_rt.clone(),
+                                        )
+                                    };
+                                    if let Some(spec) = spec_opt {
+                                        let st = this.state.clone();
+                                        st.lock().set_notice(InfoSeverity::Info, "Synthesizing speech...");
+                                        rt.spawn(async move {
+                                            match st_tts::speak_to_device(
+                                                &spec,
+                                                api_key.as_deref(),
+                                                &phrase,
+                                                voice.as_deref(),
+                                                speed,
+                                                out_dev,
+                                            )
+                                            .await
+                                            {
+                                                Ok(_) => st.lock().set_notice(InfoSeverity::Success, "Finished speaking TTS test."),
+                                                Err(e) => st.lock().set_notice(InfoSeverity::Error, format!("TTS error: {e}")),
+                                            }
+                                        });
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("🔊 Speak Now"),
+                        ),
+                ),
+        )
         .child(setting_card(
             t,
             "🎛️",

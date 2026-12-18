@@ -646,22 +646,123 @@ pub fn render_model_hub(
                                 .child("📄 user_models.json"),
                         )
                         .child(
+                            fluent_button_base(t, false)
+                                .id("mhub-import-local")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(path) = rfd::FileDialog::new()
+                                        .set_title("Import Local Model Weights (.bin, .gguf, .onnx)")
+                                        .add_filter("Model Weights", &["bin", "gguf", "onnx"])
+                                        .pick_file()
+                                    {
+                                        let fname = path
+                                            .file_stem()
+                                            .map(|x| x.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "local-model".into());
+                                        let ext = path
+                                            .extension()
+                                            .map(|e| e.to_string_lossy().to_lowercase())
+                                            .unwrap_or_default();
+                                        let runtime = if ext == "onnx" {
+                                            ModelRuntime::OnnxSenseVoice
+                                        } else {
+                                            ModelRuntime::WhisperCpp
+                                        };
+                                        let mut s = this.state.lock();
+                                        let id = format!("local-{fname}");
+                                        let spec = ModelSpec {
+                                            id: id.clone(),
+                                            display_name: format!("Local • {fname}"),
+                                            description: format!("User-imported local model from {}", path.display()),
+                                            kind: ModelKind::Asr,
+                                            runtime,
+                                            quantization: Quantization::Custom("Local".into()),
+                                            source: ModelSource::LocalPath {
+                                                path: path.display().to_string(),
+                                            },
+                                            sha256: None,
+                                            size_mb: (std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) / (1024 * 1024)) as u32,
+                                            vram_mb: 0,
+                                            languages: vec!["multilingual".into()],
+                                            supports_translate_to_en: true,
+                                            supports_word_timestamps: true,
+                                            supports_streaming: false,
+                                            params: ModelInferenceParams::default(),
+                                            is_user_defined: true,
+                                            is_modified: false,
+                                            tags: vec!["local".into(), "imported".into()],
+                                        };
+                                        let _ = s.registry.add_custom_model(spec);
+                                        s.show_profiles_tab = false;
+                                        s.inspecting_model_id = Some(id.clone());
+                                        s.set_notice(InfoSeverity::Success, format!("Imported local model '{id}'"));
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("📥 Import File..."),
+                        )
+                        .child(
                             fluent_button_base(t, true)
                                 .id("mhub-add-custom")
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    let name = this.custom_model_name_input.read(cx).value().trim().to_string();
+                                    let src = this.custom_model_source_input.read(cx).value().trim().to_string();
                                     let mut s = this.state.lock();
                                     let n = s.registry.list(None).len() + 1;
+                                    let display = if name.is_empty() {
+                                        format!("Custom Model #{n}")
+                                    } else {
+                                        name
+                                    };
                                     let id = format!("custom-model-{n}");
+                                    let (runtime, source) = if src.starts_with("http://") || src.starts_with("https://") {
+                                        if src.ends_with(".bin") || src.ends_with(".gguf") || src.ends_with(".onnx") {
+                                            let fname = src.rsplit('/').next().unwrap_or("model.bin").to_string();
+                                            (
+                                                ModelRuntime::WhisperCpp,
+                                                ModelSource::DirectUrl {
+                                                    url: src,
+                                                    filename: fname,
+                                                },
+                                            )
+                                        } else {
+                                            (
+                                                ModelRuntime::CloudCustomOpenAi,
+                                                ModelSource::CloudApi {
+                                                    base_url: src,
+                                                    remote_model_name: display.clone(),
+                                                    api_key_setting: "custom_asr_api_key".into(),
+                                                },
+                                            )
+                                        }
+                                    } else if src.contains('/') && !src.contains('\\') && !src.starts_with('/') {
+                                        (
+                                            ModelRuntime::WhisperCpp,
+                                            ModelSource::HuggingFace {
+                                                repo_id: src,
+                                                revision: "main".into(),
+                                                files: vec!["ggml-model.bin".into()],
+                                            },
+                                        )
+                                    } else {
+                                        (
+                                            ModelRuntime::WhisperCpp,
+                                            ModelSource::LocalPath {
+                                                path: if src.is_empty() {
+                                                    s.paths.models_dir.join("custom.bin").to_string_lossy().to_string()
+                                                } else {
+                                                    src
+                                                },
+                                            },
+                                        )
+                                    };
                                     let custom = ModelSpec {
                                         id: id.clone(),
-                                        display_name: format!("Custom Local / Remote Model #{n}"),
-                                        description: "User-added model — click Configure or edit user_models.json to point to any GGML, ONNX, or OpenAI-compatible URL.".into(),
+                                        display_name: display,
+                                        description: "User-added transparent model entry (editable in Configure or user_models.json).".into(),
                                         kind: ModelKind::Asr,
-                                        runtime: ModelRuntime::WhisperCpp,
+                                        runtime,
                                         quantization: Quantization::Custom("Custom".into()),
-                                        source: ModelSource::LocalPath {
-                                            path: s.paths.models_dir.join("custom.bin").to_string_lossy().to_string(),
-                                        },
+                                        source,
                                         sha256: None,
                                         size_mb: 0,
                                         vram_mb: 0,
@@ -677,15 +778,20 @@ pub fn render_model_hub(
                                     let _ = s.registry.add_custom_model(custom);
                                     s.show_profiles_tab = false;
                                     s.inspecting_model_id = Some(id.clone());
-                                    s.set_notice(
-                                        InfoSeverity::Success,
-                                        format!("Added custom model '{id}' — saved transparently to user_models.json"),
-                                    );
+                                    s.set_notice(InfoSeverity::Success, format!("Added custom model '{id}' → user_models.json"));
                                     cx.notify();
                                 }))
-                                .child("+ Add Custom Model"),
+                                .child("+ Add Custom"),
                         ),
                 ),
+        )
+        .child(
+            fluent_card(t)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(220.0)).child(app.custom_model_name_input.clone()))
+                .child(div().flex_1().child(app.custom_model_source_input.clone())),
         )
         .child(pivot)
         .child(body)

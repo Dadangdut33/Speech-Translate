@@ -4,7 +4,8 @@ use crate::state::InfoSeverity;
 use gpui::*;
 use st_core::ThemeMode;
 
-/// Grouped PyQt-Fluent-Widgets style Settings page.
+/// Grouped PyQt-Fluent-Widgets style Settings page with real editable FluentTextInput fields
+/// and native OS folder pickers (#80).
 pub fn render_settings(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -66,9 +67,8 @@ pub fn render_settings(
                 .on_click(cx.listener(|this, _, _, cx| {
                     let mut s = this.state.lock();
                     s.config.theme = match s.config.theme {
-                        ThemeMode::Dark => ThemeMode::Light,
+                        ThemeMode::Dark | ThemeMode::System => ThemeMode::Light,
                         ThemeMode::Light => ThemeMode::Dark,
-                        ThemeMode::System => ThemeMode::Light,
                     };
                     s.save_all();
                     cx.notify();
@@ -80,14 +80,170 @@ pub fn render_settings(
             t,
             "📦",
             "Models Storage Directory",
-            format!("Current: {} (editable in config.json; PathBuf-safe, fixes #80)", paths.models_dir.display()),
-            fluent_button_base(t, false)
-                .id("set-open-models")
-                .on_click(cx.listener(move |_, _, _, _| {
-                    let _ = open::that(&paths.models_dir);
-                }))
-                .child("Open Folder"),
+            format!("Current: {}", paths.models_dir.display()),
+            div()
+                .flex()
+                .gap(px(6.0))
+                .child(
+                    fluent_button_base(t, false)
+                        .id("set-pick-models-dir")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(folder) = rfd::FileDialog::new()
+                                .set_title("Choose Custom Models Directory")
+                                .pick_folder()
+                            {
+                                let mut s = this.state.lock();
+                                s.config.models_dir = folder.display().to_string();
+                                s.paths = s.config.paths();
+                                let _ = s.paths.ensure_dirs();
+                                s.registry.set_models_dir(folder.clone());
+                                s.save_all();
+                                s.set_notice(
+                                    InfoSeverity::Success,
+                                    format!("Models directory updated → {}", folder.display()),
+                                );
+                                cx.notify();
+                            }
+                        }))
+                        .child("Change Folder..."),
+                )
+                .child(
+                    fluent_button_base(t, false)
+                        .id("set-open-models")
+                        .on_click(cx.listener(move |_, _, _, _| {
+                            let _ = open::that(&paths.models_dir);
+                        }))
+                        .child("Open"),
+                ),
         ))
+        .child(setting_card(
+            t,
+            "💾",
+            "Exports Directory",
+            format!("Current: {}", paths.exports_dir.display()),
+            fluent_button_base(t, false)
+                .id("set-pick-exports-dir")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Choose Exports Directory")
+                        .pick_folder()
+                    {
+                        let mut s = this.state.lock();
+                        s.config.exports_dir = folder.display().to_string();
+                        s.paths = s.config.paths();
+                        let _ = s.paths.ensure_dirs();
+                        s.save_all();
+                        s.set_notice(
+                            InfoSeverity::Success,
+                            format!("Exports directory updated → {}", folder.display()),
+                        );
+                        cx.notify();
+                    }
+                }))
+                .child("Change Folder..."),
+        ))
+        .child(section_header(t, "Translation & Cloud ASR API Keys (#74, #79, #86)"))
+        .child(
+            fluent_card(t)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_xs().text_color(t.text_muted).child("DeepL API Key (#74, #86)"))
+                                .child(app.deepl_key_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_xs().text_color(t.text_muted).child("Yandex Cloud API Key (#74)"))
+                                .child(app.yandex_key_input.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_xs().text_color(t.text_muted).child("Groq Cloud API Key (Fast Whisper Turbo)"))
+                                .child(app.groq_key_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_xs().text_color(t.text_muted).child("OpenAI API Key (ASR / LLM / TTS)"))
+                                .child(app.openai_key_input.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_xs().text_color(t.text_muted).child("LLM Base URL (OpenAI / Gemini / Ollama)"))
+                                .child(app.llm_url_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_xs().text_color(t.text_muted).child("LLM Model Name"))
+                                .child(app.llm_model_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_xs().text_color(t.text_muted).child("LibreTranslate Server URL"))
+                                .child(app.libre_url_input.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            fluent_button_base(t, true)
+                                .id("set-save-keys")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sync_inputs_to_config(cx);
+                                    let mut s = this.state.lock();
+                                    s.save_all();
+                                    s.set_notice(InfoSeverity::Success, "Saved API keys & provider settings to config.json");
+                                    cx.notify();
+                                }))
+                                .child("💾 Save API & Provider Settings"),
+                        ),
+                ),
+        )
         .child(section_header(t, "Audio, VAD & Hallucination Filtering (#83, #96)"))
         .child(setting_card(
             t,
@@ -111,7 +267,7 @@ pub fn render_settings(
             t,
             "🛡️",
             "Hallucination & Repetition Filter",
-            "Filters common Whisper silence hallucinations and deduplicates looping phrases safely in Rust (#83, #89).",
+            "Filters Whisper silence hallucinations and deduplicates looping phrases safely in Rust (#83, #89).",
             div()
                 .id("set-halluc-toggle")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -123,7 +279,7 @@ pub fn render_settings(
                 }))
                 .child(fluent_switch_visual(t, cfg.enable_hallucination_filter)),
         ))
-        .child(section_header(t, "Global Keyboard Shortcuts (#85)"))
+        .child(section_header(t, "Global Keyboard Shortcuts (#85) & IPC"))
         .child(setting_card(
             t,
             "⌨️",
@@ -145,12 +301,11 @@ pub fn render_settings(
                 }))
                 .child(fluent_switch_visual(t, cfg.shortcuts.enabled)),
         ))
-        .child(section_header(t, "IPC & OBS Browser Source Bridge"))
         .child(setting_card(
             t,
             "🔌",
             "Local IPC Server (stctl CLI & Automation)",
-            format!("Socket/Pipe: {} • Enables `stctl record toggle`, `stctl clear-subtitles`, `stctl profile use`", cfg.ipc.socket_name),
+            format!("Socket/Pipe: {} • Supports `stctl record toggle`, `stctl clear-subtitles`, `stctl profile use`", cfg.ipc.socket_name),
             div()
                 .id("set-ipc-toggle")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -177,7 +332,7 @@ pub fn render_settings(
                     s.set_notice(
                         InfoSeverity::Info,
                         if on {
-                            format!("OBS Caption Bridge enabled on http://127.0.0.1:{port}/ (restart to bind)")
+                            format!("OBS Caption Bridge enabled on http://127.0.0.1:{port}/")
                         } else {
                             "OBS Caption Bridge disabled".into()
                         },
