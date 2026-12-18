@@ -53,13 +53,42 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application()
         .with_assets(FluentAssets)
         .run(move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(1240.0), px(760.0)), cx);
+            let (win_bounds, init_w, init_h) = {
+                let s = state.lock();
+                let cfg = &s.config;
+                let iw = cfg.initial_window_width.clamp(760.0, 3840.0);
+                let ih = cfg.initial_window_height.clamp(520.0, 2160.0);
+                if cfg.remember_window_size {
+                    let w = cfg.last_window_width.unwrap_or(iw).clamp(760.0, 3840.0);
+                    let h = cfg.last_window_height.unwrap_or(ih).clamp(520.0, 2160.0);
+                    let base = if let (Some(x), Some(y)) = (cfg.last_window_x, cfg.last_window_y) {
+                        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+                    } else {
+                        Bounds::centered(None, size(px(w), px(h)), cx)
+                    };
+                    let wb = if cfg.last_window_fullscreen {
+                        WindowBounds::Fullscreen(base)
+                    } else if cfg.last_window_maximized {
+                        WindowBounds::Maximized(base)
+                    } else {
+                        WindowBounds::Windowed(base)
+                    };
+                    (wb, w, h)
+                } else {
+                    (
+                        WindowBounds::Windowed(Bounds::centered(None, size(px(iw), px(ih)), cx)),
+                        iw,
+                        ih,
+                    )
+                }
+            };
+            let _ = (init_w, init_h);
             let state_for_win = state.clone();
             tracing::info!("Opening main Speech Translate v2 window...");
             cx.spawn(async move |cx| {
                 let res = cx.open_window(
                     WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        window_bounds: Some(win_bounds),
                         titlebar: Some(TitlebarOptions {
                             title: Some("Speech Translate v2.0.0".into()),
                             ..Default::default()
@@ -71,6 +100,29 @@ fn main() -> anyhow::Result<()> {
                     move |window, cx| {
                         let st_close = state_for_win.clone();
                         window.on_window_should_close(cx, move |win, _cx| {
+                            // Persist main window size, position, maximized, and fullscreen state
+                            {
+                                let mut s = st_close.lock();
+                                if s.config.remember_window_size {
+                                    let is_max = win.is_maximized();
+                                    let is_fs = win.is_fullscreen();
+                                    s.config.last_window_maximized = is_max;
+                                    s.config.last_window_fullscreen = is_fs;
+                                    if !is_max && !is_fs {
+                                        if let Some((x, y, w, h)) =
+                                            st_ui::platform::get_window_screen_rect_logical(win)
+                                        {
+                                            if w >= 600.0 && h >= 420.0 {
+                                                s.config.last_window_x = Some(x);
+                                                s.config.last_window_y = Some(y);
+                                                s.config.last_window_width = Some(w);
+                                                s.config.last_window_height = Some(h);
+                                            }
+                                        }
+                                    }
+                                    s.save_all();
+                                }
+                            }
                             let (close_to_tray, quitting) = {
                                 let s = st_close.lock();
                                 (s.config.close_to_tray, s.quitting)

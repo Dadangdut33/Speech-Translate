@@ -159,7 +159,19 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             vcx.refresh().expect("render translator tab");
         }
 
-        // 5. Render Global Hotkeys confirmation dialogs (Remove & Duplicate)
+        // 5. Sweep all 5 engine-specific TTS / S2S tabs
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
+        });
+        for tts_eng in ["system", "kokoro", "piper", "edge", "cloud"] {
+            app_view.update(vcx, |app, cx| {
+                app.state.lock().config.tts_studio.active_engine = tts_eng.into();
+                cx.notify();
+            });
+            vcx.refresh().expect("render TTS engine tab");
+        }
+
+        // 6. Render Global Hotkeys confirmation dialogs (Remove & Duplicate)
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::Hotkeys, cx);
             let first_id = app
@@ -219,6 +231,7 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         CustomTaskEditorWindow::open(Arc::clone(&state), None, app);
         ToolbarItemEditorWindow::open(Arc::clone(&state), first_tb_id, app);
         SubtitleEditorWindow::open(Arc::clone(&state), app);
+        state.lock().config.overlay.subtitle_style_enabled = true;
         SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Bilingual, app);
         OverlayToolbarWindow::open(Arc::clone(&state), None, app);
         DropdownPopupWindow::open(
@@ -229,8 +242,10 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
                 max_height: 240.0,
                 searchable: true,
                 options: vec![
-                    DropdownOption::with_icon("ko_fi", "Ko-fi", "coffee", false),
-                    DropdownOption::with_icon("paypal", "PayPal", "credit-card", true),
+                    DropdownOption::language("auto", "Auto Detect", true, true, false),
+                    DropdownOption::language("en", "English", true, true, true),
+                    DropdownOption::language("ja", "Japanese", true, true, false),
+                    DropdownOption::language("id", "Indonesian", true, false, false),
                 ],
                 on_select: Arc::new(|_| {}),
             },
@@ -241,7 +256,23 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.refresh().expect("render all secondary & modal windows");
 
-    // Verify closing all overlays also cleanly dismisses the detached toolbar & context menu
+    // Verify Separate mode opens TWO overlays AND TWO independent toolbars
+    cx.update(|app| {
+        SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Separate, app);
+        OverlayToolbarWindow::open(Arc::clone(&state), None, app);
+    });
+    cx.run_until_parked();
+    cx.refresh().expect("render separate dual overlays and toolbars");
+    {
+        let s = state.lock();
+        assert!(s.combined_overlay_win.is_none());
+        assert!(s.source_overlay_win.is_some());
+        assert!(s.translated_overlay_win.is_some());
+        assert!(s.source_toolbar_win.is_some());
+        assert!(s.translated_toolbar_win.is_some());
+    }
+
+    // Verify closing all overlays also cleanly dismisses all detached toolbars & context menu
     cx.update(|app| {
         SubtitleOverlayWindow::close_all(&state, app);
     });
@@ -249,7 +280,9 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
     {
         let s = state.lock();
         assert!(s.combined_overlay_win.is_none());
-        assert!(s.overlay_toolbar_win.is_none());
+        assert!(s.source_overlay_win.is_none());
+        assert!(s.translated_overlay_win.is_none());
+        assert!(!s.any_toolbar_open());
         assert!(s.overlay_ctx_win.is_none());
     }
 }

@@ -238,58 +238,35 @@ pub fn render_sound_settings(
                                 ),
                         ),
                 )
-                // Volume Bar + Steppers
+                // Real Interactive Fluent Volume Slider (click anywhere or drag smoothly)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(10.0))
                         .child(div().text_xs().text_color(t.text_secondary).child("Volume:"))
-                        .child(
-                            fluent_btn(t, false)
-                                .id("snd-vol-dn")
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.sound.volume = (s.config.sound.volume - 0.1).max(0.0);
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("-"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(5.0))
-                                .rounded(px(999.0))
-                                .bg(t.bg_input)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(sound.volume.clamp(0.0, 1.0)))
-                                        .rounded(px(999.0))
-                                        .bg(t.accent),
-                                ),
-                        )
-                        .child(
-                            fluent_btn(t, false)
-                                .id("snd-vol-up")
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.sound.volume = (s.config.sound.volume + 0.1).min(1.0);
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("+"),
-                        )
+                        .child(fluent_icon(
+                            if sound.volume <= 0.01 { "clear" } else { "speaker" },
+                            14.0,
+                            t.text_secondary,
+                        ))
+                        .child(fluent_slider(
+                            "snd-vol-slider",
+                            t,
+                            sound.volume,
+                            cx.listener(|this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.sound.volume = (*v * 100.0).round() / 100.0;
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
                         .child(
                             div()
-                                .w(px(36.0))
+                                .w(px(40.0))
                                 .text_xs()
-                                .text_color(t.text_secondary)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
                                 .child(format!("{:.0}%", sound.volume * 100.0)),
                         ),
                 ),
@@ -1137,20 +1114,42 @@ fn prx_row(t: FluentTheme, label: &str, ctrl: impl IntoElement) -> Div {
 }
 
 // ---------------------------------------------------------------------------
-// 4. CUSTOMIZABLE TTS SETTINGS (Screen Translate Images #8 & #9)
+// 4. PER-ENGINE TTS & SPEECH-TO-SPEECH SETTINGS
+// Each tab renders strictly the real controls belonging to that engine!
 // ---------------------------------------------------------------------------
 pub fn render_tts_studio_settings(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (tts, s2s, paths, onnx_ready, kokoro_ready) = {
+    let (tts, s2s, paths, onnx_ready, kokoro_ready, piper_ready, out_devices, has_el_key) = {
         let s = app.state.lock();
-        let onnx_ok = s.runtime_packs.iter().any(|r| r.id == "onnxruntime-pack" && r.installed);
+        let onnx_ok = s
+            .runtime_packs
+            .iter()
+            .any(|r| r.id == "onnxruntime-pack" && r.installed);
         let kokoro_ok = s
             .registry
             .get("kokoro-82m-onnx")
             .map(|m| m.state.is_ready())
+            .unwrap_or(false);
+        let piper_ok = s
+            .registry
+            .get("piper-en-us-lessac")
+            .map(|m| m.state.is_ready())
+            .unwrap_or(false);
+        let outs: Vec<String> = s
+            .audio_devices
+            .iter()
+            .filter(|d| d.kind == st_audio::AudioDeviceKind::Output)
+            .map(|d| d.name.clone())
+            .collect();
+        let el_key = s
+            .config
+            .translator
+            .cloud_api_keys
+            .get("elevenlabs_api_key")
+            .map(|k| !k.trim().is_empty())
             .unwrap_or(false);
         (
             s.config.tts_studio.clone(),
@@ -1158,25 +1157,11 @@ pub fn render_tts_studio_settings(
             s.paths.clone(),
             onnx_ok,
             kokoro_ok,
+            piper_ok,
+            outs,
+            el_key,
         )
     };
-
-    const VOICES: &[&str] = &[
-        "af_heart (English US Female)",
-        "af_bella (English US Female)",
-        "am_michael (English US Male)",
-        "bf_emma (English UK Female)",
-        "jf_alpha (Japanese Female)",
-        "jf_gongitsune (Japanese Female)",
-        "jm_kumo (Japanese Male)",
-        "zf_xiaobei (Chinese Female)",
-        "ef_dora (Spanish Female)",
-        "ff_siwis (French Female)",
-    ];
-    let voice_opts: Vec<DropdownOption> = VOICES
-        .iter()
-        .map(|v| DropdownOption::simple(*v, *v, tts.default_voice == *v))
-        .collect();
 
     let tts_tab = |id: &'static str, label: &'static str, cx: &mut Context<SpeechTranslateApp>| {
         pivot_tab(t, label, tts.active_engine == id)
@@ -1189,52 +1174,929 @@ pub fn render_tts_studio_settings(
             }))
     };
 
-    let is_gpu = !matches!(tts.compute_device, ComputeDevice::Cpu);
     let cache_dir = paths.cache_dir.join("tts");
     let cache_dir_open = cache_dir.clone();
     let rt_dir = paths.runtimes_dir.join("onnx");
     let mdl_dir = paths.models_dir.join("tts");
     let rt_dir_open = rt_dir.clone();
     let mdl_dir_open = mdl_dir.clone();
+    let mdl_dir_piper = mdl_dir.clone();
+
+    let mut out_opts = vec![DropdownOption::with_icon(
+        "__default__",
+        "System Default Playback Device",
+        "speaker",
+        s2s.output_device.is_none(),
+    )];
+    for dev in &out_devices {
+        out_opts.push(DropdownOption::with_icon(
+            dev.clone(),
+            dev.clone(),
+            "speaker",
+            s2s.output_device.as_deref() == Some(dev.as_str()),
+        ));
+    }
+    let out_dev_lbl = s2s
+        .output_device
+        .as_deref()
+        .unwrap_or("System Default Playback Device")
+        .to_string();
+
+    let engine = tts.active_engine.as_str();
+    let is_gpu = !matches!(tts.compute_device, ComputeDevice::Cpu);
+
+    // Engine-specific body card(s)
+    let engine_body: Div = match engine {
+        "system" => {
+            const SYS_VOICES: &[&str] = &[
+                "OS Default Speech Voice",
+                "Microsoft David Desktop (EN-US)",
+                "Microsoft Zira Desktop (EN-US)",
+                "Microsoft Haruka Desktop (JA-JP)",
+                "macOS Samantha / Siri",
+                "Linux speech-dispatcher / espeak-ng",
+            ];
+            let sys_opts: Vec<DropdownOption> = SYS_VOICES
+                .iter()
+                .map(|v| DropdownOption::simple(*v, *v, tts.system_voice == *v))
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(setting_card(
+                    t,
+                    "speaker",
+                    "Operating System Speech Engine",
+                    "Uses built-in OS speech synthesis (Windows SAPI / macOS AVSpeech / Linux speech-dispatcher). Zero model downloads or API keys required.",
+                    badge(t.success_bg, t.success, "Built-in · Ready"),
+                ))
+                .child(
+                    group_box(t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("System voice:"))
+                                .child(
+                                    combo_trigger(t, tts.system_voice.clone(), false)
+                                        .id("tts-sys-voice-cb")
+                                        .flex_1()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
+                                                        width: 320.0,
+                                                        max_height: 240.0,
+                                                        searchable: true,
+                                                        options: sys_opts.clone(),
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.tts_studio.system_voice = val;
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Speaking rate:"))
+                                .child(fluent_slider(
+                                    "tts-sys-rate-sl",
+                                    t,
+                                    ((tts.system_rate - 0.5) / 1.5).clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        let r = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                        s.config.tts_studio.system_rate = r;
+                                        s.config.s2s.speed = r;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}x", tts.system_rate))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Voice pitch:"))
+                                .child(fluent_slider(
+                                    "tts-sys-pitch-sl",
+                                    t,
+                                    ((tts.system_pitch - 0.5) / 1.0).clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.tts_studio.system_pitch =
+                                            ((0.5 + *v * 1.0) * 20.0).round() / 20.0;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}x", tts.system_pitch))),
+                        ),
+                )
+        }
+        "piper" => {
+            const PIPER_VOICES: &[&str] = &[
+                "en_US-lessac-medium",
+                "en_US-amy-medium",
+                "en_GB-alan-medium",
+                "de_DE-thorsten-medium",
+                "fr_FR-siwis-medium",
+                "es_ES-davefx-medium",
+                "ru_RU-dmitri-medium",
+                "zh_CN-huayan-medium",
+            ];
+            let piper_opts: Vec<DropdownOption> = PIPER_VOICES
+                .iter()
+                .map(|v| DropdownOption::simple(*v, *v, tts.piper_voice_model == *v))
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(setting_card(
+                    t,
+                    "cpu",
+                    "Piper-TTS Local Neural Voices (ONNX)",
+                    format!(
+                        "Lightweight offline VITS neural voices stored in {}. Each voice needs an `.onnx` + `.onnx.json` pair.",
+                        mdl_dir.display()
+                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(badge(
+                            if piper_ready { t.success_bg } else { t.bg_control },
+                            if piper_ready { t.success } else { t.text_muted },
+                            if piper_ready { "Installed" } else { "Not downloaded" },
+                        ))
+                        .child(
+                            fluent_btn(t, false)
+                                .id("tts-piper-open-dir")
+                                .h(px(26.0))
+                                .on_click(move |_, _, _| {
+                                    let _ = std::fs::create_dir_all(&mdl_dir_piper);
+                                    let _ = open::that(&mdl_dir_piper);
+                                })
+                                .child("Open folder"),
+                        ),
+                ))
+                .child(
+                    group_box(t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Piper voice model:"))
+                                .child(
+                                    combo_trigger(t, tts.piper_voice_model.clone(), false)
+                                        .id("tts-piper-voice-cb")
+                                        .flex_1()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
+                                                        width: 300.0,
+                                                        max_height: 260.0,
+                                                        searchable: true,
+                                                        options: piper_opts.clone(),
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.tts_studio.piper_voice_model = val;
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Length scale (pace):"))
+                                .child(fluent_slider(
+                                    "tts-piper-len-sl",
+                                    t,
+                                    ((tts.piper_length_scale - 0.5) / 1.5).clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.tts_studio.piper_length_scale =
+                                            ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}", tts.piper_length_scale))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Noise scale (prosody):"))
+                                .child(fluent_slider(
+                                    "tts-piper-noise-sl",
+                                    t,
+                                    tts.piper_noise_scale.clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.tts_studio.piper_noise_scale =
+                                            (*v * 100.0).round() / 100.0;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}", tts.piper_noise_scale))),
+                        ),
+                )
+        }
+        "edge" => {
+            const EDGE_VOICES: &[&str] = &[
+                "en-US-AriaNeural",
+                "en-US-GuyNeural",
+                "en-GB-SoniaNeural",
+                "ja-JP-NanamiNeural",
+                "ja-JP-KeitaNeural",
+                "id-ID-GadisNeural",
+                "id-ID-ArdiNeural",
+                "zh-CN-XiaoxiaoNeural",
+                "ko-KR-SunHiNeural",
+                "de-DE-KatjaNeural",
+                "fr-FR-DeniseNeural",
+                "es-ES-ElviraNeural",
+            ];
+            let edge_opts: Vec<DropdownOption> = EDGE_VOICES
+                .iter()
+                .map(|v| DropdownOption::simple(*v, *v, tts.edge_voice == *v))
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(setting_card(
+                    t,
+                    "globe",
+                    "Microsoft Edge Neural TTS (Free Online)",
+                    "High-quality online neural voices over WebSocket. No local model files or API key needed; requires internet access.",
+                    badge(rgba(0x22d3ee1f), t.accent, "Online · Free"),
+                ))
+                .child(
+                    group_box(t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Neural voice:"))
+                                .child(
+                                    combo_trigger(t, tts.edge_voice.clone(), false)
+                                        .id("tts-edge-voice-cb")
+                                        .flex_1()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
+                                                        width: 300.0,
+                                                        max_height: 280.0,
+                                                        searchable: true,
+                                                        options: edge_opts.clone(),
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.tts_studio.edge_voice = val;
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Rate offset:"))
+                                .child(fluent_slider(
+                                    "tts-edge-rate-sl",
+                                    t,
+                                    ((tts.edge_rate_pct as f32 + 50.0) / 150.0).clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.tts_studio.edge_rate_pct =
+                                            (-50.0 + *v * 150.0).round() as i32;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(48.0)).text_xs().text_color(t.text_primary).child(format!("{:+}%", tts.edge_rate_pct))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Pitch offset:"))
+                                .child(fluent_slider(
+                                    "tts-edge-pitch-sl",
+                                    t,
+                                    ((tts.edge_pitch_hz as f32 + 50.0) / 100.0).clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.tts_studio.edge_pitch_hz =
+                                            (-50.0 + *v * 100.0).round() as i32;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(48.0)).text_xs().text_color(t.text_primary).child(format!("{:+}Hz", tts.edge_pitch_hz))),
+                        ),
+                )
+        }
+        "cloud" => {
+            let is_el = tts.cloud_provider == "elevenlabs";
+            let prov_lbl = if is_el {
+                "ElevenLabs API"
+            } else {
+                "OpenAI / Compatible TTS API"
+            };
+            let model_opts: Vec<DropdownOption> = if is_el {
+                [
+                    "eleven_multilingual_v2",
+                    "eleven_flash_v2_5",
+                    "eleven_turbo_v2_5",
+                ]
+                .into_iter()
+                .map(|m| DropdownOption::simple(m, m, tts.cloud_model == m))
+                .collect()
+            } else {
+                ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
+                    .into_iter()
+                    .map(|m| DropdownOption::simple(m, m, tts.cloud_model == m))
+                    .collect()
+            };
+            let voice_opts: Vec<DropdownOption> = if is_el {
+                [
+                    "Rachel (21m00Tcm4TlvDq8ikWAM)",
+                    "Domi (AZnzlk1XvdvUeBnXmlld)",
+                    "Bella (EXAVITQu4vr4xnSDxMaL)",
+                    "Antoni (ErXwobaYiN019PkySvjV)",
+                    "Josh (TxGEqnHWrfWFTfGW9XjX)",
+                ]
+                .into_iter()
+                .map(|v| DropdownOption::simple(v, v, tts.cloud_voice == v))
+                .collect()
+            } else {
+                ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
+                    .into_iter()
+                    .map(|v| DropdownOption::simple(v, v, tts.cloud_voice == v))
+                    .collect()
+            };
+
+            let mut card = group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Cloud provider:"))
+                        .child(
+                            combo_trigger(t, prov_lbl, false)
+                                .id("tts-cloud-prov-cb")
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let cur = this.state.lock().config.tts_studio.cloud_provider.clone();
+                                        let opts = vec![
+                                            DropdownOption::simple("elevenlabs", "ElevenLabs API", cur == "elevenlabs"),
+                                            DropdownOption::simple("openai_tts", "OpenAI / Compatible TTS API", cur != "elevenlabs"),
+                                        ];
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                                width: 280.0,
+                                                max_height: 140.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.tts_studio.cloud_provider = val.clone();
+                                                    if val == "elevenlabs" {
+                                                        s.config.tts_studio.cloud_model = "eleven_multilingual_v2".into();
+                                                        s.config.tts_studio.cloud_voice = "Rachel (21m00Tcm4TlvDq8ikWAM)".into();
+                                                    } else {
+                                                        s.config.tts_studio.cloud_model = "gpt-4o-mini-tts".into();
+                                                        s.config.tts_studio.cloud_voice = "alloy".into();
+                                                    }
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Model:"))
+                        .child(
+                            combo_trigger(t, tts.cloud_model.clone(), false)
+                                .id("tts-cloud-model-cb")
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                                width: 280.0,
+                                                max_height: 180.0,
+                                                searchable: false,
+                                                options: model_opts.clone(),
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.tts_studio.cloud_model = val;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Voice:"))
+                        .child(
+                            combo_trigger(t, tts.cloud_voice.clone(), false)
+                                .id("tts-cloud-voice-cb")
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                                width: 280.0,
+                                                max_height: 240.0,
+                                                searchable: true,
+                                                options: voice_opts.clone(),
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.tts_studio.cloud_voice = val;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                );
+
+            if is_el {
+                card = card
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Voice stability:"))
+                            .child(fluent_slider(
+                                "tts-cloud-stab-sl",
+                                t,
+                                tts.cloud_stability.clamp(0.0, 1.0),
+                                cx.listener(|this, v: &f32, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.tts_studio.cloud_stability = (*v * 100.0).round() / 100.0;
+                                    s.save_all();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", tts.cloud_stability * 100.0))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Similarity boost:"))
+                            .child(fluent_slider(
+                                "tts-cloud-sim-sl",
+                                t,
+                                tts.cloud_similarity.clamp(0.0, 1.0),
+                                cx.listener(|this, v: &f32, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.tts_studio.cloud_similarity = (*v * 100.0).round() / 100.0;
+                                    s.save_all();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", tts.cloud_similarity * 100.0))),
+                    );
+            } else {
+                card = card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Speaking speed:"))
+                        .child(fluent_slider(
+                            "tts-cloud-spd-sl",
+                            t,
+                            ((tts.speaking_speed - 0.5) / 1.5).clamp(0.0, 1.0),
+                            cx.listener(|this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                s.config.tts_studio.speaking_speed = spd;
+                                s.config.s2s.speed = spd;
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}x", tts.speaking_speed))),
+                );
+            }
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(setting_card(
+                    t,
+                    "globe",
+                    "Cloud TTS API Credentials",
+                    if is_el {
+                        "Uses `elevenlabs_api_key` from your saved cloud API keys in Speech & ASR / Translation."
+                    } else {
+                        "Uses your OpenAI-compatible API key (`openai_api_key`) for `/audio/speech` synthesis."
+                    },
+                    badge(
+                        if has_el_key { t.success_bg } else { rgba(0xf59e0b22) },
+                        if has_el_key { t.success } else { t.warning },
+                        if has_el_key { "API Key Set" } else { "API Key Required" },
+                    ),
+                ))
+                .child(card)
+        }
+        // Default: Kokoro-ONNX (Local)
+        _ => {
+            const KOKORO_VOICES: &[&str] = &[
+                "af_heart (English US Female)",
+                "af_bella (English US Female)",
+                "am_michael (English US Male)",
+                "bf_emma (English UK Female)",
+                "jf_alpha (Japanese Female)",
+                "jf_gongitsune (Japanese Female)",
+                "jm_kumo (Japanese Male)",
+                "zf_xiaobei (Chinese Female)",
+                "ef_dora (Spanish Female)",
+                "ff_siwis (French Female)",
+            ];
+            let voice_opts: Vec<DropdownOption> = KOKORO_VOICES
+                .iter()
+                .map(|v| DropdownOption::simple(*v, *v, tts.default_voice == *v))
+                .collect();
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    group_box(t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Kokoro-ONNX Compute Device"))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.0))
+                                .child(
+                                    fluent_btn(t, !is_gpu)
+                                        .id("tts-dev-cpu")
+                                        .flex_1()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.config.tts_studio.compute_device = ComputeDevice::Cpu;
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child("CPU"),
+                                )
+                                .child(
+                                    fluent_btn(t, is_gpu)
+                                        .id("tts-dev-gpu")
+                                        .flex_1()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.config.tts_studio.compute_device = ComputeDevice::Auto;
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child("GPU (CUDA / DirectML / CoreML)"),
+                                ),
+                        ),
+                )
+                .child(
+                    group_box(t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Local ONNX Runtime & Kokoro Weights"))
+                                .child(badge(
+                                    if kokoro_ready && onnx_ready { t.success_bg } else { t.bg_control },
+                                    if kokoro_ready && onnx_ready { t.success } else { t.text_muted },
+                                    if kokoro_ready { "Weights Ready" } else { "Not Downloaded" },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .child(div().text_color(t.text_secondary).child(format!("Runtime folder: {}", rt_dir.display())))
+                                .child(
+                                    fluent_btn(t, false)
+                                        .id("tts-open-rt")
+                                        .h(px(26.0))
+                                        .on_click(move |_, _, _| { let _ = open::that(&rt_dir_open); })
+                                        .child("Open folder"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .child(div().text_color(t.text_secondary).child(format!("Model folder: {}", mdl_dir.display())))
+                                .child(
+                                    fluent_btn(t, false)
+                                        .id("tts-open-mdl")
+                                        .h(px(26.0))
+                                        .on_click(move |_, _, _| { let _ = open::that(&mdl_dir_open); })
+                                        .child("Open folder"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Kokoro model variant:"))
+                                .child(
+                                    combo_trigger(t, tts.kokoro_variant.clone(), false)
+                                        .id("tts-variant-cb")
+                                        .flex_1()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let cur = this.state.lock().config.tts_studio.kokoro_variant.clone();
+                                                let opts = [
+                                                    "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)",
+                                                    "Kokoro v1.0 (FP16 · Balanced) (~169 MB)",
+                                                    "Kokoro v1.0 (INT8 · Compact) (~88 MB)",
+                                                ]
+                                                .into_iter()
+                                                .map(|v| DropdownOption::simple(v, v, cur == v))
+                                                .collect();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
+                                                        width: 320.0,
+                                                        max_height: 160.0,
+                                                        searchable: false,
+                                                        options: opts,
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.tts_studio.kokoro_variant = val;
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    group_box(t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Kokoro Voice & Synthesis"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Kokoro voice:"))
+                                .child(
+                                    combo_trigger(t, tts.default_voice.clone(), false)
+                                        .id("tts-voice-cb")
+                                        .flex_1()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
+                                                        width: 300.0,
+                                                        max_height: 280.0,
+                                                        searchable: true,
+                                                        options: voice_opts.clone(),
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.tts_studio.default_voice = val;
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Phonemizer language:"))
+                                .child(
+                                    combo_trigger(t, tts.phonemizer_lang.clone(), false)
+                                        .id("tts-phon-cb")
+                                        .flex_1()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let cur = this.state.lock().config.tts_studio.phonemizer_lang.clone();
+                                                let opts = [
+                                                    "Automatic (match text and voice)",
+                                                    "English (US)",
+                                                    "English (UK)",
+                                                    "Japanese",
+                                                    "Chinese (Mandarin)",
+                                                    "Spanish",
+                                                    "French",
+                                                ]
+                                                .into_iter()
+                                                .map(|v| DropdownOption::simple(v, v, cur == v))
+                                                .collect();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                                        width: 280.0,
+                                                        max_height: 240.0,
+                                                        searchable: false,
+                                                        options: opts,
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.tts_studio.phonemizer_lang = val;
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Speaking speed:"))
+                                .child(fluent_slider(
+                                    "tts-kokoro-spd-sl",
+                                    t,
+                                    ((tts.speaking_speed - 0.5) / 1.5).clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                        s.config.tts_studio.speaking_speed = spd;
+                                        s.config.s2s.speed = spd;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}x", tts.speaking_speed))),
+                        ),
+                )
+        }
+    };
 
     div()
         .flex()
         .flex_col()
         .gap(px(12.0))
-        // Saved Speech Audio Cache Bar (Image #8 top)
-        .child(setting_card(
+        .child(settings_page_header(
             t,
-            "storage",
-            "Saved speech audio cache",
-            format!("Cached WAV clips stored under {}", cache_dir.display()),
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    fluent_btn(t, false)
-                        .id("tts-clear-cache")
-                        .h(px(26.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = std::fs::remove_dir_all(&cache_dir);
-                            let _ = std::fs::create_dir_all(&cache_dir);
-                            this.state.lock().set_notice(InfoSeverity::Info, "Cleared TTS audio cache.");
-                            cx.notify();
-                        }))
-                        .child("Clear cache"),
-                )
-                .child(
-                    fluent_btn(t, false)
-                        .id("tts-open-cache")
-                        .h(px(26.0))
-                        .on_click(move |_, _, _| {
-                            let _ = std::fs::create_dir_all(&cache_dir_open);
-                            let _ = open::that(&cache_dir_open);
-                        })
-                        .child(fluent_icon("folder", 12.0, t.text_primary)),
-                ),
+            "Text-to-Speech & Speech-to-Speech",
+            "Select a TTS engine below to configure its specific voices, parameters, and live dubbing output device.",
+            fluent_btn(t, false)
+                .id("tts-reset-def")
+                .h(px(28.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.tts_studio = Default::default();
+                    s.config.s2s.speed = 1.0;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child("Reset Defaults"),
         ))
-        // Horizontal Engine Tabs (System OS Speech / Kokoro-ONNX / Piper-TTS / Cloud TTS)
+        // Horizontal Engine Tabs (distinct settings per engine!)
         .child(
             div()
                 .flex()
@@ -1243,15 +2105,78 @@ pub fn render_tts_studio_settings(
                 .child(tts_tab("system", "System OS Speech", cx))
                 .child(tts_tab("kokoro", "Kokoro-ONNX", cx))
                 .child(tts_tab("piper", "Piper-TTS", cx))
+                .child(tts_tab("edge", "Edge TTS (Free)", cx))
                 .child(tts_tab("cloud", "Cloud TTS", cx)),
         )
-        // Voice Preview Card (Image #8)
+        // Engine-specific controls
+        .child(engine_body)
+        // Shared Live S2S Output & Voice Preview Card
         .child(
             group_box(t)
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Voice preview"))
+                .gap(px(10.0))
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Speech-to-Speech Output & Voice Preview"))
+                .child(setting_card(
+                    t,
+                    "headphones",
+                    "Live Speech-to-Speech Dubbing",
+                    "Automatically speak live translated subtitles through the chosen playback device.",
+                    div()
+                        .id("tts-s2s-sw")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.s2s.enabled = !s.config.s2s.enabled;
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(fluent_switch(t, s2s.enabled)),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Playback device:"))
+                        .child(
+                            combo_trigger_with_leading(
+                                t,
+                                Some(fluent_icon("speaker", 13.0, t.accent).into_any_element()),
+                                out_dev_lbl,
+                                false,
+                            )
+                            .id("tts-out-dev-cb")
+                            .flex_1()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
+                                            width: 320.0,
+                                            max_height: 240.0,
+                                            searchable: true,
+                                            options: out_opts.clone(),
+                                            on_select: Arc::new(move |val| {
+                                                let mut s = st_cb.lock();
+                                                s.config.s2s.output_device = if val == "__default__" {
+                                                    None
+                                                } else {
+                                                    Some(val)
+                                                };
+                                                s.save_all();
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
@@ -1265,7 +2190,7 @@ pub fn render_tts_studio_settings(
                                 false,
                                 ActionGuard::check(
                                     !app.s2s_test_input.read(cx).value().trim().is_empty(),
-                                    "Synthesize preview sentence with the active voice",
+                                    "Synthesize preview sentence with the active engine",
                                     "Enter a preview sentence first",
                                 ),
                                 cx.listener(|this, _, _, cx| {
@@ -1273,9 +2198,16 @@ pub fn render_tts_studio_settings(
                                     let (spec_opt, voice, speed, out_dev, rt) = {
                                         let s = this.state.lock();
                                         let tts_p = s.profiles.active_tts();
+                                        let v = match s.config.tts_studio.active_engine.as_str() {
+                                            "system" => s.config.tts_studio.system_voice.clone(),
+                                            "piper" => s.config.tts_studio.piper_voice_model.clone(),
+                                            "edge" => s.config.tts_studio.edge_voice.clone(),
+                                            "cloud" => s.config.tts_studio.cloud_voice.clone(),
+                                            _ => s.config.tts_studio.default_voice.clone(),
+                                        };
                                         (
                                             s.registry.get(&tts_p.model_id).map(|m| m.spec),
-                                            s.config.tts_studio.default_voice.clone(),
+                                            v,
                                             s.config.tts_studio.speaking_speed,
                                             s.config.s2s.output_device.clone(),
                                             s.tokio_rt.clone(),
@@ -1302,318 +2234,41 @@ pub fn render_tts_studio_settings(
                         ),
                 ),
         )
-        // 3-Step Readiness Stepper (Image #8)
-        .child(
+        // Saved Speech Audio Cache Bar
+        .child(setting_card(
+            t,
+            "storage",
+            "Saved speech audio cache",
+            format!("Cached WAV clips stored under {}", cache_dir.display()),
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .child(stepper_step(
-                    t,
-                    "1",
-                    "Runtime",
-                    if onnx_ready || tts.active_engine == "system" { "Ready" } else { "Optional pack" },
-                    onnx_ready || tts.active_engine == "system",
-                    !onnx_ready,
-                ))
-                .child(stepper_step(
-                    t,
-                    "2",
-                    "Voice files",
-                    if kokoro_ready || tts.active_engine == "system" { "Installed" } else { "Not downloaded" },
-                    kokoro_ready || tts.active_engine == "system",
-                    !kokoro_ready,
-                ))
-                .child(stepper_step(t, "3", "Preview", "Test voice", false, kokoro_ready)),
-        )
-        // Compute Device Toggle (CPU / GPU)
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Compute Device"))
+                .gap(px(6.0))
                 .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .child(
-                            fluent_btn(t, !is_gpu)
-                                .id("tts-dev-cpu")
-                                .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.tts_studio.compute_device = ComputeDevice::Cpu;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("CPU"),
-                        )
-                        .child(
-                            fluent_btn(t, is_gpu)
-                                .id("tts-dev-gpu")
-                                .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.tts_studio.compute_device = ComputeDevice::Auto;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("GPU (CUDA / DirectML)"),
-                        ),
-                ),
-        )
-        // Step 1 & Step 2 Paths (Image #8 & #9)
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Step 1 & 2: Managed Runtime & Model Weights"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_xs()
-                        .child(div().text_color(t.text_secondary).child(format!("Runtime folder: {}", rt_dir.display())))
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tts-open-rt")
-                                .h(px(26.0))
-                                .on_click(move |_, _, _| { let _ = open::that(&rt_dir_open); })
-                                .child("Open folder"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_xs()
-                        .child(div().text_color(t.text_secondary).child(format!("Model folder: {}", mdl_dir.display())))
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tts-open-mdl")
-                                .h(px(26.0))
-                                .on_click(move |_, _, _| { let _ = open::that(&mdl_dir_open); })
-                                .child("Open folder"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(div().w(px(120.0)).text_xs().text_color(t.text_secondary).child("Model variant:"))
-                        .child(
-                            combo_trigger(t, tts.kokoro_variant.clone(), false)
-                                .id("tts-variant-cb")
-                                .flex_1()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let cur = this.state.lock().config.tts_studio.kokoro_variant.clone();
-                                        let opts = [
-                                            "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)",
-                                            "Kokoro v1.0 (FP16 · Balanced) (~169 MB)",
-                                            "Kokoro v1.0 (INT8 · Compact) (~88 MB)",
-                                        ]
-                                        .into_iter()
-                                        .map(|v| DropdownOption::simple(v, v, cur == v))
-                                        .collect();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
-                                                width: 320.0,
-                                                max_height: 160.0,
-                                                searchable: false,
-                                                options: opts,
-                                                on_select: Arc::new(move |val| {
-                                                    let mut s = st_cb.lock();
-                                                    s.config.tts_studio.kokoro_variant = val;
-                                                    s.save_all();
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                        ),
-                ),
-        )
-        // Voice & Synthesis Settings (Real ComboBoxes)
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Voice & Synthesis Settings"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Default voice:"))
-                        .child(
-                            combo_trigger(t, tts.default_voice.clone(), false)
-                                .id("tts-voice-cb")
-                                .flex_1()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
-                                                width: 300.0,
-                                                max_height: 280.0,
-                                                searchable: true,
-                                                options: voice_opts.clone(),
-                                                on_select: Arc::new(move |val| {
-                                                    let mut s = st_cb.lock();
-                                                    s.config.tts_studio.default_voice = val;
-                                                    s.save_all();
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Phonemizer language:"))
-                        .child(
-                            combo_trigger(t, tts.phonemizer_lang.clone(), false)
-                                .id("tts-phon-cb")
-                                .flex_1()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let cur = this.state.lock().config.tts_studio.phonemizer_lang.clone();
-                                        let opts = [
-                                            "Automatic (match text and voice)",
-                                            "English (US)",
-                                            "English (UK)",
-                                            "Japanese",
-                                            "Chinese (Mandarin)",
-                                            "Spanish",
-                                            "French",
-                                        ]
-                                        .into_iter()
-                                        .map(|v| DropdownOption::simple(v, v, cur == v))
-                                        .collect();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
-                                                width: 280.0,
-                                                max_height: 240.0,
-                                                searchable: false,
-                                                options: opts,
-                                                on_select: Arc::new(move |val| {
-                                                    let mut s = st_cb.lock();
-                                                    s.config.tts_studio.phonemizer_lang = val;
-                                                    s.save_all();
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Speaking speed:"))
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tts-spd-dn")
-                                .h(px(26.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = (s.config.tts_studio.speaking_speed - 0.1).max(0.5);
-                                    s.config.tts_studio.speaking_speed = next;
-                                    s.config.s2s.speed = next;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("-0.1x"),
-                        )
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(format!("{:.2}x", tts.speaking_speed)),
-                        )
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tts-spd-up")
-                                .h(px(26.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = (s.config.tts_studio.speaking_speed + 0.1).min(2.0);
-                                    s.config.tts_studio.speaking_speed = next;
-                                    s.config.s2s.speed = next;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("+0.1x"),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tts-reset-def")
-                                .h(px(26.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.tts_studio = Default::default();
-                                    s.config.s2s.speed = 1.0;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("Reset defaults"),
-                        ),
-                )
-                .child(setting_card(
-                    t,
-                    "headphones",
-                    "Live Speech-to-Speech Dubbing",
-                    format!(
-                        "Automatically speak live translations on {}",
-                        s2s.output_device.as_deref().unwrap_or("System Default Output")
-                    ),
-                    div()
-                        .id("tts-s2s-sw")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.s2s.enabled = !s.config.s2s.enabled;
-                            s.save_all();
+                    fluent_btn(t, false)
+                        .id("tts-clear-cache")
+                        .h(px(26.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = std::fs::remove_dir_all(&cache_dir);
+                            let _ = std::fs::create_dir_all(&cache_dir);
+                            this.state
+                                .lock()
+                                .set_notice(InfoSeverity::Info, "Cleared TTS audio cache.");
                             cx.notify();
                         }))
-                        .child(fluent_switch(t, s2s.enabled)),
-                )),
-        )
+                        .child("Clear cache"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("tts-open-cache")
+                        .h(px(26.0))
+                        .on_click(move |_, _, _| {
+                            let _ = std::fs::create_dir_all(&cache_dir_open);
+                            let _ = open::that(&cache_dir_open);
+                        })
+                        .child(fluent_icon("folder", 12.0, t.text_primary)),
+                ),
+        ))
 }
 
 // ---------------------------------------------------------------------------

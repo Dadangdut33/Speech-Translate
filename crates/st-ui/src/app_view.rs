@@ -457,6 +457,31 @@ impl SpeechTranslateApp {
                                             }
                                         }
                                         UiEvent::QuitApp => {
+                                            let h = st_ev.lock().main_window_handle;
+                                            if let Some(win_h) = h {
+                                                let _ = win_h.update(app, |_, win, _| {
+                                                    let mut s = st_ev.lock();
+                                                    if s.config.remember_window_size {
+                                                        let is_max = win.is_maximized();
+                                                        let is_fs = win.is_fullscreen();
+                                                        s.config.last_window_maximized = is_max;
+                                                        s.config.last_window_fullscreen = is_fs;
+                                                        if !is_max && !is_fs {
+                                                            if let Some((x, y, w, h)) =
+                                                                crate::platform::get_window_screen_rect_logical(win)
+                                                            {
+                                                                if w >= 600.0 && h >= 420.0 {
+                                                                    s.config.last_window_x = Some(x);
+                                                                    s.config.last_window_y = Some(y);
+                                                                    s.config.last_window_width = Some(w);
+                                                                    s.config.last_window_height = Some(h);
+                                                                }
+                                                            }
+                                                        }
+                                                        s.save_all();
+                                                    }
+                                                });
+                                            }
                                             st_ev.lock().quitting = true;
                                             app.quit();
                                         }

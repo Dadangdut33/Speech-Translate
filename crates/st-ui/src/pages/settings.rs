@@ -136,7 +136,6 @@ pub fn render_settings_page(
         SettingsSection::OverlayToolbar => {
             settings_extra::render_overlay_toolbar_settings(app, t, cx)
         }
-        SettingsSection::CustomTasks => settings_extra::render_custom_tasks_settings(app, t, cx),
         SettingsSection::IpcBridge => render_ipc(app, t, cx),
         SettingsSection::Performance => settings_extra::render_performance_settings(app, t, cx),
         SettingsSection::Storage => render_storage(app, t, cx),
@@ -1601,7 +1600,72 @@ fn render_translation(
                 web_params.update_session_after_seconds / 60
             );
 
-            d.child(setting_card(
+            d.child(
+                group_box(t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(fluent_icon("info", 14.0, t.accent))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child("Dynamic Language Catalog & Attribution (uliontse/translators)"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        fluent_btn(t, false)
+                                            .id("wp-refresh-langs")
+                                            .h(px(24.0))
+                                            .px(px(8.0))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.refresh_dynamic_languages_cache();
+                                                this.state.lock().set_notice(
+                                                    InfoSeverity::Info,
+                                                    "Refreshing dynamic language lists in background...",
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(fluent_icon("refresh", 11.0, t.text_primary))
+                                            .child("Refresh Languages"),
+                                    )
+                                    .child(
+                                        fluent_btn(t, false)
+                                            .id("wp-open-uliontse")
+                                            .h(px(24.0))
+                                            .px(px(8.0))
+                                            .on_click(|_, _, _| {
+                                                let _ = open::that("https://github.com/uliontse/translators");
+                                            })
+                                            .child("uliontse/translators"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(t.text_muted)
+                            .child("Free web translation architecture and request parameters are inspired by uliontse/translators. Supported language lists are dynamically fetched where endpoints expose them and cached locally under {base_dir}/cache/languages.json with per-engine fallback. Because free web endpoints are unofficial interfaces subject to upstream rate limits or changes, enable Fallback Chain or use official APIs / Offline ONNX NMT for heavy workloads."),
+                    ),
+            )
+            .child(setting_card(
                 t,
                 "sliders",
                 "Request Timeout",
@@ -2958,6 +3022,174 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
+            "globe",
+            "Show language flags",
+            "Display country/language flags next to language names in dropdowns and toolbar triggers.",
+            div()
+                .id("gen-lang-flags")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.show_language_flags = !s.config.show_language_flags;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.show_language_flags)),
+        ))
+        .child(setting_card(
+            t,
+            "translate",
+            "Show language codes",
+            "Display ISO codes (such as [EN], [JA], [ID]) alongside language names in selectors.",
+            div()
+                .id("gen-lang-codes")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.show_language_codes = !s.config.show_language_codes;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.show_language_codes)),
+        ))
+        .child(setting_card(
+            t,
+            "layout",
+            "Remember previous window size & state",
+            "Restore the main window's last dimensions, position, maximized, and fullscreen state on launch.",
+            div()
+                .id("gen-rem-win")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.remember_window_size = !s.config.remember_window_size;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.remember_window_size)),
+        ))
+        .child(setting_card(
+            t,
+            "overlay",
+            "Initial Window Size",
+            format!(
+                "Default startup size ({:.0} x {:.0} px) when Remember Window Size is off or on first launch.",
+                cfg.initial_window_width, cfg.initial_window_height
+            ),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    combo_trigger(
+                        t,
+                        format!(
+                            "{:.0} x {:.0}",
+                            cfg.initial_window_width, cfg.initial_window_height
+                        ),
+                        false,
+                    )
+                    .id("gen-init-size-cb")
+                    .w(px(148.0))
+                    .h(px(28.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let (cw, ch) = {
+                                let s = this.state.lock();
+                                (s.config.initial_window_width, s.config.initial_window_height)
+                            };
+                            let presets = [
+                                ("1024x680", "1024 x 680 (Compact)"),
+                                ("1240x760", "1240 x 760 (Default)"),
+                                ("1440x860", "1440 x 860 (Wide)"),
+                                ("1600x940", "1600 x 940 (Large)"),
+                                ("1920x1080", "1920 x 1080 (Full HD)"),
+                            ];
+                            let cur_key = format!("{cw:.0}x{ch:.0}");
+                            let opts = presets
+                                .into_iter()
+                                .map(|(k, lbl)| DropdownOption::simple(k, lbl, cur_key == k))
+                                .collect();
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(win, ev.position, 210.0),
+                                    width: 210.0,
+                                    max_height: 220.0,
+                                    searchable: false,
+                                    options: opts,
+                                    on_select: Arc::new(move |val| {
+                                        if let Some((w_s, h_s)) = val.split_once('x') {
+                                            if let (Ok(w), Ok(h)) = (w_s.parse::<f32>(), h_s.parse::<f32>()) {
+                                                let mut s = st_cb.lock();
+                                                s.config.initial_window_width = w.clamp(760.0, 3840.0);
+                                                s.config.initial_window_height = h.clamp(520.0, 2160.0);
+                                                s.save_all();
+                                            }
+                                        }
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-init-w-dn")
+                        .h(px(28.0))
+                        .px(px(6.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.initial_window_width = (s.config.initial_window_width - 40.0).max(760.0);
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child("W-"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-init-w-up")
+                        .h(px(28.0))
+                        .px(px(6.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.initial_window_width = (s.config.initial_window_width + 40.0).min(3840.0);
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child("W+"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-init-h-dn")
+                        .h(px(28.0))
+                        .px(px(6.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.initial_window_height = (s.config.initial_window_height - 40.0).max(520.0);
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child("H-"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-init-h-up")
+                        .h(px(28.0))
+                        .px(px(6.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.initial_window_height = (s.config.initial_window_height + 40.0).min(2160.0);
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child("H+"),
+                ),
+        ))
+        .child(setting_card(
+            t,
             "overlay",
             "Close to system tray",
             "Keep Speech Translate running quietly in the system tray when clicking the window close button (X).",
@@ -4077,12 +4309,12 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                             fluent_btn(t, false)
                                 .id("ov-go-tasks")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigate_to_settings_section(
-                                        SettingsSection::CustomTasks,
+                                    crate::task_editor_window::CustomTasksManagerWindow::open(
+                                        this.state.clone(),
                                         cx,
                                     );
                                 }))
-                                .child(fluent_icon("zap", 13.0, t.text_primary))
+                                .child(fluent_icon("star", 13.0, t.accent))
                                 .child("Custom Tasks"),
                         ),
                 ),
@@ -4148,6 +4380,226 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                 }))
                 .child(fluent_switch(t, ov.lock_position)),
         ))
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("YouTube Subtitle Style"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .child("Frameless caption mode with rounded dark pills hugging each line (also toggleable directly on the overlay toolbar)."),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("ov-yt-style-sw")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.subtitle_style_enabled =
+                                        !s.config.overlay.subtitle_style_enabled;
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                                .child(fluent_switch(t, ov.subtitle_style_enabled)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Caption pill opacity:"))
+                        .child(fluent_slider(
+                            "ov-yt-op-sl",
+                            t,
+                            ((ov.subtitle_pill_opacity - 0.15) / 0.85).clamp(0.0, 1.0),
+                            cx.listener(|this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.overlay.subtitle_pill_opacity =
+                                    ((0.15 + *v * 0.85) * 100.0).round() / 100.0;
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", ov.subtitle_pill_opacity * 100.0))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Caption font scale:"))
+                        .child(fluent_slider(
+                            "ov-yt-scale-sl",
+                            t,
+                            ((ov.subtitle_font_scale - 0.8) / 1.2).clamp(0.0, 1.0),
+                            cx.listener(|this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.overlay.subtitle_font_scale =
+                                    ((0.8 + *v * 1.2) * 20.0).round() / 20.0;
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}x", ov.subtitle_font_scale))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Pill corner radius:"))
+                        .child(
+                            combo_trigger(t, format!("{:.0} px", ov.subtitle_pill_radius), false)
+                                .id("ov-yt-rad-cb")
+                                .w(px(150.0))
+                                .h(px(28.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let cur = this.state.lock().config.overlay.subtitle_pill_radius;
+                                        let opts = [
+                                            ("0", "0 px (Square)"),
+                                            ("4", "4 px (Subtle)"),
+                                            ("6", "6 px (YouTube)"),
+                                            ("10", "10 px (Soft Pill)"),
+                                            ("14", "14 px (Rounded)"),
+                                        ]
+                                        .into_iter()
+                                        .map(|(k, lbl)| {
+                                            DropdownOption::simple(
+                                                k,
+                                                lbl,
+                                                (cur - k.parse::<f32>().unwrap_or(6.0)).abs() < 0.5,
+                                            )
+                                        })
+                                        .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 180.0),
+                                                width: 180.0,
+                                                max_height: 200.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    if let Ok(r) = val.parse::<f32>() {
+                                                        let mut s = st_cb.lock();
+                                                        s.config.overlay.subtitle_pill_radius = r;
+                                                        s.save_all();
+                                                    }
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Pill background color:"))
+                        .child(
+                            combo_trigger(t, ov.subtitle_pill_bg_hex.clone(), false)
+                                .id("ov-yt-bg-cb")
+                                .w(px(180.0))
+                                .h(px(28.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let cur = this.state.lock().config.overlay.subtitle_pill_bg_hex.clone();
+                                        let opts = [
+                                            ("#080808", "YouTube Black (#080808)"),
+                                            ("#000000", "Pure Black (#000000)"),
+                                            ("#18181B", "Charcoal (#18181B)"),
+                                            ("#0F172A", "Midnight Navy (#0F172A)"),
+                                        ]
+                                        .into_iter()
+                                        .map(|(k, lbl)| DropdownOption::simple(k, lbl, cur.eq_ignore_ascii_case(k)))
+                                        .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 210.0),
+                                                width: 210.0,
+                                                max_height: 180.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.overlay.subtitle_pill_bg_hex = val;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(18.0))
+                        .child(
+                            div()
+                                .id("ov-yt-center-cb")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.subtitle_center_align =
+                                        !s.config.overlay.subtitle_center_align;
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                                .child(fluent_checkbox(t, ov.subtitle_center_align, "Center-align captions")),
+                        )
+                        .child(
+                            div()
+                                .id("ov-yt-border-cb")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.subtitle_hide_border_idle =
+                                        !s.config.overlay.subtitle_hide_border_idle;
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                                .child(fluent_checkbox(
+                                    t,
+                                    ov.subtitle_hide_border_idle,
+                                    "Hide outer window border when idle",
+                                )),
+                        ),
+                ),
+        )
 }
 
 fn render_ipc(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
