@@ -25,7 +25,7 @@ enum Commands {
         #[arg(value_parser = ["start", "stop", "toggle"])]
         action: String,
     },
-    /// Clear live subtitle overlays (#85)
+    /// Clear live subtitle overlays
     ClearSubtitles,
     /// Toggle floating subtitle overlay window
     ToggleOverlay,

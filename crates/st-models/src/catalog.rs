@@ -10,7 +10,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "whisper-tiny-q5_1".into(),
             display_name: "Whisper Tiny (Q5_1)".into(),
-            description: "Ultra-lightweight quantized GGML model for low-end CPUs & instant testing (#43, #76).".into(),
+            description: "Ultra-lightweight quantized GGML model for low-end CPUs and instant testing.".into(),
             kind: ModelKind::Asr,
             runtime: ModelRuntime::WhisperCpp,
             quantization: Quantization::Q5_1,
@@ -82,7 +82,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "whisper-medium-q5_0".into(),
             display_name: "Whisper Medium (Q5_0)".into(),
-            description: "High-accuracy multilingual GGML quantized to fit comfortably in 4GB VRAM (#97).".into(),
+            description: "High-accuracy multilingual GGML quantized to fit comfortably in 4GB VRAM.".into(),
             kind: ModelKind::Asr,
             runtime: ModelRuntime::WhisperCpp,
             quantization: Quantization::Q5_0,
@@ -106,7 +106,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "whisper-distil-large-v3-q5_0".into(),
             display_name: "Distil-Whisper Large-v3 (Q5_0)".into(),
-            description: "Distilled Large-v3 for English: ~6x faster than Large-v3 and fits 4GB VRAM (#97).".into(),
+            description: "Distilled Large-v3 for English: ~6x faster than Large-v3 and fits 4GB VRAM.".into(),
             kind: ModelKind::Asr,
             runtime: ModelRuntime::WhisperCpp,
             quantization: Quantization::Q5_0,
@@ -308,7 +308,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "cloud-custom-openai".into(),
             display_name: "Custom Remote ASR (Colab / Self-Hosted)".into(),
-            description: "Point to any OpenAI-compatible transcription server (Google Colab, Faster-Whisper-Server, WhisperX API) (#79).".into(),
+            description: "Point to any OpenAI-compatible transcription server (Google Colab, Faster-Whisper-Server, WhisperX API).".into(),
             kind: ModelKind::Asr,
             runtime: ModelRuntime::CloudCustomOpenAi,
             quantization: Quantization::Cloud,
@@ -356,7 +356,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "wav2vec2-align-en".into(),
             display_name: "Wav2Vec2 CTC Forced Aligner (EN)".into(),
-            description: "WhisperX-grade phoneme forced alignment for millisecond word timestamps (#38, #86).".into(),
+            description: "WhisperX-grade phoneme forced alignment for millisecond word timestamps.".into(),
             kind: ModelKind::Alignment,
             runtime: ModelRuntime::OnnxWav2Vec2Align,
             quantization: Quantization::Int8,
@@ -380,7 +380,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "pyannote-diarize-v3".into(),
             display_name: "Pyannote Segmentation + WeSpeaker (ONNX)".into(),
-            description: "Offline & real-time speaker diarization identifying who spoke when (#72, #94).".into(),
+            description: "Offline and real-time speaker diarization identifying who spoke when.".into(),
             kind: ModelKind::Diarization,
             runtime: ModelRuntime::OnnxPyannoteDiarize,
             quantization: Quantization::Int8,
@@ -434,7 +434,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "kokoro-82m-onnx".into(),
             display_name: "Kokoro-82M Neural TTS (ONNX)".into(),
-            description: "Studio-quality local 82M-parameter TTS for real-time Speech-to-Speech (#65).".into(),
+            description: "Studio-quality local 82M-parameter TTS for real-time Speech-to-Speech.".into(),
             kind: ModelKind::Tts,
             runtime: ModelRuntime::OnnxKokoroTts,
             quantization: Quantization::Int8,
@@ -458,7 +458,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "piper-en-amy".into(),
             display_name: "Piper VITS • English (Amy)".into(),
-            description: "Lightweight local CPU TTS voice for instant speech synthesis (#65).".into(),
+            description: "Lightweight local CPU TTS voice for instant speech synthesis.".into(),
             kind: ModelKind::Tts,
             runtime: ModelRuntime::OnnxPiperTts,
             quantization: Quantization::Fp32,
@@ -485,7 +485,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "cloud-edge-tts".into(),
             display_name: "Microsoft Edge Neural TTS (Cloud)".into(),
-            description: "Free multilingual cloud voices across 100+ languages for Speech-to-Speech (#65).".into(),
+            description: "Free multilingual cloud voices across 100+ languages for Speech-to-Speech.".into(),
             kind: ModelKind::Tts,
             runtime: ModelRuntime::CloudEdgeTts,
             quantization: Quantization::Cloud,
