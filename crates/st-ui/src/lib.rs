@@ -1,5 +1,6 @@
 pub mod anim;
 pub mod app_view;
+pub mod dropdown_window;
 pub mod editor_window;
 pub mod fluent;
 pub mod icons;
@@ -7,6 +8,7 @@ pub mod overlay;
 pub mod pages;
 pub mod platform;
 pub mod state;
+pub mod task_editor_window;
 pub mod text_input;
 
 pub use anim::UiAnimator;

@@ -772,3 +772,101 @@ pub fn section_label(t: FluentTheme, text: impl Into<SharedString>) -> Div {
         .pb(px(4.0))
         .child(text.into())
 }
+
+/// Reusable Fluent Pagination Bar for all tables (Hallucinations, Key Overrides, Models, Languages, History, Audio Devices).
+pub fn fluent_pagination_bar(
+    t: FluentTheme,
+    id_prefix: &str,
+    page: usize,
+    page_size: usize,
+    total_items: usize,
+    on_first: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_prev: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_next: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_last: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let total_pages = total_items.div_ceil(page_size.max(1)).max(1);
+    let safe_page = page.min(total_pages - 1);
+    let start = if total_items == 0 {
+        0
+    } else {
+        safe_page * page_size + 1
+    };
+    let end = ((safe_page + 1) * page_size).min(total_items);
+    let can_prev = safe_page > 0;
+    let can_next = safe_page + 1 < total_pages;
+
+    div()
+        .px(px(10.0))
+        .py(px(6.0))
+        .bg(t.bg_control)
+        .border_t_1()
+        .border_color(t.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(t.text_muted)
+                .child(format!(
+                    "Showing {start}-{end} of {total_items}  ·  Page {} / {total_pages}",
+                    safe_page + 1
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    guarded_btn(
+                        t,
+                        SharedString::from(format!("{id_prefix}-pg-first")),
+                        false,
+                        ActionGuard::check(can_prev, "First page", "Already on first page"),
+                        on_first,
+                    )
+                    .h(px(24.0))
+                    .px(px(7.0))
+                    .child("<<"),
+                )
+                .child(
+                    guarded_btn(
+                        t,
+                        SharedString::from(format!("{id_prefix}-pg-prev")),
+                        false,
+                        ActionGuard::check(can_prev, "Previous page", "Already on first page"),
+                        on_prev,
+                    )
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .child("Prev"),
+                )
+                .child(
+                    guarded_btn(
+                        t,
+                        SharedString::from(format!("{id_prefix}-pg-next")),
+                        false,
+                        ActionGuard::check(can_next, "Next page", "Already on last page"),
+                        on_next,
+                    )
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .child("Next"),
+                )
+                .child(
+                    guarded_btn(
+                        t,
+                        SharedString::from(format!("{id_prefix}-pg-last")),
+                        false,
+                        ActionGuard::check(can_next, "Last page", "Already on last page"),
+                        on_last,
+                    )
+                    .h(px(24.0))
+                    .px(px(7.0))
+                    .child(">>"),
+                ),
+        )
+}
