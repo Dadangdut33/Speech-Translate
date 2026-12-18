@@ -1,0 +1,28 @@
+[package]
+name = "st-asr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+whisper-cpp = ["dep:whisper-rs"]
+whisper-vulkan = ["whisper-cpp", "whisper-rs/vulkan"]
+whisper-cuda = ["whisper-cpp", "whisper-rs/cuda"]
+whisper-metal = ["whisper-cpp", "whisper-rs/metal"]
+onnx-runtime = ["dep:ort"]
+
+[dependencies]
+st-core.workspace = true
+st-models.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+hound.workspace = true
+whisper-rs = { workspace = true, optional = true }
+ort = { workspace = true, optional = true }
