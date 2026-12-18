@@ -30,6 +30,8 @@ parking_lot = "0.12"
 # Serialization & data
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+rusqlite = { version = "0.37", features = ["bundled"] }
+regex = "1.11"
 uuid = { version = "1.18", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 

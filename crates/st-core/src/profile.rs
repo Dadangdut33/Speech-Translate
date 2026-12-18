@@ -71,6 +71,13 @@ pub struct AsrEngineProfile {
     pub enable_forced_alignment: bool,
     #[serde(default)]
     pub enable_diarization: bool,
+    /// Multi-select list of Hallucination Filter Pack IDs applied to this ASR profile.
+    #[serde(default = "default_hallucination_pack_ids")]
+    pub hallucination_pack_ids: Vec<String>,
+}
+
+fn default_hallucination_pack_ids() -> Vec<String> {
+    vec!["global-whisper".into(), "en-broadcast".into()]
 }
 
 impl AsrEngineProfile {
@@ -213,6 +220,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                hallucination_pack_ids: default_hallucination_pack_ids(),
             },
             AsrEngineProfile {
                 id: "whisper-turbo-gpu".into(),
@@ -226,6 +234,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: true,
                 enable_diarization: false,
+                hallucination_pack_ids: default_hallucination_pack_ids(),
             },
             AsrEngineProfile {
                 id: "whisper-distil-en".into(),
@@ -239,6 +248,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                hallucination_pack_ids: default_hallucination_pack_ids(),
             },
             AsrEngineProfile {
                 id: "onnx-parakeet-v2".into(),
@@ -252,6 +262,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                hallucination_pack_ids: vec!["global-whisper".into()],
             },
             AsrEngineProfile {
                 id: "onnx-sensevoice".into(),
@@ -265,6 +276,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                hallucination_pack_ids: vec!["global-whisper".into(), "ja-stream".into()],
             },
             AsrEngineProfile {
                 id: "cloud-groq-turbo".into(),
@@ -278,6 +290,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                hallucination_pack_ids: default_hallucination_pack_ids(),
             },
         ];
 
@@ -285,12 +298,54 @@ impl Default for ProfileStore {
         let translator_profiles = vec![
             TranslatorProfile {
                 id: "web-google".into(),
-                name: "Google Translate".into(),
+                name: "Google Translate (Free)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::Google,
+                kind: TranslatorKind::WebFree { provider: "google".into() },
                 base_url: "https://translate.googleapis.com".into(),
                 api_key: String::new(),
-                model: String::new(),
+                model: "google".into(),
+                timeout_secs: 15,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "web-bing".into(),
+                name: "Bing / Microsoft (Free)".into(),
+                tab: TranslatorTab::WebTranslators,
+                kind: TranslatorKind::WebFree { provider: "bing".into() },
+                base_url: "https://www.bing.com/translator".into(),
+                api_key: String::new(),
+                model: "bing".into(),
+                timeout_secs: 15,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "web-deepl-free".into(),
+                name: "DeepL Web (Free · No Key)".into(),
+                tab: TranslatorTab::WebTranslators,
+                kind: TranslatorKind::WebFree { provider: "deepl_web".into() },
+                base_url: "https://www2.deepl.com/jsonrpc".into(),
+                api_key: String::new(),
+                model: "deepl_web".into(),
+                timeout_secs: 15,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "web-lingva".into(),
+                name: "Lingva (Free · Privacy)".into(),
+                tab: TranslatorTab::WebTranslators,
+                kind: TranslatorKind::WebFree { provider: "lingva".into() },
+                base_url: "https://lingva.ml".into(),
+                api_key: String::new(),
+                model: "lingva".into(),
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -299,12 +354,12 @@ impl Default for ProfileStore {
             },
             TranslatorProfile {
                 id: "web-yandex".into(),
-                name: "Yandex Translate".into(),
+                name: "Yandex Translate (Free)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::Yandex,
-                base_url: "https://translate.api.cloud.yandex.net/translate/v2/translate".into(),
+                kind: TranslatorKind::WebFree { provider: "yandex_web".into() },
+                base_url: "https://translate.yandex.net".into(),
                 api_key: String::new(),
-                model: String::new(),
+                model: "yandex_web".into(),
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -313,12 +368,12 @@ impl Default for ProfileStore {
             },
             TranslatorProfile {
                 id: "web-mymemory".into(),
-                name: "MyMemory".into(),
+                name: "MyMemory (Free)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::MyMemory,
+                kind: TranslatorKind::WebFree { provider: "mymemory".into() },
                 base_url: "https://api.mymemory.translated.net".into(),
                 api_key: String::new(),
-                model: String::new(),
+                model: "mymemory".into(),
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
