@@ -77,7 +77,7 @@ pub struct AsrEngineProfile {
 }
 
 fn default_hallucination_pack_ids() -> Vec<String> {
-    vec!["global-whisper".into(), "en-broadcast".into()]
+    vec!["base-filter".into()]
 }
 
 impl AsrEngineProfile {
@@ -262,7 +262,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
-                hallucination_pack_ids: vec!["global-whisper".into()],
+                hallucination_pack_ids: vec!["base-filter".into()],
             },
             AsrEngineProfile {
                 id: "onnx-sensevoice".into(),
@@ -276,7 +276,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
-                hallucination_pack_ids: vec!["global-whisper".into(), "ja-stream".into()],
+                hallucination_pack_ids: vec!["base-filter".into()],
             },
             AsrEngineProfile {
                 id: "cloud-groq-turbo".into(),

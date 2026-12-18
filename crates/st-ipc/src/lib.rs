@@ -32,6 +32,7 @@ pub enum IpcCommand {
     ProfileList,
     ProfileUse { profile_id: String },
     OpenFiles { paths: Vec<String> },
+    ShowMainWindow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -206,10 +206,15 @@ impl AppDatabase {
                 packs.push(p);
             }
         }
-        if packs.is_empty() {
-            let defaults = HallucinationFilterPack::default_packs();
-            self.save_hallucination_packs(&defaults)?;
-            return Ok(defaults);
+        if packs.is_empty() || !packs.iter().any(|p| p.id == "base-filter") {
+            let mut next = vec![HallucinationFilterPack::default_base_pack()];
+            for p in packs {
+                if !matches!(p.id.as_str(), "global-whisper" | "en-broadcast" | "ja-stream") {
+                    next.push(p);
+                }
+            }
+            self.save_hallucination_packs(&next)?;
+            return Ok(next);
         }
         Ok(packs)
     }
@@ -318,7 +323,8 @@ mod tests {
         assert!(db.list_history(50).unwrap().is_empty());
 
         let packs = db.load_or_seed_hallucination_packs().unwrap();
-        assert!(packs.len() >= 3);
+        assert_eq!(packs[0].id, "base-filter");
+        assert!(packs[0].rules.len() > 200);
         let toolbar = db.load_or_seed_overlay_toolbar().unwrap();
         assert!(toolbar.len() >= 10);
         let tasks = db.load_or_seed_custom_tasks().unwrap();

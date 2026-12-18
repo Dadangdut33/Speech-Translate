@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Embedded curated Whisper hallucination filter list shipped with Speech-Translate.
+pub const BASE_HALLUCINATION_FILTER_JSON: &str =
+    include_str!("../../../assets/base_hallucination_filter.json");
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum HallucinationMatchMode {
@@ -38,7 +42,7 @@ impl HallucinationMatchMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HallucinationRule {
     pub id: String,
-    /// ISO language code (`"en"`, `"ja"`, `"id"`, etc.) or `"*"` for all languages.
+    /// Language name or code (`"english"`, `"en"`, `"japanese"`, `"*"` for all languages).
     pub language: String,
     pub pattern: String,
     #[serde(default)]
@@ -51,13 +55,18 @@ fn default_rule_enabled() -> bool {
     true
 }
 
-/// A named, user-modifiable pack of hallucination suppression rules.
-/// Multiple packs can be assigned to each ASR model / profile independently.
+/// A named, user-modifiable filter list with optional customizable tags.
+/// By default, ships with the real `Base Filter` parsed from `assets/base_hallucination_filter.json`.
+/// Users can edit rules, add/remove tags, create additional custom filters, and assign one or more
+/// filters to any ASR model / profile.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HallucinationFilterPack {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// Customizable user tags (e.g. `["base", "whisper"]`).
+    #[serde(default)]
+    pub tags: Vec<String>,
     #[serde(default = "default_rule_enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -79,140 +88,61 @@ fn default_punct() -> String {
 }
 
 impl HallucinationFilterPack {
+    /// Builds the default `Base Filter` directly from `assets/base_hallucination_filter.json`.
+    pub fn default_base_pack() -> Self {
+        let mut rules = Vec::new();
+        if let Ok(map) =
+            serde_json::from_str::<HashMap<String, Vec<String>>>(BASE_HALLUCINATION_FILTER_JSON)
+        {
+            let mut langs: Vec<String> = map.keys().cloned().collect();
+            langs.sort();
+            let mut idx = 1usize;
+            for lang in langs {
+                if let Some(phrases) = map.get(&lang) {
+                    for phrase in phrases {
+                        let trimmed = phrase.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        rules.push(HallucinationRule {
+                            id: format!("base-{idx}"),
+                            language: lang.clone(),
+                            pattern: trimmed.to_string(),
+                            match_mode: HallucinationMatchMode::Fuzzy,
+                            enabled: true,
+                        });
+                        idx += 1;
+                    }
+                }
+            }
+        }
+        Self {
+            id: "base-filter".into(),
+            name: "Base Filter".into(),
+            description: "Built-in base hallucination filter loaded from base_hallucination_filter.json.".into(),
+            tags: vec!["base".into()],
+            enabled: true,
+            builtin: true,
+            case_sensitive: false,
+            similarity_threshold: 0.84,
+            ignore_punctuations: default_punct(),
+            rules,
+        }
+    }
+
     pub fn default_packs() -> Vec<Self> {
-        vec![
-            Self {
-                id: "global-whisper".into(),
-                name: "Global Whisper Silence Artifacts".into(),
-                description: "Common Whisper silence and music hallucination artifacts across all languages.".into(),
-                enabled: true,
-                builtin: true,
-                case_sensitive: false,
-                similarity_threshold: 0.84,
-                ignore_punctuations: default_punct(),
-                rules: vec![
-                    HallucinationRule {
-                        id: "gw-1".into(),
-                        language: "*".into(),
-                        pattern: "thank you".into(),
-                        match_mode: HallucinationMatchMode::Exact,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "gw-2".into(),
-                        language: "*".into(),
-                        pattern: "you".into(),
-                        match_mode: HallucinationMatchMode::Exact,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "gw-3".into(),
-                        language: "*".into(),
-                        pattern: r"^[\[\(]?(music|applause|laughter|silence|blank_audio)[\]\)]?$".into(),
-                        match_mode: HallucinationMatchMode::Regex,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "gw-4".into(),
-                        language: "*".into(),
-                        pattern: "mbc".into(),
-                        match_mode: HallucinationMatchMode::Exact,
-                        enabled: true,
-                    },
-                ],
-            },
-            Self {
-                id: "en-broadcast".into(),
-                name: "English YouTube & Broadcast".into(),
-                description: "English outro, caption credit, and subscribe hallucinations from training data.".into(),
-                enabled: true,
-                builtin: true,
-                case_sensitive: false,
-                similarity_threshold: 0.82,
-                ignore_punctuations: default_punct(),
-                rules: vec![
-                    HallucinationRule {
-                        id: "en-1".into(),
-                        language: "en".into(),
-                        pattern: "thank you for watching".into(),
-                        match_mode: HallucinationMatchMode::Fuzzy,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "en-2".into(),
-                        language: "en".into(),
-                        pattern: "thanks for watching".into(),
-                        match_mode: HallucinationMatchMode::Fuzzy,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "en-3".into(),
-                        language: "en".into(),
-                        pattern: "please subscribe".into(),
-                        match_mode: HallucinationMatchMode::Contains,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "en-4".into(),
-                        language: "en".into(),
-                        pattern: "subtitles by".into(),
-                        match_mode: HallucinationMatchMode::Contains,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "en-5".into(),
-                        language: "en".into(),
-                        pattern: "amara.org".into(),
-                        match_mode: HallucinationMatchMode::Contains,
-                        enabled: true,
-                    },
-                ],
-            },
-            Self {
-                id: "ja-stream".into(),
-                name: "Japanese Stream & Anime".into(),
-                description: "Common Japanese caption credit and silence hallucinations.".into(),
-                enabled: true,
-                builtin: true,
-                case_sensitive: false,
-                similarity_threshold: 0.85,
-                ignore_punctuations: default_punct(),
-                rules: vec![
-                    HallucinationRule {
-                        id: "ja-1".into(),
-                        language: "ja".into(),
-                        pattern: "ご視聴ありがとうございました".into(),
-                        match_mode: HallucinationMatchMode::Fuzzy,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "ja-2".into(),
-                        language: "ja".into(),
-                        pattern: "チャンネル登録よろしくお願いします".into(),
-                        match_mode: HallucinationMatchMode::Contains,
-                        enabled: true,
-                    },
-                    HallucinationRule {
-                        id: "ja-3".into(),
-                        language: "ja".into(),
-                        pattern: "字幕".into(),
-                        match_mode: HallucinationMatchMode::Exact,
-                        enabled: true,
-                    },
-                ],
-            },
-            Self {
-                id: "custom-user".into(),
-                name: "Custom User Filter".into(),
-                description: "Your own custom phrases and regex rules.".into(),
-                enabled: true,
-                builtin: false,
-                case_sensitive: false,
-                similarity_threshold: 0.84,
-                ignore_punctuations: default_punct(),
-                rules: Vec::new(),
-            },
-        ]
+        vec![Self::default_base_pack()]
+    }
+
+    /// Unique sorted list of languages present in this pack.
+    pub fn languages(&self) -> Vec<String> {
+        let mut set: std::collections::BTreeSet<String> = self
+            .rules
+            .iter()
+            .map(|r| r.language.clone())
+            .collect();
+        set.remove("");
+        set.into_iter().collect()
     }
 
     pub fn matches(&self, lang: &str, text: &str) -> bool {
@@ -230,14 +160,17 @@ impl HallucinationFilterPack {
         if norm_text.is_empty() {
             return true;
         }
-        let lang_lc = lang.to_lowercase();
+        let lang_aliases = language_match_aliases(lang);
 
         for rule in &self.rules {
             if !rule.enabled || rule.pattern.trim().is_empty() {
                 continue;
             }
             let rlang = rule.language.trim().to_lowercase();
-            if rlang != "*" && rlang != "auto" && !lang_lc.starts_with(&rlang) && lang_lc != "auto" {
+            let lang_matches = rlang == "*"
+                || rlang == "auto"
+                || lang_aliases.iter().any(|a| a == &rlang);
+            if !lang_matches {
                 continue;
             }
             match rule.match_mode {
@@ -287,11 +220,117 @@ impl HallucinationFilterPack {
         std::fs::write(path, json)
     }
 
+    /// Supports importing either our full `HallucinationFilterPack` JSON OR a legacy
+    /// `base_hallucination_filter.json` `{ "english": [...], "japanese": [...] }` dictionary!
     pub fn import_from_file(path: &Path) -> std::io::Result<Self> {
         let raw = std::fs::read_to_string(path)?;
-        serde_json::from_str(&raw)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        if let Ok(pack) = serde_json::from_str::<Self>(&raw) {
+            return Ok(pack);
+        }
+        if let Ok(map) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw) {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Imported Filter".into());
+            let mut rules = Vec::new();
+            let mut idx = 1usize;
+            let mut langs: Vec<String> = map.keys().cloned().collect();
+            langs.sort();
+            for lang in langs {
+                if let Some(phrases) = map.get(&lang) {
+                    for p in phrases {
+                        if !p.trim().is_empty() {
+                            rules.push(HallucinationRule {
+                                id: format!("imp-{idx}"),
+                                language: lang.clone(),
+                                pattern: p.trim().to_string(),
+                                match_mode: HallucinationMatchMode::Fuzzy,
+                                enabled: true,
+                            });
+                            idx += 1;
+                        }
+                    }
+                }
+            }
+            return Ok(Self {
+                id: format!("import-{}", stem.to_lowercase().replace(' ', "-")),
+                name: stem,
+                description: format!("Imported from {}", path.display()),
+                tags: vec!["imported".into()],
+                enabled: true,
+                builtin: false,
+                case_sensitive: false,
+                similarity_threshold: 0.84,
+                ignore_punctuations: default_punct(),
+                rules,
+            });
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "File is neither a FilterPack JSON nor a language->phrases JSON map",
+        ))
     }
+}
+
+/// Maps short ISO codes (like `"en"`, `"ja"`, `"id"`) to full language names used in `base_hallucination_filter.json`.
+fn language_match_aliases(code: &str) -> Vec<String> {
+    let lc = code.trim().to_lowercase();
+    if lc.is_empty() || lc == "auto" {
+        return vec!["auto".into(), "english".into(), "en".into()];
+    }
+    let mut out = vec![lc.clone()];
+    let mapped = match lc.as_str() {
+        "en" => Some("english"),
+        "ja" => Some("japanese"),
+        "id" => Some("indonesian"),
+        "zh" => Some("chinese"),
+        "ko" => Some("korean"),
+        "es" => Some("spanish"),
+        "fr" => Some("french"),
+        "de" => Some("german"),
+        "ru" => Some("russian"),
+        "pt" => Some("portuguese"),
+        "it" => Some("italian"),
+        "nl" => Some("dutch"),
+        "ar" => Some("arabic"),
+        "hi" => Some("hindi"),
+        "vi" => Some("vietnamese"),
+        "th" => Some("thai"),
+        "tr" => Some("turkish"),
+        "pl" => Some("polish"),
+        "uk" => Some("ukrainian"),
+        "af" => Some("afrikaans"),
+        "sq" => Some("albanian"),
+        "am" => Some("amharic"),
+        "hy" => Some("armenian"),
+        "az" => Some("azerbaijani"),
+        "bn" => Some("bengali"),
+        "bs" => Some("bosnian"),
+        "bg" => Some("bulgarian"),
+        "ca" => Some("catalan"),
+        "hr" => Some("croatian"),
+        "cs" => Some("czech"),
+        "da" => Some("danish"),
+        "fi" => Some("finnish"),
+        "el" => Some("greek"),
+        "he" => Some("hebrew"),
+        "hu" => Some("hungarian"),
+        "ms" => Some("malay"),
+        "no" => Some("norwegian"),
+        "fa" => Some("persian"),
+        "ro" => Some("romanian"),
+        "sr" => Some("serbian"),
+        "sk" => Some("slovak"),
+        "sv" => Some("swedish"),
+        "tl" => Some("tagalog"),
+        "ta" => Some("tamil"),
+        "ur" => Some("urdu"),
+        _ => None,
+    };
+    if let Some(m) = mapped {
+        out.push(m.into());
+    }
+    out
 }
 
 /// Evaluates whether `text` should be suppressed by any of the active filter packs assigned to an ASR profile.
@@ -336,7 +375,7 @@ impl Default for HallucinationFilterConfig {
     }
 }
 
-/// Legacy single-map hallucination filter kept for backward compatibility.
+/// Legacy single-map hallucination filter backed by the real `base_hallucination_filter.json`.
 #[derive(Debug, Clone, Default)]
 pub struct HallucinationFilter {
     phrases_by_lang: HashMap<String, Vec<String>>,
@@ -349,21 +388,7 @@ impl HallucinationFilter {
     }
 
     pub fn default_builtin() -> Self {
-        let mut map = HashMap::new();
-        map.insert(
-            "en".into(),
-            vec![
-                "thank you".into(),
-                "thank you for watching".into(),
-                "thanks for watching".into(),
-                "please subscribe".into(),
-                "subtitles by".into(),
-                "you".into(),
-            ],
-        );
-        Self {
-            phrases_by_lang: map,
-        }
+        Self::from_json(BASE_HALLUCINATION_FILTER_JSON).unwrap_or_default()
     }
 
     pub fn is_hallucination(&self, lang: &str, text: &str, cfg: &HallucinationFilterConfig) -> bool {
@@ -374,28 +399,23 @@ impl HallucinationFilter {
         if norm_text.is_empty() {
             return true;
         }
-        let key = lang.to_lowercase();
-        let candidates = self
-            .phrases_by_lang
-            .get(&key)
-            .or_else(|| self.phrases_by_lang.get("english"))
-            .or_else(|| self.phrases_by_lang.get("en"));
-
-        let Some(phrases) = candidates else {
-            return false;
-        };
-
-        for phrase in phrases {
-            let norm_phrase = normalize(phrase, cfg);
-            if norm_phrase.is_empty() {
-                continue;
-            }
-            if cfg.exact_match {
-                if norm_text == norm_phrase {
-                    return true;
+        for alias in language_match_aliases(lang) {
+            if let Some(phrases) = self.phrases_by_lang.get(&alias) {
+                for phrase in phrases {
+                    let norm_phrase = normalize(phrase, cfg);
+                    if norm_phrase.is_empty() {
+                        continue;
+                    }
+                    if cfg.exact_match {
+                        if norm_text == norm_phrase {
+                            return true;
+                        }
+                    } else if normalized_similarity(&norm_text, &norm_phrase)
+                        >= cfg.similarity_threshold
+                    {
+                        return true;
+                    }
                 }
-            } else if normalized_similarity(&norm_text, &norm_phrase) >= cfg.similarity_threshold {
-                return true;
             }
         }
         false
@@ -415,7 +435,6 @@ fn normalize(input: &str, cfg: &HallucinationFilterConfig) -> String {
     }
 }
 
-/// Normalized Levenshtein similarity in `0.0..=1.0`.
 fn normalized_similarity(a: &str, b: &str) -> f32 {
     if a == b {
         return 1.0;
@@ -521,12 +540,14 @@ mod tests {
     }
 
     #[test]
-    fn filters_common_hallucinations_and_multi_packs() {
+    fn loads_real_base_hallucination_filter_json() {
         let packs = HallucinationFilterPack::default_packs();
-        let active = vec!["global-whisper".into(), "en-broadcast".into(), "ja-stream".into()];
-        assert!(is_hallucination_in_packs(&packs, &active, "en", "Thank you for watching!"));
-        assert!(is_hallucination_in_packs(&packs, &active, "en", "[Music]"));
-        assert!(is_hallucination_in_packs(&packs, &active, "ja", "ご視聴ありがとうございました"));
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].id, "base-filter");
+        assert!(packs[0].rules.len() > 200, "expected full base_hallucination_filter.json rules");
+        assert!(packs[0].languages().len() > 30);
+        let active = vec!["base-filter".into()];
+        assert!(is_hallucination_in_packs(&packs, &active, "af", "[Muziek]"));
         assert!(!is_hallucination_in_packs(&packs, &active, "en", "Let's deploy the Rust build."));
     }
 }

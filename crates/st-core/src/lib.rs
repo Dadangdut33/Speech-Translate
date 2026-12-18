@@ -2,6 +2,7 @@ pub mod config;
 pub mod custom_tasks;
 pub mod db;
 pub mod filter;
+pub mod lang_cache;
 pub mod model_spec;
 pub mod profile;
 pub mod subtitle;
@@ -9,16 +10,23 @@ pub mod transcript;
 
 pub use config::{
     AnimationConfig, AnimationPreset, AppConfig, AppPaths, AudioCaptureMode, AudioConfig,
-    BootstrapConfig, IpcConfig, LlmProviderConfig, OverlayConfig, OverlayMode, PerformancePolicy,
-    S2sConfig, ShortcutConfig, ThemeMode, TranslatorConfig, TranslatorKind, VadConfig,
+    BootstrapConfig, FUNDING_YML, IpcConfig, LlmProviderConfig, OverlayConfig, OverlayMode,
+    PerformancePolicy, ProxyCollection, ProxySettings, S2sConfig, ShortcutConfig,
+    SoundActionConfig, SoundFeedbackConfig, ThemeMode, TranslatorConfig, TranslatorKind,
+    TtsStudioSettings, VadConfig, WebTranslatorsParams, default_sound_actions,
 };
 pub use custom_tasks::{
     AfterCaptureWorkflow, CustomTask, CustomTaskStep, OverlayToolbarAction, OverlayToolbarItem,
 };
 pub use db::{AppDatabase, DbError, HistoryEntry};
 pub use filter::{
-    HallucinationFilter, HallucinationFilterConfig, HallucinationFilterPack,
-    HallucinationMatchMode, HallucinationRule, is_hallucination_in_packs, remove_repetitions,
+    BASE_HALLUCINATION_FILTER_JSON, HallucinationFilter, HallucinationFilterConfig,
+    HallucinationFilterPack, HallucinationMatchMode, HallucinationRule, is_hallucination_in_packs,
+    remove_repetitions,
+};
+pub use lang_cache::{
+    LanguageCache, LanguageEntry, builtin_languages, languages_for_asr_runtime,
+    resolve_language_key,
 };
 pub use model_spec::{
     ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime, ModelSource, ModelSpec,

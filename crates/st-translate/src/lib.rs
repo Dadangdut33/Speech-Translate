@@ -1,8 +1,8 @@
 pub mod web_free;
 
 pub use web_free::{
-    FREE_WEB_PROVIDERS, FreeWebProviderInfo, ProviderProbeResult, probe_free_provider,
-    provider_display_name, translate_free_web,
+    FREE_WEB_PROVIDERS, FreeWebProviderInfo, ProviderProbeResult, fetch_dynamic_languages,
+    probe_free_provider, provider_display_name, translate_free_web,
 };
 
 use async_trait::async_trait;

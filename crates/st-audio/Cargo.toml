@@ -9,6 +9,7 @@ st-core.workspace = true
 serde.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
+hound.workspace = true
 symphonia.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true

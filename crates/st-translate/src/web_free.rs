@@ -83,6 +83,22 @@ pub async fn translate_free_web(
     if texts.is_empty() {
         return Ok(Vec::new());
     }
+    let wp = &cfg.web_params;
+    if wp.if_ignore_empty_query && texts.iter().all(|t| t.trim().is_empty()) {
+        return Ok(vec![String::new(); texts.len()]);
+    }
+    if !wp.if_ignore_limit_of_length {
+        let total_chars: usize = texts.iter().map(|t| t.chars().count()).sum();
+        if total_chars > wp.limit_of_length {
+            return Err(TranslateError::Parse(format!(
+                "Query length ({total_chars}) exceeds configured limit_of_length ({})",
+                wp.limit_of_length
+            )));
+        }
+    }
+    if wp.sleep_seconds > 0.0 {
+        tokio::time::sleep(Duration::from_secs_f32(wp.sleep_seconds.min(10.0))).await;
+    }
 
     let primary = provider.trim().to_lowercase();
     match dispatch_single_provider(client, &primary, texts, source_lang, target_lang).await {
@@ -815,6 +831,108 @@ async fn web_modernmt(
         results.push(tl_txt.to_string());
     }
     Ok(results)
+}
+
+/// Dynamically fetches the supported languages list from LibreTranslate / DeepL / Bing / Google
+/// with graceful fallback to the built-in catalog so callers can persist it in `LanguageCache`.
+pub async fn fetch_dynamic_languages(
+    client: &reqwest::Client,
+    cfg: &TranslatorConfig,
+    provider: &str,
+) -> Vec<st_core::LanguageEntry> {
+    let p = provider.trim().to_lowercase();
+    if p == "libre" || p == "libretranslate" {
+        let url = format!("{}/languages", cfg.libre_url.trim_end_matches('/'));
+        if let Ok(resp) = client.get(&url).timeout(Duration::from_secs(6)).send().await {
+            if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
+                let mut out = vec![st_core::LanguageEntry {
+                    code: "auto".into(),
+                    name: "Auto Detect".into(),
+                }];
+                for item in arr {
+                    if let (Some(c), Some(n)) = (
+                        item.get("code").and_then(|v| v.as_str()),
+                        item.get("name").and_then(|v| v.as_str()),
+                    ) {
+                        out.push(st_core::LanguageEntry {
+                            code: c.to_string(),
+                            name: n.to_string(),
+                        });
+                    }
+                }
+                if out.len() > 2 {
+                    return out;
+                }
+            }
+        }
+    }
+    if p == "deepl" && !cfg.deepl_api_key.trim().is_empty() {
+        let ep = if cfg.deepl_use_pro || !cfg.deepl_api_key.trim().ends_with(":fx") {
+            "https://api.deepl.com/v2/languages?type=target"
+        } else {
+            "https://api-free.deepl.com/v2/languages?type=target"
+        };
+        if let Ok(resp) = client
+            .get(ep)
+            .header("Authorization", format!("DeepL-Auth-Key {}", cfg.deepl_api_key.trim()))
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        {
+            if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
+                let mut out = vec![st_core::LanguageEntry {
+                    code: "auto".into(),
+                    name: "Auto Detect".into(),
+                }];
+                for item in arr {
+                    if let (Some(c), Some(n)) = (
+                        item.get("language").and_then(|v| v.as_str()),
+                        item.get("name").and_then(|v| v.as_str()),
+                    ) {
+                        out.push(st_core::LanguageEntry {
+                            code: c.to_lowercase(),
+                            name: n.to_string(),
+                        });
+                    }
+                }
+                if out.len() > 2 {
+                    return out;
+                }
+            }
+        }
+    }
+    if p == "bing" || p == "google" || p == "default" {
+        if let Ok(resp) = client
+            .get("https://api.cognitive.microsofttranslator.com/languages?api-version=3.0&scope=translation")
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(map) = json.get("translation").and_then(|v| v.as_object()) {
+                    let mut out = vec![st_core::LanguageEntry {
+                        code: "auto".into(),
+                        name: "Auto Detect".into(),
+                    }];
+                    for (code, info) in map {
+                        let name = info
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(code.as_str());
+                        out.push(st_core::LanguageEntry {
+                            code: code.clone(),
+                            name: name.to_string(),
+                        });
+                    }
+                    out[1..].sort_by(|a, b| a.name.cmp(&b.name));
+                    if out.len() > 10 {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    st_core::builtin_languages()
 }
 
 #[cfg(test)]
