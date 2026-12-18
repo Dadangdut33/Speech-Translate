@@ -81,6 +81,9 @@ pub struct SpeechTranslateApp {
     pub hal_tag_input: Entity<FluentTextInput>,
     pub hal_rule_search_input: Entity<FluentTextInput>,
     pub model_lang_search_input: Entity<FluentTextInput>,
+    pub settings_scroll_handle: ScrollHandle,
+    pub settings_nav_scroll_handle: ScrollHandle,
+    pub about_scroll_handle: ScrollHandle,
 }
 
 impl SpeechTranslateApp {
@@ -437,6 +440,9 @@ impl SpeechTranslateApp {
             hal_tag_input,
             hal_rule_search_input,
             model_lang_search_input,
+            settings_scroll_handle: ScrollHandle::new(),
+            settings_nav_scroll_handle: ScrollHandle::new(),
+            about_scroll_handle: ScrollHandle::new(),
         };
         if check_upd_on_start {
             app.check_for_updates(false);
@@ -1718,14 +1724,43 @@ impl Render for SpeechTranslateApp {
                     }
                 }),
             )
-            // Escape key dismisses open dropdowns or modals
+            // Global keyboard handling: inline Hotkey Recorder + Escape dismisses modals/dropdowns
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
+                let rec_id = this.state.lock().recording_hotkey_id.clone();
+                if let Some(target_id) = rec_id {
+                    cx.stop_propagation();
+                    if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                        this.state.lock().recording_hotkey_id = None;
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(combo) =
+                        crate::task_editor_window::format_recorded_keystroke(ev)
+                    {
+                        let mut s = this.state.lock();
+                        if let Some(entry) = s
+                            .config
+                            .shortcuts
+                            .entries
+                            .iter_mut()
+                            .find(|e| e.id == target_id)
+                        {
+                            entry.hotkey = combo;
+                        }
+                        s.recording_hotkey_id = None;
+                        s.save_all();
+                        cx.notify();
+                    }
+                    return;
+                }
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
                     let mut s = this.state.lock();
-                    let changed =
-                        s.open_dropdown.is_some() || s.editing_toolbar_item_id.is_some();
+                    let changed = s.open_dropdown.is_some()
+                        || s.editing_toolbar_item_id.is_some()
+                        || s.hotkey_confirm_dialog.is_some();
                     s.open_dropdown = None;
                     s.editing_toolbar_item_id = None;
+                    s.hotkey_confirm_dialog = None;
                     if changed {
                         cx.notify();
                     }

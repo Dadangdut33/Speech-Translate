@@ -3,7 +3,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::state::{InfoSeverity, SettingsSection};
+use crate::state::InfoSeverity;
 use crate::task_editor_window::{CustomTaskEditorWindow, ToolbarItemEditorWindow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -1515,7 +1515,7 @@ pub fn render_overlay_toolbar_settings(
         )
     };
 
-    // Live Preview Bar (matching Image #5 top preview)
+    // Live Preview Bar with crisp horizontal divider between rows
     let mut preview_box = div()
         .rounded(px(6.0))
         .bg(rgb(0x18181a))
@@ -1525,12 +1525,17 @@ pub fn render_overlay_toolbar_settings(
         .flex()
         .flex_col()
         .gap(px(6.0));
+    let mut rendered_preview_rows = 0usize;
     for row_num in 1u8..=4u8 {
         let row_items: Vec<&OverlayToolbarItem> =
             items.iter().filter(|i| i.enabled && i.row == row_num).collect();
         if row_items.is_empty() {
             continue;
         }
+        if rendered_preview_rows > 0 {
+            preview_box = preview_box.child(fluent_divider(t));
+        }
+        rendered_preview_rows += 1;
         let mut r = div().flex().items_center().gap(px(5.0));
         for it in row_items {
             match it.action {
@@ -1574,10 +1579,38 @@ pub fn render_overlay_toolbar_settings(
         preview_box = preview_box.child(r);
     }
 
-    // Editable Items Table
+    // Editable Items Table with clear Row Group Dividers (Row 1 / Row 2 / Row 3 / Row 4)
     let mut rows = div().flex().flex_col();
     let total_len = items.len();
+    let mut last_row_num: Option<u8> = None;
     for (idx, it) in items.iter().enumerate() {
+        if last_row_num != Some(it.row) {
+            last_row_num = Some(it.row);
+            rows = rows.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .bg(t.bg_control)
+                    .border_b_1()
+                    .border_color(t.border_control)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.accent)
+                            .child(format!("ROW {}", it.row)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(t.text_muted)
+                            .child("Items assigned to this toolbar row"),
+                    ),
+            );
+        }
         let id_edit = it.id.clone();
         rows = rows.child(
             div()
@@ -1775,87 +1808,68 @@ pub fn render_overlay_toolbar_settings(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(
+        .child(settings_page_header(
+            t,
+            "Overlay Window Toolbar",
+            "Customize floating Subtitle Overlay toolbar buttons: reorder, toggle visibility, assign rows (1-4), or click Edit to open the item editor window.",
             div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(6.0))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child("Overlay Window Toolbar"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_muted)
-                                .child("Customize floating Subtitle Overlay toolbar buttons: reorder, toggle visibility, assign rows (1-4), or click Edit to open the item editor window."),
-                        ),
+                    fluent_btn(t, true)
+                        .id("otb-add-new")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let new_id = {
+                                let mut s = this.state.lock();
+                                let n = s.overlay_toolbar.len() + 1;
+                                let id = format!("tb-custom-{n}");
+                                s.overlay_toolbar.push(OverlayToolbarItem {
+                                    id: id.clone(),
+                                    enabled: true,
+                                    icon: "zap".into(),
+                                    label: format!("Action {n}"),
+                                    action: OverlayToolbarAction::CopyOriginal,
+                                    row: 1,
+                                    show_text: true,
+                                    expand: false,
+                                    bg_color_hex: String::new(),
+                                    fg_color_hex: String::new(),
+                                    workflow: Default::default(),
+                                });
+                                s.save_all();
+                                id
+                            };
+                            ToolbarItemEditorWindow::open(this.state.clone(), new_id, cx);
+                            cx.notify();
+                        }))
+                        .child("+ Add Item"),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            fluent_btn(t, true)
-                                .id("otb-add-new")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let new_id = {
-                                        let mut s = this.state.lock();
-                                        let n = s.overlay_toolbar.len() + 1;
-                                        let id = format!("tb-custom-{n}");
-                                        s.overlay_toolbar.push(OverlayToolbarItem {
-                                            id: id.clone(),
-                                            enabled: true,
-                                            icon: "zap".into(),
-                                            label: format!("Action {n}"),
-                                            action: OverlayToolbarAction::CopyOriginal,
-                                            row: 1,
-                                            show_text: true,
-                                            expand: false,
-                                            bg_color_hex: String::new(),
-                                            fg_color_hex: String::new(),
-                                            workflow: Default::default(),
-                                        });
-                                        s.save_all();
-                                        id
-                                    };
-                                    ToolbarItemEditorWindow::open(this.state.clone(), new_id, cx);
-                                    cx.notify();
-                                }))
-                                .child("+ Add Item"),
-                        )
-                        .child(
-                            fluent_btn(t, false)
-                                .id("otb-go-tasks")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigate_to_settings_section(SettingsSection::CustomTasks, cx);
-                                }))
-                                .child(fluent_icon("zap", 13.0, t.accent))
-                                .child("Custom Tasks"),
-                        )
-                        .child(
-                            fluent_btn(t, false)
-                                .id("otb-reset")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.overlay_toolbar = OverlayToolbarItem::default_toolbar();
-                                    s.save_all();
-                                    s.set_notice(InfoSeverity::Info, "Reset overlay toolbar to defaults.");
-                                    cx.notify();
-                                }))
-                                .child("Reset"),
-                        ),
+                    fluent_btn(t, false)
+                        .id("otb-go-tasks")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            crate::task_editor_window::CustomTasksManagerWindow::open(
+                                this.state.clone(),
+                                cx,
+                            );
+                        }))
+                        .child(fluent_icon("star", 13.0, t.accent))
+                        .child("Custom Tasks"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("otb-reset")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.overlay_toolbar = OverlayToolbarItem::default_toolbar();
+                            s.save_all();
+                            s.set_notice(InfoSeverity::Info, "Reset overlay toolbar to defaults.");
+                            cx.notify();
+                        }))
+                        .child("Reset"),
                 ),
-        )
+        ))
         .child(
             div()
                 .flex()

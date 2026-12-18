@@ -353,6 +353,9 @@ pub struct AppState {
     pub dropdown_popup_win: Option<AnyWindowHandle>,
     pub task_editor_win: Option<AnyWindowHandle>,
     pub toolbar_editor_win: Option<AnyWindowHandle>,
+    pub repo_activity_win: Option<AnyWindowHandle>,
+    pub hotkey_editor_win: Option<AnyWindowHandle>,
+    pub custom_tasks_win: Option<AnyWindowHandle>,
     // Table pagination cursors (every table is paginated!)
     pub hal_page: usize,
     pub key_override_page: usize,
@@ -361,6 +364,12 @@ pub struct AppState {
     pub web_tl_page: usize,
     pub history_page: usize,
     pub audio_dev_page: usize,
+    pub hotkeys_page: usize,
+    pub selected_hotkey_id: Option<String>,
+    /// Confirmation modal on Global Hotkeys page: `Some((hotkey_id, is_remove))` (`false` = duplicate).
+    pub hotkey_confirm_dialog: Option<(String, bool)>,
+    /// Currently recording a keyboard shortcut inline for this hotkey row ID.
+    pub recording_hotkey_id: Option<String>,
     // Settings & modal state
     pub settings_section: SettingsSection,
     pub settings_asr_tab: AsrBackendTab,
@@ -514,6 +523,9 @@ impl AppState {
             dropdown_popup_win: None,
             task_editor_win: None,
             toolbar_editor_win: None,
+            repo_activity_win: None,
+            hotkey_editor_win: None,
+            custom_tasks_win: None,
             hal_page: 0,
             key_override_page: 0,
             model_lang_page: 0,
@@ -521,6 +533,10 @@ impl AppState {
             web_tl_page: 0,
             history_page: 0,
             audio_dev_page: 0,
+            hotkeys_page: 0,
+            selected_hotkey_id: None,
+            hotkey_confirm_dialog: None,
+            recording_hotkey_id: None,
             settings_section: SettingsSection::SpeechAsr,
             settings_asr_tab: AsrBackendTab::WhisperCpp,
             settings_tl_tab: TranslatorTab::WebTranslators,
