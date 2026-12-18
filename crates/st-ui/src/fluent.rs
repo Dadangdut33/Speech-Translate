@@ -208,6 +208,7 @@ pub fn group_box(t: FluentTheme) -> Div {
 }
 
 /// PyQt-Fluent-Widgets SettingCard (monochrome icon + title + subtitle + right control).
+/// Properly constrains text column width (`min_w(0)` + `flex_1`) so right controls never clip off narrow windows.
 pub fn setting_card(
     t: FluentTheme,
     icon_name: &str,
@@ -226,17 +227,25 @@ pub fn setting_card(
         .items_center()
         .justify_between()
         .gap(px(12.0))
+        .w_full()
+        .min_w(px(0.0))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.0))
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
                 .child(fluent_icon(icon_name, 16.0, t.text_secondary))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(1.0))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
                         .child(
                             div()
                                 .text_xs()
@@ -252,7 +261,7 @@ pub fn setting_card(
                         ),
                 ),
         )
-        .child(control)
+        .child(div().flex_shrink_0().child(control))
 }
 
 /// Compact `32x32` monochrome icon toolbar button.
@@ -421,14 +430,25 @@ pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bo
         .child(fluent_icon("chevron-down", 13.0, t.text_secondary))
 }
 
-/// True floating dropdown menu using GPUI `deferred(...).with_priority(15)` positioned directly
-/// below a `relative()` parent ComboBox trigger. Never shifts page layout!
+/// True floating searchable dropdown menu using GPUI `deferred(...).with_priority(15)`.
 pub fn floating_dropdown(
     t: FluentTheme,
     scroll_id: impl Into<ElementId>,
     min_w_px: f32,
     max_h_px: f32,
     anim_progress: f32,
+    items: Vec<AnyElement>,
+) -> Deferred {
+    searchable_floating_dropdown(t, scroll_id, min_w_px, max_h_px, anim_progress, None, items)
+}
+
+pub fn searchable_floating_dropdown(
+    t: FluentTheme,
+    scroll_id: impl Into<ElementId>,
+    min_w_px: f32,
+    max_h_px: f32,
+    anim_progress: f32,
+    search_header: Option<AnyElement>,
     items: Vec<AnyElement>,
 ) -> Deferred {
     let p = anim_progress.clamp(0.0, 1.0);
@@ -440,8 +460,19 @@ pub fn floating_dropdown(
         .flex()
         .flex_col()
         .gap(px(2.0));
-    for it in items {
-        list = list.child(it);
+    if items.is_empty() {
+        list = list.child(
+            div()
+                .px(px(10.0))
+                .py(px(8.0))
+                .text_xs()
+                .text_color(t.text_muted)
+                .child("No matching options"),
+        );
+    } else {
+        for it in items {
+            list = list.child(it);
+        }
     }
 
     deferred(
@@ -457,13 +488,104 @@ pub fn floating_dropdown(
             .border_1()
             .border_color(t.border_control)
             .shadow_lg()
-            .p(px(4.0))
+            .p(px(5.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
+            .when_some(search_header, |d, hdr| d.child(hdr))
             .child(list),
     )
     .with_priority(15)
+}
+
+/// Fluent Download / Setup Progress Card matching Screen Translate Images #11 & #12
+/// (icon, title, pill status badge, elapsed + ETA readout, cyan bar turning green on completion).
+pub fn fluent_download_progress_card(
+    t: FluentTheme,
+    title: impl Into<SharedString>,
+    status_pill: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    fraction: f32,
+    completed: bool,
+) -> Div {
+    let border_col = if completed {
+        t.success_border
+    } else {
+        rgba(0x22d3ee66)
+    };
+    let pill_fg = if completed { t.success } else { t.accent };
+    let bar_frac = fraction.clamp(0.02, 1.0);
+    div()
+        .w_full()
+        .rounded(px(6.0))
+        .bg(t.bg_card)
+        .border_1()
+        .border_color(border_col)
+        .px(px(14.0))
+        .py(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(fluent_icon(
+                            if completed { "check" } else { "download" },
+                            15.0,
+                            pill_fg,
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(title.into()),
+                        ),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .border_1()
+                        .border_color(pill_fg)
+                        .text_size(px(11.0))
+                        .text_color(pill_fg)
+                        .child(status_pill.into()),
+                ),
+        )
+        .child(
+            div()
+                .h(px(4.0))
+                .w_full()
+                .rounded(px(999.0))
+                .bg(t.bg_input)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(bar_frac))
+                        .rounded(px(999.0))
+                        .bg(if completed { t.success } else { t.accent }),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(t.text_muted)
+                .child(subtitle.into()),
+        )
 }
 
 /// Exact PyQt-Fluent-Widgets Checkbox (`16x16` cyan box with dark check + label).
