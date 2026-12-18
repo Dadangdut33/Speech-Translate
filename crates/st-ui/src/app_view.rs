@@ -1,16 +1,20 @@
+use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
 use crate::pages;
 use crate::platform::apply_fluent_window_backdrop;
-use crate::state::{AppState, InfoSeverity, NavPage, UiEvent};
-use crate::text_input::{FluentTextInput, TextInputEvent};
+use crate::state::{AppState, HistoryRecord, InfoSeverity, NavPage, SettingsSection, UiEvent};
+use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
 use st_asr::diarization::OnlineSpeakerClusterer;
 use st_asr::{AsrRequest, transcribe_with_spec};
 use st_audio::AudioCaptureHandle;
-use st_core::{AudioCaptureMode, ModelSource, ThemeMode, TranslatorKind, remove_repetitions};
+use st_core::{
+    AudioCaptureMode, ModelSource, TranslatorConfig, TranslatorKind, TranslatorProfile,
+    TranslatorTab, remove_repetitions,
+};
 use st_hotkeys::{HotkeyAction, HotkeyService};
 use st_ipc::{IpcCommand, IpcResponse, start_ipc_server, start_obs_caption_bridge};
 use st_translate::translate_texts;
@@ -18,154 +22,114 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// Root Fluent Design GPUI View (PyQt-Fluent-Widgets / WinUI 3 layout)
-/// with event-driven Tokio→GPUI reactivity, FluentTextInput entities, live IPC control,
-/// global hotkeys, and native Windows 11 Mica backdrop.
+/// Root Fluent Design GPUI shell modeled directly after Screen Translate v3.8.0 (PyQt-Fluent-Widgets):
+/// - Collapsed-by-default 48px monochrome icon rail (expands to 210px on hamburger toggle)
+/// - Rounded `#272727` content container over `#202020` chrome
+/// - Quick-action launcher for the dedicated video-editor-style `SubtitleEditorWindow`
+/// - Per-engine ASR & Translator profile inputs wired into Settings
+/// - Event-driven Tokio -> GPUI reactivity, global hotkeys, IPC server, and OBS caption bridge
 pub struct SpeechTranslateApp {
     pub state: Arc<Mutex<AppState>>,
     pub active_page: NavPage,
     pub nav_collapsed: bool,
     hotkeys: Option<HotkeyService>,
-    // Idiomatic GPUI Entity inputs across Editor, Settings, S2S, and Model Hub
-    pub editor_text_input: Entity<FluentTextInput>,
-    pub editor_tl_input: Entity<FluentTextInput>,
+    // Text input entities for Speech-to-Speech and Settings per-engine profile editors
     pub s2s_test_input: Entity<FluentTextInput>,
-    pub custom_model_name_input: Entity<FluentTextInput>,
-    pub custom_model_source_input: Entity<FluentTextInput>,
-    pub deepl_key_input: Entity<FluentTextInput>,
-    pub yandex_key_input: Entity<FluentTextInput>,
-    pub groq_key_input: Entity<FluentTextInput>,
-    pub openai_key_input: Entity<FluentTextInput>,
-    pub llm_url_input: Entity<FluentTextInput>,
-    pub llm_model_input: Entity<FluentTextInput>,
-    pub libre_url_input: Entity<FluentTextInput>,
-    _subscriptions: Vec<Subscription>,
+    pub asr_prof_name_input: Entity<FluentTextInput>,
+    pub asr_prof_url_input: Entity<FluentTextInput>,
+    pub asr_prof_key_input: Entity<FluentTextInput>,
+    pub asr_prof_remote_model_input: Entity<FluentTextInput>,
+    pub tl_prof_name_input: Entity<FluentTextInput>,
+    pub tl_prof_url_input: Entity<FluentTextInput>,
+    pub tl_prof_key_input: Entity<FluentTextInput>,
+    pub tl_prof_model_input: Entity<FluentTextInput>,
+    pub tl_prof_prompt_input: Entity<FluentTextInput>,
 }
 
 impl SpeechTranslateApp {
     pub fn new(state: Arc<Mutex<AppState>>, cx: &mut Context<Self>) -> Self {
-        let (
-            shortcut_cfg,
-            ipc_cfg,
-            rt,
-            sub_rx,
-            ui_rx,
-            cfg_snapshot,
-            first_cue_txt,
-            first_cue_tl,
-        ) = {
+        let (shortcut_cfg, ipc_cfg, rt, sub_rx, ui_rx, init_asr, init_tl) = {
             let mut s = state.lock();
             let c = s.config.clone();
-            let t0 = s
-                .editor
-                .transcript
-                .segments
-                .first()
-                .map(|x| x.text.clone())
-                .unwrap_or_default();
-            let tl0 = s
-                .editor
-                .transcript
-                .segments
-                .first()
-                .and_then(|x| x.translated_text.clone())
-                .unwrap_or_default();
+            let asr = s.profiles.active_asr().clone();
+            let tl = s.profiles.active_translator().clone();
             (
                 c.shortcuts.clone(),
                 c.ipc.clone(),
                 s.tokio_rt.clone(),
                 s.subtitle_broadcast.subscribe(),
                 s.ui_rx.take(),
-                c,
-                t0,
-                tl0,
+                asr,
+                tl,
             )
         };
 
-        let editor_text_input = cx.new(|cx| {
-            FluentTextInput::new(first_cue_txt, "Select a cue to edit original text...", false, cx)
-        });
-        let editor_tl_input = cx.new(|cx| {
-            FluentTextInput::new(first_cue_tl, "Translated text for selected cue...", false, cx)
-        });
         let s2s_test_input = cx.new(|cx| {
             FluentTextInput::new(
-                "Hello! Speech-Translate v2 real-time voice synthesis is working.",
+                "Hello! Speech Translate v2 real-time voice synthesis is ready.",
                 "Type text to speak...",
                 false,
                 cx,
             )
         });
-        let custom_model_name_input = cx.new(|cx| {
-            FluentTextInput::new("", "Custom model name (e.g. My Colab Whisper)...", false, cx)
+        let asr_prof_name_input = cx.new(|cx| {
+            FluentTextInput::new(init_asr.name.clone(), "Profile display name...", false, cx)
         });
-        let custom_model_source_input = cx.new(|cx| {
+        let asr_prof_url_input = cx.new(|cx| {
             FluentTextInput::new(
-                "",
-                "Local path, HF repo (owner/repo), direct .bin URL, or OpenAI-compatible http://... URL",
+                init_asr.base_url.clone(),
+                "https://api.groq.com/openai/v1 or self-hosted WhisperX URL",
+                false,
+                cx,
+            )
+        });
+        let asr_prof_key_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_asr.api_key.clone(),
+                "API key (leave blank to use global key)",
+                true,
+                cx,
+            )
+        });
+        let asr_prof_remote_model_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_asr.remote_model.clone(),
+                "whisper-large-v3-turbo / gpt-4o-transcribe",
                 false,
                 cx,
             )
         });
 
-        let deepl_key_input = cx.new(|cx| {
-            FluentTextInput::new(cfg_snapshot.translator.deepl_api_key.clone(), "DeepL API Key...", true, cx)
+        let tl_prof_name_input = cx.new(|cx| {
+            FluentTextInput::new(init_tl.name.clone(), "Profile display name...", false, cx)
         });
-        let yandex_key_input = cx.new(|cx| {
-            FluentTextInput::new(cfg_snapshot.translator.yandex_api_key.clone(), "Yandex API Key...", true, cx)
-        });
-        let groq_key_input = cx.new(|cx| {
+        let tl_prof_url_input = cx.new(|cx| {
             FluentTextInput::new(
-                cfg_snapshot.translator.cloud_api_keys.get("groq_api_key").cloned().unwrap_or_default(),
-                "gsk_... (Groq Cloud Whisper)",
-                true,
+                init_tl.base_url.clone(),
+                "https://api-free.deepl.com/v2/translate or OpenAI-compatible /v1",
+                false,
                 cx,
             )
         });
-        let openai_key_input = cx.new(|cx| {
+        let tl_prof_key_input = cx.new(|cx| {
+            FluentTextInput::new(init_tl.api_key.clone(), "API Key / Auth Token...", true, cx)
+        });
+        let tl_prof_model_input = cx.new(|cx| {
             FluentTextInput::new(
-                cfg_snapshot.translator.cloud_api_keys.get("openai_api_key").cloned().unwrap_or_default(),
-                "sk-... (OpenAI ASR/LLM/TTS)",
-                true,
+                init_tl.model.clone(),
+                "openrouter/free · gpt-4o-mini · llama3.2",
+                false,
                 cx,
             )
         });
-        let llm_url_input = cx.new(|cx| {
-            FluentTextInput::new(cfg_snapshot.translator.llm.base_url.clone(), "https://api.openai.com/v1 or http://localhost:11434/v1", false, cx)
+        let tl_prof_prompt_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_tl.system_template.clone(),
+                "Translate from {{source_language}} to {{target_language}}...",
+                false,
+                cx,
+            )
         });
-        let llm_model_input = cx.new(|cx| {
-            FluentTextInput::new(cfg_snapshot.translator.llm.model.clone(), "gpt-4o-mini / llama3.2...", false, cx)
-        });
-        let libre_url_input = cx.new(|cx| {
-            FluentTextInput::new(cfg_snapshot.translator.libre_url.clone(), "http://localhost:5000", false, cx)
-        });
-
-        // Subscribe to Subtitle Editor inline text input edits
-        let mut subs = Vec::new();
-        subs.push(cx.subscribe(&editor_text_input, |this, _, ev: &TextInputEvent, cx| {
-            let (TextInputEvent::Changed(new_val) | TextInputEvent::Submit(new_val)) = ev;
-            let mut s = this.state.lock();
-            if let Some(idx) = s.editor.selected_index {
-                if let Some(seg) = s.editor.transcript.segments.get_mut(idx) {
-                    seg.text = new_val.clone();
-                }
-            }
-            cx.notify();
-        }));
-        subs.push(cx.subscribe(&editor_tl_input, |this, _, ev: &TextInputEvent, cx| {
-            let (TextInputEvent::Changed(new_val) | TextInputEvent::Submit(new_val)) = ev;
-            let mut s = this.state.lock();
-            if let Some(idx) = s.editor.selected_index {
-                if let Some(seg) = s.editor.transcript.segments.get_mut(idx) {
-                    seg.translated_text = if new_val.trim().is_empty() {
-                        None
-                    } else {
-                        Some(new_val.clone())
-                    };
-                }
-            }
-            cx.notify();
-        }));
 
         let hotkeys = HotkeyService::new(&shortcut_cfg).ok();
 
@@ -192,7 +156,7 @@ impl SpeechTranslateApp {
             });
         }
 
-        // Event-driven GPUI UI loop: drains UiEvent channel from Tokio/IPC/Downloads + polls hotkeys & active audio meters.
+        // Event-driven GPUI UI loop: drains UiEvent channel from Tokio/IPC/Downloads + polls hotkeys
         if let Some(mut rx) = ui_rx {
             cx.spawn(async move |weak, cx| loop {
                 cx.background_executor().timer(Duration::from_millis(80)).await;
@@ -218,8 +182,11 @@ impl SpeechTranslateApp {
                                     }
                                 }
                                 UiEvent::ToggleOverlay => {
-                                    let mode = this.state.lock().profiles.active().overlay_mode;
+                                    let mode = this.state.lock().config.overlay_mode;
                                     SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
+                                }
+                                UiEvent::OpenSubtitleEditor => {
+                                    SubtitleEditorWindow::open(this.state.clone(), cx);
                                 }
                             }
                         }
@@ -237,9 +204,7 @@ impl SpeechTranslateApp {
 
                         let active_stream = {
                             let s = this.state.lock();
-                            s.is_recording
-                                || !s.active_downloads.is_empty()
-                                || s.editor.player.is_playing()
+                            s.is_recording || !s.active_downloads.is_empty() || s.batch_running
                         };
                         if dirty || active_stream {
                             cx.notify();
@@ -255,50 +220,138 @@ impl SpeechTranslateApp {
 
         Self {
             state,
-            active_page: NavPage::LiveStudio,
-            nav_collapsed: false,
+            active_page: NavPage::Transcribe,
+            nav_collapsed: true, // Collapsed icon-only rail by default matching Image #1
             hotkeys,
-            editor_text_input,
-            editor_tl_input,
             s2s_test_input,
-            custom_model_name_input,
-            custom_model_source_input,
-            deepl_key_input,
-            yandex_key_input,
-            groq_key_input,
-            openai_key_input,
-            llm_url_input,
-            llm_model_input,
-            libre_url_input,
-            _subscriptions: subs,
+            asr_prof_name_input,
+            asr_prof_url_input,
+            asr_prof_key_input,
+            asr_prof_remote_model_input,
+            tl_prof_name_input,
+            tl_prof_url_input,
+            tl_prof_key_input,
+            tl_prof_model_input,
+            tl_prof_prompt_input,
         }
     }
 
-    pub fn sync_inputs_to_config(&self, cx: &App) {
+    /// Loads the currently selected ASR & Translator profile in Settings into the GPUI text inputs.
+    pub fn load_selected_settings_profiles_into_inputs(&self, cx: &mut Context<Self>) {
+        let (asr_opt, tl_opt) = {
+            let s = self.state.lock();
+            let asr = s
+                .profiles
+                .asr_profiles
+                .iter()
+                .find(|p| p.id == s.settings_selected_asr_profile_id)
+                .cloned()
+                .or_else(|| {
+                    s.profiles
+                        .asr_profiles
+                        .iter()
+                        .find(|p| p.backend == s.settings_asr_tab)
+                        .cloned()
+                });
+            let tl = s
+                .profiles
+                .translator_profiles
+                .iter()
+                .find(|p| p.id == s.settings_selected_tl_profile_id)
+                .cloned()
+                .or_else(|| {
+                    s.profiles
+                        .translator_profiles
+                        .iter()
+                        .find(|p| p.tab == s.settings_tl_tab)
+                        .cloned()
+                });
+            (asr, tl)
+        };
+
+        if let Some(asr) = asr_opt {
+            self.asr_prof_name_input
+                .update(cx, |i, cx| i.set_value(asr.name, cx));
+            self.asr_prof_url_input
+                .update(cx, |i, cx| i.set_value(asr.base_url, cx));
+            self.asr_prof_key_input
+                .update(cx, |i, cx| i.set_value(asr.api_key, cx));
+            self.asr_prof_remote_model_input
+                .update(cx, |i, cx| i.set_value(asr.remote_model, cx));
+        }
+        if let Some(tl) = tl_opt {
+            self.tl_prof_name_input
+                .update(cx, |i, cx| i.set_value(tl.name, cx));
+            self.tl_prof_url_input
+                .update(cx, |i, cx| i.set_value(tl.base_url, cx));
+            self.tl_prof_key_input
+                .update(cx, |i, cx| i.set_value(tl.api_key, cx));
+            self.tl_prof_model_input
+                .update(cx, |i, cx| i.set_value(tl.model, cx));
+            self.tl_prof_prompt_input
+                .update(cx, |i, cx| i.set_value(tl.system_template, cx));
+        }
+    }
+
+    /// Commits edits from the ASR profile GPUI inputs into `ProfileStore` and persists `profiles.json`.
+    pub fn save_asr_profile_inputs(&self, cx: &App) {
+        let name = self.asr_prof_name_input.read(cx).value().trim().to_string();
+        let url = self.asr_prof_url_input.read(cx).value().trim().to_string();
+        let key = self.asr_prof_key_input.read(cx).value().trim().to_string();
+        let remote = self
+            .asr_prof_remote_model_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+
         let mut s = self.state.lock();
-        s.config.translator.deepl_api_key = self.deepl_key_input.read(cx).value().trim().to_string();
-        s.config.translator.yandex_api_key = self.yandex_key_input.read(cx).value().trim().to_string();
-        s.config.translator.libre_url = self.libre_url_input.read(cx).value().trim().to_string();
-        s.config.translator.llm.base_url = self.llm_url_input.read(cx).value().trim().to_string();
-        s.config.translator.llm.model = self.llm_model_input.read(cx).value().trim().to_string();
-        let openai = self.openai_key_input.read(cx).value().trim().to_string();
-        let groq = self.groq_key_input.read(cx).value().trim().to_string();
-        s.config.translator.llm.api_key = openai.clone();
-        s.config
-            .translator
-            .cloud_api_keys
-            .insert("openai_api_key".into(), openai);
-        s.config
-            .translator
-            .cloud_api_keys
-            .insert("groq_api_key".into(), groq);
+        let sel_id = s.settings_selected_asr_profile_id.clone();
+        if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|p| p.id == sel_id) {
+            if !name.is_empty() {
+                p.name = name;
+            }
+            p.base_url = url;
+            p.api_key = key;
+            p.remote_model = remote;
+            s.save_all();
+            s.set_notice(InfoSeverity::Success, "Saved ASR profile settings.");
+        }
+    }
+
+    /// Commits edits from the Translator profile GPUI inputs into `ProfileStore` and persists `profiles.json`.
+    pub fn save_tl_profile_inputs(&self, cx: &App) {
+        let name = self.tl_prof_name_input.read(cx).value().trim().to_string();
+        let url = self.tl_prof_url_input.read(cx).value().trim().to_string();
+        let key = self.tl_prof_key_input.read(cx).value().trim().to_string();
+        let model = self.tl_prof_model_input.read(cx).value().trim().to_string();
+        let prompt = self.tl_prof_prompt_input.read(cx).value().trim().to_string();
+
+        let mut s = self.state.lock();
+        let sel_id = s.settings_selected_tl_profile_id.clone();
+        if let Some(p) = s
+            .profiles
+            .translator_profiles
+            .iter_mut()
+            .find(|p| p.id == sel_id)
+        {
+            if !name.is_empty() {
+                p.name = name;
+            }
+            p.base_url = url;
+            p.api_key = key;
+            p.model = model;
+            p.system_template = prompt;
+            s.save_all();
+            s.set_notice(InfoSeverity::Success, "Saved Translator profile settings.");
+        }
     }
 
     fn handle_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
         match action {
             HotkeyAction::ToggleRecord => self.toggle_live_recording(cx),
             HotkeyAction::ToggleOverlay => {
-                let mode = self.state.lock().profiles.active().overlay_mode;
+                let mode = self.state.lock().config.overlay_mode;
                 SubtitleOverlayWindow::open(self.state.clone(), mode, cx);
             }
             HotkeyAction::ToggleClickThrough => {
@@ -317,19 +370,18 @@ impl SpeechTranslateApp {
             }
             HotkeyAction::SwitchInputMode => {
                 let mut s = self.state.lock();
-                let next = match s.profiles.active().capture_mode {
+                let next = match s.config.capture_mode {
                     AudioCaptureMode::Microphone => AudioCaptureMode::SystemLoopback,
                     AudioCaptureMode::SystemLoopback => AudioCaptureMode::Microphone,
                 };
-                s.profiles.active_mut().capture_mode = next;
+                s.config.capture_mode = next;
                 s.save_all();
                 s.set_notice(InfoSeverity::Info, format!("Input mode switched to {next:?}"));
                 cx.notify();
             }
             HotkeyAction::ToggleS2sMute => {
                 let mut s = self.state.lock();
-                let next = !s.profiles.active().enable_s2s_tts;
-                s.profiles.active_mut().enable_s2s_tts = next;
+                s.config.s2s.enabled = !s.config.s2s.enabled;
                 s.save_all();
                 cx.notify();
             }
@@ -347,19 +399,19 @@ impl SpeechTranslateApp {
                 tok.cancel();
             }
             s.is_recording = false;
-            s.set_notice(InfoSeverity::Info, "Live recording session stopped.");
+            s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
             cx.notify();
             return;
         }
 
         let (mode, pref_dev, vad_cfg, rt) = {
             let s = self.state.lock();
-            let p = s.profiles.active();
-            let dev = match p.capture_mode {
+            let mode = s.config.capture_mode;
+            let dev = match mode {
                 AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
                 AudioCaptureMode::SystemLoopback => s.config.audio.preferred_loopback_device.clone(),
             };
-            (p.capture_mode, dev, s.config.audio.vad.clone(), s.tokio_rt.clone())
+            (mode, dev, s.config.audio.vad.clone(), s.tokio_rt.clone())
         };
 
         match AudioCaptureHandle::start(mode, pref_dev.as_deref(), vad_cfg) {
@@ -373,7 +425,7 @@ impl SpeechTranslateApp {
                     s.is_recording = true;
                     s.set_notice(
                         InfoSeverity::Success,
-                        format!("Recording live from '{dev_name}' ({mode:?})"),
+                        format!("Listening on '{dev_name}' ({mode:?})"),
                     );
                 }
 
@@ -404,44 +456,95 @@ impl SpeechTranslateApp {
         &self,
         t: FluentTheme,
         page: NavPage,
-        icon: &str,
+        icon_name: &str,
         label: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let active = self.active_page == page;
+        let collapsed = self.nav_collapsed;
         div()
             .id(SharedString::from(format!("nav-{page:?}")))
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(6.0))
+            .h(px(34.0))
+            .px(if collapsed { px(0.0) } else { px(8.0) })
+            .rounded(px(5.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .justify_center()
+            .when(!collapsed, |d| d.justify_start().gap(px(10.0)))
             .cursor_pointer()
-            .when(active, |d| d.bg(t.bg_card))
-            .when(!active, |d| d.hover(move |s| s.bg(t.bg_layer)))
+            .when(active, |d| d.bg(t.bg_control))
+            .when(!active, |d| d.hover(move |s| s.bg(rgba(0xffffff0a))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.active_page = page;
+                this.state.lock().open_dropdown = None;
+                if page == NavPage::Settings {
+                    this.load_selected_settings_profiles_into_inputs(cx);
+                }
                 cx.notify();
             }))
-            .child(
-                div()
-                    .w(px(3.0))
-                    .h(px(16.0))
-                    .rounded(px(999.0))
-                    .bg(if active { t.accent } else { rgba(0x00000000) }),
-            )
-            .child(div().text_sm().child(icon.to_string()))
-            .when(!self.nav_collapsed, |d| {
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .w(px(3.0))
+                        .h(px(16.0))
+                        .rounded(px(999.0))
+                        .bg(t.accent),
+                )
+            })
+            .child(fluent_icon(
+                icon_name,
+                16.0,
+                if active { t.text_primary } else { t.text_secondary },
+            ))
+            .when(!collapsed, |d| {
                 d.child(
                     div()
                         .text_xs()
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
-                            FontWeight::MEDIUM
+                            FontWeight::NORMAL
                         })
                         .text_color(if active { t.text_primary } else { t.text_secondary })
+                        .child(label.to_string()),
+                )
+            })
+    }
+
+    fn render_quick_action(
+        &self,
+        t: FluentTheme,
+        id: &'static str,
+        icon_name: &str,
+        label: &str,
+        active: bool,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let collapsed = self.nav_collapsed;
+        div()
+            .id(id)
+            .h(px(34.0))
+            .px(if collapsed { px(0.0) } else { px(10.0) })
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!collapsed, |d| d.justify_start().gap(px(10.0)))
+            .cursor_pointer()
+            .when(active, |d| d.bg(rgba(0x22d3ee22)))
+            .when(!active, |d| d.hover(move |s| s.bg(rgba(0xffffff0a))))
+            .on_click(cx.listener(on_click))
+            .child(fluent_icon(
+                icon_name,
+                15.0,
+                if active { t.accent } else { t.text_secondary },
+            ))
+            .when(!collapsed, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(if active { t.accent } else { t.text_secondary })
                         .child(label.to_string()),
                 )
             })
@@ -450,132 +553,70 @@ impl SpeechTranslateApp {
 
 impl Render for SpeechTranslateApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica, notice, pill_text, active_profile_name, is_recording) = {
+        let (theme_mode, mica, notice, pill_text, is_recording, capture_mode, active_asr_label, deepl_status) = {
             let s = self.state.lock();
             (
                 s.config.theme,
                 s.config.enable_mica_backdrop,
                 s.notice.clone(),
                 s.telemetry_snapshot.status_pill_text(),
-                s.profiles.active().name.clone(),
                 s.is_recording,
+                s.config.capture_mode,
+                s.profiles.active_asr().dropdown_label(),
+                s.deepl_quota_status.clone(),
             )
         };
         let t = FluentTheme::from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
 
-        // Keep input entities in sync with dark/light mode
+        // Keep input entities in sync with active theme
         for input in [
-            &self.editor_text_input,
-            &self.editor_tl_input,
             &self.s2s_test_input,
-            &self.custom_model_name_input,
-            &self.custom_model_source_input,
-            &self.deepl_key_input,
-            &self.yandex_key_input,
-            &self.groq_key_input,
-            &self.openai_key_input,
-            &self.llm_url_input,
-            &self.llm_model_input,
-            &self.libre_url_input,
+            &self.asr_prof_name_input,
+            &self.asr_prof_url_input,
+            &self.asr_prof_key_input,
+            &self.asr_prof_remote_model_input,
+            &self.tl_prof_name_input,
+            &self.tl_prof_url_input,
+            &self.tl_prof_key_input,
+            &self.tl_prof_model_input,
+            &self.tl_prof_prompt_input,
         ] {
             input.update(cx, |inp, _| inp.set_theme_mode(theme_mode));
         }
 
         let page_content = match self.active_page {
-            NavPage::LiveStudio => pages::live::render_live_studio(self, t, cx),
+            NavPage::Transcribe => pages::live::render_transcribe_page(self, t, cx),
             NavPage::BatchFiles => pages::batch::render_batch_files(self, t, cx),
-            NavPage::SubtitleEditor => pages::editor::render_subtitle_editor(self, t, cx),
             NavPage::SpeechToSpeech => pages::s2s::render_s2s_studio(self, t, cx),
-            NavPage::ModelHub => pages::models::render_model_hub(self, t, cx),
-            NavPage::TelemetryLogs => pages::telemetry::render_telemetry_logs(self, t, cx),
-            NavPage::Settings => pages::settings::render_settings(self, t, cx),
+            NavPage::History => pages::history::render_history_page(self, t, cx),
+            NavPage::Log => pages::log::render_log_page(self, t, cx),
+            NavPage::About => pages::about::render_about_page(self, t, cx),
+            NavPage::Settings => pages::settings::render_settings_page(self, t, cx),
         };
+
+        let is_settings = self.active_page == NavPage::Settings;
+        let collapsed = self.nav_collapsed;
 
         div()
             .size_full()
-            .bg(t.bg_base)
+            .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
             .flex_col()
             .child(
                 div()
-                    .h(px(44.0))
-                    .px(px(14.0))
-                    .bg(t.bg_nav)
-                    .border_b_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .id("nav-collapse-btn")
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .rounded(px(6.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(t.bg_card))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.nav_collapsed = !this.nav_collapsed;
-                                        cx.notify();
-                                    }))
-                                    .child("☰"),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Speech-Translate v2"),
-                            )
-                            .child(badge(rgba(0x4cc2ff22), t.accent, "Rust • GPUI • Fluent")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .when(is_recording, |d| {
-                                d.child(badge(rgba(0xff6b7a2c), t.danger, "● LIVE RECORDING"))
-                            })
-                            .child(badge(t.bg_card, t.text_secondary, format!("Profile: {active_profile_name}")))
-                            .child(
-                                fluent_button_base(t, false)
-                                    .id("hdr-theme-toggle")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.theme = match s.config.theme {
-                                            ThemeMode::Dark | ThemeMode::System => ThemeMode::Light,
-                                            ThemeMode::Light => ThemeMode::Dark,
-                                        };
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(if t.is_dark { "☀ Light" } else { "🌙 Dark" }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_1()
                     .min_h(px(0.0))
+                    // Left Collapsible Fluent Navigation Rail (matching Images #1 & #17)
                     .child(
                         div()
-                            .w(if self.nav_collapsed { px(58.0) } else { px(214.0) })
+                            .w(if collapsed { px(48.0) } else { px(210.0) })
                             .h_full()
-                            .bg(t.bg_nav)
-                            .border_r_1()
-                            .border_color(t.border_subtle)
-                            .p(px(8.0))
+                            .bg(t.bg_window)
+                            .px(px(6.0))
+                            .py(px(8.0))
                             .flex()
                             .flex_col()
                             .justify_between()
@@ -583,97 +624,332 @@ impl Render for SpeechTranslateApp {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.0))
-                                    .child(self.render_nav_item(t, NavPage::LiveStudio, "🎙️", "Live Studio", cx))
-                                    .child(self.render_nav_item(t, NavPage::BatchFiles, "📂", "Batch & Files", cx))
-                                    .child(self.render_nav_item(t, NavPage::SubtitleEditor, "🎬", "Subtitle Editor", cx))
-                                    .child(self.render_nav_item(t, NavPage::SpeechToSpeech, "🗣️", "Speech-to-Speech", cx))
-                                    .child(self.render_nav_item(t, NavPage::ModelHub, "📦", "Model Hub", cx)),
+                                    .gap(px(2.0))
+                                    // Hamburger collapse/expand toggle
+                                    .child(
+                                        div()
+                                            .id("nav-hamburger")
+                                            .h(px(34.0))
+                                            .px(if collapsed { px(0.0) } else { px(10.0) })
+                                            .rounded(px(5.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(!collapsed, |d| d.justify_start().gap(px(10.0)))
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(rgba(0xffffff0a)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.nav_collapsed = !this.nav_collapsed;
+                                                cx.notify();
+                                            }))
+                                            .child(fluent_icon("menu", 16.0, t.text_secondary))
+                                            .when(!collapsed, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(t.text_primary)
+                                                        .child("Speech Translate"),
+                                                )
+                                            }),
+                                    )
+                                    .when(!collapsed, |d| d.child(section_label(t, "Pages")))
+                                    .child(self.render_nav_item(
+                                        t,
+                                        NavPage::Transcribe,
+                                        "mic",
+                                        "Transcribe",
+                                        cx,
+                                    ))
+                                    .child(self.render_nav_item(
+                                        t,
+                                        NavPage::BatchFiles,
+                                        "batch",
+                                        "Batch Files",
+                                        cx,
+                                    ))
+                                    .child(self.render_nav_item(
+                                        t,
+                                        NavPage::SpeechToSpeech,
+                                        "headphones",
+                                        "Speech-to-Speech",
+                                        cx,
+                                    ))
+                                    .child(self.render_nav_item(
+                                        t,
+                                        NavPage::History,
+                                        "history",
+                                        "History",
+                                        cx,
+                                    ))
+                                    .child(self.render_nav_item(
+                                        t,
+                                        NavPage::Log,
+                                        "terminal",
+                                        "Log",
+                                        cx,
+                                    ))
+                                    // Divider before Capture / Quick actions (matches Image #1/#17)
+                                    .child(div().my(px(6.0)).h(px(1.0)).bg(t.border_subtle))
+                                    .when(!collapsed, |d| d.child(section_label(t, "Capture actions")))
+                                    .child(self.render_quick_action(
+                                        t,
+                                        "qa-rec-mic",
+                                        "mic",
+                                        if is_recording && capture_mode == AudioCaptureMode::Microphone {
+                                            "Stop Mic Capture"
+                                        } else {
+                                            "Record Microphone"
+                                        },
+                                        is_recording && capture_mode == AudioCaptureMode::Microphone,
+                                        |this, _, _, cx| {
+                                            this.state.lock().config.capture_mode =
+                                                AudioCaptureMode::Microphone;
+                                            this.toggle_live_recording(cx);
+                                        },
+                                        cx,
+                                    ))
+                                    .child(self.render_quick_action(
+                                        t,
+                                        "qa-rec-spk",
+                                        "speaker",
+                                        if is_recording
+                                            && capture_mode == AudioCaptureMode::SystemLoopback
+                                        {
+                                            "Stop Speaker Capture"
+                                        } else {
+                                            "Record System Audio"
+                                        },
+                                        is_recording
+                                            && capture_mode == AudioCaptureMode::SystemLoopback,
+                                        |this, _, _, cx| {
+                                            this.state.lock().config.capture_mode =
+                                                AudioCaptureMode::SystemLoopback;
+                                            this.toggle_live_recording(cx);
+                                        },
+                                        cx,
+                                    ))
+                                    .child(self.render_quick_action(
+                                        t,
+                                        "qa-overlay",
+                                        "overlay",
+                                        "Subtitle Overlay",
+                                        false,
+                                        |this, _, _, cx| {
+                                            let mode = this.state.lock().config.overlay_mode;
+                                            SubtitleOverlayWindow::open(
+                                                this.state.clone(),
+                                                mode,
+                                                cx,
+                                            );
+                                        },
+                                        cx,
+                                    ))
+                                    .child(self.render_quick_action(
+                                        t,
+                                        "qa-editor-win",
+                                        "editor",
+                                        "Subtitle Editor Window",
+                                        false,
+                                        |this, _, _, cx| {
+                                            SubtitleEditorWindow::open(this.state.clone(), cx);
+                                        },
+                                        cx,
+                                    )),
                             )
+                            // Bottom-pinned About & Settings (exact match to Screen Translate)
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.0))
-                                    .pt(px(8.0))
+                                    .gap(px(2.0))
+                                    .pt(px(6.0))
                                     .border_t_1()
                                     .border_color(t.border_subtle)
-                                    .child(self.render_nav_item(t, NavPage::TelemetryLogs, "📊", "Telemetry & Logs", cx))
-                                    .child(self.render_nav_item(t, NavPage::Settings, "⚙️", "Settings", cx)),
+                                    .child(self.render_nav_item(
+                                        t,
+                                        NavPage::About,
+                                        "info",
+                                        "About",
+                                        cx,
+                                    ))
+                                    .child(self.render_nav_item(
+                                        t,
+                                        NavPage::Settings,
+                                        "settings",
+                                        "Settings",
+                                        cx,
+                                    )),
                             ),
                     )
+                    // Main rounded `#272727` workspace surface
                     .child(
                         div()
-                            .id("main-scroll-area")
                             .flex_1()
                             .h_full()
-                            .overflow_y_scroll()
-                            .p(px(20.0))
+                            .min_w(px(0.0))
+                            .mr(px(8.0))
+                            .mt(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(t.bg_canvas)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .gap(px(12.0))
                             .when_some(notice, |d, n| {
-                                let (bg, accent) = match n.severity {
-                                    InfoSeverity::Info => (rgba(0x4cc2ff1f), t.accent),
-                                    InfoSeverity::Success => (rgba(0x6ccb5f22), t.success),
-                                    InfoSeverity::Warning => (rgba(0xfce10022), t.warning),
-                                    InfoSeverity::Error => (rgba(0xff6b7a26), t.danger),
+                                let (bg, border) = match n.severity {
+                                    InfoSeverity::Info => (rgba(0x22d3ee18), t.accent),
+                                    InfoSeverity::Success => (t.success_bg, t.success_border),
+                                    InfoSeverity::Warning => (rgba(0xfacc151e), t.warning),
+                                    InfoSeverity::Error => (rgba(0xf8717122), t.danger),
                                 };
                                 d.child(
                                     div()
-                                        .px(px(12.0))
-                                        .py(px(8.0))
-                                        .rounded(px(8.0))
+                                        .mx(px(12.0))
+                                        .mt(px(10.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
                                         .bg(bg)
                                         .border_1()
-                                        .border_color(accent)
+                                        .border_color(border)
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .child(div().text_xs().text_color(t.text_primary).child(n.message))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_primary)
+                                                .child(n.message),
+                                        )
                                         .child(
                                             div()
                                                 .id("dismiss-notice")
-                                                .text_xs()
-                                                .text_color(t.text_muted)
+                                                .w(px(20.0))
+                                                .h(px(20.0))
+                                                .rounded(px(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
                                                 .cursor_pointer()
+                                                .hover(move |s| s.bg(rgba(0xffffff12)))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.state.lock().notice = None;
                                                     cx.notify();
                                                 }))
-                                                .child("✕"),
+                                                .child(fluent_icon("clear", 12.0, t.text_muted)),
                                         ),
                                 )
                             })
-                            .child(page_content),
+                            .child(if is_settings {
+                                div().flex_1().min_h(px(0.0)).overflow_hidden().child(page_content)
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .p(px(14.0))
+                                    .overflow_hidden()
+                                    .child(page_content)
+                            }),
                     ),
             )
+            // Subtle bottom status bar (matching Screen Translate's `DeepL Free: ...` footer)
             .child(
                 div()
-                    .h(px(28.0))
+                    .h(px(24.0))
                     .px(px(14.0))
-                    .bg(t.bg_nav)
-                    .border_t_1()
-                    .border_color(t.border_subtle)
+                    .bg(t.bg_window)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_xs()
+                    .text_size(px(11.0))
                     .text_color(t.text_muted)
                     .child(
                         div()
-                            .id("status-gpu-pill")
-                            .cursor_pointer()
-                            .text_color(t.text_secondary)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_page = NavPage::TelemetryLogs;
-                                cx.notify();
-                            }))
-                            .child(format!("⚡ {pill_text}")),
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .id("status-hw-jump")
+                                    .cursor_pointer()
+                                    .text_color(t.text_secondary)
+                                    .hover(move |s| s.text_color(t.accent))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.lock().settings_section =
+                                            SettingsSection::HardwareDebug;
+                                        this.active_page = NavPage::Settings;
+                                        cx.notify();
+                                    }))
+                                    .child(pill_text),
+                            )
+                            .when(!deepl_status.starts_with("Not checked"), |d| {
+                                d.child(div().text_color(t.text_muted).child(format!("·  {deepl_status}")))
+                            }),
                     )
-                    .child("Windows • Linux • macOS • IPC Ready"),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .when(is_recording, |d| {
+                                d.child(
+                                    div()
+                                        .text_color(t.danger)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("LIVE CAPTURE"),
+                                )
+                            })
+                            .child(active_asr_label),
+                    ),
             )
     }
+}
+
+fn build_translator_config_from_profile(
+    base: &TranslatorConfig,
+    prof: &TranslatorProfile,
+) -> TranslatorConfig {
+    let mut cfg = base.clone();
+    match prof.tab {
+        TranslatorTab::DeepL => {
+            if !prof.api_key.is_empty() {
+                cfg.deepl_api_key = prof.api_key.clone();
+            }
+            cfg.deepl_use_pro = prof.base_url.contains("api.deepl.com")
+                && !prof.base_url.contains("api-free.deepl.com");
+        }
+        TranslatorTab::LibreTranslate => {
+            if !prof.base_url.is_empty() {
+                cfg.libre_url = prof.base_url.clone();
+            }
+            if !prof.api_key.is_empty() {
+                cfg.libre_api_key = prof.api_key.clone();
+            }
+        }
+        TranslatorTab::OpenRouter | TranslatorTab::OpenAiCompatible => {
+            if !prof.base_url.is_empty() {
+                cfg.llm.base_url = prof.base_url.clone();
+            }
+            if !prof.api_key.is_empty() {
+                cfg.llm.api_key = prof.api_key.clone();
+            }
+            if !prof.model.is_empty() {
+                cfg.llm.model = prof.model.clone();
+            }
+            if !prof.system_template.is_empty() {
+                cfg.llm.system_prompt = prof.system_template.clone();
+            }
+        }
+        TranslatorTab::WebTranslators => {
+            if prof.kind == TranslatorKind::Yandex && !prof.api_key.is_empty() {
+                cfg.yandex_api_key = prof.api_key.clone();
+            }
+        }
+        TranslatorTab::OfflineOnnxNmt => {}
+    }
+    cfg
 }
 
 async fn process_live_segment(
@@ -685,9 +961,14 @@ async fn process_live_segment(
         spec,
         registry,
         api_key,
-        profile,
+        asr_profile,
+        tl_profile,
         tl_cfg,
+        source_lang,
+        target_lang,
+        enable_translate,
         s2s_cfg,
+        tts_profile,
         tts_spec,
         tts_api_key,
         filter,
@@ -695,34 +976,64 @@ async fn process_live_segment(
         use_dedupe,
     ) = {
         let s = state.lock();
-        let prof = s.profiles.active().clone();
-        let Some(model) = s.registry.get(&prof.asr_model_id) else {
+        let asr_prof = s.profiles.active_asr().clone();
+        let tl_prof = s.profiles.active_translator().clone();
+        let tts_prof = s.profiles.active_tts().clone();
+
+        let Some(mut model) = s.registry.get(&asr_prof.model_id) else {
             return;
         };
-        let key = match &model.spec.source {
-            ModelSource::CloudApi { api_key_setting, .. } => s
-                .config
+        if !asr_prof.base_url.is_empty() {
+            if let ModelSource::CloudApi {
+                ref mut base_url,
+                ref mut remote_model_name,
+                ..
+            } = model.spec.source
+            {
+                *base_url = asr_prof.base_url.trim_end_matches('/').to_string();
+                if !asr_prof.remote_model.is_empty() {
+                    *remote_model_name = asr_prof.remote_model.clone();
+                }
+            }
+        }
+        let key = if !asr_prof.api_key.is_empty() {
+            Some(asr_prof.api_key.clone())
+        } else {
+            match &model.spec.source {
+                ModelSource::CloudApi { api_key_setting, .. } => s
+                    .config
+                    .translator
+                    .cloud_api_keys
+                    .get(api_key_setting)
+                    .cloned(),
+                _ => None,
+            }
+        };
+
+        let effective_tl_cfg = build_translator_config_from_profile(&s.config.translator, &tl_prof);
+        let tts_sp = s.registry.get(&tts_prof.model_id).map(|m| m.spec);
+        let tts_key = if !tts_prof.api_key.is_empty() {
+            Some(tts_prof.api_key.clone())
+        } else {
+            s.config
                 .translator
                 .cloud_api_keys
-                .get(api_key_setting)
-                .cloned(),
-            _ => None,
+                .get("openai_api_key")
+                .cloned()
         };
-        let tid = prof.tts_model_id.as_deref().unwrap_or("kokoro-82m-onnx");
-        let tts_sp = s.registry.get(tid).map(|m| m.spec);
-        let tts_key = s
-            .config
-            .translator
-            .cloud_api_keys
-            .get("openai_api_key")
-            .cloned();
+
         (
             model.spec,
             s.registry.clone(),
             key,
-            prof,
-            s.config.translator.clone(),
+            asr_prof,
+            tl_prof,
+            effective_tl_cfg,
+            s.config.source_language.clone(),
+            s.config.target_language.clone(),
+            s.config.enable_translate,
             s.config.s2s.clone(),
+            tts_prof,
             tts_sp,
             tts_key,
             s.hallucination_filter.clone(),
@@ -731,21 +1042,19 @@ async fn process_live_segment(
         )
     };
 
-    let speaker_id = if profile.enable_diarization {
+    let speaker_id = if asr_profile.enable_diarization {
         let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&captured.pcm_16khz);
         Some(diarizer.assign(&sig))
     } else {
         None
     };
 
-    let params = profile
-        .asr_params_override
-        .unwrap_or_else(|| spec.params.clone());
     let req = AsrRequest {
-        source_language: profile.source_language.clone(),
-        translate_to_english: profile.translator == TranslatorKind::WhisperNativeToEnglish,
+        source_language: source_lang.clone(),
+        translate_to_english: enable_translate
+            && tl_profile.kind == TranslatorKind::WhisperNativeToEnglish,
         time_offset_ms: captured.start_ms,
-        params,
+        params: asr_profile.params.clone(),
     };
 
     match transcribe_with_spec(&spec, &registry, api_key.as_deref(), &captured.pcm_16khz, &req).await
@@ -754,10 +1063,7 @@ async fn process_live_segment(
             let mut segments = out.segments;
             if use_filter {
                 let fcfg = st_core::HallucinationFilterConfig::default();
-                let lang = out
-                    .detected_language
-                    .as_deref()
-                    .unwrap_or(&profile.source_language);
+                let lang = out.detected_language.as_deref().unwrap_or(&source_lang);
                 segments.retain(|seg| !filter.is_hallucination(lang, &seg.text, &fcfg));
             }
             if use_dedupe {
@@ -767,15 +1073,20 @@ async fn process_live_segment(
                 return;
             }
 
-            if profile.enable_translate && profile.translator != TranslatorKind::WhisperNativeToEnglish {
+            if enable_translate && tl_profile.kind != TranslatorKind::WhisperNativeToEnglish {
                 let texts: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
+                let prompt = if tl_profile.system_template.is_empty() {
+                    None
+                } else {
+                    Some(tl_profile.system_template.as_str())
+                };
                 if let Ok(translated) = translate_texts(
-                    &profile.translator,
+                    &tl_profile.kind,
                     &tl_cfg,
                     &texts,
-                    &profile.source_language,
-                    &profile.target_language,
-                    profile.llm_prompt.as_deref(),
+                    &source_lang,
+                    &target_lang,
+                    prompt,
                 )
                 .await
                 {
@@ -806,23 +1117,36 @@ async fn process_live_segment(
                         .clone()
                         .unwrap_or_else(|| seg.text.clone());
                     let _ = s.subtitle_broadcast.send(broadcast_line.clone());
-                    if profile.enable_s2s_tts {
+                    if s2s_cfg.enabled {
                         speak_batch.push(broadcast_line);
                     }
+
+                    // Record to session History table (Screen Translate Image #6)
+                    let next_id = s.history.len();
+                    s.history.push(HistoryRecord {
+                        id: next_id,
+                        from_lang: source_lang.to_uppercase(),
+                        to_lang: target_lang.to_uppercase(),
+                        asr_engine: asr_profile.dropdown_label(),
+                        translator: tl_profile.dropdown_label(),
+                        query: seg.text.clone(),
+                        result: seg.translated_text.clone().unwrap_or_default(),
+                    });
+
                     s.live_transcript.segments.push(seg);
                 }
                 s.notify_ui();
             }
 
             // Live Speech-to-Speech playback (#65)
-            if profile.enable_s2s_tts && !speak_batch.is_empty() {
+            if s2s_cfg.enabled && !speak_batch.is_empty() {
                 if let Some(tts_model) = tts_spec {
                     let combined = speak_batch.join(" ");
                     let _ = st_tts::speak_to_device(
                         &tts_model,
                         tts_api_key.as_deref(),
                         &combined,
-                        profile.tts_voice.as_deref(),
+                        Some(&tts_profile.voice),
                         s2s_cfg.speed,
                         s2s_cfg.output_device,
                     )
@@ -843,11 +1167,17 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
         IpcCommand::Ping => IpcResponse::ok("pong", None),
         IpcCommand::Status => {
             let s = state.lock();
+            let asr = s.profiles.active_asr();
+            let tl = s.profiles.active_translator();
             let data = serde_json::json!({
                 "is_recording": s.is_recording,
-                "active_profile": s.profiles.active().id,
-                "asr_model": s.profiles.active().asr_model_id,
-                "translator": s.profiles.active().translator,
+                "active_asr_profile": asr.id,
+                "asr_label": asr.dropdown_label(),
+                "asr_model": asr.model_id,
+                "active_translator_profile": tl.id,
+                "translator_label": tl.dropdown_label(),
+                "source_language": s.config.source_language,
+                "target_language": s.config.target_language,
                 "segments": s.live_transcript.segments.len(),
                 "hardware": s.telemetry_snapshot.status_pill_text(),
             });
@@ -859,25 +1189,55 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
         }
         IpcCommand::ProfileList => {
             let s = state.lock();
-            let list: Vec<_> = s
+            let asr_list: Vec<_> = s
                 .profiles
-                .profiles
+                .asr_profiles
                 .iter()
-                .map(|p| serde_json::json!({"id": p.id, "name": p.name, "active": p.id == s.profiles.active_profile_id}))
+                .map(|p| {
+                    serde_json::json!({
+                        "type": "asr",
+                        "id": p.id,
+                        "name": p.dropdown_label(),
+                        "active": p.id == s.profiles.active_asr_profile_id
+                    })
+                })
                 .collect();
-            IpcResponse::ok("profiles", Some(serde_json::Value::Array(list)))
+            let tl_list: Vec<_> = s
+                .profiles
+                .translator_profiles
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "type": "translator",
+                        "id": p.id,
+                        "name": p.dropdown_label(),
+                        "active": p.id == s.profiles.active_translator_profile_id
+                    })
+                })
+                .collect();
+            IpcResponse::ok(
+                "profiles",
+                Some(serde_json::json!({
+                    "asr_profiles": asr_list,
+                    "translator_profiles": tl_list
+                })),
+            )
         }
         IpcCommand::ProfileUse { profile_id } => {
             let mut s = state.lock();
-            match s.profiles.set_active(&profile_id) {
-                Ok(p) => {
-                    let name = p.name.clone();
-                    s.save_all();
-                    s.notify_ui();
-                    IpcResponse::ok(format!("Switched to profile '{name}'"), None)
-                }
-                Err(e) => IpcResponse::err(e.to_string()),
+            if let Ok(p) = s.profiles.set_active_asr(&profile_id) {
+                let label = p.dropdown_label();
+                s.save_all();
+                s.notify_ui();
+                return IpcResponse::ok(format!("Switched ASR profile to '{label}'"), None);
             }
+            if let Ok(p) = s.profiles.set_active_translator(&profile_id) {
+                let label = p.dropdown_label();
+                s.save_all();
+                s.notify_ui();
+                return IpcResponse::ok(format!("Switched Translator profile to '{label}'"), None);
+            }
+            IpcResponse::err(format!("Profile '{profile_id}' not found"))
         }
         IpcCommand::OpenFiles { paths } => {
             let mut s = state.lock();

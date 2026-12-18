@@ -1,38 +1,31 @@
 use crate::app_view::SpeechTranslateApp;
 use crate::fluent::*;
-use crate::state::{InfoSeverity, NavPage};
+use crate::state::{InfoSeverity, NavPage, SettingsSection};
 use gpui::*;
 use st_audio::AudioDeviceKind;
 
-/// Speech-to-Speech (S2S) & Text-to-Speech (TTS) Studio (#65).
+/// Speech-to-Speech & Text-to-Speech page (#65) with monochrome Fluent controls.
 pub fn render_s2s_studio(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (s2s_enabled, tts_model_id, tts_voice, s2s_cfg, outputs) = {
+    let (s2s_cfg, active_tts, outputs) = {
         let s = app.state.lock();
-        let p = s.profiles.active();
         let outs: Vec<String> = s
             .audio_devices
             .iter()
             .filter(|d| d.kind == AudioDeviceKind::Output)
             .map(|d| d.name.clone())
             .collect();
-        (
-            p.enable_s2s_tts,
-            p.tts_model_id.clone().unwrap_or_else(|| "kokoro-82m-onnx".into()),
-            p.tts_voice.clone().unwrap_or_else(|| "af_heart".into()),
-            s.config.s2s.clone(),
-            outs,
-        )
+        (s.config.s2s.clone(), s.profiles.active_tts().clone(), outs)
     };
 
     div()
+        .size_full()
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .size_full()
+        .gap(px(12.0))
         .child(
             div()
                 .flex()
@@ -45,7 +38,7 @@ pub fn render_s2s_studio(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_xl()
+                                .text_lg()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(t.text_primary)
                                 .child("Speech-to-Speech & TTS"),
@@ -54,53 +47,47 @@ pub fn render_s2s_studio(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child("Real-time translated voice synthesis routed to Speakers or Virtual Microphone (#65)"),
+                                .child("Real-time translated voice output routed to Speakers or a Virtual Microphone (#65)."),
                         ),
                 )
                 .child(
-                    fluent_button_base(t, false)
-                        .id("s2s-open-models")
+                    fluent_btn(t, false)
+                        .id("s2s-go-settings")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            {
-                                let mut s = this.state.lock();
-                                s.show_profiles_tab = false;
-                                s.model_hub_tab = Some(st_core::ModelKind::Tts);
-                            }
-                            this.active_page = NavPage::ModelHub;
+                            this.state.lock().settings_section = SettingsSection::TtsS2s;
+                            this.active_page = NavPage::Settings;
                             cx.notify();
                         }))
-                        .child("📦 Manage TTS Voices"),
+                        .child(fluent_icon("settings", 13.0, t.text_primary))
+                        .child("TTS Profiles"),
                 ),
         )
         .child(setting_card(
             t,
-            "🗣️",
-            "Enable Live Speech-to-Speech Dubbing",
-            "Automatically synthesize translated text to your selected output device or Virtual Mic (VB-Cable / PipeWire / BlackHole).",
+            "headphones",
+            "Live Speech-to-Speech Dubbing",
+            "Automatically synthesize translated live utterances to the chosen audio output or Virtual Mic.",
             div()
-                .id("s2s-toggle-enable")
+                .id("s2s-toggle")
                 .on_click(cx.listener(|this, _, _, cx| {
                     let mut s = this.state.lock();
-                    let next = !s.profiles.active().enable_s2s_tts;
-                    s.profiles.active_mut().enable_s2s_tts = next;
-                    s.config.s2s.enabled = next;
+                    s.config.s2s.enabled = !s.config.s2s.enabled;
                     s.save_all();
                     cx.notify();
                 }))
-                .child(fluent_switch_visual(t, s2s_enabled)),
+                .child(fluent_switch(t, s2s_cfg.enabled)),
         ))
-        // Live TTS Test Bench
         .child(
-            fluent_card(t)
+            group_box(t)
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(FontWeight::BOLD)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .child("LIVE TTS SYNTHESIS TEST (Speaks directly to selected output / virtual mic)"),
+                        .child(format!("Test Synthesis • Profile: {} ({})", active_tts.name, active_tts.voice)),
                 )
                 .child(
                     div()
@@ -109,20 +96,23 @@ pub fn render_s2s_studio(
                         .gap(px(8.0))
                         .child(div().flex_1().child(app.s2s_test_input.clone()))
                         .child(
-                            fluent_button_base(t, true)
-                                .id("s2s-test-speak")
+                            fluent_btn(t, true)
+                                .id("s2s-speak-now")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let phrase = this.s2s_test_input.read(cx).value().to_string();
                                     let (spec_opt, api_key, voice, speed, out_dev, rt) = {
                                         let s = this.state.lock();
-                                        let p = s.profiles.active();
-                                        let tid = p.tts_model_id.as_deref().unwrap_or("kokoro-82m-onnx");
-                                        let spec = s.registry.get(tid).map(|m| m.spec);
-                                        let key = s.config.translator.cloud_api_keys.get("openai_api_key").cloned();
+                                        let tts = s.profiles.active_tts();
+                                        let spec = s.registry.get(&tts.model_id).map(|m| m.spec);
+                                        let key = if !tts.api_key.is_empty() {
+                                            Some(tts.api_key.clone())
+                                        } else {
+                                            s.config.translator.cloud_api_keys.get("openai_api_key").cloned()
+                                        };
                                         (
                                             spec,
                                             key,
-                                            p.tts_voice.clone(),
+                                            Some(tts.voice.clone()),
                                             s.config.s2s.speed,
                                             s.config.s2s.output_device.clone(),
                                             s.tokio_rt.clone(),
@@ -142,59 +132,29 @@ pub fn render_s2s_studio(
                                             )
                                             .await
                                             {
-                                                Ok(_) => st.lock().set_notice(InfoSeverity::Success, "Finished speaking TTS test."),
+                                                Ok(_) => st.lock().set_notice(InfoSeverity::Success, "Finished speaking."),
                                                 Err(e) => st.lock().set_notice(InfoSeverity::Error, format!("TTS error: {e}")),
                                             }
                                         });
                                     }
                                     cx.notify();
                                 }))
-                                .child("🔊 Speak Now"),
+                                .child(fluent_icon("speaker", 13.0, t.accent_text))
+                                .child("Speak"),
                         ),
                 ),
         )
         .child(setting_card(
             t,
-            "🎛️",
-            "Active TTS Engine & Voice",
-            format!("Model: {tts_model_id} • Voice: {tts_voice} • Speed: {:.2}x", s2s_cfg.speed),
-            div()
-                .flex()
-                .gap(px(6.0))
-                .child(
-                    fluent_button_base(t, false)
-                        .id("s2s-speed-down")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.s2s.speed = (s.config.s2s.speed - 0.1).max(0.5);
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child("Speed −"),
-                )
-                .child(
-                    fluent_button_base(t, false)
-                        .id("s2s-speed-up")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.s2s.speed = (s.config.s2s.speed + 0.1).min(2.0);
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child("Speed +"),
-                ),
-        ))
-        .child(setting_card(
-            t,
-            "🔊",
-            "Output Device / Virtual Microphone Routing",
+            "speaker",
+            "Output Device / Virtual Microphone",
             format!(
-                "Selected: {} ({} output devices detected)",
+                "Selected: {} ({} detected)",
                 s2s_cfg.output_device.as_deref().unwrap_or("System Default Output"),
                 outputs.len()
             ),
-            fluent_button_base(t, false)
-                .id("s2s-cycle-output")
+            fluent_btn(t, false)
+                .id("s2s-cycle-out")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
                     if !outputs.is_empty() {
@@ -209,6 +169,6 @@ pub fn render_s2s_studio(
                     }
                     cx.notify();
                 }))
-                .child("Cycle Output Device"),
+                .child("Switch Output"),
         ))
 }

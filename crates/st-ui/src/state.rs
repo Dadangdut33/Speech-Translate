@@ -2,7 +2,8 @@ use chrono::Local;
 use parking_lot::Mutex;
 use st_audio::{AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devices};
 use st_core::{
-    AppConfig, AppPaths, HallucinationFilter, ModelKind, ProfileStore, Segment, Transcript,
+    AppConfig, AppPaths, AsrBackendTab, HallucinationFilter, ProfileStore, Segment, Transcript,
+    TranslatorTab,
 };
 use st_models::{DownloadProgress, HardwareTelemetry, ModelRegistry, TelemetrySnapshot};
 use std::collections::{BTreeMap, VecDeque};
@@ -10,15 +11,49 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
+/// Top-level pages matching Screen Translate v3.8.0's clean left rail.
+/// Note: Subtitle Editor opens as its own dedicated video-editor window (`SubtitleEditorWindow`)!
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
-    LiveStudio,
+    Transcribe,
     BatchFiles,
-    SubtitleEditor,
     SpeechToSpeech,
-    ModelHub,
-    TelemetryLogs,
+    History,
+    Log,
+    About,
     Settings,
+}
+
+/// Nested inner sidebar inside Settings (matching Images #8–#16 of Screen Translate v3.8.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    General,
+    Appearance,
+    AudioVad,
+    SpeechAsr,
+    Translation,
+    TtsS2s,
+    Proxy,
+    Hotkeys,
+    Overlays,
+    IpcBridge,
+    Storage,
+    HardwareDebug,
+}
+
+/// Active open ComboBox popup (ensures only one floating Fluent dropdown is open at a time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenDropdown {
+    MainAsrProfile,
+    MainTranslatorProfile,
+    SourceLanguage,
+    TargetLanguage,
+    SettingsAsrProfile,
+    SettingsAsrModel,
+    SettingsTlProfile,
+    SettingsWebProvider,
+    SettingsTtsProfile,
+    LogLevel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,13 +78,24 @@ pub struct BatchQueueItem {
 }
 
 #[derive(Debug, Clone)]
+pub struct HistoryRecord {
+    pub id: usize,
+    pub from_lang: String,
+    pub to_lang: String,
+    pub asr_engine: String,
+    pub translator: String,
+    pub query: String,
+    pub result: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct LogEntry {
     pub timestamp: String,
     pub level: String,
+    pub target: String,
     pub message: String,
 }
 
-/// Event-driven notifications pushed from Tokio workers, IPC, and downloads to GPUI.
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     Refresh,
@@ -57,10 +103,43 @@ pub enum UiEvent {
     RecordStop,
     RecordToggle,
     ToggleOverlay,
+    OpenSubtitleEditor,
+}
+
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("auto", "[AUTO] Auto Detect"),
+    ("en", "[EN] English"),
+    ("ja", "[JA] Japanese"),
+    ("id", "[ID] Indonesian"),
+    ("zh", "[ZH] Chinese"),
+    ("ko", "[KO] Korean"),
+    ("es", "[ES] Spanish"),
+    ("fr", "[FR] French"),
+    ("de", "[DE] German"),
+    ("ru", "[RU] Russian"),
+    ("pt", "[PT] Portuguese"),
+    ("it", "[IT] Italian"),
+    ("nl", "[NL] Dutch"),
+    ("ar", "[AR] Arabic"),
+    ("hi", "[HI] Hindi"),
+    ("vi", "[VI] Vietnamese"),
+    ("th", "[TH] Thai"),
+    ("tr", "[TR] Turkish"),
+    ("pl", "[PL] Polish"),
+    ("uk", "[UK] Ukrainian"),
+];
+
+pub fn language_display(code: &str) -> String {
+    LANGUAGES
+        .iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code))
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| format!("[{}] {code}", code.to_uppercase()))
 }
 
 pub struct EditorState {
     pub transcript: Transcript,
+    pub media_filename: Option<String>,
     pub waveform_peaks: Vec<f32>,
     pub duration_ms: u64,
     pub playhead_ms: u64,
@@ -69,46 +148,45 @@ pub struct EditorState {
     pub redo_stack: Vec<Transcript>,
     pub player: AudioPlayer,
     pub audio_loaded: bool,
+    pub timeline_zoom: f32,
 }
 
 impl Default for EditorState {
     fn default() -> Self {
-        let mut demo = Transcript::new("Sample Realignment Session", "en");
-        demo.target_language = Some("id".into());
+        let mut demo = Transcript::new("Untitled Subtitle Project", "en");
+        demo.target_language = Some("ja".into());
         demo.ensure_speaker("SPEAKER_00");
         demo.ensure_speaker("SPEAKER_01");
-        let mut s1 = Segment::new(500, 3400, "Welcome to Speech-Translate v2 built in Rust and GPUI.");
+        let mut s1 = Segment::new(500, 3400, "Import an audio/video file and pair it with any subtitle or batch output.");
         s1.speaker_id = Some("SPEAKER_00".into());
-        s1.translated_text = Some(
-            "Selamat datang di Speech-Translate v2 yang dibangun dengan Rust dan GPUI.".into(),
-        );
-        let mut s2 = Segment::new(3600, 7100, "Drag cues, nudge timestamps, or auto-align with WhisperX.");
+        s1.translated_text = Some("音声/動画ファイルをインポートし、字幕またはバッチ結果と同期できます。".into());
+        let mut s2 = Segment::new(3800, 7200, "Click anywhere on the waveform timeline to seek, split, merge, or nudge timings.");
         s2.speaker_id = Some("SPEAKER_01".into());
-        s2.translated_text = Some(
-            "Geser cue, atur stempel waktu, atau selaraskan otomatis dengan WhisperX.".into(),
-        );
-        let mut s3 = Segment::new(7500, 11200, "Export cleanly to SRT, VTT, ASS, LRC, or JSON.");
+        s2.translated_text = Some("波形タイムラインをクリックしてシーク、分割、結合、タイミング微調整が可能です。".into());
+        let mut s3 = Segment::new(7600, 11400, "Export cleanly to SRT, VTT, ASS, LRC, or JSON.");
         s3.speaker_id = Some("SPEAKER_00".into());
-        s3.translated_text = Some("Ekspor bersih ke SRT, VTT, ASS, LRC, atau JSON.".into());
+        s3.translated_text = Some("SRT・VTT・ASS・LRC・JSON形式でエクスポートできます。".into());
         demo.segments = vec![s1, s2, s3];
 
-        let peaks: Vec<f32> = (0..180)
+        let peaks: Vec<f32> = (0..240)
             .map(|i| {
-                let x = i as f32 * 0.23;
-                ((x.sin().abs() * 0.65) + ((x * 2.7).cos().abs() * 0.25)).clamp(0.08, 0.95)
+                let x = i as f32 * 0.19;
+                ((x.sin().abs() * 0.65) + ((x * 2.9).cos().abs() * 0.28)).clamp(0.06, 0.96)
             })
             .collect();
 
         Self {
             transcript: demo,
+            media_filename: None,
             waveform_peaks: peaks,
-            duration_ms: 12_000,
+            duration_ms: 12_500,
             playhead_ms: 500,
             selected_index: Some(0),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             player: AudioPlayer::new(),
             audio_loaded: false,
+            timeline_zoom: 1.0,
         }
     }
 }
@@ -143,7 +221,6 @@ impl EditorState {
     }
 }
 
-/// Central application state shared across GPUI views, IPC, Hotkeys, and async Tokio workers.
 pub struct AppState {
     pub tokio_rt: tokio::runtime::Handle,
     pub ui_tx: mpsc::UnboundedSender<UiEvent>,
@@ -160,6 +237,7 @@ pub struct AppState {
     pub recording_cancel: Option<CancellationToken>,
     pub is_recording: bool,
     pub live_transcript: Transcript,
+    pub history: Vec<HistoryRecord>,
     pub batch_queue: Vec<BatchQueueItem>,
     pub batch_running: bool,
     pub batch_cancel: Option<CancellationToken>,
@@ -167,12 +245,21 @@ pub struct AppState {
     pub active_downloads: BTreeMap<String, DownloadProgress>,
     pub download_cancels: BTreeMap<String, CancellationToken>,
     pub logs: VecDeque<LogEntry>,
+    pub log_level_filter: String,
+    pub log_auto_scroll: bool,
+    pub log_wrap_text: bool,
     pub notice: Option<BannerNotice>,
     pub subtitle_broadcast: broadcast::Sender<String>,
-    pub model_hub_tab: Option<ModelKind>,
-    pub show_profiles_tab: bool,
-    pub inspecting_model_id: Option<String>,
-    pub custom_model_runtime_idx: usize,
+    // Settings UI state
+    pub settings_section: SettingsSection,
+    pub settings_asr_tab: AsrBackendTab,
+    pub settings_tl_tab: TranslatorTab,
+    pub settings_selected_asr_profile_id: String,
+    pub settings_selected_tl_profile_id: String,
+    pub settings_web_provider: String,
+    pub open_dropdown: Option<OpenDropdown>,
+    pub deepl_quota_status: String,
+    pub deepl_quota_fraction: f32,
 }
 
 impl AppState {
@@ -191,14 +278,29 @@ impl AppState {
         let (subtitle_broadcast, _) = broadcast::channel(64);
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
 
-        let mut logs = VecDeque::with_capacity(256);
+        let sel_asr = profiles.active_asr_profile_id.clone();
+        let sel_tl = profiles.active_translator_profile_id.clone();
+
+        let mut logs = VecDeque::with_capacity(400);
         logs.push_back(LogEntry {
             timestamp: Local::now().format("%H:%M:%S").to_string(),
             level: "INFO".into(),
+            target: "st_app::init".into(),
             message: format!(
-                "Speech-Translate v2 initialized • Models dir: {} • Telemetry: {}",
+                "Speech Translate v2.0.0 ready • Models: {} • {}",
                 paths.models_dir.display(),
                 telemetry_snapshot.status_pill_text()
+            ),
+        });
+        logs.push_back(LogEntry {
+            timestamp: Local::now().format("%H:%M:%S").to_string(),
+            level: "DEBUG".into(),
+            target: "st_models::registry".into(),
+            message: format!(
+                "Loaded {} ASR profiles, {} Translator profiles, {} catalog models",
+                profiles.asr_profiles.len(),
+                profiles.translator_profiles.len(),
+                registry.list(None).len()
             ),
         });
 
@@ -218,6 +320,7 @@ impl AppState {
             recording_cancel: None,
             is_recording: false,
             live_transcript: Transcript::new("Live Session", "auto"),
+            history: Vec::new(),
             batch_queue: Vec::new(),
             batch_running: false,
             batch_cancel: None,
@@ -225,12 +328,20 @@ impl AppState {
             active_downloads: BTreeMap::new(),
             download_cancels: BTreeMap::new(),
             logs,
+            log_level_filter: "DEBUG".into(),
+            log_auto_scroll: true,
+            log_wrap_text: true,
             notice: None,
             subtitle_broadcast,
-            model_hub_tab: None,
-            show_profiles_tab: false,
-            inspecting_model_id: None,
-            custom_model_runtime_idx: 0,
+            settings_section: SettingsSection::SpeechAsr,
+            settings_asr_tab: AsrBackendTab::WhisperCpp,
+            settings_tl_tab: TranslatorTab::DeepL,
+            settings_selected_asr_profile_id: sel_asr,
+            settings_selected_tl_profile_id: sel_tl,
+            settings_web_provider: "google".into(),
+            open_dropdown: None,
+            deepl_quota_status: "Not checked yet — click Test connection / Refresh quota".into(),
+            deepl_quota_fraction: 0.0,
         }))
     }
 
@@ -238,14 +349,15 @@ impl AppState {
         let _ = self.ui_tx.send(UiEvent::Refresh);
     }
 
-    pub fn push_log(&mut self, level: &str, msg: impl Into<String>) {
+    pub fn push_log(&mut self, level: &str, target: &str, msg: impl Into<String>) {
         let message = msg.into();
-        if self.logs.len() >= 300 {
+        if self.logs.len() >= 400 {
             self.logs.pop_front();
         }
         self.logs.push_back(LogEntry {
             timestamp: Local::now().format("%H:%M:%S").to_string(),
             level: level.to_string(),
+            target: target.to_string(),
             message,
         });
     }
@@ -253,12 +365,11 @@ impl AppState {
     pub fn set_notice(&mut self, severity: InfoSeverity, message: impl Into<String>) {
         let msg = message.into();
         let lvl = match severity {
-            InfoSeverity::Info => "INFO",
-            InfoSeverity::Success => "INFO",
+            InfoSeverity::Info | InfoSeverity::Success => "INFO",
             InfoSeverity::Warning => "WARN",
             InfoSeverity::Error => "ERROR",
         };
-        self.push_log(lvl, msg.clone());
+        self.push_log(lvl, "st_ui", msg.clone());
         self.notice = Some(BannerNotice {
             severity,
             message: msg,
@@ -275,7 +386,7 @@ impl AppState {
     pub fn clear_live_subtitles(&mut self) {
         self.live_transcript.segments.clear();
         let _ = self.subtitle_broadcast.send(String::new());
-        self.push_log("INFO", "Cleared live subtitles (#85)");
+        self.push_log("INFO", "st_ui::overlay", "Cleared live subtitles (#85)");
         self.notify_ui();
     }
 

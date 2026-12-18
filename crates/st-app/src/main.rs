@@ -1,5 +1,5 @@
 use gpui::*;
-use st_ui::{AppState, SpeechTranslateApp};
+use st_ui::{AppState, FluentAssets, SpeechTranslateApp};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -16,32 +16,34 @@ fn main() -> anyhow::Result<()> {
 
     let state = AppState::init(tokio_rt.handle().clone());
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
-        let state_for_win = state.clone();
-        tracing::info!("Opening main Speech-Translate window...");
-        cx.spawn(async move |cx| {
-            let res = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Speech-Translate v2".into()),
+    gpui_platform::application()
+        .with_assets(FluentAssets)
+        .run(move |cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1240.0), px(760.0)), cx);
+            let state_for_win = state.clone();
+            tracing::info!("Opening main Speech Translate v2 window...");
+            cx.spawn(async move |cx| {
+                let res = cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Speech Translate v2.0.0".into()),
+                            ..Default::default()
+                        }),
+                        show: true,
+                        focus: true,
                         ..Default::default()
-                    }),
-                    show: true,
-                    focus: true,
-                    ..Default::default()
-                },
-                move |_window, cx| cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx)),
-            );
-            match res.await {
-                Ok(_) => tracing::info!("Main window opened successfully."),
-                Err(e) => tracing::error!("Failed to open main window: {e:?}"),
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+                    },
+                    move |_window, cx| cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx)),
+                );
+                match res.await {
+                    Ok(_) => tracing::info!("Main window opened successfully."),
+                    Err(e) => tracing::error!("Failed to open main window: {e:?}"),
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
 
     Ok(())
 }
