@@ -1,13 +1,18 @@
 use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::fluent::*;
 use crate::state::{InfoSeverity, SettingsSection};
+use crate::task_editor_window::{CustomTaskEditorWindow, ToolbarItemEditorWindow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{
-    AnimationPreset, CustomTask, CustomTaskStep, HallucinationFilterPack, HallucinationMatchMode,
-    HallucinationRule, OverlayToolbarAction, OverlayToolbarItem,
+    AnimationPreset, HallucinationFilterPack, HallucinationMatchMode, HallucinationRule,
+    OverlayToolbarAction, OverlayToolbarItem,
 };
 use st_models::{WorkerRole, trim_current_process_memory};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // ANIMATIONS SETTINGS PAGE
@@ -484,6 +489,44 @@ pub fn render_performance_settings(
                 .child(format!("{mins}m")),
         );
     }
+    let cur_timeout = policy.idle_timeout_mins;
+    timeout_pills = timeout_pills.child(
+        combo_trigger(t, format!("{cur_timeout} min"), false)
+            .id("perf-to-cb")
+            .w(px(96.0))
+            .h(px(26.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                    cx.stop_propagation();
+                    let cur = this.state.lock().config.performance.idle_timeout_mins;
+                    let opts = [1u32, 2, 5, 10, 15, 30, 60]
+                        .into_iter()
+                        .map(|m| DropdownOption::simple(m.to_string(), format!("{m} min"), m == cur))
+                        .collect();
+                    let st = this.state.clone();
+                    let st_cb = st.clone();
+                    DropdownPopupWindow::open(
+                        st,
+                        DropdownRequest {
+                            screen_origin: popup_anchor_below_click(win, ev.position, 130.0),
+                            width: 130.0,
+                            max_height: 230.0,
+                            searchable: false,
+                            options: opts,
+                            on_select: Arc::new(move |val| {
+                                if let Ok(m) = val.parse::<u32>() {
+                                    let mut s = st_cb.lock();
+                                    s.config.performance.idle_timeout_mins = m;
+                                    s.save_all();
+                                }
+                            }),
+                        },
+                        cx,
+                    );
+                }),
+            ),
+    );
 
     div()
         .flex()
@@ -776,7 +819,7 @@ pub fn render_hallucination_filters_settings(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (packs, sel_pack_id, lang_filter, asr_profiles, global_on) = {
+    let (packs, sel_pack_id, lang_filter, asr_profiles, global_on, hal_page) = {
         let s = app.state.lock();
         (
             s.hallucination_packs.clone(),
@@ -784,6 +827,7 @@ pub fn render_hallucination_filters_settings(
             s.hal_lang_filter.clone(),
             s.profiles.asr_profiles.clone(),
             s.config.enable_hallucination_filter,
+            s.hal_page,
         )
     };
 
@@ -853,52 +897,57 @@ pub fn render_hallucination_filters_settings(
         );
     }
 
-    // Language filter quick pills from this pack's languages
+    // Searchable Language Filter ComboBox (replaces huge pill wall)
     let pack_langs = selected_pack.languages();
-    let mut lang_pills = div().flex().items_center().gap(px(4.0)).flex_wrap();
-    lang_pills = lang_pills.child(
-        fluent_btn(t, lang_filter == "all")
-            .id("hal-lang-all")
-            .h(px(24.0))
-            .px(px(8.0))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.lock().hal_lang_filter = "all".into();
-                cx.notify();
-            }))
-            .child(format!("All ({})", selected_pack.rules.len())),
-    );
-    for l in pack_langs.iter().take(18) {
-        let l_owned = l.clone();
-        let active = lang_filter.eq_ignore_ascii_case(l);
-        lang_pills = lang_pills.child(
-            fluent_btn(t, active)
-                .id(SharedString::from(format!("hal-lang-{l}")))
-                .h(px(24.0))
-                .px(px(8.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.lock().hal_lang_filter = l_owned.clone();
-                    cx.notify();
-                }))
-                .child(l.clone()),
-        );
+    let mut lang_opts = vec![DropdownOption::simple(
+        "all",
+        format!("All Languages ({})", selected_pack.rules.len()),
+        lang_filter == "all",
+    )];
+    for l in &pack_langs {
+        let cnt = selected_pack
+            .rules
+            .iter()
+            .filter(|r| r.language.eq_ignore_ascii_case(l))
+            .count();
+        lang_opts.push(DropdownOption::with_sub(
+            l.clone(),
+            l.clone(),
+            format!("{cnt}"),
+            lang_filter.eq_ignore_ascii_case(l),
+        ));
     }
+    let lang_filter_lbl = if lang_filter == "all" {
+        format!("All Languages ({})", selected_pack.rules.len())
+    } else {
+        lang_filter.clone()
+    };
+
+    // Filtered + Paginated Rules Table (25 per page)
+    let matched_indices: Vec<usize> = selected_pack
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| {
+            let lang_ok =
+                lang_filter == "all" || rule.language.eq_ignore_ascii_case(&lang_filter);
+            let search_ok = rule_search.is_empty()
+                || rule.pattern.to_lowercase().contains(&rule_search)
+                || rule.language.to_lowercase().contains(&rule_search);
+            lang_ok && search_ok
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    let hal_per_page = 25usize;
+    let matched_total = matched_indices.len();
+    let total_hal_pages = matched_total.div_ceil(hal_per_page).max(1);
+    let safe_hal_page = hal_page.min(total_hal_pages - 1);
+    let h_start = safe_hal_page * hal_per_page;
+    let h_end = (h_start + hal_per_page).min(matched_total);
 
     let mut rule_rows = div().flex().flex_col();
-    let mut matched_total = 0usize;
-    let mut rendered = 0usize;
-    for (idx, rule) in selected_pack.rules.iter().enumerate() {
-        let lang_ok = lang_filter == "all" || rule.language.eq_ignore_ascii_case(&lang_filter);
-        let search_ok = rule_search.is_empty()
-            || rule.pattern.to_lowercase().contains(&rule_search)
-            || rule.language.to_lowercase().contains(&rule_search);
-        if !lang_ok || !search_ok {
-            continue;
-        }
-        matched_total += 1;
-        if rendered >= 60 {
-            continue;
-        }
-        rendered += 1;
+    for &idx in &matched_indices[h_start..h_end] {
+        let rule = &selected_pack.rules[idx];
         let pid_t = sel_pid.clone();
         let pid_m = sel_pid.clone();
         let pid_d = sel_pid.clone();
@@ -992,17 +1041,6 @@ pub fn render_hallucination_filters_settings(
                 .text_xs()
                 .text_color(t.text_muted)
                 .child("No rules match the current language or search filter."),
-        );
-    } else if matched_total > rendered {
-        rule_rows = rule_rows.child(
-            div()
-                .px(px(10.0))
-                .py(px(6.0))
-                .text_size(px(11.0))
-                .text_color(t.text_muted)
-                .child(format!(
-                    "Showing {rendered} of {matched_total} matching rules — narrow by language or search to inspect more."
-                )),
         );
     }
 
@@ -1110,29 +1148,36 @@ pub fn render_hallucination_filters_settings(
                                         "hal-import",
                                         false,
                                         ActionGuard::ready("Import a filter pack or base_hallucination_filter.json map"),
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(path) = rfd::FileDialog::new()
-                                                .set_title("Import Hallucination Filter (.json)")
-                                                .add_filter("JSON", &["json"])
-                                                .pick_file()
-                                            {
-                                                match HallucinationFilterPack::import_from_file(&path) {
-                                                    Ok(mut pk) => {
-                                                        pk.builtin = false;
-                                                        let mut s = this.state.lock();
-                                                        let pid = pk.id.clone();
-                                                        s.hallucination_packs.push(pk);
-                                                        s.selected_hallucination_pack_id = pid;
-                                                        s.save_all();
-                                                        s.set_notice(InfoSeverity::Success, "Imported filter list.");
+                                        cx.listener(|this, _, _, _| {
+                                            let st = this.state.clone();
+                                            std::thread::spawn(move || {
+                                                if let Some(path) = rfd::FileDialog::new()
+                                                    .set_title("Import Hallucination Filter (.json)")
+                                                    .add_filter("JSON", &["json"])
+                                                    .pick_file()
+                                                {
+                                                    match HallucinationFilterPack::import_from_file(&path) {
+                                                        Ok(mut pk) => {
+                                                            pk.builtin = false;
+                                                            let mut s = st.lock();
+                                                            let pid = pk.id.clone();
+                                                            s.hallucination_packs.push(pk);
+                                                            s.selected_hallucination_pack_id = pid;
+                                                            s.save_all();
+                                                            s.set_notice(InfoSeverity::Success, "Imported filter list.");
+                                                            s.notify_ui();
+                                                        }
+                                                        Err(e) => {
+                                                            let mut s = st.lock();
+                                                            s.set_notice(
+                                                                InfoSeverity::Error,
+                                                                format!("Import error: {e}"),
+                                                            );
+                                                            s.notify_ui();
+                                                        }
                                                     }
-                                                    Err(e) => this.state.lock().set_notice(
-                                                        InfoSeverity::Error,
-                                                        format!("Import error: {e}"),
-                                                    ),
                                                 }
-                                                cx.notify();
-                                            }
+                                            });
                                         }),
                                     )
                                     .h(px(26.0))
@@ -1291,10 +1336,49 @@ pub fn render_hallucination_filters_settings(
                             .child("+ New List"),
                         ),
                 )
-                // Search & Language Filter
-                .child(app.hal_rule_search_input.clone())
-                .child(lang_pills)
-                // Rules Table
+                // Search + Language Filter ComboBox
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(app.hal_rule_search_input.clone()))
+                        .child(
+                            combo_trigger(t, lang_filter_lbl, false)
+                                .id("hal-lang-cb")
+                                .w(px(220.0))
+                                .h(px(30.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    240.0,
+                                                ),
+                                                width: 240.0,
+                                                max_height: 320.0,
+                                                searchable: true,
+                                                options: lang_opts.clone(),
+                                                on_select: Arc::new(move |lang| {
+                                                    let mut s = st_cb.lock();
+                                                    s.hal_lang_filter = lang;
+                                                    s.hal_page = 0;
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                )
+                // Paginated Rules Table
                 .child(
                     div()
                         .rounded(px(5.0))
@@ -1313,13 +1397,38 @@ pub fn render_hallucination_filters_settings(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
                                 .child(format!(
-                                    "Rules in '{}' ({} total · {} languages · click match badge to cycle mode)",
+                                    "Rules in '{}' ({} total · {} languages)",
                                     selected_pack.name,
                                     selected_pack.rules.len(),
                                     pack_langs.len()
                                 )),
                         )
-                        .child(rule_rows),
+                        .child(rule_rows)
+                        .child(fluent_pagination_bar(
+                            t,
+                            "hal-rules",
+                            safe_hal_page,
+                            hal_per_page,
+                            matched_total,
+                            cx.listener(|this, _, _, cx| {
+                                this.state.lock().hal_page = 0;
+                                cx.notify();
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.hal_page = s.hal_page.saturating_sub(1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.hal_page = (s.hal_page + 1).min(total_hal_pages - 1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.lock().hal_page = total_hal_pages - 1;
+                                cx.notify();
+                            }),
+                        )),
                 )
                 // Add Rule Row
                 .child(
@@ -1501,21 +1610,54 @@ pub fn render_overlay_toolbar_settings(
                         .text_color(t.text_secondary)
                         .child(it.action.label()),
                 )
-                .child(
-                    fluent_btn(t, false)
+                .child({
+                    let cur_row = it.row;
+                    combo_trigger(t, format!("Row {cur_row}"), false)
                         .id(SharedString::from(format!("otb-row-{idx}")))
+                        .w(px(82.0))
                         .h(px(24.0))
-                        .px(px(8.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            if let Some(x) = s.overlay_toolbar.get_mut(idx) {
-                                x.row = (x.row % 4) + 1;
-                            }
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child(format!("Row {}", it.row)),
-                )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let opts = (1u8..=4u8)
+                                    .map(|r| {
+                                        DropdownOption::simple(
+                                            r.to_string(),
+                                            format!("Row {r}"),
+                                            r == cur_row,
+                                        )
+                                    })
+                                    .collect();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(
+                                            win,
+                                            ev.position,
+                                            110.0,
+                                        ),
+                                        width: 110.0,
+                                        max_height: 160.0,
+                                        searchable: false,
+                                        options: opts,
+                                        on_select: Arc::new(move |val| {
+                                            if let Ok(r) = val.parse::<u8>() {
+                                                let mut s = st_cb.lock();
+                                                if let Some(x) = s.overlay_toolbar.get_mut(idx) {
+                                                    x.row = r;
+                                                }
+                                                s.save_all();
+                                            }
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!("otb-txt-{idx}")))
@@ -1589,12 +1731,14 @@ pub fn render_overlay_toolbar_settings(
                         t,
                         SharedString::from(format!("otb-ed-{idx}")),
                         "edit",
-                        editing_id.as_deref() == Some(it.id.as_str()),
-                        ActionGuard::ready("Edit label, colors, and workflow overrides"),
+                        false,
+                        ActionGuard::ready("Open item editor modal (action, row, colors, workflow)"),
                         cx.listener(move |this, _, _, cx| {
-                            this.state.lock().editing_toolbar_item_id = Some(id_edit.clone());
-                            this.load_editing_toolbar_item_into_inputs(cx);
-                            cx.notify();
+                            ToolbarItemEditorWindow::open(
+                                this.state.clone(),
+                                id_edit.clone(),
+                                cx,
+                            );
                         }),
                     )
                     .w(px(24.0))
@@ -1625,150 +1769,7 @@ pub fn render_overlay_toolbar_settings(
                 ),
         );
     }
-
-    // Inline Edit Item Modal Panel (matching Image #6!)
-    let edit_modal = editing_id.and_then(|eid| {
-        items.iter().find(|x| x.id == eid).cloned().map(|item| {
-            let eid_save = eid.clone();
-            let eid_wf = eid.clone();
-            group_box(t)
-                .border_color(t.accent)
-                .flex()
-                .gap(px(14.0))
-                // Left mini-sidebar (Item / Colors / Workflow)
-                .child(
-                    div()
-                        .w(px(140.0))
-                        .border_r_1()
-                        .border_color(t.border_subtle)
-                        .pr(px(10.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(modal_tab_btn(t, modal_tab == 0, "Item", 0, cx))
-                        .child(modal_tab_btn(t, modal_tab == 1, "Colors", 1, cx))
-                        .child(modal_tab_btn(t, modal_tab == 2, "After-Capture", 2, cx)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child(format!("Edit Toolbar Item · {}", item.label)),
-                        )
-                        .when(modal_tab == 0, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(div().w(px(100.0)).text_xs().text_color(t.text_secondary).child("Label / Tooltip:"))
-                                    .child(div().flex_1().child(app.tb_item_label_input.clone())),
-                            )
-                        })
-                        .when(modal_tab == 1, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(div().w(px(100.0)).text_xs().text_color(t.text_secondary).child("Background Hex:"))
-                                    .child(div().flex_1().child(app.tb_item_bg_input.clone())),
-                            )
-                        })
-                        .when(modal_tab == 2, |d| {
-                            let id1 = eid_wf.clone();
-                            let id2 = eid_wf.clone();
-                            let id3 = eid_wf.clone();
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("otb-wf-ov")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.state.lock();
-                                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id1) {
-                                                    x.workflow.override_enabled = !x.workflow.override_enabled;
-                                                }
-                                                s.save_all();
-                                                cx.notify();
-                                            }))
-                                            .child(fluent_checkbox(t, item.workflow.override_enabled, "Override after-capture workflow")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("otb-wf-cp")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.state.lock();
-                                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id2) {
-                                                    x.workflow.copy_translated = !x.workflow.copy_translated;
-                                                }
-                                                s.save_all();
-                                                cx.notify();
-                                            }))
-                                            .child(fluent_checkbox(t, item.workflow.copy_translated, "Copy translated result to clipboard")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("otb-wf-tts")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.state.lock();
-                                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id3) {
-                                                    x.workflow.speak_tts = !x.workflow.speak_tts;
-                                                }
-                                                s.save_all();
-                                                cx.notify();
-                                            }))
-                                            .child(fluent_checkbox(t, item.workflow.speak_tts, "Speak translated result with TTS")),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id("otb-modal-close")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.lock().editing_toolbar_item_id = None;
-                                            cx.notify();
-                                        }))
-                                        .child("Cancel"),
-                                )
-                                .child(
-                                    fluent_btn(t, true)
-                                        .id("otb-modal-save")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let lbl = this.tb_item_label_input.read(cx).value().trim().to_string();
-                                            let bg = this.tb_item_bg_input.read(cx).value().trim().to_string();
-                                            let mut s = this.state.lock();
-                                            if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == eid_save) {
-                                                if !lbl.is_empty() {
-                                                    x.label = lbl;
-                                                }
-                                                x.bg_color_hex = bg;
-                                            }
-                                            s.editing_toolbar_item_id = None;
-                                            s.save_all();
-                                            cx.notify();
-                                        }))
-                                        .child("Apply"),
-                                ),
-                        ),
-                )
-        })
-    });
+    let _ = (editing_id, modal_tab);
 
     div()
         .flex()
@@ -1795,7 +1796,7 @@ pub fn render_overlay_toolbar_settings(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child("Customize floating Subtitle Overlay toolbar buttons: reorder, toggle visibility, assign rows (1-4), customize colors, or attach workflow overrides."),
+                                .child("Customize floating Subtitle Overlay toolbar buttons: reorder, toggle visibility, assign rows (1-4), or click Edit to open the item editor window."),
                         ),
                 )
                 .child(
@@ -1804,32 +1805,33 @@ pub fn render_overlay_toolbar_settings(
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            fluent_btn(t, false)
+                            fluent_btn(t, true)
                                 .id("otb-add-new")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let n = s.overlay_toolbar.len() + 1;
-                                    let new_id = format!("tb-custom-{n}");
-                                    s.overlay_toolbar.push(OverlayToolbarItem {
-                                        id: new_id.clone(),
-                                        enabled: true,
-                                        icon: "zap".into(),
-                                        label: format!("Action {n}"),
-                                        action: OverlayToolbarAction::CopyOriginal,
-                                        row: 1,
-                                        show_text: true,
-                                        expand: false,
-                                        bg_color_hex: String::new(),
-                                        fg_color_hex: String::new(),
-                                        workflow: Default::default(),
-                                    });
-                                    s.editing_toolbar_item_id = Some(new_id);
-                                    s.save_all();
-                                    drop(s);
-                                    this.load_editing_toolbar_item_into_inputs(cx);
+                                    let new_id = {
+                                        let mut s = this.state.lock();
+                                        let n = s.overlay_toolbar.len() + 1;
+                                        let id = format!("tb-custom-{n}");
+                                        s.overlay_toolbar.push(OverlayToolbarItem {
+                                            id: id.clone(),
+                                            enabled: true,
+                                            icon: "zap".into(),
+                                            label: format!("Action {n}"),
+                                            action: OverlayToolbarAction::CopyOriginal,
+                                            row: 1,
+                                            show_text: true,
+                                            expand: false,
+                                            bg_color_hex: String::new(),
+                                            fg_color_hex: String::new(),
+                                            workflow: Default::default(),
+                                        });
+                                        s.save_all();
+                                        id
+                                    };
+                                    ToolbarItemEditorWindow::open(this.state.clone(), new_id, cx);
                                     cx.notify();
                                 }))
-                                .child("+ Add"),
+                                .child("+ Add Item"),
                         )
                         .child(
                             fluent_btn(t, false)
@@ -1846,7 +1848,6 @@ pub fn render_overlay_toolbar_settings(
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let mut s = this.state.lock();
                                     s.overlay_toolbar = OverlayToolbarItem::default_toolbar();
-                                    s.editing_toolbar_item_id = None;
                                     s.save_all();
                                     s.set_notice(InfoSeverity::Info, "Reset overlay toolbar to defaults.");
                                     cx.notify();
@@ -1863,7 +1864,6 @@ pub fn render_overlay_toolbar_settings(
                 .child(section_label(t, "LIVE PREVIEW"))
                 .child(preview_box),
         )
-        .when_some(edit_modal, |d, m| d.child(m))
         .child(
             group_box(t)
                 .p(px(0.0))
@@ -1872,258 +1872,210 @@ pub fn render_overlay_toolbar_settings(
         )
 }
 
-fn modal_tab_btn(
-    t: FluentTheme,
-    active: bool,
-    label: &str,
-    tab_idx: u8,
-    cx: &mut Context<SpeechTranslateApp>,
-) -> Stateful<Div> {
-    div()
-        .id(SharedString::from(format!("otb-mtab-{tab_idx}")))
-        .px(px(10.0))
-        .py(px(6.0))
-        .rounded(px(5.0))
-        .cursor_pointer()
-        .when(active, |d| d.bg(t.bg_control))
-        .hover(move |s| s.bg(rgba(0xffffff0a)))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.state.lock().editing_toolbar_modal_tab = tab_idx;
-            cx.notify();
-        }))
-        .text_xs()
-        .text_color(if active { t.text_primary } else { t.text_secondary })
-        .child(label.to_string())
-}
-
 // ---------------------------------------------------------------------------
-// SHAREX-STYLE CUSTOM TASKS PAGE (Image #7)
+// SHAREX-STYLE CUSTOM TASKS PAGE (Dedicated Modal Window, Separate From Built-ins)
 // ---------------------------------------------------------------------------
 pub fn render_custom_tasks_settings(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (tasks, sel_id) = {
-        let s = app.state.lock();
-        (s.custom_tasks.clone(), s.selected_custom_task_id.clone())
-    };
-    let selected = sel_id
-        .as_ref()
-        .and_then(|id| tasks.iter().find(|x| &x.id == id).cloned())
-        .or_else(|| tasks.first().cloned());
+    let tasks = app.state.lock().custom_tasks.clone();
 
-    let task_name_empty = app.task_name_input.read(cx).value().trim().is_empty();
-
-    let mut task_list = div().flex().flex_col().gap(px(6.0));
-    for task in &tasks {
-        let tid = task.id.clone();
-        let tid_run = task.id.clone();
-        let tid_del = task.id.clone();
-        let is_sel = selected.as_ref().map(|x| x.id == tid).unwrap_or(false);
+    let mut task_list = div().flex().flex_col().gap(px(8.0));
+    if tasks.is_empty() {
         task_list = task_list.child(
             div()
-                .id(SharedString::from(format!("ct-row-{tid}")))
-                .p(px(10.0))
+                .p(px(20.0))
                 .rounded(px(6.0))
-                .bg(if is_sel { t.bg_control } else { t.bg_input })
+                .bg(t.bg_input)
                 .border_1()
-                .border_color(if is_sel { t.accent } else { t.border_subtle })
+                .border_color(t.border_subtle)
                 .flex()
+                .flex_col()
                 .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.lock().selected_custom_task_id = Some(tid.clone());
-                    cx.notify();
-                }))
+                .gap(px(8.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child(task.name.clone()),
-                                )
-                                .when(!task.hotkey.is_empty(), |d| {
-                                    d.child(badge(rgba(0x22d3ee1f), t.accent, task.hotkey.clone()))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .child(format!(
-                                    "{} · {} step(s)",
-                                    task.description,
-                                    task.steps.len()
-                                )),
-                        ),
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("No custom task presets yet"),
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            guarded_btn(
-                                t,
-                                SharedString::from(format!("ct-run-{tid_run}")),
-                                true,
-                                ActionGuard::ready("Execute this custom workflow right now"),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.run_custom_task(&tid_run, cx);
-                                }),
-                            )
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .child("Run"),
-                        )
-                        .child(
-                            guarded_icon_btn(
-                                t,
-                                SharedString::from(format!("ct-del-{tid_del}")),
-                                "trash",
-                                false,
-                                ActionGuard::ready("Delete this custom task"),
-                                cx.listener(move |this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.custom_tasks.retain(|x| x.id != tid_del);
-                                    s.selected_custom_task_id =
-                                        s.custom_tasks.first().map(|x| x.id.clone());
-                                    s.save_all();
-                                    cx.notify();
-                                }),
-                            )
-                            .w(px(26.0))
-                            .h(px(26.0)),
-                        ),
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child("Built-in actions stay in Hotkeys and Overlay Toolbar. Create custom presets here when you want a one-click or hotkey task with its own ASR, Translator, Language, or After-Task overrides."),
+                )
+                .child(
+                    fluent_btn(t, true)
+                        .id("ct-empty-new")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            CustomTaskEditorWindow::open(this.state.clone(), None, cx);
+                        }))
+                        .child(fluent_icon("plus", 12.0, t.accent_text))
+                        .child("Create Custom Task"),
                 ),
         );
-    }
+    } else {
+        for task in &tasks {
+            let tid_edit = task.id.clone();
+            let tid_dup = task.id.clone();
+            let tid_run = task.id.clone();
+            let tid_del = task.id.clone();
 
-    let step_editor = selected.map(|task| {
-        let tid = task.id.clone();
-        let mut step_pills = div().flex().flex_col().gap(px(4.0));
-        for (idx, st) in task.steps.iter().enumerate() {
-            let tid_rm = tid.clone();
-            step_pills = step_pills.child(
+            let mut ov_badges = div().flex().items_center().gap(px(4.0)).flex_wrap();
+            if task.override_capture {
+                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, format!("Capture: {}", task.capture_source)));
+            }
+            if task.override_asr {
+                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, "ASR Override"));
+            }
+            if task.override_translator {
+                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, "Translator Override"));
+            }
+            if task.override_languages {
+                ov_badges = ov_badges.child(badge(
+                    t.bg_control,
+                    t.accent,
+                    format!("{} -> {}", task.source_language.to_uppercase(), task.target_language.to_uppercase()),
+                ));
+            }
+            if task.override_overlay_mode {
+                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, format!("Overlay: {}", task.overlay_mode)));
+            }
+            if task.after_workflow.override_enabled {
+                ov_badges = ov_badges.child(badge(rgba(0x22d3ee1f), t.accent, "After-Task Override"));
+            }
+
+            task_list = task_list.child(
                 div()
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .bg(t.bg_input)
+                    .p(px(12.0))
+                    .rounded(px(6.0))
+                    .bg(t.bg_card)
                     .border_1()
                     .border_color(t.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_xs()
-                    .child(div().text_color(t.text_primary).child(format!("{}. {}", idx + 1, st.summary())))
+                    .gap(px(12.0))
                     .child(
-                        guarded_icon_btn(
-                            t,
-                            SharedString::from(format!("ct-rmst-{idx}")),
-                            "clear",
-                            false,
-                            ActionGuard::ready("Remove step"),
-                            cx.listener(move |this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                if let Some(tk) = s.custom_tasks.iter_mut().find(|x| x.id == tid_rm) {
-                                    if idx < tk.steps.len() {
-                                        tk.steps.remove(idx);
-                                    }
-                                }
-                                s.save_all();
-                                cx.notify();
-                            }),
-                        )
-                        .w(px(22.0))
-                        .h(px(22.0)),
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(task.name.clone()),
+                                    )
+                                    .when(!task.hotkey.is_empty(), |d| {
+                                        d.child(badge(rgba(0x22d3ee1f), t.accent, task.hotkey.clone()))
+                                    }),
+                            )
+                            .when(!task.description.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .child(task.description.clone()),
+                                )
+                            })
+                            .child(ov_badges),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                guarded_btn(
+                                    t,
+                                    SharedString::from(format!("ct-edit-{tid_edit}")),
+                                    false,
+                                    ActionGuard::ready("Open ShareX-style Task Settings modal window"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        CustomTaskEditorWindow::open(
+                                            this.state.clone(),
+                                            Some(tid_edit.clone()),
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .child("Edit..."),
+                            )
+                            .child(
+                                guarded_icon_btn(
+                                    t,
+                                    SharedString::from(format!("ct-dup-{tid_dup}")),
+                                    "copy",
+                                    false,
+                                    ActionGuard::ready("Duplicate custom task preset"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        if let Some(mut copy) =
+                                            s.custom_tasks.iter().find(|x| x.id == tid_dup).cloned()
+                                        {
+                                            let n = s.custom_tasks.len() + 1;
+                                            copy.id = format!("custom-task-{n}");
+                                            copy.name = format!("{} (Copy)", copy.name);
+                                            s.custom_tasks.push(copy);
+                                            s.save_all();
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .w(px(26.0))
+                                .h(px(26.0)),
+                            )
+                            .child(
+                                guarded_btn(
+                                    t,
+                                    SharedString::from(format!("ct-run-{tid_run}")),
+                                    true,
+                                    ActionGuard::ready("Run this custom preset now"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.run_custom_task(&tid_run, cx);
+                                    }),
+                                )
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .child("Run"),
+                            )
+                            .child(
+                                guarded_icon_btn(
+                                    t,
+                                    SharedString::from(format!("ct-del-{tid_del}")),
+                                    "trash",
+                                    false,
+                                    ActionGuard::ready("Delete this custom task preset"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.custom_tasks.retain(|x| x.id != tid_del);
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                )
+                                .w(px(26.0))
+                                .h(px(26.0)),
+                            ),
                     ),
             );
         }
-
-        let quick_steps: [(&str, CustomTaskStep); 7] = [
-            ("+ Clear", CustomTaskStep::ClearSubtitles),
-            ("+ Overlay", CustomTaskStep::ToggleOverlay),
-            ("+ Start Mic", CustomTaskStep::StartMicCapture),
-            ("+ Start Speaker", CustomTaskStep::StartSpeakerCapture),
-            ("+ Stop Capture", CustomTaskStep::StopCapture),
-            ("+ Copy TL", CustomTaskStep::CopyLatestTranslated),
-            ("+ Speak TTS", CustomTaskStep::SpeakLatestTranslated),
-        ];
-        let mut add_bar = div().flex().items_center().gap(px(6.0)).flex_wrap();
-        for (i, (lbl, step_val)) in quick_steps.into_iter().enumerate() {
-            let tid_add = tid.clone();
-            add_bar = add_bar.child(
-                fluent_btn(t, false)
-                    .id(SharedString::from(format!("ct-addst-{i}")))
-                    .h(px(26.0))
-                    .px(px(8.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        if let Some(tk) = s.custom_tasks.iter_mut().find(|x| x.id == tid_add) {
-                            tk.steps.push(step_val.clone());
-                        }
-                        s.save_all();
-                        cx.notify();
-                    }))
-                    .child(lbl),
-            );
-        }
-
-        let tid_cmd = tid.clone();
-        group_box(t)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(format!("Workflow Steps for '{}'", task.name)),
-            )
-            .child(step_pills)
-            .child(add_bar)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().flex_1().child(app.task_cmd_input.clone()))
-                    .child(
-                        fluent_btn(t, false)
-                            .id("ct-add-cmd")
-                            .h(px(28.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let cmd = this.task_cmd_input.read(cx).value().trim().to_string();
-                                if !cmd.is_empty() {
-                                    let mut s = this.state.lock();
-                                    if let Some(tk) = s.custom_tasks.iter_mut().find(|x| x.id == tid_cmd) {
-                                        tk.steps.push(CustomTaskStep::RunShellCommand { command: cmd });
-                                    }
-                                    s.save_all();
-                                    drop(s);
-                                    this.task_cmd_input.update(cx, |i, cx| i.set_value("", cx));
-                                    cx.notify();
-                                }
-                            }))
-                            .child("+ Shell Command"),
-                    ),
-            )
-    });
+    }
 
     div()
         .flex()
@@ -2132,86 +2084,41 @@ pub fn render_custom_tasks_settings(
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
                 .child(
                     div()
-                        .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(t.text_primary)
-                        .child("Custom Tasks (Hotkeys, IPC & Overlay Toolbar)"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_muted)
-                        .child("Build multi-step workflows (switch engines, toggle mic/speaker, open overlay, copy/speak subtitles, run commands) and trigger them with one click or hotkey."),
-                ),
-        )
-        // New Custom Task form
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().flex_1().child(app.task_name_input.clone()))
-                        .child(div().w(px(140.0)).child(app.task_hotkey_input.clone()))
+                        .flex_col()
+                        .gap(px(2.0))
                         .child(
-                            guarded_btn(
-                                t,
-                                "ct-new",
-                                true,
-                                ActionGuard::check(
-                                    !task_name_empty,
-                                    "Create a new custom workflow task",
-                                    "Enter a task name first",
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    let name = this.task_name_input.read(cx).value().trim().to_string();
-                                    let desc = this.task_desc_input.read(cx).value().trim().to_string();
-                                    let hk = this.task_hotkey_input.read(cx).value().trim().to_string();
-                                    if name.is_empty() {
-                                        return;
-                                    }
-                                    let id = format!(
-                                        "task-{}",
-                                        name.to_lowercase().replace(' ', "-")
-                                    );
-                                    {
-                                        let mut s = this.state.lock();
-                                        s.custom_tasks.push(CustomTask {
-                                            id: id.clone(),
-                                            name,
-                                            description: if desc.is_empty() {
-                                                "Custom multi-step workflow".into()
-                                            } else {
-                                                desc
-                                            },
-                                            hotkey: hk,
-                                            steps: vec![CustomTaskStep::ToggleOverlay],
-                                            after_workflow: Default::default(),
-                                        });
-                                        s.selected_custom_task_id = Some(id);
-                                        s.save_all();
-                                    }
-                                    this.task_name_input.update(cx, |i, cx| i.set_value("", cx));
-                                    this.task_desc_input.update(cx, |i, cx| i.set_value("", cx));
-                                    cx.notify();
-                                }),
-                            )
-                            .h(px(28.0))
-                            .child("New Custom Task"),
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(t.text_primary)
+                                .child("Custom Task Presets"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_muted)
+                                .child("User-created ShareX-style presets with independent overrides (ASR, Translator, Languages, Overlay Mode, After-Task actions). Completely separate from built-in actions."),
                         ),
                 )
-                .child(app.task_desc_input.clone()),
+                .child(
+                    fluent_btn(t, true)
+                        .id("ct-open-new-modal")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            CustomTaskEditorWindow::open(this.state.clone(), None, cx);
+                        }))
+                        .child(fluent_icon("plus", 12.0, t.accent_text))
+                        .child("New Custom Task..."),
+                ),
         )
-        .child(group_box(t).child(task_list))
-        .when_some(step_editor, |d, se| d.child(se))
+        .child(task_list)
 }
 
 fn fmt_duration_short(secs: u64) -> String {

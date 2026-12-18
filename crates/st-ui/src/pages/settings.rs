@@ -1,17 +1,21 @@
 use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::fluent::*;
 use crate::pages::{settings_extra, settings_more};
-use crate::state::{InfoSeverity, OpenDropdown, SettingsSection};
+use crate::state::{InfoSeverity, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{
     AsrBackendTab, AsrEngineProfile, ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime,
     ModelSource, ModelSpec, Quantization, ThemeMode, TranslatorKind, TranslatorProfile,
-    TranslatorTab, languages_for_asr_runtime,
+    TranslatorTab, languages_for_asr_model, languages_for_asr_runtime, languages_for_translator,
 };
 use st_models::{DownloadEvent, InstalledState, ModelDownloader};
 use st_translate::FREE_WEB_PROVIDERS;
 use std::path::Path;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 /// Collapsible, auto-collapsing nested-sidebar Settings page.
@@ -227,10 +231,11 @@ fn render_speech_asr(
         models,
         downloads,
         models_dir,
-        open_dd,
         vram_total,
         custom_model_modal_open,
         lang_cache,
+        models_page,
+        lang_page,
     ) = {
         let s = app.state.lock();
         let tab = s.settings_asr_tab;
@@ -281,10 +286,11 @@ fn render_speech_asr(
             filtered,
             s.active_downloads.clone(),
             s.paths.models_dir.clone(),
-            s.open_dropdown,
             s.telemetry_snapshot.primary_gpu().and_then(|g| g.vram_total_mb),
             s.custom_model_modal_open,
             s.lang_cache.clone(),
+            s.models_table_page,
+            s.model_lang_page,
         )
     };
 
@@ -299,55 +305,21 @@ fn render_speech_asr(
         AsrBackendTab::CloudOpenAi => true,
     };
 
-    // Per-engine profile floating dropdown menu (deferred — zero layout shift)
-    let popup_p = app.animator.popup_enter.value();
-    let prof_menu = if open_dd == Some(OpenDropdown::SettingsAsrProfile) {
-        let items: Vec<AnyElement> = tab_profiles
-            .iter()
-            .map(|p| {
-                let pid = p.id.clone();
-                let is_sel = pid == selected_prof.id;
-                div()
-                    .id(SharedString::from(format!("s-asrp-{pid}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(is_sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        {
-                            let mut s = this.state.lock();
-                            s.settings_selected_asr_profile_id = pid.clone();
-                            let _ = s.profiles.set_active_asr(&pid);
-                            s.open_dropdown = None;
-                            s.save_all();
-                        }
-                        this.load_selected_settings_profiles_into_inputs(cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(3.0))
-                            .h(px(14.0))
-                            .rounded(px(999.0))
-                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                    )
-                    .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label()))
-                    .into_any_element()
-            })
-            .collect();
-        Some(floating_dropdown(t, "dd-s-asrp-scroll", 280.0, 260.0, popup_p, items))
-    } else {
-        None
-    };
+    let asr_prof_opts: Vec<DropdownOption> = tab_profiles
+        .iter()
+        .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == selected_prof.id))
+        .collect();
 
-    // Models Table (matching Image #12!)
+    // Paginated Models Table (10 per page)
+    let models_per_page = 10usize;
+    let total_models = models.len();
+    let total_model_pages = total_models.div_ceil(models_per_page).max(1);
+    let safe_models_page = models_page.min(total_model_pages - 1);
+    let m_start = safe_models_page * models_per_page;
+    let m_end = (m_start + models_per_page).min(total_models);
+
     let mut model_rows = div().flex().flex_col();
-    for item in &models {
+    for item in &models[m_start..m_end] {
         let spec = &item.spec;
         let mid = spec.id.clone();
         let is_bound = selected_prof.model_id == spec.id;
@@ -507,31 +479,40 @@ fn render_speech_asr(
         ));
     }
 
-    // Supported Languages table for selected ASR runtime (Image #5)
-    let bound_runtime = models
-        .iter()
-        .find(|m| m.spec.id == selected_prof.model_id)
-        .map(|m| m.spec.runtime.clone())
-        .unwrap_or(match tab {
+    // Paginated Supported Languages table for selected ASR model
+    let bound_spec = models.iter().find(|m| m.spec.id == selected_prof.model_id).map(|m| m.spec.clone());
+    let bound_label = bound_spec
+        .as_ref()
+        .map(|s| s.display_name.clone())
+        .unwrap_or_else(|| tab.label().to_string());
+    let model_langs = if let Some(ref sp) = bound_spec {
+        languages_for_asr_model(sp, &lang_cache)
+    } else {
+        let rt = match tab {
             AsrBackendTab::WhisperCpp => ModelRuntime::WhisperCpp,
             AsrBackendTab::OnnxLocal => ModelRuntime::OnnxParakeet,
             AsrBackendTab::CloudOpenAi => ModelRuntime::CloudOpenAi,
-        });
-    let model_langs = languages_for_asr_runtime(&bound_runtime, &lang_cache);
+        };
+        languages_for_asr_runtime(&rt, &lang_cache)
+    };
     let lang_q = app.model_lang_search_input.read(cx).value().trim().to_lowercase();
+    let filtered_langs: Vec<_> = model_langs
+        .iter()
+        .filter(|l| {
+            lang_q.is_empty()
+                || l.code.to_lowercase().contains(&lang_q)
+                || l.name.to_lowercase().contains(&lang_q)
+        })
+        .collect();
+    let langs_per_page = 12usize;
+    let total_langs = filtered_langs.len();
+    let total_lang_pages = total_langs.div_ceil(langs_per_page).max(1);
+    let safe_lang_page = lang_page.min(total_lang_pages - 1);
+    let l_start = safe_lang_page * langs_per_page;
+    let l_end = (l_start + langs_per_page).min(total_langs);
+
     let mut lang_rows = div().flex().flex_col();
-    let mut lang_shown = 0usize;
-    for l in &model_langs {
-        if !lang_q.is_empty()
-            && !l.code.to_lowercase().contains(&lang_q)
-            && !l.name.to_lowercase().contains(&lang_q)
-        {
-            continue;
-        }
-        if lang_shown >= 40 {
-            break;
-        }
-        lang_shown += 1;
+    for l in &filtered_langs[l_start..l_end] {
         lang_rows = lang_rows.child(
             div()
                 .px(px(10.0))
@@ -721,22 +702,41 @@ fn render_speech_asr(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .relative()
                                 .flex_1()
                                 .child(
-                                    combo_trigger(
-                                        t,
-                                        selected_prof.dropdown_label(),
-                                        open_dd == Some(OpenDropdown::SettingsAsrProfile),
-                                    )
-                                    .id("s-asr-prof-cb")
-                                    .w_full()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_dropdown(OpenDropdown::SettingsAsrProfile, cx);
-                                    })),
-                                )
-                                .when_some(prof_menu, |d, m| d.child(m)),
+                                    combo_trigger(t, selected_prof.dropdown_label(), false)
+                                        .id("s-asr-prof-cb")
+                                        .w_full()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(
+                                                            win,
+                                                            ev.position,
+                                                            300.0,
+                                                        ),
+                                                        width: 300.0,
+                                                        max_height: 280.0,
+                                                        searchable: true,
+                                                        options: asr_prof_opts.clone(),
+                                                        on_select: Arc::new(move |pid| {
+                                                            let mut s = st_cb.lock();
+                                                            s.settings_selected_asr_profile_id = pid.clone();
+                                                            let _ = s.profiles.set_active_asr(&pid);
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
                         )
                         .child(
                             fluent_btn(t, false)
@@ -903,47 +903,112 @@ fn render_speech_asr(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id("asr-beam-cycle")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            let sel = s.settings_selected_asr_profile_id.clone();
-                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                                p.params.beam_size = (p.params.beam_size % 5) + 1;
-                                            }
-                                            s.save_all();
-                                            cx.notify();
-                                        }))
-                                        .child(format!("Beam size: {}", selected_prof.params.beam_size)),
-                                )
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id("asr-threads-cycle")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            let sel = s.settings_selected_asr_profile_id.clone();
-                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                                p.params.cpu_threads = match p.params.cpu_threads {
-                                                    0 => 4,
-                                                    4 => 8,
-                                                    8 => 12,
-                                                    _ => 0,
-                                                };
-                                            }
-                                            s.save_all();
-                                            cx.notify();
-                                        }))
-                                        .child(format!(
-                                            "CPU threads: {}",
-                                            if selected_prof.params.cpu_threads == 0 {
-                                                "Auto".into()
-                                            } else {
-                                                selected_prof.params.cpu_threads.to_string()
-                                            }
-                                        )),
-                                ),
+                                .gap(px(10.0))
+                                .child(div().text_xs().text_color(t.text_secondary).child("Beam size:"))
+                                .child({
+                                    let cur_beam = selected_prof.params.beam_size;
+                                    let beam_opts: Vec<DropdownOption> = (1..=8u32)
+                                        .map(|b| {
+                                            DropdownOption::simple(
+                                                b.to_string(),
+                                                format!("Beam {b}"),
+                                                b == cur_beam,
+                                            )
+                                        })
+                                        .collect();
+                                    combo_trigger(t, format!("Beam {cur_beam}"), false)
+                                        .id("asr-beam-cb")
+                                        .w(px(110.0))
+                                        .h(px(28.0))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(
+                                                            win,
+                                                            ev.position,
+                                                            140.0,
+                                                        ),
+                                                        width: 140.0,
+                                                        max_height: 260.0,
+                                                        searchable: false,
+                                                        options: beam_opts.clone(),
+                                                        on_select: Arc::new(move |val| {
+                                                            if let Ok(b) = val.parse::<u32>() {
+                                                                let mut s = st_cb.lock();
+                                                                let sel = s.settings_selected_asr_profile_id.clone();
+                                                                if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
+                                                                    p.params.beam_size = b;
+                                                                }
+                                                                s.save_all();
+                                                            }
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                })
+                                .child(div().text_xs().text_color(t.text_secondary).child("CPU threads:"))
+                                .child({
+                                    let cur_thr = selected_prof.params.cpu_threads;
+                                    let thr_opts: Vec<DropdownOption> = [0u32, 2, 4, 6, 8, 12, 16]
+                                        .into_iter()
+                                        .map(|th| {
+                                            DropdownOption::simple(
+                                                th.to_string(),
+                                                if th == 0 { "Auto".into() } else { format!("{th} threads") },
+                                                th == cur_thr,
+                                            )
+                                        })
+                                        .collect();
+                                    combo_trigger(
+                                        t,
+                                        if cur_thr == 0 { "Auto".into() } else { format!("{cur_thr} threads") },
+                                        false,
+                                    )
+                                    .id("asr-threads-cb")
+                                    .w(px(120.0))
+                                    .h(px(28.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                            cx.stop_propagation();
+                                            let st = this.state.clone();
+                                            let st_cb = st.clone();
+                                            DropdownPopupWindow::open(
+                                                st,
+                                                DropdownRequest {
+                                                    screen_origin: popup_anchor_below_click(
+                                                        win,
+                                                        ev.position,
+                                                        150.0,
+                                                    ),
+                                                    width: 150.0,
+                                                    max_height: 240.0,
+                                                    searchable: false,
+                                                    options: thr_opts.clone(),
+                                                    on_select: Arc::new(move |val| {
+                                                        if let Ok(th) = val.parse::<u32>() {
+                                                            let mut s = st_cb.lock();
+                                                            let sel = s.settings_selected_asr_profile_id.clone();
+                                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
+                                                                p.params.cpu_threads = th;
+                                                            }
+                                                            s.save_all();
+                                                        }
+                                                    }),
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                }),
                         )
                         .child(
                             fluent_btn(t, true)
@@ -1003,19 +1068,22 @@ fn render_speech_asr(
                                 .child(
                                     fluent_btn(t, false)
                                         .id("asr-browse-dir")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(dir) = rfd::FileDialog::new()
-                                                .set_title("Choose Custom Models Directory")
-                                                .pick_folder()
-                                            {
-                                                let mut s = this.state.lock();
-                                                s.config.models_dir = dir.display().to_string();
-                                                s.paths = s.config.paths();
-                                                let _ = s.paths.ensure_dirs();
-                                                s.registry.set_models_dir(dir);
-                                                s.save_all();
-                                                cx.notify();
-                                            }
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            let st = this.state.clone();
+                                            std::thread::spawn(move || {
+                                                if let Some(dir) = rfd::FileDialog::new()
+                                                    .set_title("Choose Custom Models Directory")
+                                                    .pick_folder()
+                                                {
+                                                    let mut s = st.lock();
+                                                    s.config.models_dir = dir.display().to_string();
+                                                    s.paths = s.config.paths();
+                                                    let _ = s.paths.ensure_dirs();
+                                                    s.registry.set_models_dir(dir);
+                                                    s.save_all();
+                                                    s.notify_ui();
+                                                }
+                                            });
                                         }))
                                         .child("Browse..."),
                                 )
@@ -1064,10 +1132,35 @@ fn render_speech_asr(
                                 .child(div().w(px(130.0)).child("Status"))
                                 .child(div().w(px(100.0)).child("Action")),
                         )
-                        .child(model_rows),
+                        .child(model_rows)
+                        .child(fluent_pagination_bar(
+                            t,
+                            "asr-mdl",
+                            safe_models_page,
+                            models_per_page,
+                            total_models,
+                            cx.listener(|this, _, _, cx| {
+                                this.state.lock().models_table_page = 0;
+                                cx.notify();
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.models_table_page = s.models_table_page.saturating_sub(1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.models_table_page = (s.models_table_page + 1).min(total_model_pages - 1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.lock().models_table_page = total_model_pages - 1;
+                                cx.notify();
+                            }),
+                        )),
                 ),
         )
-        // Model Supported Languages table (Image #5)
+        // Paginated Model Supported Languages table
         .child(
             group_box(t)
                 .flex()
@@ -1085,9 +1178,8 @@ fn render_speech_asr(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
                                 .child(format!(
-                                    "Supported Languages ({} for {})",
+                                    "Supported Languages ({} for {bound_label})",
                                     model_langs.len(),
-                                    bound_runtime.label()
                                 )),
                         )
                         .child(div().w(px(220.0)).child(app.model_lang_search_input.clone())),
@@ -1115,7 +1207,32 @@ fn render_speech_asr(
                                 .child(div().flex_1().child("Language"))
                                 .child(div().w(px(90.0)).child("Status")),
                         )
-                        .child(lang_rows),
+                        .child(lang_rows)
+                        .child(fluent_pagination_bar(
+                            t,
+                            "asr-lang",
+                            safe_lang_page,
+                            langs_per_page,
+                            total_langs,
+                            cx.listener(|this, _, _, cx| {
+                                this.state.lock().model_lang_page = 0;
+                                cx.notify();
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.model_lang_page = s.model_lang_page.saturating_sub(1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.model_lang_page = (s.model_lang_page + 1).min(total_lang_pages - 1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.lock().model_lang_page = total_lang_pages - 1;
+                                cx.notify();
+                            }),
+                        )),
                 ),
         )
 }
@@ -1129,7 +1246,22 @@ fn render_translation(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (tab, tab_profiles, selected_prof, open_dd, deepl_status, deepl_frac, pool_mode, auto_switch) = {
+    let (
+        tab,
+        tab_profiles,
+        selected_prof,
+        deepl_status,
+        deepl_frac,
+        pool_mode,
+        auto_switch,
+        web_params,
+        free_fallback_on,
+        lang_cache,
+        web_page,
+        active_tl_id,
+        nmt_cfg,
+        models_dir,
+    ) = {
         let s = app.state.lock();
         let tab = s.settings_tl_tab;
         let matching: Vec<TranslatorProfile> = s
@@ -1149,67 +1281,24 @@ fn render_translation(
             tab,
             matching,
             sel,
-            s.open_dropdown,
             s.deepl_quota_status.clone(),
             s.deepl_quota_fraction,
             s.profiles.deepl_pool_mode.clone(),
             s.profiles.deepl_auto_switch,
-        )
-    };
-
-    let popup_p = app.animator.popup_enter.value();
-    let (web_params, free_fallback_on, lang_count) = {
-        let s = app.state.lock();
-        (
             s.config.translator.web_params.clone(),
             s.config.translator.enable_free_fallback,
-            s.lang_cache.for_provider("default").len(),
+            s.lang_cache.clone(),
+            s.web_tl_page,
+            s.profiles.active_translator_profile_id.clone(),
+            s.config.nmt_offline.clone(),
+            s.paths.models_dir.join("translation_nmt"),
         )
     };
 
-    let prof_menu = if open_dd == Some(OpenDropdown::SettingsTlProfile) {
-        let items: Vec<AnyElement> = tab_profiles
-            .iter()
-            .map(|p| {
-                let pid = p.id.clone();
-                let is_sel = pid == selected_prof.id;
-                div()
-                    .id(SharedString::from(format!("s-tlp-{pid}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(is_sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        {
-                            let mut s = this.state.lock();
-                            s.settings_selected_tl_profile_id = pid.clone();
-                            let _ = s.profiles.set_active_translator(&pid);
-                            s.open_dropdown = None;
-                            s.save_all();
-                        }
-                        this.load_selected_settings_profiles_into_inputs(cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(3.0))
-                            .h(px(14.0))
-                            .rounded(px(999.0))
-                            .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
-                    )
-                    .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label()))
-                    .into_any_element()
-            })
-            .collect();
-        Some(floating_dropdown(t, "dd-s-tlp-scroll", 280.0, 260.0, popup_p, items))
-    } else {
-        None
-    };
+    let tl_prof_opts: Vec<DropdownOption> = tab_profiles
+        .iter()
+        .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == selected_prof.id))
+        .collect();
 
     let sel_id_dup = selected_prof.id.clone();
     let sel_id_del = selected_prof.id.clone();
@@ -1256,55 +1345,357 @@ fn render_translation(
                         .text_size(px(11.0))
                         .text_color(t.text_muted)
                         .child(match tab {
-                            TranslatorTab::DeepL => "Official DeepL Free & Pro API. Add multiple account profiles and chain them when quota runs out.",
+                            TranslatorTab::DeepL => "Official DeepL Free & Pro API. Add multiple accounts and automatically rotate when quota runs out.",
                             TranslatorTab::OpenRouter => "LLM translation via OpenRouter. Prompt templates support {{source_language}}, {{target_language}}, and {{text}}.",
                             TranslatorTab::OpenAiCompatible => "Any OpenAI-compatible chat-completions API (OpenAI, Gemini, DeepSeek, Groq, local Ollama / llama.cpp).",
                             TranslatorTab::LibreTranslate => "Self-hosted or public LibreTranslate REST endpoint.",
-                            TranslatorTab::OfflineOnnxNmt => "Local offline NLLB-200 / Opus-MT neural translation via ONNX Runtime.",
-                            TranslatorTab::WebTranslators => "Built-in web translators (Google, Bing, DeepL Web, Yandex, Lingva, MyMemory, Reverso, Papago, Baidu, and 30 more). All 39 engines are listed directly in the main Translator dropdown — tune shared request parameters below.",
+                            TranslatorTab::OfflineOnnxNmt => "Local offline NLLB-200 / Opus-MT neural translation via ONNX Runtime — runs 100% locally with no URL or API key.",
+                            TranslatorTab::WebTranslators => "Built-in web translators (39 engines) available directly in the main Translator dropdown. Configure shared request behavior below.",
                         }),
                 ),
         )
-        // Web Translators Shared Parameters (NO profiles — hardcoded built-in engines, tuning translators lib params)
+        // ---- TAB 1: WEB TRANSLATORS (Clean Setting Cards + Real ComboBoxes + Paginated 39-Engine Table) ----
         .when(tab == TranslatorTab::WebTranslators, |d| {
-            let mut engine_chips = div().flex().flex_wrap().gap(px(5.0));
-            for prov in FREE_WEB_PROVIDERS {
+            let web_per_page = 10usize;
+            let total_web = FREE_WEB_PROVIDERS.len();
+            let total_web_pages = total_web.div_ceil(web_per_page).max(1);
+            let safe_wp = web_page.min(total_web_pages - 1);
+            let w_start = safe_wp * web_per_page;
+            let w_end = (w_start + web_per_page).min(total_web);
+
+            let mut web_rows = div().flex().flex_col();
+            for prov in &FREE_WEB_PROVIDERS[w_start..w_end] {
                 let pid = format!("web:{}", prov.id);
-                engine_chips = engine_chips.child(
+                let is_active = active_tl_id == pid;
+                let lang_cnt = languages_for_translator(
+                    &TranslatorKind::WebFree { provider: prov.id.into() },
+                    &lang_cache,
+                )
+                .len();
+                let pid_use = pid.clone();
+                let pid_test = pid.clone();
+                let disp = prov.display_name;
+                web_rows = web_rows.child(
                     div()
-                        .id(SharedString::from(format!("web-chip-{}", prov.id)))
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
-                        .bg(t.bg_input)
-                        .border_1()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .border_b_1()
                         .border_color(t.border_subtle)
-                        .text_size(px(11.0))
-                        .text_color(t.text_secondary)
-                        .cursor_pointer()
-                        .hover(move |s| s.border_color(t.accent).text_color(t.text_primary))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.profiles.active_translator_profile_id = pid.clone();
-                            s.tl_test_engine = pid.clone();
-                            s.save_all();
-                            s.set_notice(
-                                InfoSeverity::Info,
-                                format!("Selected '{}' as active translator.", prov.display_name),
-                            );
-                            cx.notify();
-                        }))
-                        .child(prov.display_name),
+                        .bg(if is_active { rgba(0x22d3ee12) } else { t.bg_input })
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .text_xs()
+                        .child(div().flex_1().text_color(t.text_primary).child(disp))
+                        .child(div().w(px(90.0)).text_color(t.text_secondary).child(prov.region))
+                        .child(div().w(px(90.0)).text_color(t.text_muted).child(format!("{lang_cnt} langs")))
+                        .child(
+                            div()
+                                .w(px(140.0))
+                                .flex()
+                                .justify_end()
+                                .gap(px(6.0))
+                                .child(
+                                    fluent_btn(t, is_active)
+                                        .id(SharedString::from(format!("web-use-{}", prov.id)))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.profiles.active_translator_profile_id = pid_use.clone();
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child(if is_active { "Active" } else { "Use" }),
+                                )
+                                .child(
+                                    fluent_btn(t, false)
+                                        .id(SharedString::from(format!("web-tst-{}", prov.id)))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.tl_test_engine = pid_test.clone();
+                                            cx.notify();
+                                        }))
+                                        .child("Test"),
+                                ),
+                        ),
                 );
             }
 
-            d.child(
-                group_box(t)
+            let timeout_lbl = format!("{:.0} seconds", web_params.timeout_secs);
+            let sleep_lbl = if web_params.sleep_seconds < 0.05 {
+                "None (0.0s)".into()
+            } else {
+                format!("{:.1} seconds", web_params.sleep_seconds)
+            };
+            let limit_lbl = format!("{} characters", web_params.limit_of_length);
+            let sess_lbl = format!(
+                "{} reqs / {} min",
+                web_params.update_session_after_freq,
+                web_params.update_session_after_seconds / 60
+            );
+
+            d.child(setting_card(
+                t,
+                "sliders",
+                "Request Timeout",
+                "Maximum time to wait for a web translation response before retrying or falling back.",
+                combo_trigger(t, timeout_lbl, false)
+                    .id("wp-timeout-cb")
+                    .w(px(160.0))
+                    .h(px(28.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let cur = this.state.lock().config.translator.web_params.timeout_secs;
+                            let opts = [10.0f32, 15.0, 30.0, 60.0]
+                                .into_iter()
+                                .map(|v| {
+                                    DropdownOption::simple(
+                                        v.to_string(),
+                                        format!("{v:.0} seconds"),
+                                        (cur - v).abs() < 0.5,
+                                    )
+                                })
+                                .collect();
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(win, ev.position, 170.0),
+                                    width: 170.0,
+                                    max_height: 200.0,
+                                    searchable: false,
+                                    options: opts,
+                                    on_select: Arc::new(move |val| {
+                                        if let Ok(v) = val.parse::<f32>() {
+                                            let mut s = st_cb.lock();
+                                            s.config.translator.web_params.timeout_secs = v;
+                                            s.save_all();
+                                        }
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+            ))
+            .child(setting_card(
+                t,
+                "history",
+                "Rate-Limit Delay (sleep_seconds)",
+                "Pause between consecutive web translation requests to avoid temporary IP throttling.",
+                combo_trigger(t, sleep_lbl, false)
+                    .id("wp-sleep-cb")
+                    .w(px(160.0))
+                    .h(px(28.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let cur = this.state.lock().config.translator.web_params.sleep_seconds;
+                            let opts = [
+                                (0.0f32, "None (0.0s)"),
+                                (0.5, "0.5 seconds"),
+                                (1.0, "1.0 seconds"),
+                                (2.0, "2.0 seconds"),
+                            ]
+                            .into_iter()
+                            .map(|(v, l)| DropdownOption::simple(v.to_string(), l, (cur - v).abs() < 0.05))
+                            .collect();
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(win, ev.position, 170.0),
+                                    width: 170.0,
+                                    max_height: 200.0,
+                                    searchable: false,
+                                    options: opts,
+                                    on_select: Arc::new(move |val| {
+                                        if let Ok(v) = val.parse::<f32>() {
+                                            let mut s = st_cb.lock();
+                                            s.config.translator.web_params.sleep_seconds = v;
+                                            s.save_all();
+                                        }
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+            ))
+            .child(setting_card(
+                t,
+                "translate",
+                "Max Query Chunk Length",
+                "Maximum characters sent per web request (matches translators library limit_of_length).",
+                combo_trigger(t, limit_lbl, false)
+                    .id("wp-limit-cb")
+                    .w(px(160.0))
+                    .h(px(28.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let cur = this.state.lock().config.translator.web_params.limit_of_length;
+                            let opts = [2000usize, 5000, 10_000, 20_000]
+                                .into_iter()
+                                .map(|v| DropdownOption::simple(v.to_string(), format!("{v} characters"), cur == v))
+                                .collect();
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(win, ev.position, 170.0),
+                                    width: 170.0,
+                                    max_height: 200.0,
+                                    searchable: false,
+                                    options: opts,
+                                    on_select: Arc::new(move |val| {
+                                        if let Ok(v) = val.parse::<usize>() {
+                                            let mut s = st_cb.lock();
+                                            s.config.translator.web_params.limit_of_length = v;
+                                            s.save_all();
+                                        }
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+            ))
+            .child(setting_card(
+                t,
+                "refresh",
+                "Session Refresh Policy",
+                "Refresh provider cookies/tokens after N requests or TTL minutes.",
+                combo_trigger(t, sess_lbl, false)
+                    .id("wp-sess-cb")
+                    .w(px(170.0))
+                    .h(px(28.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let cur_f = this.state.lock().config.translator.web_params.update_session_after_freq;
+                            let opts = [
+                                ("500:600", "500 reqs / 10 min", cur_f == 500),
+                                ("1000:1500", "1000 reqs / 25 min", cur_f == 1000),
+                                ("2000:3600", "2000 reqs / 60 min", cur_f == 2000),
+                            ]
+                            .into_iter()
+                            .map(|(id, l, sel)| DropdownOption::simple(id, l, sel))
+                            .collect();
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(win, ev.position, 190.0),
+                                    width: 190.0,
+                                    max_height: 160.0,
+                                    searchable: false,
+                                    options: opts,
+                                    on_select: Arc::new(move |val| {
+                                        if let Some((f, sec)) = val.split_once(':') {
+                                            let mut s = st_cb.lock();
+                                            if let Ok(fv) = f.parse::<u32>() {
+                                                s.config.translator.web_params.update_session_after_freq = fv;
+                                            }
+                                            if let Ok(sv) = sec.parse::<u32>() {
+                                                s.config.translator.web_params.update_session_after_seconds = sv;
+                                            }
+                                            s.save_all();
+                                        }
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+            ))
+            .child(setting_card(
+                t,
+                "globe",
+                "Automatic Fallback Chain",
+                "Automatically fall back (Google -> Bing -> Lingva -> MyMemory -> DeepL Web) if a web provider rate-limits.",
+                div()
+                    .id("s-web-fallback-sw")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.config.translator.enable_free_fallback =
+                            !s.config.translator.enable_free_fallback;
+                        s.save_all();
+                        cx.notify();
+                    }))
+                    .child(fluent_switch(t, free_fallback_on)),
+            ))
+            .child(setting_card(
+                t,
+                "zap",
+                "Pre-Acceleration & Edge Handling",
+                "Probe fastest regional host before translating, ignore empty queries, and optionally skip truncation.",
+                div()
                     .flex()
-                    .flex_col()
-                    .gap(px(10.0))
+                    .items_center()
+                    .gap(px(12.0))
                     .child(
                         div()
+                            .id("wp-preaccel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.translator.web_params.if_use_preacceleration =
+                                    !s.config.translator.web_params.if_use_preacceleration;
+                                s.save_all();
+                                cx.notify();
+                            }))
+                            .child(fluent_checkbox(t, web_params.if_use_preacceleration, "Pre-accel")),
+                    )
+                    .child(
+                        div()
+                            .id("wp-ignore-empty")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.translator.web_params.if_ignore_empty_query =
+                                    !s.config.translator.web_params.if_ignore_empty_query;
+                                s.save_all();
+                                cx.notify();
+                            }))
+                            .child(fluent_checkbox(t, web_params.if_ignore_empty_query, "Ignore empty")),
+                    )
+                    .child(
+                        div()
+                            .id("wp-ignore-len")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.translator.web_params.if_ignore_limit_of_length =
+                                    !s.config.translator.web_params.if_ignore_limit_of_length;
+                                s.save_all();
+                                cx.notify();
+                            }))
+                            .child(fluent_checkbox(t, web_params.if_ignore_limit_of_length, "No truncate")),
+                    ),
+            ))
+            // Clean Paginated Table of all 39 Built-in Web Translators
+            .child(
+                group_box(t)
+                    .p(px(0.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .border_b_1()
+                            .border_color(t.border_subtle)
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1313,7 +1704,7 @@ fn render_translation(
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
-                                    .child("Web Translators Parameters"),
+                                    .child("Built-in Web Translators (39 Engines)"),
                             )
                             .child(
                                 fluent_btn(t, false)
@@ -1324,404 +1715,545 @@ fn render_translation(
                                         cx.notify();
                                     }))
                                     .child(fluent_icon("refresh", 12.0, t.text_primary))
-                                    .child(format!("Refresh Languages ({lang_count} cached)")),
+                                    .child("Refresh Language Cache"),
                             ),
                     )
                     .child(
                         div()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .bg(t.bg_control)
+                            .border_b_1()
+                            .border_color(t.border_subtle)
                             .flex()
-                            .items_center()
                             .gap(px(10.0))
-                            .flex_wrap()
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("wp-timeout")
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let cur = s.config.translator.web_params.timeout_secs;
-                                        s.config.translator.web_params.timeout_secs = if cur < 12.0 {
-                                            15.0
-                                        } else if cur < 20.0 {
-                                            30.0
-                                        } else if cur < 45.0 {
-                                            60.0
-                                        } else {
-                                            10.0
-                                        };
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(format!("Timeout: {:.0}s", web_params.timeout_secs)),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("wp-sleep")
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let cur = s.config.translator.web_params.sleep_seconds;
-                                        s.config.translator.web_params.sleep_seconds = if cur < 0.05 {
-                                            0.5
-                                        } else if cur < 0.8 {
-                                            1.0
-                                        } else if cur < 1.8 {
-                                            2.0
-                                        } else {
-                                            0.0
-                                        };
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(format!("Sleep between requests: {:.1}s", web_params.sleep_seconds)),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("wp-limit")
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.translator.web_params.limit_of_length =
-                                            match s.config.translator.web_params.limit_of_length {
-                                                5000 => 10_000,
-                                                10_000 => 20_000,
-                                                20_000 => 2000,
-                                                _ => 5000,
-                                            };
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(format!("Max query length: {}", web_params.limit_of_length)),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("wp-sess-freq")
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.translator.web_params.update_session_after_freq =
-                                            match s.config.translator.web_params.update_session_after_freq {
-                                                1000 => 500,
-                                                500 => 100,
-                                                100 => 2000,
-                                                _ => 1000,
-                                            };
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(format!(
-                                        "Session refresh freq: {}",
-                                        web_params.update_session_after_freq
-                                    )),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("wp-sess-sec")
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.translator.web_params.update_session_after_seconds =
-                                            match s.config.translator.web_params.update_session_after_seconds {
-                                                1500 => 600,
-                                                600 => 300,
-                                                300 => 3600,
-                                                _ => 1500,
-                                            };
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(format!(
-                                        "Session TTL: {}s",
-                                        web_params.update_session_after_seconds
-                                    )),
-                            ),
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_secondary)
+                            .child(div().flex_1().child("Engine"))
+                            .child(div().w(px(90.0)).child("Region"))
+                            .child(div().w(px(90.0)).child("Languages"))
+                            .child(div().w(px(140.0)).child("Action")),
+                    )
+                    .child(web_rows)
+                    .child(fluent_pagination_bar(
+                        t,
+                        "web-tl",
+                        safe_wp,
+                        web_per_page,
+                        total_web,
+                        cx.listener(|this, _, _, cx| {
+                            this.state.lock().web_tl_page = 0;
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.web_tl_page = s.web_tl_page.saturating_sub(1);
+                            cx.notify();
+                        }),
+                        cx.listener(move |this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.web_tl_page = (s.web_tl_page + 1).min(total_web_pages - 1);
+                            cx.notify();
+                        }),
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.lock().web_tl_page = total_web_pages - 1;
+                            cx.notify();
+                        }),
+                    )),
+            )
+        })
+        // ---- TAB 2: OFFLINE ONNX NMT (100% LOCAL — NO BASE URL, NO API KEY!) ----
+        .when(tab == TranslatorTab::OfflineOnnxNmt, |d| {
+            let is_gpu = !matches!(nmt_cfg.compute_device, ComputeDevice::Cpu);
+            let nmt_dir = models_dir.clone();
+            let nmt_models = [
+                ("onnx-nllb-200-distilled-600m", "NLLB-200 Distilled 600M (200 langs, INT8)"),
+                ("onnx-opus-mt-en-ja", "Opus-MT English -> Japanese (ONNX)"),
+                ("onnx-opus-mt-ja-en", "Opus-MT Japanese -> English (ONNX)"),
+                ("onnx-opus-mt-en-id", "Opus-MT English -> Indonesian (ONNX)"),
+                ("onnx-m2m100-418m-int8", "M2M-100 418M Multilingual (INT8)"),
+            ];
+            let cur_nmt_lbl = nmt_models
+                .iter()
+                .find(|(id, _)| *id == nmt_cfg.model_id)
+                .map(|(_, l)| (*l).to_string())
+                .unwrap_or_else(|| nmt_cfg.model_id.clone());
+
+            d.child(
+                group_box(t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child("Compute Device"),
                     )
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(6.0))
+                            .rounded(px(5.0))
+                            .bg(t.bg_input)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .p(px(2.0))
                             .child(
                                 div()
-                                    .id("wp-preaccel")
+                                    .id("nmt-dev-cpu")
+                                    .flex_1()
+                                    .h(px(28.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .when(!is_gpu, |x| {
+                                        x.bg(t.bg_control)
+                                            .text_color(t.text_primary)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .when(is_gpu, |x| x.text_color(t.text_muted))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let mut s = this.state.lock();
-                                        s.config.translator.web_params.if_use_preacceleration =
-                                            !s.config.translator.web_params.if_use_preacceleration;
+                                        s.config.nmt_offline.compute_device = ComputeDevice::Cpu;
                                         s.save_all();
                                         cx.notify();
                                     }))
-                                    .child(fluent_checkbox(
-                                        t,
-                                        web_params.if_use_preacceleration,
-                                        "Pre-accelerate (probe fastest regional host before translating)",
-                                    )),
+                                    .child("CPU"),
                             )
                             .child(
                                 div()
-                                    .id("wp-ignore-len")
+                                    .id("nmt-dev-gpu")
+                                    .flex_1()
+                                    .h(px(28.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .when(is_gpu, |x| {
+                                        x.bg(t.bg_control)
+                                            .text_color(t.text_primary)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .when(!is_gpu, |x| x.text_color(t.text_muted))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let mut s = this.state.lock();
-                                        s.config.translator.web_params.if_ignore_limit_of_length =
-                                            !s.config.translator.web_params.if_ignore_limit_of_length;
+                                        s.config.nmt_offline.compute_device = ComputeDevice::Auto;
                                         s.save_all();
                                         cx.notify();
                                     }))
-                                    .child(fluent_checkbox(
-                                        t,
-                                        web_params.if_ignore_limit_of_length,
-                                        "Ignore query length limit (disable automatic truncation)",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("wp-ignore-empty")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.translator.web_params.if_ignore_empty_query =
-                                            !s.config.translator.web_params.if_ignore_empty_query;
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(fluent_checkbox(
-                                        t,
-                                        web_params.if_ignore_empty_query,
-                                        "Ignore empty query strings without error",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("wp-detail")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.translator.web_params.is_detail_result =
-                                            !s.config.translator.web_params.is_detail_result;
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(fluent_checkbox(
-                                        t,
-                                        web_params.is_detail_result,
-                                        "Include detailed raw provider metadata in debug log",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("s-web-fallback-cb")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.translator.enable_free_fallback =
-                                            !s.config.translator.enable_free_fallback;
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(fluent_checkbox(
-                                        t,
-                                        free_fallback_on,
-                                        "Fallback chain (Google -> Bing -> Lingva -> MyMemory -> DeepL Web) on rate-limit",
-                                    )),
+                                    .child("GPU (ONNX DirectML / CUDA)"),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(t.text_muted)
-                                    .child("All 39 built-in engines (click any to set active & load in tester below):"),
-                            )
-                            .child(engine_chips),
                     ),
             )
+            .child(setting_card(
+                t,
+                "cpu",
+                "Local NMT Model",
+                format!("Weights folder: {}", nmt_dir.display()),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        combo_trigger(t, cur_nmt_lbl, false)
+                            .id("nmt-model-cb")
+                            .w(px(270.0))
+                            .h(px(28.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let cur = this.state.lock().config.nmt_offline.model_id.clone();
+                                    let opts = nmt_models
+                                        .iter()
+                                        .map(|(id, l)| DropdownOption::simple(*id, *l, *id == cur))
+                                        .collect();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
+                                            width: 300.0,
+                                            max_height: 240.0,
+                                            searchable: true,
+                                            options: opts,
+                                            on_select: Arc::new(move |val| {
+                                                let mut s = st_cb.lock();
+                                                s.config.nmt_offline.model_id = val;
+                                                s.save_all();
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    )
+                    .child(
+                        fluent_btn(t, false)
+                            .id("nmt-open-dir")
+                            .h(px(28.0))
+                            .on_click(move |_, _, _| {
+                                let _ = std::fs::create_dir_all(&nmt_dir);
+                                let _ = open::that(&nmt_dir);
+                            })
+                            .child("Open folder"),
+                    ),
+            ))
+            .child(setting_card(
+                t,
+                "sliders",
+                "Decoding Parameters",
+                "Tune beam search width and maximum output token length for offline NMT.",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        combo_trigger(t, format!("Beam {}", nmt_cfg.beam_size), false)
+                            .id("nmt-beam-cb")
+                            .w(px(110.0))
+                            .h(px(28.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let cur = this.state.lock().config.nmt_offline.beam_size;
+                                    let opts = (1..=5u32)
+                                        .map(|b| DropdownOption::simple(b.to_string(), format!("Beam {b}"), b == cur))
+                                        .collect();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(win, ev.position, 140.0),
+                                            width: 140.0,
+                                            max_height: 200.0,
+                                            searchable: false,
+                                            options: opts,
+                                            on_select: Arc::new(move |val| {
+                                                if let Ok(v) = val.parse::<u32>() {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.nmt_offline.beam_size = v;
+                                                    s.save_all();
+                                                }
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    )
+                    .child(
+                        combo_trigger(t, format!("{} tokens", nmt_cfg.max_output_length), false)
+                            .id("nmt-maxlen-cb")
+                            .w(px(120.0))
+                            .h(px(28.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let cur = this.state.lock().config.nmt_offline.max_output_length;
+                                    let opts = [128u32, 256, 512, 1024]
+                                        .into_iter()
+                                        .map(|m| DropdownOption::simple(m.to_string(), format!("{m} tokens"), m == cur))
+                                        .collect();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(win, ev.position, 150.0),
+                                            width: 150.0,
+                                            max_height: 200.0,
+                                            searchable: false,
+                                            options: opts,
+                                            on_select: Arc::new(move |val| {
+                                                if let Ok(v) = val.parse::<u32>() {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.nmt_offline.max_output_length = v;
+                                                    s.save_all();
+                                                }
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            ))
         })
-        // Per-Provider Profiles Bar (ONLY for API / Offline providers — NOT Web Translators)
-        .when(tab != TranslatorTab::WebTranslators, |d| {
-            d.child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child(format!("{} profiles", tab.label())),
-                )
-                .child(
-                    div()
+        // ---- API PROVIDERS ONLY (LibreTranslate, OpenRouter, OpenAI-Compatible, DeepL) ----
+        .when(
+            !matches!(tab, TranslatorTab::WebTranslators | TranslatorTab::OfflineOnnxNmt),
+            |d| {
+                let is_pro = selected_prof.base_url.contains("api.deepl.com")
+                    && !selected_prof.base_url.contains("api-free.deepl.com");
+                d.child(
+                    group_box(t)
                         .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                        .flex_col()
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .relative()
-                                .flex_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(format!("{} profiles", tab.label())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
                                 .child(
-                                    combo_trigger(
-                                        t,
-                                        selected_prof.dropdown_label(),
-                                        open_dd == Some(OpenDropdown::SettingsTlProfile),
-                                    )
-                                    .id("s-tl-prof-cb")
-                                    .w_full()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_dropdown(OpenDropdown::SettingsTlProfile, cx);
-                                    })),
+                                    div()
+                                        .flex_1()
+                                        .child(
+                                            combo_trigger(t, selected_prof.dropdown_label(), false)
+                                                .id("s-tl-prof-cb")
+                                                .w_full()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                        cx.stop_propagation();
+                                                        let st = this.state.clone();
+                                                        let st_cb = st.clone();
+                                                        DropdownPopupWindow::open(
+                                                            st,
+                                                            DropdownRequest {
+                                                                screen_origin: popup_anchor_below_click(
+                                                                    win,
+                                                                    ev.position,
+                                                                    300.0,
+                                                                ),
+                                                                width: 300.0,
+                                                                max_height: 260.0,
+                                                                searchable: true,
+                                                                options: tl_prof_opts.clone(),
+                                                                on_select: Arc::new(move |pid| {
+                                                                    let mut s = st_cb.lock();
+                                                                    s.settings_selected_tl_profile_id = pid.clone();
+                                                                    let _ = s.profiles.set_active_translator(&pid);
+                                                                    s.save_all();
+                                                                }),
+                                                            },
+                                                            cx,
+                                                        );
+                                                    }),
+                                                ),
+                                        ),
                                 )
-                                .when_some(prof_menu, |d, m| d.child(m)),
+                                .child(
+                                    fluent_btn(t, false)
+                                        .id("s-tl-prof-add")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            {
+                                                let mut s = this.state.lock();
+                                                let n = s.profiles.translator_profiles.len() + 1;
+                                                let id = format!("tl-profile-{n}");
+                                                let (kind, url, model) = match tab {
+                                                    TranslatorTab::DeepL => (
+                                                        TranslatorKind::DeepL,
+                                                        "https://api-free.deepl.com/v2/translate",
+                                                        "",
+                                                    ),
+                                                    TranslatorTab::OpenRouter => (
+                                                        TranslatorKind::LlmOpenAiCompat,
+                                                        "https://openrouter.ai/api/v1",
+                                                        "openrouter/free",
+                                                    ),
+                                                    TranslatorTab::OpenAiCompatible => (
+                                                        TranslatorKind::LlmOpenAiCompat,
+                                                        "http://localhost:11434/v1",
+                                                        "llama3.2",
+                                                    ),
+                                                    _ => (
+                                                        TranslatorKind::LibreTranslate,
+                                                        "http://localhost:5000",
+                                                        "",
+                                                    ),
+                                                };
+                                                s.profiles.add_translator_profile(TranslatorProfile {
+                                                    id: id.clone(),
+                                                    name: format!("Profile {n}"),
+                                                    tab,
+                                                    kind,
+                                                    base_url: url.into(),
+                                                    api_key: String::new(),
+                                                    model: model.into(),
+                                                    timeout_secs: 45,
+                                                    system_template: "Translate from {{source_language}} to {{target_language}}. Return only the translated text.".into(),
+                                                    user_template: "{{text}}".into(),
+                                                    include_in_pool: tab == TranslatorTab::DeepL,
+                                                    debug_logging: false,
+                                                });
+                                                s.settings_selected_tl_profile_id = id;
+                                                s.save_all();
+                                            }
+                                            this.load_selected_settings_profiles_into_inputs(cx);
+                                            cx.notify();
+                                        }))
+                                        .child(fluent_icon("plus", 12.0, t.text_primary))
+                                        .child("Add"),
+                                )
+                                .child(guarded_icon_btn(
+                                    t,
+                                    "s-tl-prof-dup",
+                                    "copy",
+                                    false,
+                                    ActionGuard::ready("Duplicate selected Translator profile"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        {
+                                            let mut s = this.state.lock();
+                                            if let Ok(copy) = s.profiles.duplicate_translator_profile(&sel_id_dup) {
+                                                s.settings_selected_tl_profile_id = copy.id.clone();
+                                                let _ = s.profiles.set_active_translator(&copy.id);
+                                                s.save_all();
+                                            }
+                                        }
+                                        this.load_selected_settings_profiles_into_inputs(cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(guarded_icon_btn(
+                                    t,
+                                    "s-tl-prof-del",
+                                    "trash",
+                                    false,
+                                    ActionGuard::check(
+                                        tab_profiles.len() > 1,
+                                        "Delete selected Translator profile",
+                                        "Keep at least one profile in this provider tab",
+                                    ),
+                                    cx.listener(move |this, _, _, cx| {
+                                        {
+                                            let mut s = this.state.lock();
+                                            if let Err(e) = s.profiles.delete_translator_profile(&sel_id_del) {
+                                                s.set_notice(InfoSeverity::Warning, e.to_string());
+                                            } else {
+                                                s.settings_selected_tl_profile_id =
+                                                    s.profiles.active_translator_profile_id.clone();
+                                                s.save_all();
+                                            }
+                                        }
+                                        this.load_selected_settings_profiles_into_inputs(cx);
+                                        cx.notify();
+                                    }),
+                                )),
                         )
-                        .child(
-                            fluent_btn(t, false)
-                                .id("s-tl-prof-add")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    {
-                                        let mut s = this.state.lock();
-                                        let n = s.profiles.translator_profiles.len() + 1;
-                                        let id = format!("tl-profile-{n}");
-                                        let (kind, url, model) = match tab {
-                                            TranslatorTab::DeepL => (
-                                                TranslatorKind::DeepL,
+                        .child(form_row(t, "Profile name:", app.tl_prof_name_input.clone()))
+                        // Only show Base URL for providers that actually accept a custom server URL!
+                        .when(
+                            matches!(tab, TranslatorTab::LibreTranslate | TranslatorTab::OpenAiCompatible),
+                            |d| {
+                                d.child(form_row(
+                                    t,
+                                    if tab == TranslatorTab::LibreTranslate { "Server URL:" } else { "Base URL:" },
+                                    app.tl_prof_url_input.clone(),
+                                ))
+                            },
+                        )
+                        // DeepL uses a clean Free vs Pro API tier ComboBox instead of a raw URL box
+                        .when(tab == TranslatorTab::DeepL, |d| {
+                            d.child(form_row(
+                                t,
+                                "API Tier:",
+                                combo_trigger(
+                                    t,
+                                    if is_pro { "DeepL Pro (api.deepl.com)" } else { "DeepL Free (api-free.deepl.com)" },
+                                    false,
+                                )
+                                .id("deepl-tier-cb")
+                                .w(px(260.0))
+                                .h(px(28.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let opts = vec![
+                                            DropdownOption::simple(
                                                 "https://api-free.deepl.com/v2/translate",
-                                                "",
+                                                "DeepL Free (api-free.deepl.com)",
+                                                !is_pro,
                                             ),
-                                            TranslatorTab::OpenRouter => (
-                                                TranslatorKind::LlmOpenAiCompat,
-                                                "https://openrouter.ai/api/v1",
-                                                "openrouter/free",
+                                            DropdownOption::simple(
+                                                "https://api.deepl.com/v2/translate",
+                                                "DeepL Pro (api.deepl.com)",
+                                                is_pro,
                                             ),
-                                            TranslatorTab::OpenAiCompatible => (
-                                                TranslatorKind::LlmOpenAiCompat,
-                                                "http://localhost:11434/v1",
-                                                "llama3.2",
-                                            ),
-                                            TranslatorTab::LibreTranslate => (
-                                                TranslatorKind::LibreTranslate,
-                                                "http://localhost:5000",
-                                                "",
-                                            ),
-                                            TranslatorTab::OfflineOnnxNmt => (
-                                                TranslatorKind::LocalOnnxNmt,
-                                                "",
-                                                "onnx-nllb-200-distilled-600m",
-                                            ),
-                                            TranslatorTab::WebTranslators => (
-                                                TranslatorKind::WebFree { provider: "google".into() },
-                                                "https://translate.googleapis.com",
-                                                "google",
-                                            ),
-                                        };
-                                        s.profiles.add_translator_profile(TranslatorProfile {
-                                            id: id.clone(),
-                                            name: format!("Profile {n}"),
-                                            tab,
-                                            kind,
-                                            base_url: url.into(),
-                                            api_key: String::new(),
-                                            model: model.into(),
-                                            timeout_secs: 45,
-                                            system_template: "Translate from {{source_language}} to {{target_language}}. Return only the translated text.".into(),
-                                            user_template: "{{text}}".into(),
-                                            include_in_pool: tab == TranslatorTab::DeepL,
-                                            debug_logging: false,
-                                        });
-                                        s.settings_selected_tl_profile_id = id;
-                                        s.save_all();
-                                    }
-                                    this.load_selected_settings_profiles_into_inputs(cx);
-                                    cx.notify();
-                                }))
-                                .child(fluent_icon("plus", 12.0, t.text_primary))
-                                .child("Add"),
-                        )
-                        .child(
-                            guarded_icon_btn(
-                                t,
-                                "s-tl-prof-dup",
-                                "copy",
-                                false,
-                                ActionGuard::ready("Duplicate selected Translator profile"),
-                                cx.listener(move |this, _, _, cx| {
-                                    {
-                                        let mut s = this.state.lock();
-                                        if let Ok(copy) = s.profiles.duplicate_translator_profile(&sel_id_dup) {
-                                            s.settings_selected_tl_profile_id = copy.id.clone();
-                                            let _ = s.profiles.set_active_translator(&copy.id);
-                                            s.save_all();
-                                        }
-                                    }
-                                    this.load_selected_settings_profiles_into_inputs(cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            guarded_icon_btn(
-                                t,
-                                "s-tl-prof-del",
-                                "trash",
-                                false,
-                                ActionGuard::check(
-                                    tab_profiles.len() > 1,
-                                    "Delete selected Translator profile",
-                                    "Keep at least one profile in this provider tab",
+                                        ];
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        let url_inp = this.tl_prof_url_input.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 270.0),
+                                                width: 270.0,
+                                                max_height: 140.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |url| {
+                                                    let mut s = st_cb.lock();
+                                                    let sel = s.settings_selected_tl_profile_id.clone();
+                                                    if let Some(p) = s.profiles.translator_profiles.iter_mut().find(|x| x.id == sel) {
+                                                        p.base_url = url;
+                                                    }
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                        let _ = url_inp;
+                                    }),
                                 ),
-                                cx.listener(move |this, _, _, cx| {
-                                    {
-                                        let mut s = this.state.lock();
-                                        if let Err(e) = s.profiles.delete_translator_profile(&sel_id_del) {
-                                            s.set_notice(InfoSeverity::Warning, e.to_string());
-                                        } else {
-                                            s.settings_selected_tl_profile_id =
-                                                s.profiles.active_translator_profile_id.clone();
-                                            s.save_all();
-                                        }
-                                    }
-                                    this.load_selected_settings_profiles_into_inputs(cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child("Add profiles here to show each model/account as its own entry in engine dropdowns."),
-                )
-                .child(form_row(t, "Profile name:", app.tl_prof_name_input.clone()))
-                .child(form_row(t, "Base URL:", app.tl_prof_url_input.clone()))
-                .child(form_row(t, "API Key:", app.tl_prof_key_input.clone()))
-                .when(
-                    matches!(tab, TranslatorTab::OpenRouter | TranslatorTab::OpenAiCompatible | TranslatorTab::OfflineOnnxNmt),
-                    |d| d.child(form_row(t, "Model:", app.tl_prof_model_input.clone())),
-                )
-                .when(
-                    matches!(tab, TranslatorTab::OpenRouter | TranslatorTab::OpenAiCompatible),
-                    |d| d.child(form_row(t, "System template:", app.tl_prof_prompt_input.clone())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
+                            ))
+                        })
+                        .child(form_row(
+                            t,
+                            if tab == TranslatorTab::LibreTranslate { "API Key (opt):" } else { "API Key:" },
+                            app.tl_prof_key_input.clone(),
+                        ))
+                        .when(
+                            matches!(tab, TranslatorTab::OpenRouter | TranslatorTab::OpenAiCompatible),
+                            |d| {
+                                d.child(form_row(t, "Model:", app.tl_prof_model_input.clone()))
+                                    .child(form_row(t, "System prompt:", app.tl_prof_prompt_input.clone()))
+                            },
+                        )
                         .child(
-                            fluent_btn(t, true)
-                                .id("s-tl-prof-save")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.save_tl_profile_inputs(cx);
-                                    cx.notify();
-                                }))
-                                .child("Save Profile"),
+                            div()
+                                .flex()
+                                .justify_end()
+                                .child(
+                                    fluent_btn(t, true)
+                                        .id("s-tl-prof-save")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_tl_profile_inputs(cx);
+                                            cx.notify();
+                                        }))
+                                        .child("Save Profile"),
+                                ),
                         ),
-                ),
-            )
-        })
-        // DeepL Multi-Account Routing & Quota Bar
+                )
+            },
+        )
+        // DeepL Multi-Account Routing & Quota Bar (with real Pool Mode ComboBox!)
         .when(tab == TranslatorTab::DeepL, |d| {
+            let pool_lbl = match pool_mode.as_str() {
+                "chain" => "Smart Chain",
+                "random" => "Smart Random",
+                _ => "Single account (selected profile)",
+            };
             d.child(
                 group_box(t)
                     .flex()
@@ -1733,25 +2265,43 @@ fn render_translation(
                             .flex()
                             .items_center()
                             .gap(px(10.0))
+                            .flex_wrap()
                             .child(div().text_xs().text_color(t.text_secondary).child("Pool mode:"))
                             .child(
-                                fluent_btn(t, false)
-                                    .id("deepl-pool-cycle")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.profiles.deepl_pool_mode = match s.profiles.deepl_pool_mode.as_str() {
-                                            "single" => "chain".into(),
-                                            "chain" => "random".into(),
-                                            _ => "single".into(),
-                                        };
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(match pool_mode.as_str() {
-                                        "chain" => "Smart Chain",
-                                        "random" => "Smart Random",
-                                        _ => "Single account (selected profile)",
-                                    }),
+                                combo_trigger(t, pool_lbl, false)
+                                    .id("deepl-pool-cb")
+                                    .w(px(230.0))
+                                    .h(px(28.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                            cx.stop_propagation();
+                                            let cur = this.state.lock().profiles.deepl_pool_mode.clone();
+                                            let opts = vec![
+                                                DropdownOption::simple("single", "Single account (selected profile)", cur == "single"),
+                                                DropdownOption::simple("chain", "Smart Chain", cur == "chain"),
+                                                DropdownOption::simple("random", "Smart Random", cur == "random"),
+                                            ];
+                                            let st = this.state.clone();
+                                            let st_cb = st.clone();
+                                            DropdownPopupWindow::open(
+                                                st,
+                                                DropdownRequest {
+                                                    screen_origin: popup_anchor_below_click(win, ev.position, 240.0),
+                                                    width: 240.0,
+                                                    max_height: 160.0,
+                                                    searchable: false,
+                                                    options: opts,
+                                                    on_select: Arc::new(move |val| {
+                                                        let mut s = st_cb.lock();
+                                                        s.profiles.deepl_pool_mode = val;
+                                                        s.save_all();
+                                                    }),
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1811,7 +2361,7 @@ fn render_translation(
                     ),
             )
         })
-        // Interactive Translator Tester (Point #23)
+        // Interactive Translator Tester
         .child(settings_more::render_translator_tester_card(app, t, cx))
 }
 
@@ -1949,17 +2499,23 @@ fn render_storage(
                         "st-change-base",
                         true,
                         ActionGuard::ready("Choose a new base directory for SQLite DB, runtimes, models, hallucinations, exports, and logs"),
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(dir) = rfd::FileDialog::new()
-                                .set_title("Choose Speech Translate Base Data Directory")
-                                .pick_folder()
-                            {
-                                let mut s = this.state.lock();
-                                if let Err(e) = s.relocate_base_dir(dir) {
-                                    s.set_notice(InfoSeverity::Error, format!("Failed to switch base dir: {e}"));
+                        cx.listener(|this, _, _, _| {
+                            let st = this.state.clone();
+                            std::thread::spawn(move || {
+                                if let Some(dir) = rfd::FileDialog::new()
+                                    .set_title("Choose Speech Translate Base Data Directory")
+                                    .pick_folder()
+                                {
+                                    let mut s = st.lock();
+                                    if let Err(e) = s.relocate_base_dir(dir) {
+                                        s.set_notice(
+                                            InfoSeverity::Error,
+                                            format!("Failed to switch base dir: {e}"),
+                                        );
+                                    }
+                                    s.notify_ui();
                                 }
-                                cx.notify();
-                            }
+                            });
                         }),
                     )
                     .h(px(26.0))
@@ -2013,13 +2569,21 @@ fn render_hardware_debug(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (snap, devs) = {
+    let (snap, devs, dev_page) = {
         let s = app.state.lock();
-        (s.telemetry_snapshot.clone(), s.audio_devices.clone())
+        (s.telemetry_snapshot.clone(), s.audio_devices.clone(), s.audio_dev_page)
     };
 
+    let per_page = 12usize;
+    let total_devs = devs.len();
+    let total_pages = total_devs.div_ceil(per_page).max(1);
+    let safe_page = dev_page.min(total_pages - 1);
+    let start = safe_page * per_page;
+    let end = (start + per_page).min(total_devs);
+
     let mut dev_rows = div().flex().flex_col();
-    for (i, d) in devs.iter().enumerate() {
+    for (offset, d) in devs[start..end].iter().enumerate() {
+        let i = start + offset;
         dev_rows = dev_rows.child(
             div()
                 .px(px(10.0))
@@ -2116,7 +2680,32 @@ fn render_hardware_debug(
                         .child(div().w(px(60.0)).child("Ch"))
                         .child(div().w(px(60.0)).child("Default")),
                 )
-                .child(dev_rows),
+                .child(dev_rows)
+                .child(fluent_pagination_bar(
+                    t,
+                    "hw-dev",
+                    safe_page,
+                    per_page,
+                    total_devs,
+                    cx.listener(|this, _, _, cx| {
+                        this.state.lock().audio_dev_page = 0;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.audio_dev_page = s.audio_dev_page.saturating_sub(1);
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.audio_dev_page = (s.audio_dev_page + 1).min(total_pages - 1);
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        this.state.lock().audio_dev_page = total_pages - 1;
+                        cx.notify();
+                    }),
+                )),
         )
 }
 
@@ -2148,17 +2737,23 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 "gen-change-base",
                 true,
                 ActionGuard::ready("Relocate the entire Speech Translate data directory"),
-                cx.listener(|this, _, _, cx| {
-                    if let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Choose Speech Translate Base Data Directory")
-                        .pick_folder()
-                    {
-                        let mut s = this.state.lock();
-                        if let Err(e) = s.relocate_base_dir(dir) {
-                            s.set_notice(InfoSeverity::Error, format!("Failed to relocate base dir: {e}"));
+                cx.listener(|this, _, _, _| {
+                    let st = this.state.clone();
+                    std::thread::spawn(move || {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_title("Choose Speech Translate Base Data Directory")
+                            .pick_folder()
+                        {
+                            let mut s = st.lock();
+                            if let Err(e) = s.relocate_base_dir(dir) {
+                                s.set_notice(
+                                    InfoSeverity::Error,
+                                    format!("Failed to relocate base dir: {e}"),
+                                );
+                            }
+                            s.notify_ui();
                         }
-                        cx.notify();
-                    }
+                    });
                 }),
             )
             .child("Change Folder..."),
@@ -2199,6 +2794,21 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
+            "overlay",
+            "Close to system tray",
+            "Keep Speech Translate running quietly in the system tray when clicking the window close button (X).",
+            div()
+                .id("gen-close-tray")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.close_to_tray = !s.config.close_to_tray;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.close_to_tray)),
+        ))
+        .child(setting_card(
+            t,
             "download",
             "Check for updates on launch",
             "Automatically check GitHub Releases for newer Speech Translate versions when the app starts.",
@@ -2229,6 +2839,11 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
 
 fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
     let cfg = app.state.lock().config.clone();
+    let theme_lbl = match cfg.theme {
+        ThemeMode::Dark => "Dark Charcoal",
+        ThemeMode::Light => "Light Fluent",
+        ThemeMode::System => "Follow System",
+    };
     div()
         .flex()
         .flex_col()
@@ -2238,19 +2853,45 @@ fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Cont
             t,
             "sliders",
             "Theme Mode",
-            "Switch between Dark Charcoal (Screen Translate) and Light Fluent themes.",
-            fluent_btn(t, false)
-                .id("app-theme-btn")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.theme = match s.config.theme {
-                        ThemeMode::Dark | ThemeMode::System => ThemeMode::Light,
-                        ThemeMode::Light => ThemeMode::Dark,
-                    };
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(format!("{:?}", cfg.theme)),
+            "Choose between Dark Charcoal, Light Fluent, or System theme.",
+            combo_trigger(t, theme_lbl, false)
+                .id("app-theme-cb")
+                .w(px(160.0))
+                .h(px(28.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                        cx.stop_propagation();
+                        let cur = this.state.lock().config.theme;
+                        let opts = vec![
+                            DropdownOption::simple("dark", "Dark Charcoal", cur == ThemeMode::Dark),
+                            DropdownOption::simple("light", "Light Fluent", cur == ThemeMode::Light),
+                            DropdownOption::simple("system", "Follow System", cur == ThemeMode::System),
+                        ];
+                        let st = this.state.clone();
+                        let st_cb = st.clone();
+                        DropdownPopupWindow::open(
+                            st,
+                            DropdownRequest {
+                                screen_origin: popup_anchor_below_click(win, ev.position, 170.0),
+                                width: 170.0,
+                                max_height: 150.0,
+                                searchable: false,
+                                options: opts,
+                                on_select: Arc::new(move |val| {
+                                    let mut s = st_cb.lock();
+                                    s.config.theme = match val.as_str() {
+                                        "light" => ThemeMode::Light,
+                                        "system" => ThemeMode::System,
+                                        _ => ThemeMode::Dark,
+                                    };
+                                    s.save_all();
+                                }),
+                            },
+                            cx,
+                        );
+                    }),
+                ),
         ))
         .child(setting_card(
             t,
@@ -2499,51 +3140,56 @@ fn switch_asr_tab(app: &mut SpeechTranslateApp, tab: AsrBackendTab, cx: &mut Con
 }
 
 fn import_local_model_dialog(app: &SpeechTranslateApp) {
-    if let Some(path) = rfd::FileDialog::new()
-        .set_title("Import Local Model Weights (.bin, .gguf, .onnx)")
-        .add_filter("Model Weights", &["bin", "gguf", "onnx"])
-        .pick_file()
-    {
-        let fname = path
-            .file_stem()
-            .map(|x| x.to_string_lossy().to_string())
-            .unwrap_or_else(|| "local-model".into());
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let runtime = if ext == "onnx" {
-            ModelRuntime::OnnxSenseVoice
-        } else {
-            ModelRuntime::WhisperCpp
-        };
-        let mut s = app.state.lock();
-        let id = format!("local-{fname}");
-        let spec = ModelSpec {
-            id: id.clone(),
-            display_name: format!("Local · {fname}"),
-            description: format!("Imported from {}", path.display()),
-            kind: ModelKind::Asr,
-            runtime,
-            quantization: Quantization::Custom("Local".into()),
-            source: ModelSource::LocalPath {
-                path: path.display().to_string(),
-            },
-            sha256: None,
-            size_mb: (std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) / (1024 * 1024)) as u32,
-            vram_mb: 0,
-            languages: vec!["multilingual".into()],
-            supports_translate_to_en: true,
-            supports_word_timestamps: true,
-            supports_streaming: false,
-            params: ModelInferenceParams::default(),
-            is_user_defined: true,
-            is_modified: false,
-            tags: vec!["local".into()],
-        };
-        let _ = s.registry.add_custom_model(spec);
-        s.set_notice(InfoSeverity::Success, format!("Imported local model '{id}'"));
-    }
+    let st = app.state.clone();
+    std::thread::spawn(move || {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Import Local Model Weights (.bin, .gguf, .onnx)")
+            .add_filter("Model Weights", &["bin", "gguf", "onnx"])
+            .pick_file()
+        {
+            let fname = path
+                .file_stem()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_else(|| "local-model".into());
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let runtime = if ext == "onnx" {
+                ModelRuntime::OnnxSenseVoice
+            } else {
+                ModelRuntime::WhisperCpp
+            };
+            let mut s = st.lock();
+            let id = format!("local-{fname}");
+            let spec = ModelSpec {
+                id: id.clone(),
+                display_name: format!("Local · {fname}"),
+                description: format!("Imported from {}", path.display()),
+                kind: ModelKind::Asr,
+                runtime,
+                quantization: Quantization::Custom("Local".into()),
+                source: ModelSource::LocalPath {
+                    path: path.display().to_string(),
+                },
+                sha256: None,
+                size_mb: (std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) / (1024 * 1024))
+                    as u32,
+                vram_mb: 0,
+                languages: vec!["multilingual".into()],
+                supports_translate_to_en: true,
+                supports_word_timestamps: true,
+                supports_streaming: false,
+                params: ModelInferenceParams::default(),
+                is_user_defined: true,
+                is_modified: false,
+                tags: vec!["local".into()],
+            };
+            let _ = s.registry.add_custom_model(spec);
+            s.set_notice(InfoSeverity::Success, format!("Imported local model '{id}'"));
+            s.notify_ui();
+        }
+    });
 }
 
 fn start_model_download(app: &SpeechTranslateApp, model_id: &str) {

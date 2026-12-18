@@ -1,14 +1,18 @@
 use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::fluent::*;
-use crate::state::{InfoSeverity, OpenDropdown};
+use crate::state::InfoSeverity;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use st_audio::{next_builtin_sound_id, play_sound_cue, sound_label};
+use st_audio::{BUILTIN_SOUNDS, play_sound_cue, sound_label};
 use st_core::{
     AsrBackendTab, ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime, ModelSource,
     ModelSpec, ProxyCollection, Quantization, default_sound_actions, resolve_language_key,
 };
 use st_translate::translate_texts;
+use std::sync::Arc;
 use std::time::Instant;
 
 // ---------------------------------------------------------------------------
@@ -66,34 +70,51 @@ pub fn render_sound_settings(
                         .text_color(t.text_primary)
                         .child(act.label.clone()),
                 )
-                .child(
-                    with_fluent_tooltip(
-                        combo_trigger(t, display_snd, false)
-                            .id(SharedString::from(format!("snd-pick-{idx}")))
-                            .w(px(170.0))
-                            .h(px(28.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let (next_id, v) = {
-                                    let mut s = this.state.lock();
-                                    let v = s.config.sound.volume;
-                                    let next_id = if let Some(a) = s.config.sound.actions.get_mut(idx) {
-                                        a.custom_path.clear();
-                                        a.sound_id = next_builtin_sound_id(&a.sound_id);
-                                        a.sound_id.clone()
-                                    } else {
-                                        "soft_chime".into()
-                                    };
-                                    s.save_all();
-                                    (next_id, v)
-                                };
-                                play_sound_cue(&next_id, "", v);
-                                cx.notify();
-                            })),
-                        t,
-                        "Click to cycle through built-in sounds",
-                        false,
-                    ),
-                )
+                .child({
+                    let cur_snd = snd_id.clone();
+                    combo_trigger(t, display_snd, false)
+                        .id(SharedString::from(format!("snd-pick-{idx}")))
+                        .w(px(170.0))
+                        .h(px(28.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let opts: Vec<DropdownOption> = BUILTIN_SOUNDS
+                                    .iter()
+                                    .map(|b| {
+                                        DropdownOption::simple(b.id, b.label, b.id == cur_snd)
+                                    })
+                                    .collect();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 190.0),
+                                        width: 190.0,
+                                        max_height: 280.0,
+                                        searchable: false,
+                                        options: opts,
+                                        on_select: Arc::new(move |chosen| {
+                                            let vol_now = {
+                                                let mut s = st_cb.lock();
+                                                let v = s.config.sound.volume;
+                                                if let Some(a) = s.config.sound.actions.get_mut(idx) {
+                                                    a.custom_path.clear();
+                                                    a.sound_id = chosen.clone();
+                                                }
+                                                s.save_all();
+                                                v
+                                            };
+                                            play_sound_cue(&chosen, "", vol_now);
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        )
+                })
                 .child(
                     guarded_icon_btn(
                         t,
@@ -101,19 +122,22 @@ pub fn render_sound_settings(
                         "folder",
                         false,
                         ActionGuard::ready("Choose a custom .wav file for this action"),
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_title("Choose Custom Feedback Sound (.wav)")
-                                .add_filter("WAV Audio", &["wav"])
-                                .pick_file()
-                            {
-                                let mut s = this.state.lock();
-                                if let Some(a) = s.config.sound.actions.get_mut(idx) {
-                                    a.custom_path = path.display().to_string();
+                        cx.listener(move |this, _, _, _| {
+                            let st = this.state.clone();
+                            std::thread::spawn(move || {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_title("Choose Custom Feedback Sound (.wav)")
+                                    .add_filter("WAV Audio", &["wav"])
+                                    .pick_file()
+                                {
+                                    let mut s = st.lock();
+                                    if let Some(a) = s.config.sound.actions.get_mut(idx) {
+                                        a.custom_path = path.display().to_string();
+                                    }
+                                    s.save_all();
+                                    s.notify_ui();
                                 }
-                                s.save_all();
-                                cx.notify();
-                            }
+                            });
                         }),
                     )
                     .w(px(28.0))
@@ -303,86 +327,55 @@ pub fn render_key_overrides_settings(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (asr_tab, tl_prov, show_incompat, editing_code, overrides, langs, tl_entries, open_dd) = {
+    let (asr_tab, tl_prov, show_incompat, editing_code, overrides, langs, tl_entries, ko_page) = {
         let s = app.state.lock();
+        let prov_langs = if s.key_override_show_incompat {
+            s.lang_cache.for_provider("default").to_vec()
+        } else {
+            s.languages_for_translator_id(&s.key_override_provider)
+        };
         (
             s.key_override_asr_tab,
             s.key_override_provider.clone(),
             s.key_override_show_incompat,
             s.key_override_editing_code.clone(),
             s.config.language_key_overrides.clone(),
-            s.lang_cache.for_provider("default").to_vec(),
+            prov_langs,
             s.translator_combobox_entries(),
-            s.open_dropdown,
+            s.key_override_page,
         )
     };
 
     let search = app.key_override_search_input.read(cx).value().trim().to_lowercase();
-    let popup_p = app.animator.popup_enter.value();
-    let dd_q = app.dropdown_search_input.read(cx).value().trim().to_lowercase();
-
-    let prov_dd = if open_dd == Some(OpenDropdown::KeyOverrideProvider) {
-        let items: Vec<AnyElement> = tl_entries
-            .iter()
-            .filter(|(id, lbl)| {
-                dd_q.is_empty()
-                    || lbl.to_lowercase().contains(&dd_q)
-                    || id.to_lowercase().contains(&dd_q)
-            })
-            .map(|(id, lbl)| {
-                let pid = id.clone();
-                let sel = pid == tl_prov;
-                div()
-                    .id(SharedString::from(format!("ko-prov-{pid}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.key_override_provider = pid.clone();
-                        s.open_dropdown = None;
-                        cx.notify();
-                    }))
-                    .text_xs()
-                    .text_color(t.text_primary)
-                    .child(lbl.clone())
-                    .into_any_element()
-            })
-            .collect();
-        Some(searchable_floating_dropdown(
-            t,
-            "ko-prov-scroll",
-            280.0,
-            280.0,
-            popup_p,
-            Some(app.dropdown_search_input.clone().into_any_element()),
-            items,
-        ))
-    } else {
-        None
-    };
+    let prov_opts: Vec<DropdownOption> = tl_entries
+        .iter()
+        .map(|(id, lbl)| DropdownOption::simple(id.clone(), lbl.clone(), *id == tl_prov))
+        .collect();
 
     let asr_key = asr_tab.short_tag();
+    let filtered: Vec<_> = langs
+        .iter()
+        .filter(|entry| {
+            let ov_map_key = format!("{asr_key}:{tl_prov}:{}", entry.code.to_lowercase());
+            let ov_val = overrides.get(&ov_map_key).map(String::as_str).unwrap_or("");
+            search.is_empty()
+                || entry.code.to_lowercase().contains(&search)
+                || entry.name.to_lowercase().contains(&search)
+                || ov_val.to_lowercase().contains(&search)
+        })
+        .collect();
+    let per_page = 20usize;
+    let total_ko = filtered.len();
+    let total_ko_pages = total_ko.div_ceil(per_page).max(1);
+    let safe_ko_page = ko_page.min(total_ko_pages - 1);
+    let ko_start = safe_ko_page * per_page;
+    let ko_end = (ko_start + per_page).min(total_ko);
+
     let mut rows = div().flex().flex_col();
-    let mut shown = 0usize;
-    for entry in &langs {
+    for entry in &filtered[ko_start..ko_end] {
         let ov_map_key = format!("{asr_key}:{tl_prov}:{}", entry.code.to_lowercase());
         let ov_val = overrides.get(&ov_map_key).cloned().unwrap_or_default();
         let resolved = resolve_language_key(&overrides, asr_key, &tl_prov, &entry.code);
-        if !search.is_empty()
-            && !entry.code.to_lowercase().contains(&search)
-            && !entry.name.to_lowercase().contains(&search)
-            && !ov_val.to_lowercase().contains(&search)
-        {
-            continue;
-        }
-        if shown >= 80 {
-            break;
-        }
-        shown += 1;
 
         let code_edit = entry.code.clone();
         let is_editing = editing_code.as_deref() == Some(entry.code.as_str());
@@ -473,22 +466,40 @@ pub fn render_key_overrides_settings(
                         .child(div().w(px(130.0)).text_xs().text_color(t.text_secondary).child("Translation provider:"))
                         .child(
                             div()
-                                .relative()
                                 .w(px(260.0))
                                 .child(
-                                    combo_trigger(
-                                        t,
-                                        prov_label,
-                                        open_dd == Some(OpenDropdown::KeyOverrideProvider),
-                                    )
-                                    .id("ko-prov-cb")
-                                    .w_full()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_dropdown(OpenDropdown::KeyOverrideProvider, cx);
-                                    })),
-                                )
-                                .when_some(prov_dd, |d, p| d.child(p)),
+                                    combo_trigger(t, prov_label, false)
+                                        .id("ko-prov-cb")
+                                        .w_full()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(
+                                                            win,
+                                                            ev.position,
+                                                            300.0,
+                                                        ),
+                                                        width: 300.0,
+                                                        max_height: 340.0,
+                                                        searchable: true,
+                                                        options: prov_opts.clone(),
+                                                        on_select: Arc::new(move |pid| {
+                                                            let mut s = st_cb.lock();
+                                                            s.key_override_provider = pid;
+                                                            s.key_override_page = 0;
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
                         ),
                 )
                 .child(
@@ -596,7 +607,33 @@ pub fn render_key_overrides_settings(
                                 .child(div().w(px(110.0)).child("Resolved"))
                                 .child(div().w(px(160.0)).child(format!("{asr_key} Key Override"))),
                         )
-                        .child(rows),
+                        .child(rows)
+                        .child(fluent_pagination_bar(
+                            t,
+                            "ko",
+                            safe_ko_page,
+                            per_page,
+                            total_ko,
+                            cx.listener(|this, _, _, cx| {
+                                this.state.lock().key_override_page = 0;
+                                cx.notify();
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.key_override_page = s.key_override_page.saturating_sub(1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.key_override_page =
+                                    (s.key_override_page + 1).min(total_ko_pages - 1);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.lock().key_override_page = total_ko_pages - 1;
+                                cx.notify();
+                            }),
+                        )),
                 ),
         )
 }
@@ -609,12 +646,11 @@ pub fn render_proxy_settings(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (proxy, hf_mirror, open_dd) = {
+    let (proxy, hf_mirror) = {
         let s = app.state.lock();
         (
             s.config.proxy.clone(),
             s.config.huggingface_mirror.clone(),
-            s.open_dropdown,
         )
     };
     let active_col = proxy
@@ -624,54 +660,11 @@ pub fn render_proxy_settings(
         .cloned()
         .unwrap_or_default();
 
-    let popup_p = app.animator.popup_enter.value();
-    let col_dd = if open_dd == Some(OpenDropdown::ProxyCollection) {
-        let items: Vec<AnyElement> = proxy
-            .collections
-            .iter()
-            .map(|c| {
-                let cid = c.id.clone();
-                let sel = cid == active_col.id;
-                div()
-                    .id(SharedString::from(format!("prx-col-{cid}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        {
-                            let mut s = this.state.lock();
-                            s.config.proxy.active_collection_id = cid.clone();
-                            s.open_dropdown = None;
-                        }
-                        this.load_active_proxy_collection_into_inputs(cx);
-                        cx.notify();
-                    }))
-                    .text_xs()
-                    .text_color(t.text_primary)
-                    .child(c.name.clone())
-                    .into_any_element()
-            })
-            .collect();
-        Some(floating_dropdown(t, "prx-col-scroll", 240.0, 220.0, popup_p, items))
-    } else {
-        None
-    };
-
-    let cycle_route = |cur: &str, cols: &[ProxyCollection], default_label: &str| -> String {
-        let mut opts: Vec<String> = vec![default_label.to_string(), "direct".into()];
-        for c in cols {
-            opts.push(c.id.clone());
-        }
-        let idx = opts
-            .iter()
-            .position(|o| o == cur)
-            .map(|i| (i + 1) % opts.len())
-            .unwrap_or(0);
-        opts[idx].clone()
-    };
+    let col_opts: Vec<DropdownOption> = proxy
+        .collections
+        .iter()
+        .map(|c| DropdownOption::simple(c.id.clone(), c.name.clone(), c.id == active_col.id))
+        .collect();
 
     let route_label = |val: &str, cols: &[ProxyCollection]| -> String {
         match val {
@@ -686,33 +679,65 @@ pub fn render_proxy_settings(
         }
     };
 
-    let routing_row = |id: &'static str,
-                       label: &str,
-                       val: String,
-                       on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
+    let build_route_opts = |cur: &str, cols: &[ProxyCollection], default_id: &str| -> Vec<DropdownOption> {
+        let mut opts = Vec::new();
+        if default_id == "use_tl_default" {
+            opts.push(DropdownOption::simple("use_tl_default", "Use Translation Default", cur == "use_tl_default"));
+        } else if default_id == "use_asr_default" {
+            opts.push(DropdownOption::simple("use_asr_default", "Use ASR Default", cur == "use_asr_default"));
+        }
+        opts.push(DropdownOption::simple("direct", "Direct (No Proxy)", cur == "direct"));
+        for c in cols {
+            opts.push(DropdownOption::simple(c.id.clone(), c.name.clone(), cur == c.id));
+        }
+        opts
+    };
+
+    let routing_combo = |id: &'static str,
+                         label: &str,
+                         cur_val: &str,
+                         default_id: &'static str,
+                         setter: Arc<dyn Fn(&mut st_core::ProxySettings, String) + Send + Sync>,
+                         cx: &mut Context<SpeechTranslateApp>| {
+        let val_disp = route_label(cur_val, &proxy.collections);
+        let opts = build_route_opts(cur_val, &proxy.collections, default_id);
         div()
             .flex()
             .items_center()
             .gap(px(10.0))
             .child(div().w(px(210.0)).text_xs().text_color(t.text_secondary).child(label.to_string()))
             .child(
-                combo_trigger(t, val, false)
+                combo_trigger(t, val_disp, false)
                     .id(id)
-                    .w(px(230.0))
+                    .w(px(240.0))
                     .h(px(28.0))
-                    .on_click(move |ev, w, a| on_click(ev, w, a)),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            let set_fn = setter.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(win, ev.position, 250.0),
+                                    width: 250.0,
+                                    max_height: 240.0,
+                                    searchable: false,
+                                    options: opts.clone(),
+                                    on_select: Arc::new(move |chosen| {
+                                        let mut s = st_cb.lock();
+                                        set_fn(&mut s.config.proxy, chosen);
+                                        s.save_all();
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
             )
     };
-
-    let cols_c1 = proxy.collections.clone();
-    let cols_c2 = proxy.collections.clone();
-    let cols_c3 = proxy.collections.clone();
-    let cols_c4 = proxy.collections.clone();
-    let cols_c5 = proxy.collections.clone();
-    let cols_c6 = proxy.collections.clone();
-    let cols_c7 = proxy.collections.clone();
-    let cols_c8 = proxy.collections.clone();
-    let cols_c9 = proxy.collections.clone();
 
     div()
         .flex()
@@ -765,22 +790,40 @@ pub fn render_proxy_settings(
                         .child(div().w(px(110.0)).text_xs().text_color(t.text_secondary).child("Active collection:"))
                         .child(
                             div()
-                                .relative()
                                 .flex_1()
                                 .child(
-                                    combo_trigger(
-                                        t,
-                                        active_col.name.clone(),
-                                        open_dd == Some(OpenDropdown::ProxyCollection),
-                                    )
-                                    .id("prx-active-cb")
-                                    .w_full()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_dropdown(OpenDropdown::ProxyCollection, cx);
-                                    })),
-                                )
-                                .when_some(col_dd, |d, p| d.child(p)),
+                                    combo_trigger(t, active_col.name.clone(), false)
+                                        .id("prx-active-cb")
+                                        .w_full()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(
+                                                            win,
+                                                            ev.position,
+                                                            260.0,
+                                                        ),
+                                                        width: 260.0,
+                                                        max_height: 220.0,
+                                                        searchable: false,
+                                                        options: col_opts.clone(),
+                                                        on_select: Arc::new(move |cid| {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.proxy.active_collection_id = cid;
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
                         )
                         .child(
                             fluent_btn(t, false)
@@ -849,144 +892,78 @@ pub fn render_proxy_settings(
                         ),
                 ),
         )
-        // Translation Method Routing (Image #4)
+        // Translation Method Routing (Real ComboBoxes)
         .child(
             group_box(t)
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Translation Method Routing"))
-                .child(routing_row(
-                    "prx-r-tldef",
-                    "Default for Translation:",
-                    route_label(&proxy.tl_default, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.tl_default = cycle_route(&s.config.proxy.tl_default, &cols_c1, "default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                ))
-                .child(routing_row(
-                    "prx-r-tlweb",
-                    "Translators (Google, Bing, etc.):",
-                    route_label(&proxy.tl_web_translators, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.tl_web_translators =
-                            cycle_route(&s.config.proxy.tl_web_translators, &cols_c2, "use_tl_default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                ))
-                .child(routing_row(
-                    "prx-r-deepl",
-                    "DeepL (Official API):",
-                    route_label(&proxy.tl_deepl, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.tl_deepl = cycle_route(&s.config.proxy.tl_deepl, &cols_c3, "use_tl_default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                ))
-                .child(routing_row(
-                    "prx-r-libre",
-                    "LibreTranslate:",
-                    route_label(&proxy.tl_libre, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.tl_libre = cycle_route(&s.config.proxy.tl_libre, &cols_c4, "use_tl_default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                ))
-                .child(routing_row(
-                    "prx-r-or",
-                    "OpenRouter:",
-                    route_label(&proxy.tl_openrouter, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.tl_openrouter =
-                            cycle_route(&s.config.proxy.tl_openrouter, &cols_c5, "use_tl_default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                ))
-                .child(routing_row(
-                    "prx-r-oai",
-                    "OpenAI-compatible:",
-                    route_label(&proxy.tl_openai_compat, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.tl_openai_compat =
-                            cycle_route(&s.config.proxy.tl_openai_compat, &cols_c6, "use_tl_default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                )),
+                .child(routing_combo("prx-r-tldef", "Default for Translation:", &proxy.tl_default, "default", Arc::new(|p, v| p.tl_default = v), cx))
+                .child(routing_combo("prx-r-tlweb", "Translators (Google, Bing, etc.):", &proxy.tl_web_translators, "use_tl_default", Arc::new(|p, v| p.tl_web_translators = v), cx))
+                .child(routing_combo("prx-r-deepl", "DeepL (Official API):", &proxy.tl_deepl, "use_tl_default", Arc::new(|p, v| p.tl_deepl = v), cx))
+                .child(routing_combo("prx-r-libre", "LibreTranslate:", &proxy.tl_libre, "use_tl_default", Arc::new(|p, v| p.tl_libre = v), cx))
+                .child(routing_combo("prx-r-or", "OpenRouter:", &proxy.tl_openrouter, "use_tl_default", Arc::new(|p, v| p.tl_openrouter = v), cx))
+                .child(routing_combo("prx-r-oai", "OpenAI-compatible:", &proxy.tl_openai_compat, "use_tl_default", Arc::new(|p, v| p.tl_openai_compat = v), cx)),
         )
-        // ASR Method Routing (Image #4)
+        // ASR Method Routing (Real ComboBoxes)
         .child(
             group_box(t)
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("ASR & Downloads Method Routing"))
-                .child(routing_row(
-                    "prx-r-asrdef",
-                    "Default for ASR:",
-                    route_label(&proxy.asr_default, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.asr_default = cycle_route(&s.config.proxy.asr_default, &cols_c7, "default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                ))
-                .child(routing_row(
-                    "prx-r-asrcloud",
-                    "Cloud / OpenAI-Compatible ASR:",
-                    route_label(&proxy.asr_cloud, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.asr_cloud = cycle_route(&s.config.proxy.asr_cloud, &cols_c8, "use_asr_default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                ))
-                .child(routing_row(
-                    "prx-r-asrdl",
-                    "Model & Runtime Downloads:",
-                    route_label(&proxy.asr_downloads, &proxy.collections),
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.proxy.asr_downloads =
-                            cycle_route(&s.config.proxy.asr_downloads, &cols_c9, "use_asr_default");
-                        s.save_all();
-                        cx.notify();
-                    })),
-                )),
+                .child(routing_combo("prx-r-asrdef", "Default for ASR:", &proxy.asr_default, "default", Arc::new(|p, v| p.asr_default = v), cx))
+                .child(routing_combo("prx-r-asrcloud", "Cloud / OpenAI-Compatible ASR:", &proxy.asr_cloud, "use_asr_default", Arc::new(|p, v| p.asr_cloud = v), cx))
+                .child(routing_combo("prx-r-asrdl", "Model & Runtime Downloads:", &proxy.asr_downloads, "use_asr_default", Arc::new(|p, v| p.asr_downloads = v), cx)),
         )
-        // HF Mirror Card
+        // HF Mirror Card (Real ComboBox)
         .child(setting_card(
             t,
             "globe",
             "HuggingFace Download Mirror",
             format!("Current mirror: {hf_mirror}"),
-            fluent_btn(t, false)
-                .id("prx-mirror-toggle")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.huggingface_mirror = if s.config.huggingface_mirror.contains("hf-mirror") {
-                        "https://huggingface.co".into()
-                    } else {
-                        "https://hf-mirror.com".into()
-                    };
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child("Toggle HF Mirror"),
+            combo_trigger(
+                t,
+                if hf_mirror.contains("hf-mirror") {
+                    "hf-mirror.com (China Mirror)"
+                } else {
+                    "huggingface.co (Official)"
+                },
+                false,
+            )
+            .id("prx-mirror-cb")
+            .w(px(210.0))
+            .h(px(28.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                    cx.stop_propagation();
+                    let cur = this.state.lock().config.huggingface_mirror.clone();
+                    let opts = vec![
+                        DropdownOption::simple("https://huggingface.co", "huggingface.co (Official)", !cur.contains("hf-mirror")),
+                        DropdownOption::simple("https://hf-mirror.com", "hf-mirror.com (China Mirror)", cur.contains("hf-mirror")),
+                    ];
+                    let st = this.state.clone();
+                    let st_cb = st.clone();
+                    DropdownPopupWindow::open(
+                        st,
+                        DropdownRequest {
+                            screen_origin: popup_anchor_below_click(win, ev.position, 230.0),
+                            width: 230.0,
+                            max_height: 120.0,
+                            searchable: false,
+                            options: opts,
+                            on_select: Arc::new(move |url| {
+                                let mut s = st_cb.lock();
+                                s.config.huggingface_mirror = url;
+                                s.save_all();
+                            }),
+                        },
+                        cx,
+                    );
+                }),
+            ),
         ))
 }
 
@@ -1007,7 +984,7 @@ pub fn render_tts_studio_settings(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (tts, s2s, paths, open_dd, onnx_ready, kokoro_ready) = {
+    let (tts, s2s, paths, onnx_ready, kokoro_ready) = {
         let s = app.state.lock();
         let onnx_ok = s.runtime_packs.iter().any(|r| r.id == "onnxruntime-pack" && r.installed);
         let kokoro_ok = s
@@ -1019,7 +996,6 @@ pub fn render_tts_studio_settings(
             s.config.tts_studio.clone(),
             s.config.s2s.clone(),
             s.paths.clone(),
-            s.open_dropdown,
             onnx_ok,
             kokoro_ok,
         )
@@ -1037,48 +1013,10 @@ pub fn render_tts_studio_settings(
         "ef_dora (Spanish Female)",
         "ff_siwis (French Female)",
     ];
-    let popup_p = app.animator.popup_enter.value();
-    let voice_dd = if open_dd == Some(OpenDropdown::TtsVoice) {
-        let q = app.dropdown_search_input.read(cx).value().trim().to_lowercase();
-        let items: Vec<AnyElement> = VOICES
-            .iter()
-            .filter(|v| q.is_empty() || v.to_lowercase().contains(&q))
-            .map(|v| {
-                let v_str = (*v).to_string();
-                let sel = tts.default_voice == v_str;
-                div()
-                    .id(SharedString::from(format!("tts-v-{v}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.config.tts_studio.default_voice = v_str.clone();
-                        s.open_dropdown = None;
-                        s.save_all();
-                        cx.notify();
-                    }))
-                    .text_xs()
-                    .text_color(t.text_primary)
-                    .child(*v)
-                    .into_any_element()
-            })
-            .collect();
-        Some(searchable_floating_dropdown(
-            t,
-            "tts-v-scroll",
-            280.0,
-            240.0,
-            popup_p,
-            Some(app.dropdown_search_input.clone().into_any_element()),
-            items,
-        ))
-    } else {
-        None
-    };
+    let voice_opts: Vec<DropdownOption> = VOICES
+        .iter()
+        .map(|v| DropdownOption::simple(*v, *v, tts.default_voice == *v))
+        .collect();
 
     let tts_tab = |id: &'static str, label: &'static str, cx: &mut Context<SpeechTranslateApp>| {
         pivot_tab(t, label, tts.active_engine == id)
@@ -1310,23 +1248,45 @@ pub fn render_tts_studio_settings(
                         .child(div().w(px(120.0)).text_xs().text_color(t.text_secondary).child("Model variant:"))
                         .child(
                             combo_trigger(t, tts.kokoro_variant.clone(), false)
-                                .id("tts-variant-cycle")
+                                .id("tts-variant-cb")
                                 .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.tts_studio.kokoro_variant =
-                                        if s.config.tts_studio.kokoro_variant.contains("FP32") {
-                                            "Kokoro v1.0 (INT8 · Compact) (~88 MB)".into()
-                                        } else {
-                                            "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)".into()
-                                        };
-                                    s.save_all();
-                                    cx.notify();
-                                })),
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let cur = this.state.lock().config.tts_studio.kokoro_variant.clone();
+                                        let opts = [
+                                            "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)",
+                                            "Kokoro v1.0 (FP16 · Balanced) (~169 MB)",
+                                            "Kokoro v1.0 (INT8 · Compact) (~88 MB)",
+                                        ]
+                                        .into_iter()
+                                        .map(|v| DropdownOption::simple(v, v, cur == v))
+                                        .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
+                                                width: 320.0,
+                                                max_height: 160.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.tts_studio.kokoro_variant = val;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
                         ),
                 ),
         )
-        // Voice & Synthesis Settings (Image #9 bottom)
+        // Voice & Synthesis Settings (Real ComboBoxes)
         .child(
             group_box(t)
                 .flex()
@@ -1340,23 +1300,33 @@ pub fn render_tts_studio_settings(
                         .gap(px(10.0))
                         .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Default voice:"))
                         .child(
-                            div()
-                                .relative()
+                            combo_trigger(t, tts.default_voice.clone(), false)
+                                .id("tts-voice-cb")
                                 .flex_1()
-                                .child(
-                                    combo_trigger(
-                                        t,
-                                        tts.default_voice.clone(),
-                                        open_dd == Some(OpenDropdown::TtsVoice),
-                                    )
-                                    .id("tts-voice-cb")
-                                    .w_full()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_dropdown(OpenDropdown::TtsVoice, cx);
-                                    })),
-                                )
-                                .when_some(voice_dd, |d, p| d.child(p)),
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
+                                                width: 300.0,
+                                                max_height: 280.0,
+                                                searchable: true,
+                                                options: voice_opts.clone(),
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.tts_studio.default_voice = val;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
                         ),
                 )
                 .child(
@@ -1367,19 +1337,45 @@ pub fn render_tts_studio_settings(
                         .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Phonemizer language:"))
                         .child(
                             combo_trigger(t, tts.phonemizer_lang.clone(), false)
-                                .id("tts-phon-cycle")
+                                .id("tts-phon-cb")
                                 .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.tts_studio.phonemizer_lang = match s.config.tts_studio.phonemizer_lang.as_str() {
-                                        "Automatic (match text and voice)" => "English (US)".into(),
-                                        "English (US)" => "Japanese".into(),
-                                        "Japanese" => "Chinese (Mandarin)".into(),
-                                        _ => "Automatic (match text and voice)".into(),
-                                    };
-                                    s.save_all();
-                                    cx.notify();
-                                })),
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let cur = this.state.lock().config.tts_studio.phonemizer_lang.clone();
+                                        let opts = [
+                                            "Automatic (match text and voice)",
+                                            "English (US)",
+                                            "English (UK)",
+                                            "Japanese",
+                                            "Chinese (Mandarin)",
+                                            "Spanish",
+                                            "French",
+                                        ]
+                                        .into_iter()
+                                        .map(|v| DropdownOption::simple(v, v, cur == v))
+                                        .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                                width: 280.0,
+                                                max_height: 240.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.tts_studio.phonemizer_lang = val;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
                         ),
                 )
                 .child(
@@ -1648,8 +1644,9 @@ pub fn render_translator_tester_card(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (eng_id, from_code, to_code, from_disp, to_disp, output, latency, entries, langs, open_dd) = {
+    let (eng_id, from_code, to_code, from_disp, to_disp, output, latency, entries, langs) = {
         let s = app.state.lock();
+        let method_langs = s.languages_for_translator_id(&s.tl_test_engine);
         (
             s.tl_test_engine.clone(),
             s.tl_test_from.clone(),
@@ -1659,109 +1656,29 @@ pub fn render_translator_tester_card(
             s.tl_test_output.clone(),
             s.tl_test_latency_ms,
             s.translator_combobox_entries(),
-            s.lang_cache.for_provider("default").to_vec(),
-            s.open_dropdown,
+            method_langs,
         )
     };
 
-    let popup_p = app.animator.popup_enter.value();
-    let q = app.dropdown_search_input.read(cx).value().trim().to_lowercase();
     let eng_label = entries
         .iter()
         .find(|(id, _)| id == &eng_id)
         .map(|(_, l)| l.clone())
         .unwrap_or_else(|| eng_id.clone());
 
-    let eng_dd = if open_dd == Some(OpenDropdown::TranslatorTestEngine) {
-        let items: Vec<AnyElement> = entries
-            .iter()
-            .filter(|(id, lbl)| {
-                q.is_empty() || lbl.to_lowercase().contains(&q) || id.to_lowercase().contains(&q)
-            })
-            .map(|(id, lbl)| {
-                let pid = id.clone();
-                let sel = pid == eng_id;
-                div()
-                    .id(SharedString::from(format!("tlt-eng-{pid}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.tl_test_engine = pid.clone();
-                        s.open_dropdown = None;
-                        cx.notify();
-                    }))
-                    .text_xs()
-                    .text_color(t.text_primary)
-                    .child(lbl.clone())
-                    .into_any_element()
-            })
-            .collect();
-        Some(searchable_floating_dropdown(
-            t,
-            "tlt-eng-scroll",
-            280.0,
-            260.0,
-            popup_p,
-            Some(app.dropdown_search_input.clone().into_any_element()),
-            items,
-        ))
-    } else {
-        None
-    };
-
-    let make_lang_dd = |is_from: bool, cx: &mut Context<SpeechTranslateApp>| {
-        let items: Vec<AnyElement> = langs
-            .iter()
-            .filter(|l| is_from || !l.code.eq_ignore_ascii_case("auto"))
-            .filter(|l| {
-                q.is_empty()
-                    || l.code.to_lowercase().contains(&q)
-                    || l.name.to_lowercase().contains(&q)
-            })
-            .map(|l| {
-                let code = l.code.clone();
-                div()
-                    .id(SharedString::from(format!("tlt-l-{is_from}-{code}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        if is_from {
-                            s.tl_test_from = code.clone();
-                        } else {
-                            s.tl_test_to = code.clone();
-                        }
-                        s.open_dropdown = None;
-                        cx.notify();
-                    }))
-                    .text_xs()
-                    .text_color(t.text_primary)
-                    .child(l.display_label())
-                    .into_any_element()
-            })
-            .collect();
-        searchable_floating_dropdown(
-            t,
-            if is_from { "tlt-from-scroll" } else { "tlt-to-scroll" },
-            220.0,
-            240.0,
-            popup_p,
-            Some(app.dropdown_search_input.clone().into_any_element()),
-            items,
-        )
-    };
-
-    let from_dd =
-        (open_dd == Some(OpenDropdown::TranslatorTestFrom)).then(|| make_lang_dd(true, cx));
-    let to_dd = (open_dd == Some(OpenDropdown::TranslatorTestTo)).then(|| make_lang_dd(false, cx));
+    let eng_opts: Vec<DropdownOption> = entries
+        .iter()
+        .map(|(id, lbl)| DropdownOption::simple(id.clone(), lbl.clone(), *id == eng_id))
+        .collect();
+    let from_opts: Vec<DropdownOption> = langs
+        .iter()
+        .map(|l| DropdownOption::simple(l.code.clone(), l.display_label(), l.code.eq_ignore_ascii_case(&from_code)))
+        .collect();
+    let to_opts: Vec<DropdownOption> = langs
+        .iter()
+        .filter(|l| !l.code.eq_ignore_ascii_case("auto"))
+        .map(|l| DropdownOption::simple(l.code.clone(), l.display_label(), l.code.eq_ignore_ascii_case(&to_code)))
+        .collect();
 
     let text_empty = app.tl_test_input.read(cx).value().trim().is_empty();
     let eng_for_send = eng_id.clone();
@@ -1793,62 +1710,93 @@ pub fn render_translator_tester_card(
                 .gap(px(8.0))
                 .flex_wrap()
                 .child(
-                    div()
-                        .relative()
+                    combo_trigger(t, eng_label, false)
+                        .id("tlt-eng-cb")
                         .w(px(230.0))
-                        .child(
-                            combo_trigger(
-                                t,
-                                eng_label,
-                                open_dd == Some(OpenDropdown::TranslatorTestEngine),
-                            )
-                            .id("tlt-eng-cb")
-                            .w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_dropdown(OpenDropdown::TranslatorTestEngine, cx);
-                            })),
-                        )
-                        .when_some(eng_dd, |d, p| d.child(p)),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
+                                        width: 300.0,
+                                        max_height: 340.0,
+                                        searchable: true,
+                                        options: eng_opts.clone(),
+                                        on_select: Arc::new(move |pid| {
+                                            let mut s = st_cb.lock();
+                                            s.tl_test_engine = pid.clone();
+                                            let supported = s.languages_for_translator_id(&pid);
+                                            if !supported.iter().any(|l| l.code.eq_ignore_ascii_case(&s.tl_test_to)) {
+                                                if let Some(first) = supported.iter().find(|l| !l.code.eq_ignore_ascii_case("auto")) {
+                                                    s.tl_test_to = first.code.clone();
+                                                }
+                                            }
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
                 )
                 .child(
-                    div()
-                        .relative()
+                    combo_trigger(t, from_disp, false)
+                        .id("tlt-from-cb")
                         .w(px(160.0))
-                        .child(
-                            combo_trigger(
-                                t,
-                                from_disp,
-                                open_dd == Some(OpenDropdown::TranslatorTestFrom),
-                            )
-                            .id("tlt-from-cb")
-                            .w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_dropdown(OpenDropdown::TranslatorTestFrom, cx);
-                            })),
-                        )
-                        .when_some(from_dd, |d, p| d.child(p)),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 240.0),
+                                        width: 240.0,
+                                        max_height: 300.0,
+                                        searchable: true,
+                                        options: from_opts.clone(),
+                                        on_select: Arc::new(move |code| {
+                                            st_cb.lock().tl_test_from = code;
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
                 )
                 .child(div().text_xs().text_color(t.text_muted).child("->"))
                 .child(
-                    div()
-                        .relative()
+                    combo_trigger(t, to_disp, false)
+                        .id("tlt-to-cb")
                         .w(px(160.0))
-                        .child(
-                            combo_trigger(
-                                t,
-                                to_disp,
-                                open_dd == Some(OpenDropdown::TranslatorTestTo),
-                            )
-                            .id("tlt-to-cb")
-                            .w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_dropdown(OpenDropdown::TranslatorTestTo, cx);
-                            })),
-                        )
-                        .when_some(to_dd, |d, p| d.child(p)),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 240.0),
+                                        width: 240.0,
+                                        max_height: 300.0,
+                                        searchable: true,
+                                        options: to_opts.clone(),
+                                        on_select: Arc::new(move |code| {
+                                            st_cb.lock().tl_test_to = code;
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
                 ),
         )
         .child(
