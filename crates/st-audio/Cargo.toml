@@ -8,6 +8,7 @@ license.workspace = true
 st-core.workspace = true
 serde.workspace = true
 cpal.workspace = true
+rtrb.workspace = true
 symphonia.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true

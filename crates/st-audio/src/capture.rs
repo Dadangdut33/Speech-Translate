@@ -2,8 +2,12 @@ use crate::vad::{SpeechSegmenter, TARGET_SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use parking_lot::Mutex;
+use rtrb::RingBuffer;
 use st_core::{AudioCaptureMode, VadConfig};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -35,13 +39,17 @@ pub struct CapturedSegment {
     pub pcm_16khz: Vec<f32>,
 }
 
-/// Active live audio capture stream (Mic or System Loopback). Dropping stops capture cleanly.
+/// Active live audio capture stream (Mic or System Loopback).
+/// Best-practice real-time architecture: the `cpal` audio callback performs ZERO heap
+/// allocations and ZERO mutex locks, pushing mono samples into a lock-free `rtrb` ring
+/// buffer drained by a dedicated worker thread.
 pub struct AudioCaptureHandle {
     _stream: Stream,
+    running: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
     pub metrics: Arc<Mutex<AudioCaptureMetrics>>,
     pub device_name: String,
-    segmenter: Arc<Mutex<SpeechSegmenter>>,
-    segment_tx: mpsc::UnboundedSender<CapturedSegment>,
+    flush_requested: Arc<AtomicBool>,
 }
 
 impl AudioCaptureHandle {
@@ -57,7 +65,7 @@ impl AudioCaptureHandle {
         let sample_format = supported_config.sample_format();
         let stream_config: StreamConfig = supported_config.into();
         let in_sr = stream_config.sample_rate;
-        let in_ch = stream_config.channels as usize;
+        let in_ch = (stream_config.channels as usize).max(1);
 
         let metrics = Arc::new(Mutex::new(AudioCaptureMetrics {
             rms_db: -90.0,
@@ -66,77 +74,131 @@ impl AudioCaptureHandle {
             device_sample_rate: in_sr,
             device_channels: stream_config.channels,
         }));
-        let segmenter = Arc::new(Mutex::new(SpeechSegmenter::new(vad_cfg)));
-        let (segment_tx, segment_rx) = mpsc::unbounded_channel();
 
-        let metrics_cb = Arc::clone(&metrics);
-        let seg_cb = Arc::clone(&segmenter);
-        let tx_cb = segment_tx.clone();
+        // Lock-free SPSC ring buffer holding ~4 seconds of mono samples at device sample rate.
+        let capacity = (in_sr as usize * 4).max(16_384);
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(capacity);
+
+        let (segment_tx, segment_rx) = mpsc::unbounded_channel();
+        let running = Arc::new(AtomicBool::new(true));
+        let flush_requested = Arc::new(AtomicBool::new(false));
+
+        let running_w = Arc::clone(&running);
+        let flush_w = Arc::clone(&flush_requested);
+        let metrics_w = Arc::clone(&metrics);
+        let worker = std::thread::Builder::new()
+            .name("st-audio-vad-worker".into())
+            .spawn(move || {
+                let mut segmenter = SpeechSegmenter::new(vad_cfg);
+                let mut raw_buf = Vec::with_capacity(4096);
+                while running_w.load(Ordering::Relaxed) {
+                    let available = consumer.slots();
+                    if available > 0 {
+                        raw_buf.clear();
+                        let take = available.min(8192);
+                        if let Ok(chunk) = consumer.read_chunk(take) {
+                            let (s1, s2) = chunk.as_slices();
+                            raw_buf.extend_from_slice(s1);
+                            raw_buf.extend_from_slice(s2);
+                            chunk.commit_all();
+                        }
+                        let pcm_16k = linear_resample(&raw_buf, in_sr, TARGET_SAMPLE_RATE);
+                        let (vad_res, emitted) = segmenter.push_samples(&pcm_16k);
+                        if let Some(v) = vad_res {
+                            let mut m = metrics_w.lock();
+                            m.rms_db = v.rms_db;
+                            m.speech_probability = v.speech_probability;
+                            m.is_speech = v.is_speech;
+                        }
+                        for (start_ms, end_ms, pcm_16khz) in emitted {
+                            let _ = segment_tx.send(CapturedSegment {
+                                start_ms,
+                                end_ms,
+                                pcm_16khz,
+                            });
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+
+                    if flush_w.swap(false, Ordering::Relaxed) {
+                        if let Some((start_ms, end_ms, pcm_16khz)) = segmenter.flush() {
+                            let _ = segment_tx.send(CapturedSegment {
+                                start_ms,
+                                end_ms,
+                                pcm_16khz,
+                            });
+                        }
+                    }
+                }
+                if let Some((start_ms, end_ms, pcm_16khz)) = segmenter.flush() {
+                    let _ = segment_tx.send(CapturedSegment {
+                        start_ms,
+                        end_ms,
+                        pcm_16khz,
+                    });
+                }
+            })
+            .map_err(|e| CaptureError::BuildStream(e.to_string()))?;
+
+        let inv_ch = 1.0 / in_ch as f32;
         let err_fn = |err| tracing::error!("Audio capture stream error: {err}");
 
-        let process_mono = move |mono: Vec<f32>| {
-            let pcm_16k = linear_resample(&mono, in_sr, TARGET_SAMPLE_RATE);
-            let mut guard = seg_cb.lock();
-            let (vad_res, emitted) = guard.push_samples(&pcm_16k);
-            if let Some(v) = vad_res {
-                let mut m = metrics_cb.lock();
-                m.rms_db = v.rms_db;
-                m.speech_probability = v.speech_probability;
-                m.is_speech = v.is_speech;
-            }
-            for (start_ms, end_ms, pcm_16khz) in emitted {
-                let _ = tx_cb.send(CapturedSegment {
-                    start_ms,
-                    end_ms,
-                    pcm_16khz,
-                });
-            }
-        };
-
+        // Zero-allocation, lock-free real-time audio callbacks!
         let stream = match sample_format {
-            SampleFormat::F32 => {
-                let cb = process_mono;
-                device
-                    .build_input_stream(
-                        stream_config,
-                        move |data: &[f32], _| cb(downmix_f32(data, in_ch)),
-                        err_fn,
-                        None,
-                    )
-                    .map_err(|e| CaptureError::BuildStream(e.to_string()))?
-            }
-            SampleFormat::I16 => {
-                let cb = process_mono;
-                device
-                    .build_input_stream(
-                        stream_config,
-                        move |data: &[i16], _| {
-                            let f: Vec<f32> = data.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-                            cb(downmix_f32(&f, in_ch));
-                        },
-                        err_fn,
-                        None,
-                    )
-                    .map_err(|e| CaptureError::BuildStream(e.to_string()))?
-            }
-            SampleFormat::U16 => {
-                let cb = process_mono;
-                device
-                    .build_input_stream(
-                        stream_config,
-                        move |data: &[u16], _| {
-                            let f: Vec<f32> = data
-                                .iter()
-                                .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                                .collect();
-                            cb(downmix_f32(&f, in_ch));
-                        },
-                        err_fn,
-                        None,
-                    )
-                    .map_err(|e| CaptureError::BuildStream(e.to_string()))?
-            }
+            SampleFormat::F32 => device
+                .build_input_stream(
+                    stream_config,
+                    move |data: &[f32], _| {
+                        for frame in data.chunks_exact(in_ch) {
+                            let mut sum = 0.0f32;
+                            for &s in frame {
+                                sum += s;
+                            }
+                            let _ = producer.push(sum * inv_ch);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
+            SampleFormat::I16 => device
+                .build_input_stream(
+                    stream_config,
+                    move |data: &[i16], _| {
+                        let scale = inv_ch / i16::MAX as f32;
+                        for frame in data.chunks_exact(in_ch) {
+                            let mut sum = 0.0f32;
+                            for &s in frame {
+                                sum += s as f32;
+                            }
+                            let _ = producer.push(sum * scale);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
+            SampleFormat::U16 => device
+                .build_input_stream(
+                    stream_config,
+                    move |data: &[u16], _| {
+                        let scale = inv_ch / 32768.0;
+                        for frame in data.chunks_exact(in_ch) {
+                            let mut sum = 0.0f32;
+                            for &s in frame {
+                                sum += s as f32 - 32768.0;
+                            }
+                            let _ = producer.push(sum * scale);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
             other => {
+                running.store(false, Ordering::Relaxed);
+                let _ = worker.join();
                 return Err(CaptureError::StreamConfig(format!(
                     "Unsupported sample format {other:?}"
                 )));
@@ -150,22 +212,26 @@ impl AudioCaptureHandle {
         Ok((
             Self {
                 _stream: stream,
+                running,
+                worker: Some(worker),
                 metrics,
                 device_name,
-                segmenter,
-                segment_tx,
+                flush_requested,
             },
             segment_rx,
         ))
     }
 
     pub fn flush_remaining(&self) {
-        if let Some((start_ms, end_ms, pcm_16khz)) = self.segmenter.lock().flush() {
-            let _ = self.segment_tx.send(CapturedSegment {
-                start_ms,
-                end_ms,
-                pcm_16khz,
-            });
+        self.flush_requested.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for AudioCaptureHandle {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
         }
     }
 }
@@ -180,11 +246,7 @@ fn select_device_and_config(
     match mode {
         AudioCaptureMode::Microphone => {
             let dev = clean_pref
-                .and_then(|name| {
-                    host.input_devices()
-                        .ok()?
-                        .find(|d| d.to_string() == name)
-                })
+                .and_then(|name| host.input_devices().ok()?.find(|d| d.to_string() == name))
                 .or_else(|| host.default_input_device())
                 .ok_or(CaptureError::NoDevice(mode))?;
             let cfg = dev
@@ -196,11 +258,7 @@ fn select_device_and_config(
             #[cfg(target_os = "windows")]
             {
                 let dev = clean_pref
-                    .and_then(|name| {
-                        host.output_devices()
-                            .ok()?
-                            .find(|d| d.to_string() == name)
-                    })
+                    .and_then(|name| host.output_devices().ok()?.find(|d| d.to_string() == name))
                     .or_else(|| host.default_output_device())
                     .ok_or(CaptureError::NoDevice(mode))?;
                 let cfg = dev
@@ -211,11 +269,7 @@ fn select_device_and_config(
             #[cfg(not(target_os = "windows"))]
             {
                 let dev = clean_pref
-                    .and_then(|name| {
-                        host.input_devices()
-                            .ok()?
-                            .find(|d| d.to_string() == name)
-                    })
+                    .and_then(|name| host.input_devices().ok()?.find(|d| d.to_string() == name))
                     .or_else(|| {
                         host.input_devices().ok()?.find(|d| {
                             let l = d.to_string().to_lowercase();
@@ -233,20 +287,6 @@ fn select_device_and_config(
             }
         }
     }
-}
-
-fn downmix_f32(interleaved: &[f32], channels: usize) -> Vec<f32> {
-    if channels <= 1 {
-        return interleaved.to_vec();
-    }
-    let frames = interleaved.len() / channels;
-    let mut mono = Vec::with_capacity(frames);
-    let inv = 1.0 / channels as f32;
-    for chunk in interleaved.chunks_exact(channels) {
-        let sum: f32 = chunk.iter().sum();
-        mono.push(sum * inv);
-    }
-    mono
 }
 
 pub fn linear_resample(samples: &[f32], in_sr: u32, out_sr: u32) -> Vec<f32> {

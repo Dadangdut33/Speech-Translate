@@ -117,6 +117,20 @@ impl SpeechSegmenter {
     }
 }
 
+/// Split an entire decoded 16kHz audio file on silence boundaries (WhisperX-style VAD chunking).
+pub fn segment_decoded_audio(pcm_16khz: &[f32], cfg: VadConfig) -> Vec<(u64, u64, Vec<f32>)> {
+    let mut seg = SpeechSegmenter::new(cfg);
+    let (_, mut chunks) = seg.push_samples(pcm_16khz);
+    if let Some(rem) = seg.flush() {
+        chunks.push(rem);
+    }
+    if chunks.is_empty() && !pcm_16khz.is_empty() {
+        let dur_ms = (pcm_16khz.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
+        chunks.push((0, dur_ms, pcm_16khz.to_vec()));
+    }
+    chunks
+}
+
 pub fn compute_rms_db(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return -90.0;
