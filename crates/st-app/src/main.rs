@@ -19,17 +19,27 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
         let state_for_win = state.clone();
-        let _ = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Speech-Translate v2".into()),
+        tracing::info!("Opening main Speech-Translate window...");
+        cx.spawn(async move |cx| {
+            let res = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Speech-Translate v2".into()),
+                        ..Default::default()
+                    }),
+                    show: true,
+                    focus: true,
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |_window, cx| cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx)),
-        );
+                },
+                move |_window, cx| cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx)),
+            );
+            match res.await {
+                Ok(_) => tracing::info!("Main window opened successfully."),
+                Err(e) => tracing::error!("Failed to open main window: {e:?}"),
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 

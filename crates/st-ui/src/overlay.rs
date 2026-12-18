@@ -43,8 +43,8 @@ impl SubtitleOverlayWindow {
         };
 
         let state_clone = Arc::clone(&state);
-        let _ = cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| {
+        cx.open_window(options, move |_window, cx| {
+            cx.new(|cx| {
                 // Periodic 150ms UI tick so live segments appear immediately in the overlay.
                 cx.spawn(async move |weak, cx| loop {
                     cx.background_executor().timer(Duration::from_millis(150)).await;
@@ -62,10 +62,9 @@ impl SubtitleOverlayWindow {
                     always_on_top,
                     click_through,
                 }
-            });
-            let _ = window;
-            view
-        });
+            })
+        })
+        .detach();
     }
 }
 
