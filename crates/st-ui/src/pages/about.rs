@@ -1,11 +1,17 @@
 use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+    trigger_bounds_tracker,
+};
 use crate::fluent::*;
+use crate::repo_activity_window::RepoActivityWindow;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::FUNDING_YML;
+use std::sync::Arc;
 
 /// Parses funding links directly from `.github/FUNDING.yml` (Ko-fi, PayPal, GitHub Sponsors, etc.).
-fn parse_funding_links() -> Vec<(String, String)> {
+fn parse_funding_links() -> Vec<(String, &'static str, String)> {
     let mut links = Vec::new();
     for line in FUNDING_YML.lines() {
         let trimmed = line.split('#').next().unwrap_or("").trim();
@@ -15,12 +21,21 @@ fn parse_funding_links() -> Vec<(String, String)> {
                 continue;
             }
             match k.trim() {
-                "ko_fi" => links.push(("Ko-fi".into(), format!("https://ko-fi.com/{val}"))),
+                "ko_fi" => links.push((
+                    "Ko-fi".into(),
+                    "coffee",
+                    format!("https://ko-fi.com/{val}"),
+                )),
                 "github" => links.push((
                     "GitHub Sponsors".into(),
+                    "github",
                     format!("https://github.com/sponsors/{val}"),
                 )),
-                "patreon" => links.push(("Patreon".into(), format!("https://patreon.com/{val}"))),
+                "patreon" => links.push((
+                    "Patreon".into(),
+                    "credit-card",
+                    format!("https://patreon.com/{val}"),
+                )),
                 "custom" => {
                     for part in val.split(',') {
                         let u = part.trim().trim_matches(|c| c == '\'' || c == '"');
@@ -30,7 +45,19 @@ fn parse_funding_links() -> Vec<(String, String)> {
                             } else {
                                 format!("https://{u}")
                             };
-                            links.push(("Support Link".into(), full));
+                            let lower = full.to_lowercase();
+                            let (label, icon) = if lower.contains("paypal") {
+                                ("PayPal".into(), "credit-card")
+                            } else if lower.contains("ko-fi") {
+                                ("Ko-fi".into(), "coffee")
+                            } else if lower.contains("saweria") {
+                                ("Saweria".into(), "coffee")
+                            } else if lower.contains("trakteer") {
+                                ("Trakteer".into(), "coffee")
+                            } else {
+                                ("Support Link".into(), "credit-card")
+                            };
+                            links.push((label, icon, full));
                         }
                     }
                 }
@@ -41,6 +68,7 @@ fn parse_funding_links() -> Vec<(String, String)> {
     if links.is_empty() {
         links.push((
             "GitHub FUNDING.yml".into(),
+            "github",
             "https://github.com/Dadangdut33/Speech-Translate/blob/master/.github/FUNDING.yml"
                 .into(),
         ));
@@ -55,9 +83,9 @@ pub fn render_about_page(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (paths, upd, support_open) = {
+    let (paths, upd) = {
         let s = app.state.lock();
-        (s.paths.clone(), s.updater.clone(), s.support_dialog_open)
+        (s.paths.clone(), s.updater.clone())
     };
     let base_dir = paths.base_dir.clone();
     let db_path = paths.db_file();
@@ -149,10 +177,12 @@ pub fn render_about_page(
         None
     };
 
-    div().size_full().child(
+    div().relative().size_full().child(
         div()
             .id("about-scroll")
+            .track_scroll(&app.about_scroll_handle)
             .size_full()
+            .pr(px(12.0))
             .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -211,31 +241,56 @@ pub fn render_about_page(
                             )
                             .child("Check for Updates"),
                         )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "abt-support",
-                                false,
-                                ActionGuard::ready("Support Speech Translate development via FUNDING.yml platforms"),
-                                cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.support_dialog_open = !s.support_dialog_open;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(fluent_icon("sparkles", 13.0, t.accent))
-                            .child("Support The Project"),
-                        )
-                        .child(
+                        .child({
+                            let links = funding_links.clone();
+                            let st = app.state.clone();
+                            fluent_btn(t, false)
+                                .id("abt-support")
+                                .relative()
+                                .on_mouse_down(MouseButton::Left, move |ev, win, cx| {
+                                    let options: Vec<DropdownOption> = links
+                                        .iter()
+                                        .map(|(label, icon, url)| {
+                                            DropdownOption::with_icon(
+                                                url.clone(),
+                                                label.clone(),
+                                                *icon,
+                                                false,
+                                            )
+                                        })
+                                        .collect();
+                                    DropdownPopupWindow::open(
+                                        st.clone(),
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                160.0,
+                                            ),
+                                            width: 160.0,
+                                            max_height: 220.0,
+                                            searchable: false,
+                                            options,
+                                            on_select: Arc::new(|url| {
+                                                let _ = open::that(url);
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                })
+                                .child(trigger_bounds_tracker())
+                                .child(fluent_icon("credit-card", 13.0, t.text_primary))
+                                .child("Support The Project")
+                        })
+                        .child({
+                            let st = app.state.clone();
                             fluent_btn(t, false)
                                 .id("abt-contrib")
-                                .on_click(cx.listener(|_, _, _, _| {
-                                    let _ = open::that(
-                                        "https://github.com/Dadangdut33/Speech-Translate/graphs/contributors",
-                                    );
-                                }))
-                                .child("Contributors & Commits"),
-                        ),
+                                .on_click(move |_, _, cx| {
+                                    RepoActivityWindow::open(st.clone(), cx);
+                                })
+                                .child("Contributors & Commits")
+                        }),
                 )
                 .child(
                     div()
@@ -249,59 +304,6 @@ pub fn render_about_page(
                 )
                 .when_some(updater_progress, |d, card| d.child(card)),
         )
-        // Support This Project Card (from `.github/FUNDING.yml`)
-        .when(support_open, |d| {
-            let mut btns = div().flex().items_center().gap(px(8.0)).flex_wrap();
-            for (idx, (label, url)) in funding_links.iter().enumerate() {
-                let u = url.clone();
-                btns = btns.child(
-                    fluent_btn(t, idx == 0)
-                        .id(SharedString::from(format!("fund-link-{idx}")))
-                        .on_click(move |_, _, _| {
-                            let _ = open::that(&u);
-                        })
-                        .child(format!("{label} ({url})")),
-                );
-            }
-            d.child(
-                group_box(t)
-                    .border_color(t.accent)
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text_primary)
-                                    .child("Support Speech Translate"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("fund-open-yml")
-                                    .h(px(26.0))
-                                    .on_click(|_, _, _| {
-                                        let _ = open::that(
-                                            "https://github.com/Dadangdut33/Speech-Translate/blob/master/.github/FUNDING.yml",
-                                        );
-                                    })
-                                    .child("View FUNDING.yml on GitHub"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.text_muted)
-                            .child("Speech Translate is free and open-source. Links loaded from .github/FUNDING.yml:"),
-                    )
-                    .child(btns),
-            )
-        })
         // In-App Update Available Dialog
         .when(upd.dialog_open && upd.update_available, |d| {
             let ver = upd.latest_version.clone().unwrap_or_else(|| "latest".into());
@@ -463,6 +465,7 @@ pub fn render_about_page(
                 ),
         ),
     )
+    .child(fluent_v_scrollbar(t, &app.about_scroll_handle))
 }
 
 fn env_row(

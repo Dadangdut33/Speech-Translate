@@ -7,6 +7,7 @@ pub mod icons;
 pub mod overlay;
 pub mod pages;
 pub mod platform;
+pub mod repo_activity_window;
 pub mod state;
 pub mod task_editor_window;
 pub mod text_input;
