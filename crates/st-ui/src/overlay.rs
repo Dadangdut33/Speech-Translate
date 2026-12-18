@@ -1,4 +1,5 @@
 use crate::fluent::parse_hex_color;
+use crate::platform::apply_overlay_window_flags;
 use crate::state::AppState;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -43,7 +44,8 @@ impl SubtitleOverlayWindow {
         };
 
         let state_clone = Arc::clone(&state);
-        cx.open_window(options, move |_window, cx| {
+        cx.open_window(options, move |window, cx| {
+            apply_overlay_window_flags(window, always_on_top, click_through);
             cx.new(|cx| {
                 // Periodic 150ms UI tick so live segments appear immediately in the overlay.
                 cx.spawn(async move |weak, cx| loop {
@@ -156,6 +158,7 @@ impl Render for SubtitleOverlayWindow {
             }
         }
 
+        apply_overlay_window_flags(window, self.always_on_top, self.click_through);
         div()
             .size_full()
             .rounded(px(12.0))
@@ -213,6 +216,21 @@ impl Render for SubtitleOverlayWindow {
                                         cx.notify();
                                     }))
                                     .child("+"),
+                            )
+                            .child(
+                                div()
+                                    .id("ov-pin")
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(if self.always_on_top { rgba(0x4cc2ff44) } else { rgba(0xffffff15) })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.always_on_top = !this.always_on_top;
+                                        apply_overlay_window_flags(window, this.always_on_top, this.click_through);
+                                        cx.notify();
+                                    }))
+                                    .child("📌"),
                             )
                             .child(
                                 div()
