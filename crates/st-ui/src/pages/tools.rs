@@ -35,7 +35,7 @@ pub fn render_tools_page(
             s.combined_overlay_win.is_some(),
             s.source_overlay_win.is_some(),
             s.translated_overlay_win.is_some(),
-            s.overlay_toolbar_win.is_some(),
+            s.any_toolbar_open(),
             s.editor_win.is_some(),
         )
     };

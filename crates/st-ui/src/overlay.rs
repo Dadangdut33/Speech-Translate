@@ -4,8 +4,9 @@ use crate::dropdown_window::{
 use crate::fluent::*;
 use crate::platform::{
     apply_overlay_window_flags, begin_native_window_drag, begin_native_window_resize,
-    get_cursor_screen_pos_physical, get_window_client_and_monitor_physical,
-    get_window_screen_rect_logical, get_window_screen_rect_physical, set_window_rect_physical,
+    focus_window_async, get_cursor_screen_pos_physical, get_window_client_and_monitor_physical,
+    get_window_screen_rect_logical, get_window_screen_rect_physical, hide_window_to_tray,
+    set_window_rect_physical, show_window_no_activate,
 };
 use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent};
 use gpui::prelude::FluentBuilder;
@@ -15,7 +16,7 @@ use st_core::{AudioCaptureMode, OverlayMode, OverlayToolbarAction, OverlayToolba
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const TOOLBAR_WIDTH_LOGICAL: f32 = 436.0;
+const TOOLBAR_WIDTH_LOGICAL: f32 = 524.0;
 const TOOLBAR_HEIGHT_LOGICAL: f32 = 78.0;
 const TOOLBAR_GAP_LOGICAL: f32 = 6.0;
 
@@ -26,8 +27,58 @@ pub enum OverlaySlot {
     TranslatedOnly,
 }
 
-/// Computes the exact physical rect `(x, y, w, h)` for the floating toolbar anchored directly above
-/// (or below if near the top of the monitor work area) the primary overlay window.
+impl OverlaySlot {
+    fn overlay_handle(self, s: &AppState) -> Option<AnyWindowHandle> {
+        match self {
+            Self::Combined => s.combined_overlay_win,
+            Self::SourceOnly => s.source_overlay_win,
+            Self::TranslatedOnly => s.translated_overlay_win,
+        }
+    }
+
+    fn set_overlay_handle(self, s: &mut AppState, h: Option<AnyWindowHandle>) {
+        match self {
+            Self::Combined => s.combined_overlay_win = h,
+            Self::SourceOnly => s.source_overlay_win = h,
+            Self::TranslatedOnly => s.translated_overlay_win = h,
+        }
+    }
+
+    fn toolbar_handle(self, s: &AppState) -> Option<AnyWindowHandle> {
+        match self {
+            Self::Combined => s.combined_toolbar_win,
+            Self::SourceOnly => s.source_toolbar_win,
+            Self::TranslatedOnly => s.translated_toolbar_win,
+        }
+    }
+
+    fn take_toolbar_handle(self, s: &mut AppState) -> Option<AnyWindowHandle> {
+        match self {
+            Self::Combined => s.combined_toolbar_win.take(),
+            Self::SourceOnly => s.source_toolbar_win.take(),
+            Self::TranslatedOnly => s.translated_toolbar_win.take(),
+        }
+    }
+
+    fn set_toolbar_handle(self, s: &mut AppState, h: Option<AnyWindowHandle>) {
+        match self {
+            Self::Combined => s.combined_toolbar_win = h,
+            Self::SourceOnly => s.source_toolbar_win = h,
+            Self::TranslatedOnly => s.translated_toolbar_win = h,
+        }
+    }
+
+    fn title_tag(self) -> &'static str {
+        match self {
+            Self::Combined => "Combined",
+            Self::SourceOnly => "Original",
+            Self::TranslatedOnly => "Translated",
+        }
+    }
+}
+
+/// Computes the exact physical rect `(x, y, w, h)` for a floating toolbar anchored directly above
+/// (or below if near the top of the monitor work area) its owning overlay window.
 fn compute_toolbar_physical_rect(
     overlay_rect: (i32, i32, i32, i32),
     scale: f32,
@@ -55,87 +106,92 @@ fn compute_toolbar_physical_rect(
 
 /// Pure, edge-resizable, frameless translucent Subtitle Overlay Window.
 /// - Strictly max 1 window in Combined mode (`Bilingual` / `TranscribeOnly` / `TranslateOnly`)
-/// - Strictly max 2 windows in `Separate` mode (`SourceOnly` + `TranslatedOnly`)
-/// - Detached `OverlayToolbarWindow` tracks the overlay in real time (35ms physical rect & cursor check),
-///   stays glued when moving/resizing, and honors `Show Controls on Hover` cleanly with zero flicker
-/// - Detached `OverlayContextMenuWindow` pops up outside the subtitle window on right-click
+/// - Strictly max 2 windows in `Separate` mode (`SourceOnly` + `TranslatedOnly`), each with its OWN
+///   independent floating `OverlayToolbarWindow`
+/// - Uses show/hide (`ShowWindowAsync`) instead of destroy/recreate on hover to eliminate Win32
+///   `window not found` hover errors and ensure zero-lag hover transitions
+/// - Supports YouTube-style caption pill mode toggleable in 1 click from the toolbar or right-click menu
 pub struct SubtitleOverlayWindow {
     state: Arc<Mutex<AppState>>,
     slot: OverlaySlot,
     hovered: bool,
+    toolbar_visible: bool,
+    last_hover_at: Option<Instant>,
     last_applied_flags: Option<(bool, bool)>,
     last_physical_rect: Option<(i32, i32, i32, i32)>,
 }
 
 impl SubtitleOverlayWindow {
-    /// Opens or focuses the Subtitle Overlay(s) respecting strict window limits:
-    /// 1 window for Combined mode, 2 windows (Source + Translated) for Separate mode.
+    /// Opens or focuses Subtitle Overlay windows strictly enforcing:
+    /// - Combined mode: max 1 window (closes Separate windows + their toolbars)
+    /// - Separate mode: max 2 windows (Source + Translated, each with its own toolbar; closes Combined)
     pub fn open(state: Arc<Mutex<AppState>>, mode: OverlayMode, cx: &mut App) {
         {
             let mut s = state.lock();
             s.config.overlay_mode = mode;
-            s.play_sound("overlay_ready");
+            s.save_all();
         }
-
-        if mode == OverlayMode::Separate {
-            if let Some(comb) = state.lock().combined_overlay_win.take() {
-                let _ = comb.update(cx, |_, win, _| win.remove_window());
+        match mode {
+            OverlayMode::Separate => {
+                Self::close_slot(&state, OverlaySlot::Combined, cx);
+                Self::open_or_focus_slot(state.clone(), OverlaySlot::SourceOnly, cx);
+                Self::open_or_focus_slot(state, OverlaySlot::TranslatedOnly, cx);
             }
-            Self::open_or_focus_slot(state.clone(), OverlaySlot::SourceOnly, cx);
-            Self::open_or_focus_slot(state.clone(), OverlaySlot::TranslatedOnly, cx);
-        } else {
-            let (s_win, t_win) = {
-                let mut s = state.lock();
-                (s.source_overlay_win.take(), s.translated_overlay_win.take())
-            };
-            if let Some(w) = s_win {
-                let _ = w.update(cx, |_, win, _| win.remove_window());
+            OverlayMode::Bilingual | OverlayMode::TranscribeOnly | OverlayMode::TranslateOnly => {
+                Self::close_slot(&state, OverlaySlot::SourceOnly, cx);
+                Self::close_slot(&state, OverlaySlot::TranslatedOnly, cx);
+                Self::open_or_focus_slot(state, OverlaySlot::Combined, cx);
             }
-            if let Some(w) = t_win {
-                let _ = w.update(cx, |_, win, _| win.remove_window());
-            }
-            Self::open_or_focus_slot(state.clone(), OverlaySlot::Combined, cx);
-        }
-
-        let (show_tb, hover_only) = {
-            let s = state.lock();
-            (s.config.overlay.show_toolbar, s.config.overlay.show_controls_on_hover)
-        };
-        if show_tb && !hover_only {
-            OverlayToolbarWindow::open(state, None, cx);
         }
     }
 
+    /// Closes a single overlay slot and its dedicated floating toolbar.
+    pub fn close_slot(state: &Arc<Mutex<AppState>>, slot: OverlaySlot, cx: &mut App) {
+        let handles = {
+            let mut s = state.lock();
+            let ov = slot.overlay_handle(&s);
+            slot.set_overlay_handle(&mut s, None);
+            let tb = slot.take_toolbar_handle(&mut s);
+            [tb, ov]
+        };
+        for h in handles.into_iter().flatten() {
+            let _ = h.update(cx, |_, win, _| {
+                hide_window_to_tray(win);
+                win.remove_window();
+            });
+        }
+    }
+
+    /// Closes all overlay windows, all per-slot floating toolbars, and any open context menu / dropdown.
     pub fn close_all(state: &Arc<Mutex<AppState>>, cx: &mut App) {
         let handles = {
             let mut s = state.lock();
             [
+                s.combined_toolbar_win.take(),
+                s.source_toolbar_win.take(),
+                s.translated_toolbar_win.take(),
                 s.combined_overlay_win.take(),
                 s.source_overlay_win.take(),
                 s.translated_overlay_win.take(),
-                s.overlay_toolbar_win.take(),
                 s.overlay_ctx_win.take(),
                 s.dropdown_popup_win.take(),
             ]
         };
         for h in handles.into_iter().flatten() {
-            let _ = h.update(cx, |_, win, _| win.remove_window());
+            let _ = h.update(cx, |_, win, _| {
+                hide_window_to_tray(win);
+                win.remove_window();
+            });
         }
     }
 
     fn open_or_focus_slot(state: Arc<Mutex<AppState>>, slot: OverlaySlot, cx: &mut App) {
         let existing = {
             let s = state.lock();
-            match slot {
-                OverlaySlot::Combined => s.combined_overlay_win,
-                OverlaySlot::SourceOnly => s.source_overlay_win,
-                OverlaySlot::TranslatedOnly => s.translated_overlay_win,
-            }
+            slot.overlay_handle(&s)
         };
         if let Some(h) = existing {
-            if h.update(cx, |_, win, _| crate::platform::focus_window_async(win))
-                .is_ok()
-            {
+            if h.update(cx, |_, win, _| focus_window_async(win)).is_ok() {
                 return;
             }
         }
@@ -147,7 +203,7 @@ impl SubtitleOverlayWindow {
                 match slot {
                     OverlaySlot::Combined => s.config.overlay.height,
                     OverlaySlot::SourceOnly | OverlaySlot::TranslatedOnly => {
-                        (s.config.overlay.height * 0.65).max(115.0)
+                        (s.config.overlay.height * 0.68).max(125.0)
                     }
                 },
                 s.config.overlay.always_on_top,
@@ -157,17 +213,9 @@ impl SubtitleOverlayWindow {
 
         let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         if slot == OverlaySlot::SourceOnly {
-            bounds.origin.y -= px(h * 0.6);
+            bounds.origin.y -= px(h * 0.72 + 24.0);
         } else if slot == OverlaySlot::TranslatedOnly {
-            bounds.origin.y += px(h * 0.6 + 10.0);
-        }
-        if slot == OverlaySlot::Combined || slot == OverlaySlot::SourceOnly {
-            state.lock().overlay_win_bounds = (
-                f32::from(bounds.origin.x),
-                f32::from(bounds.origin.y),
-                f32::from(bounds.size.width),
-                f32::from(bounds.size.height),
-            );
+            bounds.origin.y += px(h * 0.72 + 24.0);
         }
 
         let options = WindowOptions {
@@ -187,11 +235,7 @@ impl SubtitleOverlayWindow {
             let handle = window.window_handle();
             {
                 let mut s = state_clone.lock();
-                match slot {
-                    OverlaySlot::Combined => s.combined_overlay_win = Some(handle),
-                    OverlaySlot::SourceOnly => s.source_overlay_win = Some(handle),
-                    OverlaySlot::TranslatedOnly => s.translated_overlay_win = Some(handle),
-                }
+                slot.set_overlay_handle(&mut s, Some(handle));
                 if let Some(r) = get_window_screen_rect_logical(window) {
                     s.overlay_win_bounds = r;
                 }
@@ -201,46 +245,49 @@ impl SubtitleOverlayWindow {
             cx.new(|cx| {
                 let st_drop = Arc::clone(&state_clone);
                 cx.on_release(move |_: &mut SubtitleOverlayWindow, cx| {
-                    let close_tb_and_ctx = {
+                    let (tb_own, ctx_opt) = {
                         let mut s = st_drop.lock();
-                        match slot {
-                            OverlaySlot::Combined => s.combined_overlay_win = None,
-                            OverlaySlot::SourceOnly => s.source_overlay_win = None,
-                            OverlaySlot::TranslatedOnly => s.translated_overlay_win = None,
-                        }
-                        if s.combined_overlay_win.is_none()
+                        slot.set_overlay_handle(&mut s, None);
+                        let tb = slot.take_toolbar_handle(&mut s);
+                        let no_overlays_left = s.combined_overlay_win.is_none()
                             && s.source_overlay_win.is_none()
-                            && s.translated_overlay_win.is_none()
-                        {
-                            (s.overlay_toolbar_win.take(), s.overlay_ctx_win.take())
+                            && s.translated_overlay_win.is_none();
+                        let ctx = if no_overlays_left {
+                            s.overlay_ctx_win.take()
                         } else {
-                            (None, None)
-                        }
+                            None
+                        };
+                        (tb, ctx)
                     };
-                    if let Some(tb) = close_tb_and_ctx.0 {
-                        let _ = tb.update(cx, |_, win, _| win.remove_window());
+                    if let Some(tb) = tb_own {
+                        let _ = tb.update(cx, |_, win, _| {
+                            hide_window_to_tray(win);
+                            win.remove_window();
+                        });
                     }
-                    if let Some(ctx) = close_tb_and_ctx.1 {
-                        let _ = ctx.update(cx, |_, win, _| win.remove_window());
+                    if let Some(ctx) = ctx_opt {
+                        let _ = ctx.update(cx, |_, win, _| {
+                            hide_window_to_tray(win);
+                            win.remove_window();
+                        });
                     }
                 })
                 .detach();
 
-                // Fast 35ms real-time tracker:
-                // 1) Follows overlay window position/resize immediately -> keeps toolbar glued above/below
-                // 2) Uses Win32 GetCursorPos against unified (overlay + bridge + toolbar) rect -> instant, lag-free hover!
-                let is_primary = slot == OverlaySlot::Combined || slot == OverlaySlot::SourceOnly;
+                // Fast 35ms per-slot physical tracker:
+                // 1) Follows THIS overlay window's position/resize immediately -> keeps its dedicated toolbar glued
+                // 2) Uses Win32 GetCursorPos over (this overlay ∪ bridge gap ∪ this toolbar) -> lag-free hover
+                // 3) Shows/hides the existing toolbar window via ShowWindowAsync (never destroy/recreate on hover!)
                 let st_track = Arc::clone(&state_clone);
                 cx.spawn(async move |weak, cx| {
                     let mut tick: u32 = 0;
                     loop {
-                        cx.background_executor().timer(Duration::from_millis(35)).await;
+                        cx.background_executor()
+                            .timer(Duration::from_millis(35))
+                            .await;
                         tick = tick.wrapping_add(1);
 
                         let sync_res = handle.update(cx, |_, win, cx| {
-                            if !is_primary {
-                                return;
-                            }
                             let Some(ov_phys) = get_window_screen_rect_physical(win) else {
                                 return;
                             };
@@ -258,35 +305,31 @@ impl SubtitleOverlayWindow {
                                 work_right,
                             );
 
-                            let moved = weak
-                                .update(cx, |this, _| {
-                                    let changed = this.last_physical_rect != Some(ov_phys);
-                                    this.last_physical_rect = Some(ov_phys);
-                                    changed
-                                })
-                                .unwrap_or(false);
-
-                            let (
-                                show_tb,
-                                hover_only,
-                                tb_handle_opt,
-                                popup_open,
-                                last_hover_at,
-                            ) = {
+                            let (show_tb, hover_only, tb_handle_opt, popup_open) = {
                                 let mut s = st_track.lock();
-                                if let Some(log_rect) = get_window_screen_rect_logical(win) {
-                                    s.overlay_win_bounds = log_rect;
+                                if slot == OverlaySlot::Combined || slot == OverlaySlot::SourceOnly
+                                {
+                                    if let Some(log_rect) = get_window_screen_rect_logical(win) {
+                                        s.overlay_win_bounds = log_rect;
+                                    }
                                 }
                                 (
                                     s.config.overlay.show_toolbar,
                                     s.config.overlay.show_controls_on_hover,
-                                    s.overlay_toolbar_win,
+                                    slot.toolbar_handle(&s),
                                     s.dropdown_popup_win.is_some() || s.overlay_ctx_win.is_some(),
-                                    s.overlay_last_hover_at,
                                 )
                             };
 
-                            // 1. Reposition open toolbar instantly whenever the overlay moves or resizes
+                            let (moved, was_visible, last_hover_at) = weak
+                                .update(cx, |this, _| {
+                                    let changed = this.last_physical_rect != Some(ov_phys);
+                                    this.last_physical_rect = Some(ov_phys);
+                                    (changed, this.toolbar_visible, this.last_hover_at)
+                                })
+                                .unwrap_or((false, false, None));
+
+                            // 1. Reposition this slot's toolbar instantly whenever this overlay moves/resizes
                             if moved {
                                 if let Some(tb_h) = tb_handle_opt {
                                     let _ = tb_h.update(cx, |_, tb_win, _| {
@@ -301,65 +344,91 @@ impl SubtitleOverlayWindow {
                                 }
                             }
 
-                            // 2. Accurate global-cursor hover detection (overlay ∪ bridge strip ∪ toolbar)
-                            let cursor_in_zone = if let Some((mx, my)) =
-                                get_cursor_screen_pos_physical()
-                            {
-                                let in_ov = mx >= ov_phys.0 - 4
-                                    && mx <= ov_phys.2 + 4
-                                    && my >= ov_phys.1 - 4
-                                    && my <= ov_phys.3 + 4;
-                                let (tb_l, tb_t, tb_w, tb_h) = tb_phys;
-                                let tb_r = tb_l + tb_w;
-                                let tb_b = tb_t + tb_h;
-                                // Include bridge gap between toolbar and overlay so crossing never flickers!
-                                let bridge_top = tb_t.min(ov_phys.1) - 4;
-                                let bridge_bot = tb_b.max(ov_phys.3) + 4;
-                                let in_tb_or_bridge = tb_handle_opt.is_some()
-                                    && mx >= tb_l - 4
-                                    && mx <= tb_r + 4
-                                    && my >= bridge_top
-                                    && my <= bridge_bot;
-                                in_ov || in_tb_or_bridge
-                            } else {
-                                let s = st_track.lock();
-                                s.overlay_sub_hovered || s.overlay_tb_hovered
-                            };
+                            // 2. Accurate global-cursor hover detection over (this overlay ∪ bridge ∪ this toolbar)
+                            let cursor_in_zone =
+                                if let Some((mx, my)) = get_cursor_screen_pos_physical() {
+                                    let in_ov = mx >= ov_phys.0 - 4
+                                        && mx <= ov_phys.2 + 4
+                                        && my >= ov_phys.1 - 4
+                                        && my <= ov_phys.3 + 4;
+                                    let (tb_l, tb_t, tb_w, tb_h) = tb_phys;
+                                    let tb_r = tb_l + tb_w;
+                                    let tb_b = tb_t + tb_h;
+                                    let bridge_top = tb_t.min(ov_phys.1) - 4;
+                                    let bridge_bot = tb_b.max(ov_phys.3) + 4;
+                                    let in_tb_or_bridge = was_visible
+                                        && mx >= tb_l - 4
+                                        && mx <= tb_r + 4
+                                        && my >= bridge_top
+                                        && my <= bridge_bot;
+                                    in_ov || in_tb_or_bridge
+                                } else {
+                                    let s = st_track.lock();
+                                    s.overlay_sub_hovered || s.overlay_tb_hovered
+                                };
 
                             let effective_hover = cursor_in_zone || popup_open;
-                            if effective_hover {
-                                st_track.lock().overlay_last_hover_at = Some(Instant::now());
-                            }
                             let _ = weak.update(cx, |this, cx| {
+                                if effective_hover {
+                                    this.last_hover_at = Some(Instant::now());
+                                }
                                 if this.hovered != cursor_in_zone {
                                     this.hovered = cursor_in_zone;
                                     cx.notify();
                                 }
                             });
 
-                            // 3. Enforce show_toolbar & show_controls_on_hover deterministically
-                            if !show_tb {
-                                if let Some(tb_h) = st_track.lock().overlay_toolbar_win.take() {
-                                    let _ = tb_h.update(cx, |_, tb_win, _| tb_win.remove_window());
-                                }
+                            // 3. Enforce toolbar visibility cleanly via ShowWindowAsync / SW_HIDE
+                            let want_visible = if !show_tb {
+                                false
                             } else if !hover_only {
-                                if tb_handle_opt.is_none() {
-                                    OverlayToolbarWindow::open(st_track.clone(), Some(tb_phys), cx);
-                                }
+                                true
                             } else if effective_hover {
-                                if tb_handle_opt.is_none() {
-                                    OverlayToolbarWindow::open(st_track.clone(), Some(tb_phys), cx);
-                                }
-                            } else if tb_handle_opt.is_some() {
+                                true
+                            } else {
                                 let grace_elapsed = last_hover_at
-                                    .map(|t| t.elapsed() >= Duration::from_millis(180))
+                                    .map(|t| t.elapsed() >= Duration::from_millis(200))
                                     .unwrap_or(true);
-                                if grace_elapsed {
-                                    if let Some(tb_h) = st_track.lock().overlay_toolbar_win.take() {
-                                        let _ =
-                                            tb_h.update(cx, |_, tb_win, _| tb_win.remove_window());
+                                !grace_elapsed
+                            };
+
+                            if want_visible {
+                                if let Some(tb_h) = tb_handle_opt {
+                                    if !was_visible {
+                                        let _ = tb_h.update(cx, |_, tb_win, _| {
+                                            set_window_rect_physical(
+                                                tb_win,
+                                                tb_phys.0,
+                                                tb_phys.1,
+                                                tb_phys.2,
+                                                tb_phys.3,
+                                            );
+                                            show_window_no_activate(tb_win);
+                                        });
+                                        let _ = weak.update(cx, |this, _| {
+                                            this.toolbar_visible = true;
+                                        });
                                     }
+                                } else {
+                                    OverlayToolbarWindow::open_for_slot(
+                                        st_track.clone(),
+                                        slot,
+                                        Some(tb_phys),
+                                        cx,
+                                    );
+                                    let _ = weak.update(cx, |this, _| {
+                                        this.toolbar_visible = true;
+                                    });
                                 }
+                            } else if was_visible {
+                                if let Some(tb_h) = tb_handle_opt {
+                                    let _ = tb_h.update(cx, |_, tb_win, _| {
+                                        hide_window_to_tray(tb_win);
+                                    });
+                                }
+                                let _ = weak.update(cx, |this, _| {
+                                    this.toolbar_visible = false;
+                                });
                             }
                         });
 
@@ -381,6 +450,8 @@ impl SubtitleOverlayWindow {
                     state: state_clone,
                     slot,
                     hovered: false,
+                    toolbar_visible: false,
+                    last_hover_at: None,
                     last_applied_flags: Some((always_on_top, click_through)),
                     last_physical_rect: None,
                 }
@@ -407,7 +478,7 @@ impl Render for SubtitleOverlayWindow {
         };
         let t = FluentTheme::from_mode(theme_mode);
 
-        // Only update OS window flags when they actually changed (prevents Win32 spam!)
+        // Only update OS window flags when they actually changed
         let cur_flags = (overlay_cfg.always_on_top, overlay_cfg.click_through);
         if self.last_applied_flags != Some(cur_flags) {
             self.last_applied_flags = Some(cur_flags);
@@ -425,36 +496,86 @@ impl Render for SubtitleOverlayWindow {
             OverlaySlot::Combined => !matches!(mode, OverlayMode::TranscribeOnly),
         };
 
-        let fill_alpha = if self.hovered {
+        let yt_style = overlay_cfg.subtitle_style_enabled;
+        let fill_alpha = if yt_style {
+            if self.hovered { 0.22 } else { 0.0 }
+        } else if self.hovered {
             overlay_cfg.hover_opacity
         } else {
             overlay_cfg.opacity
         }
         .clamp(0.0, 1.0);
+
         let bg_base = parse_hex_color(&overlay_cfg.background_hex, rgb(0x141414));
-        let bg = Rgba { a: fill_alpha, ..bg_base };
+        let bg = Rgba {
+            a: fill_alpha,
+            ..bg_base
+        };
         let border_base = parse_hex_color(&overlay_cfg.border_color_hex, t.accent);
+        let border_alpha = if yt_style && overlay_cfg.subtitle_hide_border_idle && !self.hovered {
+            0.0
+        } else {
+            overlay_cfg.border_opacity.clamp(0.08, 1.0)
+        };
         let border_col = Rgba {
-            a: overlay_cfg.border_opacity.clamp(0.08, 1.0),
+            a: border_alpha,
             ..border_base
         };
+
         let tc_color = parse_hex_color(&overlay_cfg.text_color_hex, rgb(0xffffff));
         let tl_color = parse_hex_color(&overlay_cfg.translated_color_hex, t.accent);
-
-        let empty_hint = match self.slot {
-            OverlaySlot::SourceOnly => "Original speech appears here · Drag edges to resize · Right-click for menu",
-            OverlaySlot::TranslatedOnly => "Translated speech appears here · Drag edges to resize · Right-click for menu",
-            OverlaySlot::Combined => "Live subtitles appear here · Drag edges to resize · Right-click for options",
+        let pill_base = parse_hex_color(&overlay_cfg.subtitle_pill_bg_hex, rgb(0x080808));
+        let pill_bg = Rgba {
+            a: overlay_cfg.subtitle_pill_opacity.clamp(0.15, 1.0),
+            ..pill_base
+        };
+        let pill_rad = overlay_cfg.subtitle_pill_radius.clamp(0.0, 16.0);
+        let font_sz = if yt_style {
+            (overlay_cfg.font_size * overlay_cfg.subtitle_font_scale.clamp(0.8, 2.0)).clamp(14.0, 48.0)
+        } else {
+            overlay_cfg.font_size
         };
 
-        let mut lines = div().flex().flex_col().gap(px(6.0)).flex_1().overflow_hidden();
+        let empty_hint = match self.slot {
+            OverlaySlot::SourceOnly => {
+                "Original subtitles · Drag edges to resize · Right-click for menu"
+            }
+            OverlaySlot::TranslatedOnly => {
+                "Translated subtitles · Drag edges to resize · Right-click for menu"
+            }
+            OverlaySlot::Combined => {
+                "Live subtitles appear here · Drag edges to resize · Right-click for options"
+            }
+        };
+
+        let mut lines = div()
+            .flex()
+            .flex_col()
+            .gap(px(if yt_style { 4.0 } else { 6.0 }))
+            .flex_1()
+            .overflow_hidden()
+            .when(yt_style, |d| d.justify_end())
+            .when(yt_style && overlay_cfg.subtitle_center_align, |d| {
+                d.items_center()
+            });
+
         if segments.is_empty() {
-            lines = lines.child(
-                div()
-                    .text_sm()
-                    .text_color(rgba(0xffffff99))
-                    .child(empty_hint),
-            );
+            let hint_el = div()
+                .text_sm()
+                .text_color(rgba(0xffffffcc))
+                .child(empty_hint);
+            if yt_style {
+                lines = lines.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(pill_rad))
+                        .bg(pill_bg)
+                        .child(hint_el),
+                );
+            } else {
+                lines = lines.child(hint_el);
+            }
         } else {
             for seg in segments {
                 let speaker_badge = seg.speaker_id.as_ref().and_then(|sid| {
@@ -462,21 +583,38 @@ impl Render for SubtitleOverlayWindow {
                         return None;
                     }
                     let sp = speakers.iter().find(|x| &x.id == sid);
-                    let name = sp.map(|x| x.display_name.clone()).unwrap_or_else(|| sid.clone());
+                    let name = sp
+                        .map(|x| x.display_name.clone())
+                        .unwrap_or_else(|| sid.clone());
                     let color = sp
                         .map(|x| parse_hex_color(&x.color_hex, t.accent))
                         .unwrap_or(t.accent);
                     Some(badge(Rgba { a: 0.25, ..color }, color, name))
                 });
-                let mut row = div().flex().flex_col().gap(px(2.0));
+                let mut row = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(yt_style && overlay_cfg.subtitle_center_align, |d| {
+                        d.items_center()
+                    });
                 if show_orig {
-                    let mut tc_line = div().flex().items_center().gap(px(6.0));
+                    let mut tc_line = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when(yt_style, |d| {
+                            d.px(px(12.0))
+                                .py(px(3.0))
+                                .rounded(px(pill_rad))
+                                .bg(pill_bg)
+                        });
                     if let Some(b) = speaker_badge {
                         tc_line = tc_line.child(b);
                     }
                     tc_line = tc_line.child(
                         div()
-                            .text_size(px(overlay_cfg.font_size))
+                            .text_size(px(font_sz))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tc_color)
                             .child(seg.text.clone()),
@@ -488,10 +626,19 @@ impl Render for SubtitleOverlayWindow {
                         if !tl.trim().is_empty() {
                             row = row.child(
                                 div()
-                                    .text_size(px((overlay_cfg.font_size - 1.0).max(12.0)))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(tl_color)
-                                    .child(tl),
+                                    .when(yt_style, |d| {
+                                        d.px(px(12.0))
+                                            .py(px(3.0))
+                                            .rounded(px(pill_rad))
+                                            .bg(pill_bg)
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px((font_sz - 1.0).max(12.0)))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tl_color)
+                                            .child(tl),
+                                    ),
                             );
                         }
                     }
@@ -501,9 +648,10 @@ impl Render for SubtitleOverlayWindow {
         }
 
         let locked = overlay_cfg.lock_position;
+        let slot = self.slot;
 
         div()
-            .id("overlay-glass-root")
+            .id(SharedString::from(format!("overlay-glass-{slot:?}")))
             .relative()
             .size_full()
             .rounded(px(8.0))
@@ -512,6 +660,9 @@ impl Render for SubtitleOverlayWindow {
             .border_color(border_col)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
+                if *hovered {
+                    this.last_hover_at = Some(Instant::now());
+                }
                 let mut s = this.state.lock();
                 s.overlay_sub_hovered = *hovered;
                 if *hovered {
@@ -527,13 +678,16 @@ impl Render for SubtitleOverlayWindow {
                         begin_native_window_drag(window);
                     }
                     if let Some(h) = this.state.lock().overlay_ctx_win.take() {
-                        let _ = h.update(cx, |_, w, _| w.remove_window());
+                        let _ = h.update(cx, |_, w, _| {
+                            hide_window_to_tray(w);
+                            w.remove_window();
+                        });
                     }
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let screen_pt =
                         if let Some((wx, wy, _, _)) = get_window_screen_rect_logical(window) {
                             point(px(wx) + ev.position.x, px(wy) + ev.position.y)
@@ -541,7 +695,7 @@ impl Render for SubtitleOverlayWindow {
                             let wb = window.bounds();
                             point(wb.origin.x + ev.position.x, wb.origin.y + ev.position.y)
                         };
-                    OverlayContextMenuWindow::open(this.state.clone(), screen_pt, cx);
+                    OverlayContextMenuWindow::open(this.state.clone(), slot, screen_pt, cx);
                 }),
             )
             .child(
@@ -578,31 +732,54 @@ fn resize_edge_zone(id: &'static str, edge: ResizeEdge, cursor: CursorStyle) -> 
 }
 
 // ---------------------------------------------------------------------------
-// COMPACT DETACHED FLOATING OVERLAY TOOLBAR WINDOW (Images #1 & #2)
-// Real searchable language ComboBoxes, compact icon bar, instant follow & hover!
+// PER-SLOT COMPACT DETACHED FLOATING OVERLAY TOOLBAR WINDOW
+// Mode selector capsule + Cyan "Run / Stop" CTA + Audio Device + Flag Language ComboBoxes!
 // ---------------------------------------------------------------------------
 pub struct OverlayToolbarWindow {
     state: Arc<Mutex<AppState>>,
+    slot: OverlaySlot,
 }
 
 impl OverlayToolbarWindow {
+    /// Opens/shows toolbars for all active overlay slots (Separate mode = Source + Translated; Combined = Combined).
     pub fn open(
         state: Arc<Mutex<AppState>>,
         physical_rect: Option<(i32, i32, i32, i32)>,
         cx: &mut App,
     ) {
-        if let Some(existing) = state.lock().overlay_toolbar_win {
-            if let Some((px_x, px_y, px_w, px_h)) = physical_rect {
-                let ok = existing.update(cx, |_, win, _| {
+        let open_slots = {
+            let s = state.lock();
+            if s.config.overlay_mode == OverlayMode::Separate
+                || s.source_overlay_win.is_some()
+                || s.translated_overlay_win.is_some()
+            {
+                vec![OverlaySlot::SourceOnly, OverlaySlot::TranslatedOnly]
+            } else {
+                vec![OverlaySlot::Combined]
+            }
+        };
+        for slot in open_slots {
+            Self::open_for_slot(state.clone(), slot, physical_rect, cx);
+        }
+    }
+
+    pub fn open_for_slot(
+        state: Arc<Mutex<AppState>>,
+        slot: OverlaySlot,
+        physical_rect: Option<(i32, i32, i32, i32)>,
+        cx: &mut App,
+    ) {
+        if let Some(existing) = slot.toolbar_handle(&state.lock()) {
+            let ok = existing.update(cx, |_, win, _| {
+                if let Some((px_x, px_y, px_w, px_h)) = physical_rect {
                     set_window_rect_physical(win, px_x, px_y, px_w, px_h);
-                });
-                if ok.is_ok() {
-                    return;
                 }
-            } else if existing.update(cx, |_, _, _| {}).is_ok() {
+                show_window_no_activate(win);
+            });
+            if ok.is_ok() {
                 return;
             }
-            state.lock().overlay_toolbar_win = None;
+            slot.set_toolbar_handle(&mut state.lock(), None);
         }
 
         let (ox, oy, _, _) = state.lock().overlay_win_bounds;
@@ -626,27 +803,29 @@ impl OverlayToolbarWindow {
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
             let tb_handle = window.window_handle();
-            st.lock().overlay_toolbar_win = Some(tb_handle);
+            slot.set_toolbar_handle(&mut st.lock(), Some(tb_handle));
             apply_overlay_window_flags(window, true, false);
             if let Some((px_x, px_y, px_w, px_h)) = physical_rect {
                 set_window_rect_physical(window, px_x, px_y, px_w, px_h);
             }
             cx.new(|cx| {
                 let st_drop = Arc::clone(&st);
-                cx.on_release(move |_, _| {
+                cx.on_release(move |_: &mut OverlayToolbarWindow, _| {
                     let mut s = st_drop.lock();
-                    s.overlay_toolbar_win = None;
+                    slot.set_toolbar_handle(&mut s, None);
                     s.overlay_tb_hovered = false;
                 })
                 .detach();
                 cx.spawn(async move |weak, cx| loop {
-                    cx.background_executor().timer(Duration::from_millis(160)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(180))
+                        .await;
                     if weak.update(cx, |_, cx| cx.notify()).is_err() {
                         break;
                     }
                 })
                 .detach();
-                OverlayToolbarWindow { state: st }
+                OverlayToolbarWindow { state: st, slot }
             })
         })
         .detach();
@@ -662,8 +841,27 @@ impl OverlayToolbarWindow {
             OverlayToolbarAction::DragHandle => begin_native_window_drag(window),
             OverlayToolbarAction::FlexibleSpacer
             | OverlayToolbarAction::DividerLine
+            | OverlayToolbarAction::AudioDevice
             | OverlayToolbarAction::SourceLanguage
             | OverlayToolbarAction::TargetLanguage => {}
+            OverlayToolbarAction::RunTask => {
+                let _ = self.state.lock().ui_tx.send(UiEvent::RecordToggle);
+            }
+            OverlayToolbarAction::RecordMic => {
+                let mut s = self.state.lock();
+                s.config.capture_mode = AudioCaptureMode::Microphone;
+                s.save_all();
+            }
+            OverlayToolbarAction::RecordSpeaker => {
+                let mut s = self.state.lock();
+                s.config.capture_mode = AudioCaptureMode::SystemLoopback;
+                s.save_all();
+            }
+            OverlayToolbarAction::ToggleSubtitleStyle => {
+                let mut s = self.state.lock();
+                s.config.overlay.subtitle_style_enabled = !s.config.overlay.subtitle_style_enabled;
+                s.save_all();
+            }
             OverlayToolbarAction::ModeSwitch => {
                 let next = {
                     let s = self.state.lock();
@@ -680,16 +878,6 @@ impl OverlayToolbarWindow {
                     s.save_all();
                 }
                 SubtitleOverlayWindow::open(self.state.clone(), next, cx);
-            }
-            OverlayToolbarAction::RecordMic => {
-                let mut s = self.state.lock();
-                s.config.capture_mode = AudioCaptureMode::Microphone;
-                let _ = s.ui_tx.send(UiEvent::RecordToggle);
-            }
-            OverlayToolbarAction::RecordSpeaker => {
-                let mut s = self.state.lock();
-                s.config.capture_mode = AudioCaptureMode::SystemLoopback;
-                let _ = s.ui_tx.send(UiEvent::RecordToggle);
             }
             OverlayToolbarAction::ToggleTranslate => {
                 let mut s = self.state.lock();
@@ -766,21 +954,22 @@ impl OverlayToolbarWindow {
                     .send(UiEvent::OpenSettingsSection(SettingsSection::Overlays));
             }
             OverlayToolbarAction::HideOverlay => {
-                // Close ALL other overlay windows first, then close THIS toolbar window directly!
-                let others = {
+                // Close THIS slot's overlay window AND close THIS toolbar window directly!
+                let slot = self.slot;
+                let ov_handle = {
                     let mut s = self.state.lock();
-                    s.overlay_toolbar_win = None;
-                    [
-                        s.combined_overlay_win.take(),
-                        s.source_overlay_win.take(),
-                        s.translated_overlay_win.take(),
-                        s.overlay_ctx_win.take(),
-                        s.dropdown_popup_win.take(),
-                    ]
+                    slot.set_toolbar_handle(&mut s, None);
+                    let ov = slot.overlay_handle(&s);
+                    slot.set_overlay_handle(&mut s, None);
+                    ov
                 };
-                for h in others.into_iter().flatten() {
-                    let _ = h.update(cx, |_, w, _| w.remove_window());
+                if let Some(h) = ov_handle {
+                    let _ = h.update(cx, |_, w, _| {
+                        hide_window_to_tray(w);
+                        w.remove_window();
+                    });
                 }
+                hide_window_to_tray(window);
                 window.remove_window();
                 return;
             }
@@ -807,36 +996,50 @@ impl Render for OverlayToolbarWindow {
             capture_mode,
             src_code,
             tgt_code,
+            src_compact,
+            tgt_compact,
+            show_flags,
+            show_codes,
             src_langs,
             tgt_langs,
+            dev_label,
+            dev_opts,
             s2s_on,
         ) = {
             let s = self.state.lock();
+            let cm = s.config.capture_mode;
+            let (dl, do_) = s.audio_device_dropdown(cm);
             (
                 s.config.theme,
                 s.config.overlay_mode,
                 s.config.overlay.clone(),
                 s.overlay_toolbar.clone(),
                 s.is_recording,
-                s.config.capture_mode,
+                cm,
                 s.config.source_language.clone(),
                 s.config.target_language.clone(),
+                s.language_compact_display(&s.config.source_language),
+                s.language_compact_display(&s.config.target_language),
+                s.config.show_language_flags,
+                s.config.show_language_codes,
                 s.source_languages_for_active_asr(),
                 s.target_languages_for_active_translator(),
+                dl,
+                do_,
                 s.config.s2s.enabled,
             )
         };
         let t = FluentTheme::from_mode(theme_mode);
-        let src_short = src_code.to_uppercase();
-        let tgt_short = tgt_code.to_uppercase();
+        let slot = self.slot;
 
         let src_opts: Vec<DropdownOption> = src_langs
             .iter()
             .map(|l| {
-                DropdownOption::with_sub(
+                DropdownOption::language(
                     l.code.clone(),
                     l.name.clone(),
-                    l.code.to_uppercase(),
+                    show_flags,
+                    show_codes,
                     l.code.eq_ignore_ascii_case(&src_code),
                 )
             })
@@ -844,17 +1047,31 @@ impl Render for OverlayToolbarWindow {
         let tgt_opts: Vec<DropdownOption> = tgt_langs
             .iter()
             .map(|l| {
-                DropdownOption::with_sub(
+                DropdownOption::language(
                     l.code.clone(),
                     l.name.clone(),
-                    l.code.to_uppercase(),
+                    show_flags,
+                    show_codes,
                     l.code.eq_ignore_ascii_case(&tgt_code),
                 )
             })
             .collect();
 
+        let is_capsule_selector = |it: &OverlayToolbarItem| {
+            !it.show_text
+                && !matches!(
+                    it.action,
+                    OverlayToolbarAction::FlexibleSpacer
+                        | OverlayToolbarAction::DividerLine
+                        | OverlayToolbarAction::AudioDevice
+                        | OverlayToolbarAction::SourceLanguage
+                        | OverlayToolbarAction::TargetLanguage
+                        | OverlayToolbarAction::RunTask
+                )
+        };
+
         let mut container = div()
-            .id("overlay-tb-root")
+            .id(SharedString::from(format!("overlay-tb-root-{slot:?}")))
             .size_full()
             .rounded(px(8.0))
             .bg(rgba(0x1b1b1ef4))
@@ -889,40 +1106,14 @@ impl Render for OverlayToolbarWindow {
             rendered_rows += 1;
 
             let mut r = div().flex().items_center().gap(px(4.0));
-            // On Row 1, group consecutive leading compact icon buttons inside a sleek dark pill capsule
-            // (matching the Screen Translate compact overlay bar).
             let mut idx = 0usize;
             while idx < row_items.len() {
                 let it = row_items[idx];
-                if row_num == 1
-                    && idx == 0
-                    && !it.show_text
-                    && !matches!(
-                        it.action,
-                        OverlayToolbarAction::FlexibleSpacer
-                            | OverlayToolbarAction::DividerLine
-                            | OverlayToolbarAction::SourceLanguage
-                            | OverlayToolbarAction::TargetLanguage
-                            | OverlayToolbarAction::ModeSwitch
-                    )
-                {
+                // Group leading compact selector icons on Row 1 inside a sleek dark pill capsule
+                if row_num == 1 && idx == 0 && is_capsule_selector(it) {
                     let mut group_end = idx;
-                    while group_end < row_items.len() {
-                        let g = row_items[group_end];
-                        if !g.show_text
-                            && !matches!(
-                                g.action,
-                                OverlayToolbarAction::FlexibleSpacer
-                                    | OverlayToolbarAction::DividerLine
-                                    | OverlayToolbarAction::SourceLanguage
-                                    | OverlayToolbarAction::TargetLanguage
-                                    | OverlayToolbarAction::ModeSwitch
-                            )
-                        {
-                            group_end += 1;
-                        } else {
-                            break;
-                        }
+                    while group_end < row_items.len() && is_capsule_selector(row_items[group_end]) {
+                        group_end += 1;
                     }
                     if group_end - idx >= 2 {
                         let mut capsule = div()
@@ -937,10 +1128,13 @@ impl Render for OverlayToolbarWindow {
                         for g in &row_items[idx..group_end] {
                             let active = match &g.action {
                                 OverlayToolbarAction::RecordMic => {
-                                    is_recording && capture_mode == AudioCaptureMode::Microphone
+                                    capture_mode == AudioCaptureMode::Microphone
                                 }
                                 OverlayToolbarAction::RecordSpeaker => {
-                                    is_recording && capture_mode == AudioCaptureMode::SystemLoopback
+                                    capture_mode == AudioCaptureMode::SystemLoopback
+                                }
+                                OverlayToolbarAction::ToggleSubtitleStyle => {
+                                    overlay_cfg.subtitle_style_enabled
                                 }
                                 OverlayToolbarAction::ToggleS2s => s2s_on,
                                 OverlayToolbarAction::TogglePin => overlay_cfg.always_on_top,
@@ -965,9 +1159,22 @@ impl Render for OverlayToolbarWindow {
                                 t.text_primary
                             };
                             let action = g.action.clone();
-                            let tip = g.label.clone();
+                            let tip = match &g.action {
+                                OverlayToolbarAction::ModeSwitch => format!(
+                                    "Layout: {:?} (click to switch)",
+                                    mode
+                                ),
+                                OverlayToolbarAction::ToggleSubtitleStyle => {
+                                    if overlay_cfg.subtitle_style_enabled {
+                                        "YouTube Subtitle Style: ON (click for standard box)".into()
+                                    } else {
+                                        "YouTube Subtitle Style: OFF (click to enable)".into()
+                                    }
+                                }
+                                _ => g.label.clone(),
+                            };
                             let btn = div()
-                                .id(SharedString::from(format!("ftb-{}", g.id)))
+                                .id(SharedString::from(format!("ftb-{slot:?}-{}", g.id)))
                                 .w(px(26.0))
                                 .h(px(24.0))
                                 .rounded(px(4.0))
@@ -996,6 +1203,7 @@ impl Render for OverlayToolbarWindow {
                     }
                 }
                 idx += 1;
+
                 match &it.action {
                     OverlayToolbarAction::FlexibleSpacer => {
                         r = r.child(div().flex_1());
@@ -1003,90 +1211,151 @@ impl Render for OverlayToolbarWindow {
                     OverlayToolbarAction::DividerLine => {
                         r = r.child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(t.border_control));
                     }
+                    OverlayToolbarAction::AudioDevice => {
+                        let opts = dev_opts.clone();
+                        let dev_icon = if capture_mode == AudioCaptureMode::Microphone {
+                            "mic"
+                        } else {
+                            "speaker"
+                        };
+                        let cm = capture_mode;
+                        r = r.child(
+                            combo_trigger_with_leading(
+                                t,
+                                Some(fluent_icon(dev_icon, 12.0, t.accent).into_any_element()),
+                                dev_label.clone(),
+                                false,
+                            )
+                            .id(SharedString::from(format!("ftb-{slot:?}-dev-{}", it.id)))
+                            .w(px(126.0))
+                            .h(px(26.0))
+                            .px(px(6.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                250.0,
+                                            ),
+                                            width: 250.0,
+                                            max_height: 240.0,
+                                            searchable: true,
+                                            options: opts.clone(),
+                                            on_select: Arc::new(move |val| {
+                                                st_cb.lock().set_preferred_audio_device(cm, &val);
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        );
+                    }
                     OverlayToolbarAction::SourceLanguage => {
                         let opts = src_opts.clone();
                         r = r.child(
-                            combo_trigger(t, src_short.clone(), false)
-                                .id(SharedString::from(format!("ftb-src-cb-{}", it.id)))
-                                .w(px(88.0))
-                                .h(px(26.0))
-                                .px(px(8.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(
-                                                    win,
-                                                    ev.position,
-                                                    210.0,
-                                                ),
-                                                width: 210.0,
-                                                max_height: 280.0,
-                                                searchable: true,
-                                                options: opts.clone(),
-                                                on_select: Arc::new(move |code| {
-                                                    let mut s = st_cb.lock();
-                                                    s.config.source_language = code;
-                                                    s.save_all();
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                            combo_trigger_with_flag(
+                                t,
+                                if show_flags { Some(src_code.as_str()) } else { None },
+                                src_compact.clone(),
+                                false,
+                            )
+                            .id(SharedString::from(format!("ftb-{slot:?}-src-{}", it.id)))
+                            .w(px(86.0))
+                            .h(px(26.0))
+                            .px(px(6.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                220.0,
+                                            ),
+                                            width: 220.0,
+                                            max_height: 280.0,
+                                            searchable: true,
+                                            options: opts.clone(),
+                                            on_select: Arc::new(move |code| {
+                                                let mut s = st_cb.lock();
+                                                s.config.source_language = code;
+                                                s.save_all();
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
                         );
                     }
                     OverlayToolbarAction::TargetLanguage => {
                         let opts = tgt_opts.clone();
                         r = r.child(
-                            combo_trigger(t, tgt_short.clone(), false)
-                                .id(SharedString::from(format!("ftb-tgt-cb-{}", it.id)))
-                                .w(px(88.0))
-                                .h(px(26.0))
-                                .px(px(8.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(
-                                                    win,
-                                                    ev.position,
-                                                    210.0,
-                                                ),
-                                                width: 210.0,
-                                                max_height: 280.0,
-                                                searchable: true,
-                                                options: opts.clone(),
-                                                on_select: Arc::new(move |code| {
-                                                    let mut s = st_cb.lock();
-                                                    s.config.target_language = code;
-                                                    s.save_all();
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                            combo_trigger_with_flag(
+                                t,
+                                if show_flags { Some(tgt_code.as_str()) } else { None },
+                                tgt_compact.clone(),
+                                false,
+                            )
+                            .id(SharedString::from(format!("ftb-{slot:?}-tgt-{}", it.id)))
+                            .w(px(86.0))
+                            .h(px(26.0))
+                            .px(px(6.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                220.0,
+                                            ),
+                                            width: 220.0,
+                                            max_height: 280.0,
+                                            searchable: true,
+                                            options: opts.clone(),
+                                            on_select: Arc::new(move |code| {
+                                                let mut s = st_cb.lock();
+                                                s.config.target_language = code;
+                                                s.save_all();
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
                         );
                     }
                     _ => {
+                        let is_run_cta = matches!(it.action, OverlayToolbarAction::RunTask);
                         let active = match &it.action {
-                            OverlayToolbarAction::ModeSwitch => true,
+                            OverlayToolbarAction::RunTask => true,
                             OverlayToolbarAction::RecordMic => {
-                                is_recording && capture_mode == AudioCaptureMode::Microphone
+                                capture_mode == AudioCaptureMode::Microphone
                             }
                             OverlayToolbarAction::RecordSpeaker => {
-                                is_recording && capture_mode == AudioCaptureMode::SystemLoopback
+                                capture_mode == AudioCaptureMode::SystemLoopback
+                            }
+                            OverlayToolbarAction::ToggleSubtitleStyle => {
+                                overlay_cfg.subtitle_style_enabled
                             }
                             OverlayToolbarAction::ToggleS2s => s2s_on,
                             OverlayToolbarAction::TogglePin => overlay_cfg.always_on_top,
@@ -1095,6 +1364,15 @@ impl Render for OverlayToolbarWindow {
                             _ => false,
                         };
                         let label_txt = match &it.action {
+                            OverlayToolbarAction::RunTask => {
+                                if is_recording {
+                                    "Stop".into()
+                                } else if capture_mode == AudioCaptureMode::Microphone {
+                                    "Start Mic".into()
+                                } else {
+                                    "Start Speaker".into()
+                                }
+                            }
                             OverlayToolbarAction::ModeSwitch => match mode {
                                 OverlayMode::Bilingual => "Bilingual".into(),
                                 OverlayMode::Separate => "Separate".into(),
@@ -1103,8 +1381,15 @@ impl Render for OverlayToolbarWindow {
                             },
                             _ => it.label.clone(),
                         };
+                        let icon_name = if is_run_cta {
+                            if is_recording { "stop" } else { "play" }
+                        } else {
+                            it.icon.as_str()
+                        };
                         let bg_col = if !it.bg_color_hex.is_empty() {
                             parse_hex_color(&it.bg_color_hex, t.bg_control)
+                        } else if is_run_cta && is_recording {
+                            t.danger
                         } else if active {
                             t.accent
                         } else {
@@ -1112,30 +1397,48 @@ impl Render for OverlayToolbarWindow {
                         };
                         let fg_col = if !it.fg_color_hex.is_empty() {
                             parse_hex_color(&it.fg_color_hex, t.text_primary)
+                        } else if is_run_cta && is_recording {
+                            rgb(0xffffff)
                         } else if active {
                             t.accent_text
                         } else {
                             t.text_primary
                         };
                         let action = it.action.clone();
-                        let tip = it.label.clone();
+                        let tip = if is_run_cta {
+                            if is_recording {
+                                "Stop active live transcription".into()
+                            } else {
+                                format!("Start live transcription ({label_txt})")
+                            }
+                        } else {
+                            it.label.clone()
+                        };
                         let btn = div()
-                            .id(SharedString::from(format!("ftb-{}", it.id)))
+                            .id(SharedString::from(format!("ftb-{slot:?}-{}", it.id)))
                             .h(px(26.0))
-                            .when(it.show_text, |d| d.px(px(9.0)))
-                            .when(!it.show_text, |d| d.w(px(26.0)))
+                            .when(it.show_text || is_run_cta, |d| d.px(px(10.0)))
+                            .when(!it.show_text && !is_run_cta, |d| d.w(px(26.0)))
                             .when(it.expand, |d| d.flex_1())
                             .rounded(px(5.0))
                             .bg(bg_col)
                             .border_1()
-                            .border_color(if active { t.accent } else { t.border_control })
+                            .border_color(if is_run_cta && is_recording {
+                                t.danger
+                            } else if active {
+                                t.accent
+                            } else {
+                                t.border_control
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
                             .gap(px(5.0))
                             .cursor_pointer()
                             .hover(move |s| {
-                                if active {
+                                if is_run_cta && is_recording {
+                                    s.bg(t.danger)
+                                } else if active {
                                     s.bg(t.accent_hover)
                                 } else {
                                     s.bg(t.bg_control_hover)
@@ -1145,8 +1448,8 @@ impl Render for OverlayToolbarWindow {
                             .on_click(cx.listener(move |this, _, win, cx| {
                                 this.execute_action(&action, win, cx);
                             }))
-                            .child(fluent_icon(&it.icon, 13.0, fg_col))
-                            .when(it.show_text, |d| {
+                            .child(fluent_icon(icon_name, 13.0, fg_col))
+                            .when(it.show_text || is_run_cta, |d| {
                                 d.child(
                                     div()
                                         .text_size(px(11.0))
@@ -1175,16 +1478,25 @@ impl Render for OverlayToolbarWindow {
 // ---------------------------------------------------------------------------
 pub struct OverlayContextMenuWindow {
     state: Arc<Mutex<AppState>>,
+    slot: OverlaySlot,
     had_focus: bool,
 }
 
 impl OverlayContextMenuWindow {
-    pub fn open(state: Arc<Mutex<AppState>>, screen_pos: Point<Pixels>, cx: &mut App) {
+    pub fn open(
+        state: Arc<Mutex<AppState>>,
+        slot: OverlaySlot,
+        screen_pos: Point<Pixels>,
+        cx: &mut App,
+    ) {
         if let Some(prev) = state.lock().overlay_ctx_win.take() {
-            let _ = prev.update(cx, |_, win, _| win.remove_window());
+            let _ = prev.update(cx, |_, win, _| {
+                hide_window_to_tray(win);
+                win.remove_window();
+            });
         }
 
-        let bounds = Bounds::new(screen_pos, size(px(250.0), px(382.0)));
+        let bounds = Bounds::new(screen_pos, size(px(260.0), px(458.0)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -1202,22 +1514,27 @@ impl OverlayContextMenuWindow {
             apply_overlay_window_flags(window, true, false);
             cx.new(|cx| {
                 let st_drop = Arc::clone(&st);
-                cx.on_release(move |_, _| {
+                cx.on_release(move |_: &mut OverlayContextMenuWindow, _| {
                     st_drop.lock().overlay_ctx_win = None;
                 })
                 .detach();
                 let st_blur = Arc::clone(&st);
-                cx.observe_window_activation(window, move |this: &mut OverlayContextMenuWindow, win, _| {
-                    if win.is_window_active() {
-                        this.had_focus = true;
-                    } else if this.had_focus {
-                        st_blur.lock().overlay_ctx_win = None;
-                        win.remove_window();
-                    }
-                })
+                cx.observe_window_activation(
+                    window,
+                    move |this: &mut OverlayContextMenuWindow, win, _| {
+                        if win.is_window_active() {
+                            this.had_focus = true;
+                        } else if this.had_focus {
+                            st_blur.lock().overlay_ctx_win = None;
+                            hide_window_to_tray(win);
+                            win.remove_window();
+                        }
+                    },
+                )
                 .detach();
                 OverlayContextMenuWindow {
                     state: st,
+                    slot,
                     had_focus: false,
                 }
             })
@@ -1233,10 +1550,12 @@ impl Render for OverlayContextMenuWindow {
             (s.config.theme, s.config.overlay.clone(), s.config.overlay_mode)
         };
         let t = FluentTheme::from_mode(theme_mode);
+        let slot = self.slot;
 
         let item = |id: &'static str,
                     checked: Option<bool>,
                     label: String,
+                    danger: bool,
                     on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
             div()
                 .id(id)
@@ -1252,7 +1571,12 @@ impl Render for OverlayContextMenuWindow {
                 .child(div().w(px(14.0)).when(checked == Some(true), |d| {
                     d.child(fluent_icon("check", 12.0, t.accent))
                 }))
-                .child(div().text_xs().text_color(t.text_primary).child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if danger { t.danger } else { t.text_primary })
+                        .child(label),
+                )
         };
 
         div()
@@ -1268,6 +1592,7 @@ impl Render for OverlayContextMenuWindow {
             .gap(px(1.0))
             .on_key_down(|ev, win, _| {
                 if ev.keystroke.key == "escape" {
+                    hide_window_to_tray(win);
                     win.remove_window();
                 }
             })
@@ -1275,7 +1600,9 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-combined",
                 Some(mode != OverlayMode::Separate),
                 "Combined Mode (1 Window)".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, cx| {
+                    hide_window_to_tray(win);
                     win.remove_window();
                     SubtitleOverlayWindow::open(this.state.clone(), OverlayMode::Bilingual, cx);
                 })),
@@ -1284,17 +1611,34 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-separate",
                 Some(mode == OverlayMode::Separate),
                 "Separate Mode (2 Windows: Source + TL)".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, cx| {
+                    hide_window_to_tray(win);
                     win.remove_window();
                     SubtitleOverlayWindow::open(this.state.clone(), OverlayMode::Separate, cx);
                 })),
             ))
             .child(div().my(px(3.0)).h(px(1.0)).bg(t.border_subtle))
             .child(item(
+                "dctx-substyle",
+                Some(ov.subtitle_style_enabled),
+                "YouTube Subtitle Style".into(),
+                false,
+                Box::new(cx.listener(|this, _, win, _| {
+                    let mut s = this.state.lock();
+                    s.config.overlay.subtitle_style_enabled =
+                        !s.config.overlay.subtitle_style_enabled;
+                    s.save_all();
+                    hide_window_to_tray(win);
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
                 "dctx-toolbar",
                 Some(ov.show_toolbar),
                 "Show Floating Toolbar".into(),
-                Box::new(cx.listener(|this, _, win, cx| {
+                false,
+                Box::new(cx.listener(move |this, _, win, cx| {
                     let show = {
                         let mut s = this.state.lock();
                         s.config.overlay.show_toolbar = !s.config.overlay.show_toolbar;
@@ -1302,10 +1646,14 @@ impl Render for OverlayContextMenuWindow {
                         s.config.overlay.show_toolbar
                     };
                     if show {
-                        OverlayToolbarWindow::open(this.state.clone(), None, cx);
-                    } else if let Some(h) = this.state.lock().overlay_toolbar_win.take() {
-                        let _ = h.update(cx, |_, w, _| w.remove_window());
+                        OverlayToolbarWindow::open_for_slot(this.state.clone(), slot, None, cx);
+                    } else if let Some(h) = slot.take_toolbar_handle(&mut this.state.lock()) {
+                        let _ = h.update(cx, |_, w, _| {
+                            hide_window_to_tray(w);
+                            w.remove_window();
+                        });
                     }
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
@@ -1313,11 +1661,13 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-hover",
                 Some(ov.show_controls_on_hover),
                 "Show Controls on Hover".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, _| {
                     let mut s = this.state.lock();
                     s.config.overlay.show_controls_on_hover =
                         !s.config.overlay.show_controls_on_hover;
                     s.save_all();
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
@@ -1325,10 +1675,12 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-ct",
                 Some(ov.click_through),
                 "Click-through (pass clicks)".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, _| {
                     let mut s = this.state.lock();
                     s.config.overlay.click_through = !s.config.overlay.click_through;
                     s.save_all();
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
@@ -1336,10 +1688,12 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-lock",
                 Some(ov.lock_position),
                 "Lock Position & Size".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, _| {
                     let mut s = this.state.lock();
                     s.config.overlay.lock_position = !s.config.overlay.lock_position;
                     s.save_all();
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
@@ -1347,10 +1701,12 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-pin",
                 Some(ov.always_on_top),
                 "Pinned (Always on Top)".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, _| {
                     let mut s = this.state.lock();
                     s.config.overlay.always_on_top = !s.config.overlay.always_on_top;
                     s.save_all();
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
@@ -1359,6 +1715,7 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-idle-op",
                 None,
                 format!("Idle Fill Opacity ({:.0}%)  [+15%]", ov.opacity * 100.0),
+                false,
                 Box::new(cx.listener(|this, _, _, cx| {
                     let mut s = this.state.lock();
                     let next = s.config.overlay.opacity + 0.15;
@@ -1371,6 +1728,7 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-border-op",
                 None,
                 format!("Border Opacity ({:.0}%)  [+20%]", ov.border_opacity * 100.0),
+                false,
                 Box::new(cx.listener(|this, _, _, cx| {
                     let mut s = this.state.lock();
                     let next = s.config.overlay.border_opacity + 0.20;
@@ -1384,8 +1742,10 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-show-main",
                 None,
                 "Show Main Window".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, _| {
                     let _ = this.state.lock().ui_tx.send(UiEvent::ShowMainWindow);
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
@@ -1393,12 +1753,14 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-cust-tb",
                 None,
                 "Customize Toolbar...".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, _| {
                     let _ = this
                         .state
                         .lock()
                         .ui_tx
                         .send(UiEvent::OpenSettingsSection(SettingsSection::OverlayToolbar));
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
@@ -1406,23 +1768,41 @@ impl Render for OverlayContextMenuWindow {
                 "dctx-settings",
                 None,
                 "Overlay Settings".into(),
+                false,
                 Box::new(cx.listener(|this, _, win, _| {
                     let _ = this
                         .state
                         .lock()
                         .ui_tx
                         .send(UiEvent::OpenSettingsSection(SettingsSection::Overlays));
+                    hide_window_to_tray(win);
                     win.remove_window();
                 })),
             ))
+            .child(div().my(px(3.0)).h(px(1.0)).bg(t.border_subtle))
             .child(item(
-                "dctx-close",
+                "dctx-close-this",
                 None,
-                "Close Overlays".into(),
+                format!("Close This Window ({})", slot.title_tag()),
+                true,
+                Box::new(cx.listener(move |this, _, win, cx| {
+                    hide_window_to_tray(win);
+                    win.remove_window();
+                    SubtitleOverlayWindow::close_slot(&this.state, slot, cx);
+                })),
+            ))
+            .child(item(
+                "dctx-close-all",
+                None,
+                "Close All Overlays".into(),
+                true,
                 Box::new(cx.listener(|this, _, win, cx| {
+                    hide_window_to_tray(win);
                     win.remove_window();
                     SubtitleOverlayWindow::close_all(&this.state, cx);
-                    this.state.lock().set_notice(InfoSeverity::Info, "Closed subtitle overlays.");
+                    this.state
+                        .lock()
+                        .set_notice(InfoSeverity::Info, "Closed subtitle overlays.");
                 })),
             ))
     }

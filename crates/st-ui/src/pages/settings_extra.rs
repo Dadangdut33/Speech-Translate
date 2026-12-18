@@ -4,7 +4,7 @@ use crate::dropdown_window::{
 };
 use crate::fluent::*;
 use crate::state::InfoSeverity;
-use crate::task_editor_window::{CustomTaskEditorWindow, ToolbarItemEditorWindow};
+use crate::task_editor_window::ToolbarItemEditorWindow;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{
@@ -1545,24 +1545,37 @@ pub fn render_overlay_toolbar_settings(
                 OverlayToolbarAction::DividerLine => {
                     r = r.child(div().w(px(1.0)).h(px(18.0)).bg(t.border_control));
                 }
+                OverlayToolbarAction::AudioDevice => {
+                    r = r.child(
+                        combo_trigger_with_leading(
+                            t,
+                            Some(fluent_icon("mic", 12.0, t.accent).into_any_element()),
+                            "Default Mic",
+                            false,
+                        )
+                        .w(px(116.0))
+                        .h(px(26.0))
+                        .px(px(6.0)),
+                    );
+                }
                 OverlayToolbarAction::SourceLanguage => {
                     r = r.child(
-                        combo_trigger(t, "AUTO", false)
-                            .w(px(84.0))
+                        combo_trigger_with_flag(t, Some("auto"), "AUTO", false)
+                            .w(px(86.0))
                             .h(px(26.0))
-                            .px(px(8.0)),
+                            .px(px(6.0)),
                     );
                 }
                 OverlayToolbarAction::TargetLanguage => {
                     r = r.child(
-                        combo_trigger(t, "EN", false)
-                            .w(px(84.0))
+                        combo_trigger_with_flag(t, Some("en"), "EN", false)
+                            .w(px(86.0))
                             .h(px(26.0))
-                            .px(px(8.0)),
+                            .px(px(6.0)),
                     );
                 }
                 _ => {
-                    let is_primary = matches!(it.action, OverlayToolbarAction::ModeSwitch);
+                    let is_primary = matches!(it.action, OverlayToolbarAction::RunTask);
                     let bg = if !it.bg_color_hex.is_empty() {
                         parse_hex_color(&it.bg_color_hex, t.bg_control)
                     } else if is_primary {
@@ -1934,255 +1947,6 @@ pub fn render_overlay_toolbar_settings(
                 .overflow_hidden()
                 .child(rows),
         )
-}
-
-// ---------------------------------------------------------------------------
-// SHAREX-STYLE CUSTOM TASKS PAGE (Dedicated Modal Window, Separate From Built-ins)
-// ---------------------------------------------------------------------------
-pub fn render_custom_tasks_settings(
-    app: &mut SpeechTranslateApp,
-    t: FluentTheme,
-    cx: &mut Context<SpeechTranslateApp>,
-) -> Div {
-    let tasks = app.state.lock().custom_tasks.clone();
-
-    let mut task_list = div().flex().flex_col().gap(px(8.0));
-    if tasks.is_empty() {
-        task_list = task_list.child(
-            div()
-                .p(px(20.0))
-                .rounded(px(6.0))
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_subtle)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child("No custom task presets yet"),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child("Built-in actions stay in Hotkeys and Overlay Toolbar. Create custom presets here when you want a one-click or hotkey task with its own ASR, Translator, Language, or After-Task overrides."),
-                )
-                .child(
-                    fluent_btn(t, true)
-                        .id("ct-empty-new")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            CustomTaskEditorWindow::open(this.state.clone(), None, cx);
-                        }))
-                        .child(fluent_icon("plus", 12.0, t.accent_text))
-                        .child("Create Custom Task"),
-                ),
-        );
-    } else {
-        for task in &tasks {
-            let tid_edit = task.id.clone();
-            let tid_dup = task.id.clone();
-            let tid_run = task.id.clone();
-            let tid_del = task.id.clone();
-
-            let mut ov_badges = div().flex().items_center().gap(px(4.0)).flex_wrap();
-            if task.override_capture {
-                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, format!("Capture: {}", task.capture_source)));
-            }
-            if task.override_asr {
-                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, "ASR Override"));
-            }
-            if task.override_translator {
-                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, "Translator Override"));
-            }
-            if task.override_languages {
-                ov_badges = ov_badges.child(badge(
-                    t.bg_control,
-                    t.accent,
-                    format!("{} -> {}", task.source_language.to_uppercase(), task.target_language.to_uppercase()),
-                ));
-            }
-            if task.override_overlay_mode {
-                ov_badges = ov_badges.child(badge(t.bg_control, t.text_secondary, format!("Overlay: {}", task.overlay_mode)));
-            }
-            if task.after_workflow.override_enabled {
-                ov_badges = ov_badges.child(badge(rgba(0x22d3ee1f), t.accent, "After-Task Override"));
-            }
-
-            task_list = task_list.child(
-                div()
-                    .p(px(12.0))
-                    .rounded(px(6.0))
-                    .bg(t.bg_card)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .child(task.name.clone()),
-                                    )
-                                    .when(!task.hotkey.is_empty(), |d| {
-                                        d.child(badge(rgba(0x22d3ee1f), t.accent, task.hotkey.clone()))
-                                    }),
-                            )
-                            .when(!task.description.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(t.text_muted)
-                                        .child(task.description.clone()),
-                                )
-                            })
-                            .child(ov_badges),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                guarded_btn(
-                                    t,
-                                    SharedString::from(format!("ct-edit-{tid_edit}")),
-                                    false,
-                                    ActionGuard::ready("Open ShareX-style Task Settings modal window"),
-                                    cx.listener(move |this, _, _, cx| {
-                                        CustomTaskEditorWindow::open(
-                                            this.state.clone(),
-                                            Some(tid_edit.clone()),
-                                            cx,
-                                        );
-                                    }),
-                                )
-                                .h(px(26.0))
-                                .px(px(10.0))
-                                .child("Edit..."),
-                            )
-                            .child(
-                                guarded_icon_btn(
-                                    t,
-                                    SharedString::from(format!("ct-dup-{tid_dup}")),
-                                    "copy",
-                                    false,
-                                    ActionGuard::ready("Duplicate custom task preset"),
-                                    cx.listener(move |this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        if let Some(mut copy) =
-                                            s.custom_tasks.iter().find(|x| x.id == tid_dup).cloned()
-                                        {
-                                            let n = s.custom_tasks.len() + 1;
-                                            copy.id = format!("custom-task-{n}");
-                                            copy.name = format!("{} (Copy)", copy.name);
-                                            s.custom_tasks.push(copy);
-                                            s.save_all();
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                                .w(px(26.0))
-                                .h(px(26.0)),
-                            )
-                            .child(
-                                guarded_btn(
-                                    t,
-                                    SharedString::from(format!("ct-run-{tid_run}")),
-                                    true,
-                                    ActionGuard::ready("Run this custom preset now"),
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.run_custom_task(&tid_run, cx);
-                                    }),
-                                )
-                                .h(px(26.0))
-                                .px(px(10.0))
-                                .child("Run"),
-                            )
-                            .child(
-                                guarded_icon_btn(
-                                    t,
-                                    SharedString::from(format!("ct-del-{tid_del}")),
-                                    "trash",
-                                    false,
-                                    ActionGuard::ready("Delete this custom task preset"),
-                                    cx.listener(move |this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.custom_tasks.retain(|x| x.id != tid_del);
-                                        s.save_all();
-                                        cx.notify();
-                                    }),
-                                )
-                                .w(px(26.0))
-                                .h(px(26.0)),
-                            ),
-                    ),
-            );
-        }
-    }
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child("Custom Task Presets"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_muted)
-                                .child("User-created ShareX-style presets with independent overrides (ASR, Translator, Languages, Overlay Mode, After-Task actions). Completely separate from built-in actions."),
-                        ),
-                )
-                .child(
-                    fluent_btn(t, true)
-                        .id("ct-open-new-modal")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            CustomTaskEditorWindow::open(this.state.clone(), None, cx);
-                        }))
-                        .child(fluent_icon("plus", 12.0, t.accent_text))
-                        .child("New Custom Task..."),
-                ),
-        )
-        .child(task_list)
 }
 
 fn fmt_duration_short(secs: u64) -> String {
