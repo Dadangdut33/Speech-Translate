@@ -1,0 +1,94 @@
+//! Regression tests for AppConfig defaults, base_dir path derivation, per-method language
+//! catalogs, and real `base_hallucination_filter.json` seeding & custom tag filtering.
+
+use st_core::{
+    AppConfig, AppPaths, HallucinationFilterPack, LanguageCache, ModelKind, ModelRuntime,
+    ModelSource, ModelSpec, Quantization, TranslatorKind, is_hallucination_in_packs,
+    languages_for_asr_model, languages_for_asr_runtime, languages_for_translator,
+};
+use std::path::PathBuf;
+
+#[test]
+fn app_defaults_and_base_dir_subpaths_follow_base_dir() {
+    let cfg = AppConfig::default();
+    assert!(cfg.close_to_tray, "close_to_tray must be enabled by default");
+    assert!(cfg.check_updates_on_start);
+
+    let custom_base = PathBuf::from("D:/SpeechTranslateCustomBase");
+    let paths = AppPaths::resolve_from_base(custom_base.clone(), None, None);
+    assert_eq!(paths.base_dir, custom_base);
+    assert_eq!(paths.models_dir, custom_base.join("models"));
+    assert_eq!(paths.runtimes_dir, custom_base.join("runtimes"));
+    assert_eq!(paths.hallucinations_dir, custom_base.join("hallucinations"));
+    assert_eq!(paths.cache_dir, custom_base.join("cache"));
+}
+
+#[test]
+fn language_catalogs_differ_by_asr_model_and_translator() {
+    let cache = LanguageCache::default();
+
+    let en_spec = ModelSpec {
+        id: "whisper-small-en".into(),
+        display_name: "Whisper Small EN".into(),
+        description: "English-only test model".into(),
+        kind: ModelKind::Asr,
+        runtime: ModelRuntime::WhisperCpp,
+        quantization: Quantization::Q5_1,
+        source: ModelSource::LocalPath { path: ".".into() },
+        sha256: None,
+        size_mb: 190,
+        vram_mb: 450,
+        languages: vec!["en".into()],
+        supports_translate_to_en: false,
+        supports_word_timestamps: true,
+        supports_streaming: false,
+        params: Default::default(),
+        is_user_defined: false,
+        is_modified: false,
+        tags: Vec::new(),
+    };
+    let multi_spec = ModelSpec {
+        id: "whisper-large-v3-turbo".into(),
+        languages: vec!["multilingual".into()],
+        ..en_spec.clone()
+    };
+
+    let en_only = languages_for_asr_model(&en_spec, &cache);
+    let multi = languages_for_asr_model(&multi_spec, &cache);
+    assert!(en_only.len() <= 3, "English-only model must not list 99 languages");
+    assert!(multi.len() > 40, "Multilingual whisper must list broad language set");
+
+    let sensevoice = languages_for_asr_runtime(&ModelRuntime::OnnxSenseVoice, &cache);
+    assert!(!sensevoice.is_empty());
+
+    let deepl_langs = languages_for_translator(&TranslatorKind::DeepL, &cache);
+    let google_langs = languages_for_translator(&TranslatorKind::Google, &cache);
+    assert_ne!(
+        deepl_langs.len(),
+        google_langs.len(),
+        "DeepL and Google must expose distinct per-translator language lists"
+    );
+}
+
+#[test]
+fn base_hallucination_filter_pack_seeds_real_phrases_and_filters_accurately() {
+    let packs = HallucinationFilterPack::default_packs();
+    assert_eq!(packs.len(), 1, "Default packs should contain strictly the Base Filter pack");
+    let base = &packs[0];
+    assert_eq!(base.id, "base-filter");
+    assert!(base.rules.len() > 200, "Base filter must contain full embedded JSON phrases");
+
+    let active_ids = vec!["base-filter".to_string()];
+    assert!(is_hallucination_in_packs(
+        &packs,
+        &active_ids,
+        "en",
+        "Thanks for watching!",
+    ));
+    assert!(!is_hallucination_in_packs(
+        &packs,
+        &active_ids,
+        "en",
+        "Let's review the architecture diagram together.",
+    ));
+}
