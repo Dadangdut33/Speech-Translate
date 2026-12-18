@@ -5544,6 +5544,7 @@ dependencies = [
  "open",
  "parking_lot",
  "raw-window-handle",
+ "reqwest",
  "rfd",
  "serde_json",
  "st-asr",

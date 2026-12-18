@@ -21,6 +21,7 @@ tokio-util.workspace = true
 parking_lot.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
+reqwest.workspace = true
 tracing.workspace = true
 open.workspace = true
 

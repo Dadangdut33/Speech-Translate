@@ -1,4 +1,4 @@
-use crate::fluent::parse_hex_color;
+use crate::fluent::{fluent_icon, parse_hex_color};
 use crate::platform::apply_overlay_window_flags;
 use crate::state::AppState;
 use gpui::prelude::FluentBuilder;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Detached, frameless, transparent floating Subtitle Overlay Window.
-/// Supports Bilingual / TC-only / TL-only, Speaker Color Chips, Opacity, and Clear Text (#85).
+/// Supports Bilingual / TC-only / TL-only, Speaker Color Chips, Opacity, Always-on-top, and Clear (#85).
 pub struct SubtitleOverlayWindow {
     state: Arc<Mutex<AppState>>,
     mode: OverlayMode,
@@ -47,7 +47,6 @@ impl SubtitleOverlayWindow {
         cx.open_window(options, move |window, cx| {
             apply_overlay_window_flags(window, always_on_top, click_through);
             cx.new(|cx| {
-                // Periodic 150ms UI tick so live segments appear immediately in the overlay.
                 cx.spawn(async move |weak, cx| loop {
                     cx.background_executor().timer(Duration::from_millis(150)).await;
                     let ok = weak.update(cx, |_, cx| cx.notify()).is_ok();
@@ -90,7 +89,7 @@ impl Render for SubtitleOverlayWindow {
             ..bg_base
         };
         let tc_color = parse_hex_color(&overlay_cfg.text_color_hex, rgb(0xffffff));
-        let tl_color = parse_hex_color(&overlay_cfg.translated_color_hex, rgb(0x4cc2ff));
+        let tl_color = parse_hex_color(&overlay_cfg.translated_color_hex, rgb(0x22d3ee));
 
         let mut lines = div().flex().flex_col().gap(px(6.0)).flex_1().overflow_hidden();
 
@@ -110,8 +109,8 @@ impl Render for SubtitleOverlayWindow {
                     let sp = speakers.iter().find(|x| &x.id == sid);
                     let name = sp.map(|x| x.display_name.clone()).unwrap_or_else(|| sid.clone());
                     let color = sp
-                        .map(|x| parse_hex_color(&x.color_hex, rgb(0x4cc2ff)))
-                        .unwrap_or_else(|| rgb(0x4cc2ff));
+                        .map(|x| parse_hex_color(&x.color_hex, rgb(0x22d3ee)))
+                        .unwrap_or_else(|| rgb(0x22d3ee));
                     Some(
                         div()
                             .px(px(6.0))
@@ -161,7 +160,7 @@ impl Render for SubtitleOverlayWindow {
         apply_overlay_window_flags(window, self.always_on_top, self.click_through);
         div()
             .size_full()
-            .rounded(px(12.0))
+            .rounded(px(10.0))
             .bg(bg)
             .border_1()
             .border_color(rgba(0xffffff22))
@@ -170,25 +169,24 @@ impl Render for SubtitleOverlayWindow {
             .flex()
             .flex_col()
             .gap(px(6.0))
-            // Minimal hover/header bar for quick overlay controls (#85 Clear Text, Opacity, Close)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_xs()
+                    .text_size(px(11.0))
                     .text_color(rgba(0xffffff88))
                     .child(format!(
-                        "Subtitle Overlay • {:?} • Opacity {:.0}%{}",
+                        "Subtitle Overlay · {:?} · {:.0}%{}",
                         self.mode,
                         self.opacity * 100.0,
-                        if self.always_on_top { " • 📌" } else { "" }
+                        if self.always_on_top { " · Pinned" } else { "" }
                     ))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(5.0))
                             .child(
                                 div()
                                     .id("ov-op-down")
@@ -201,7 +199,7 @@ impl Render for SubtitleOverlayWindow {
                                         this.opacity = (this.opacity - 0.1).max(0.2);
                                         cx.notify();
                                     }))
-                                    .child("−"),
+                                    .child("-"),
                             )
                             .child(
                                 div()
@@ -220,22 +218,41 @@ impl Render for SubtitleOverlayWindow {
                             .child(
                                 div()
                                     .id("ov-pin")
-                                    .px(px(7.0))
-                                    .py(px(2.0))
+                                    .w(px(24.0))
+                                    .h(px(20.0))
                                     .rounded(px(4.0))
-                                    .bg(if self.always_on_top { rgba(0x4cc2ff44) } else { rgba(0xffffff15) })
+                                    .bg(if self.always_on_top {
+                                        rgba(0x22d3ee38)
+                                    } else {
+                                        rgba(0xffffff15)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.always_on_top = !this.always_on_top;
-                                        apply_overlay_window_flags(window, this.always_on_top, this.click_through);
+                                        apply_overlay_window_flags(
+                                            window,
+                                            this.always_on_top,
+                                            this.click_through,
+                                        );
                                         cx.notify();
                                     }))
-                                    .child("📌"),
+                                    .child(fluent_icon(
+                                        "pin",
+                                        12.0,
+                                        if self.always_on_top {
+                                            rgb(0x22d3ee)
+                                        } else {
+                                            rgba(0xffffffaa)
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
                                     .id("ov-clear")
-                                    .px(px(8.0))
+                                    .px(px(7.0))
                                     .py(px(2.0))
                                     .rounded(px(4.0))
                                     .bg(rgba(0xffffff18))
@@ -249,20 +266,23 @@ impl Render for SubtitleOverlayWindow {
                             .child(
                                 div()
                                     .id("ov-close")
-                                    .px(px(7.0))
-                                    .py(px(2.0))
+                                    .w(px(22.0))
+                                    .h(px(20.0))
                                     .rounded(px(4.0))
-                                    .bg(rgba(0xff555533))
+                                    .bg(rgba(0xf8717133))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .cursor_pointer()
                                     .on_click(move |_, window, _| {
                                         window.remove_window();
                                     })
-                                    .child("✕"),
+                                    .child(fluent_icon("clear", 11.0, rgb(0xf87171))),
                             ),
                     ),
             )
             .child(lines)
-            .when(self.click_through, |d| d.border_color(rgba(0x4cc2ff66)))
+            .when(self.click_through, |d| d.border_color(rgba(0x22d3ee66)))
             .when(window.is_window_active(), |d| d.border_color(rgba(0xffffff38)))
     }
 }
