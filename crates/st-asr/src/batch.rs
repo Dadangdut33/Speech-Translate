@@ -2,8 +2,9 @@ use crate::diarization::OnlineSpeakerClusterer;
 use crate::{AsrError, AsrRequest, transcribe_with_spec};
 use st_audio::{DecodedAudio, decode_file_to_16khz_mono, segment_decoded_audio};
 use st_core::{
-    AppConfig, ExportOptions, HallucinationFilter, HallucinationFilterConfig, ModelSource, Profile,
-    Transcript, TranslatorKind, export_transcript_to_file, remove_repetitions,
+    AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilter, HallucinationFilterConfig,
+    ModelSource, Transcript, TranslatorKind, TranslatorProfile, export_transcript_to_file,
+    remove_repetitions,
 };
 use st_models::ModelRegistry;
 use st_translate::translate_texts;
@@ -26,13 +27,12 @@ pub struct BatchFileResult {
     pub exported_paths: Vec<PathBuf>,
 }
 
-/// Complete WhisperX-style VAD-chunked batch audio/video pipeline:
-/// Decode (Symphonia + native/FFmpeg OPUS #70) → Silence-boundary VAD chunking (#38) →
-/// ASR (whisper.cpp / Cloud / ONNX) → Diarization (#72) → Hallucination & Repetition Filters (#83/#89) →
-/// Batch Translation (DeepL/Yandex/Google/LLM #74/#86) → Atomic Multi-Format Export (.srt/.vtt/.ass/.lrc/.json).
+/// Complete WhisperX-style VAD-chunked batch audio/video pipeline using the selected
+/// per-engine `AsrEngineProfile` and `TranslatorProfile`.
 pub async fn process_media_file(
     path: &Path,
-    profile: &Profile,
+    asr_profile: &AsrEngineProfile,
+    translator_profile: &TranslatorProfile,
     config: &AppConfig,
     registry: &ModelRegistry,
     filter: &HallucinationFilter,
@@ -63,16 +63,34 @@ pub async fn process_media_file(
     }
 
     let model_item = registry
-        .get(&profile.asr_model_id)
-        .ok_or_else(|| AsrError::ModelNotInstalled(profile.asr_model_id.clone()))?;
-    let spec = model_item.spec;
-    let api_key = match &spec.source {
-        ModelSource::CloudApi { api_key_setting, .. } => config
-            .translator
-            .cloud_api_keys
-            .get(api_key_setting)
-            .cloned(),
-        _ => None,
+        .get(&asr_profile.model_id)
+        .ok_or_else(|| AsrError::ModelNotInstalled(asr_profile.model_id.clone()))?;
+    let mut spec = model_item.spec;
+    if !asr_profile.base_url.trim().is_empty() {
+        if let ModelSource::CloudApi {
+            ref mut base_url,
+            ref mut remote_model_name,
+            ..
+        } = spec.source
+        {
+            *base_url = asr_profile.base_url.clone();
+            if !asr_profile.remote_model.trim().is_empty() {
+                *remote_model_name = asr_profile.remote_model.clone();
+            }
+        }
+    }
+
+    let api_key = if !asr_profile.api_key.trim().is_empty() {
+        Some(asr_profile.api_key.clone())
+    } else {
+        match &spec.source {
+            ModelSource::CloudApi { api_key_setting, .. } => config
+                .translator
+                .cloud_api_keys
+                .get(api_key_setting)
+                .cloned(),
+            _ => None,
+        }
     };
 
     send_prog("VAD silence-boundary chunking...", 0, 1);
@@ -85,19 +103,16 @@ pub async fn process_media_file(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "Batch File".into());
-    let mut transcript = Transcript::new(title.clone(), profile.source_language.clone());
+    let mut transcript = Transcript::new(title.clone(), config.source_language.clone());
     transcript.media_path = Some(file_str.clone());
-    transcript.asr_model_id = Some(spec.id.clone());
-    if profile.enable_translate {
-        transcript.target_language = Some(profile.target_language.clone());
-        transcript.translator_id = Some(profile.translator.label().to_string());
+    transcript.asr_model_id = Some(asr_profile.dropdown_label());
+    if config.enable_translate {
+        transcript.target_language = Some(config.target_language.clone());
+        transcript.translator_id = Some(translator_profile.dropdown_label());
     }
 
     let mut diarizer = OnlineSpeakerClusterer::new(0.80, 8);
-    let params = profile
-        .asr_params_override
-        .clone()
-        .unwrap_or_else(|| spec.params.clone());
+    let params = asr_profile.params.clone();
 
     for (i, (start_ms, _end_ms, pcm_chunk)) in chunks.into_iter().enumerate() {
         if cancel.is_cancelled() {
@@ -106,13 +121,13 @@ pub async fn process_media_file(
         send_prog("Transcribing...", i + 1, total_chunks);
 
         let req = AsrRequest {
-            source_language: profile.source_language.clone(),
-            translate_to_english: profile.translator == TranslatorKind::WhisperNativeToEnglish,
+            source_language: config.source_language.clone(),
+            translate_to_english: translator_profile.kind == TranslatorKind::WhisperNativeToEnglish,
             time_offset_ms: start_ms,
             params: params.clone(),
         };
         let out = transcribe_with_spec(&spec, registry, api_key.as_deref(), &pcm_chunk, &req).await?;
-        let sp_id = if profile.enable_diarization {
+        let sp_id = if asr_profile.enable_diarization {
             let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&pcm_chunk);
             let id = diarizer.assign(&sig);
             transcript.ensure_speaker(&id);
@@ -131,7 +146,7 @@ pub async fn process_media_file(
 
     if config.enable_hallucination_filter {
         let fcfg = HallucinationFilterConfig::default();
-        let lang = profile.source_language.clone();
+        let lang = config.source_language.clone();
         transcript
             .segments
             .retain(|s| !filter.is_hallucination(&lang, &s.text, &fcfg));
@@ -140,19 +155,22 @@ pub async fn process_media_file(
         transcript.segments = remove_repetitions(transcript.segments, 1);
     }
 
-    if profile.enable_translate
-        && profile.translator != TranslatorKind::WhisperNativeToEnglish
+    if config.enable_translate
+        && translator_profile.kind != TranslatorKind::WhisperNativeToEnglish
         && !transcript.segments.is_empty()
     {
         send_prog("Translating...", total_chunks, total_chunks);
         let texts: Vec<String> = transcript.segments.iter().map(|s| s.text.clone()).collect();
+        let effective_tl_cfg = config_with_translator_profile(&config.translator, translator_profile);
+        let prompt = (!translator_profile.system_template.trim().is_empty())
+            .then_some(translator_profile.system_template.as_str());
         if let Ok(translated) = translate_texts(
-            &profile.translator,
-            &config.translator,
+            &translator_profile.kind,
+            &effective_tl_cfg,
             &texts,
-            &profile.source_language,
-            &profile.target_language,
-            profile.llm_prompt.as_deref(),
+            &config.source_language,
+            &config.target_language,
+            prompt,
         )
         .await
         {
@@ -166,8 +184,8 @@ pub async fn process_media_file(
     let export_dir = config.paths().exports_dir;
     let opts = ExportOptions {
         use_translated: false,
-        bilingual: profile.enable_translate,
-        include_speaker_labels: profile.enable_diarization,
+        bilingual: config.enable_translate,
+        include_speaker_labels: asr_profile.enable_diarization,
         max_chars_per_cue: None,
     };
     let mut exported_paths = Vec::new();
@@ -183,4 +201,49 @@ pub async fn process_media_file(
         decoded_audio,
         exported_paths,
     })
+}
+
+/// Overlay a specific `TranslatorProfile` onto `TranslatorConfig` so each profile uses its own
+/// API key, base URL, model, and prompt template transparently.
+pub fn config_with_translator_profile(
+    base: &st_core::TranslatorConfig,
+    prof: &TranslatorProfile,
+) -> st_core::TranslatorConfig {
+    let mut cfg = base.clone();
+    match prof.kind {
+        TranslatorKind::DeepL => {
+            if !prof.api_key.trim().is_empty() {
+                cfg.deepl_api_key = prof.api_key.clone();
+            }
+        }
+        TranslatorKind::Yandex => {
+            if !prof.api_key.trim().is_empty() {
+                cfg.yandex_api_key = prof.api_key.clone();
+            }
+        }
+        TranslatorKind::LibreTranslate => {
+            if !prof.base_url.trim().is_empty() {
+                cfg.libre_url = prof.base_url.clone();
+            }
+            if !prof.api_key.trim().is_empty() {
+                cfg.libre_api_key = prof.api_key.clone();
+            }
+        }
+        TranslatorKind::LlmOpenAiCompat => {
+            if !prof.base_url.trim().is_empty() {
+                cfg.llm.base_url = prof.base_url.clone();
+            }
+            if !prof.api_key.trim().is_empty() {
+                cfg.llm.api_key = prof.api_key.clone();
+            }
+            if !prof.model.trim().is_empty() {
+                cfg.llm.model = prof.model.clone();
+            }
+            if !prof.system_template.trim().is_empty() {
+                cfg.llm.system_prompt = prof.system_template.clone();
+            }
+        }
+        _ => {}
+    }
+    cfg
 }

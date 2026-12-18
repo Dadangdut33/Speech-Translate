@@ -345,6 +345,16 @@ impl AppPaths {
     }
 }
 
+fn default_lang_auto() -> String {
+    "auto".into()
+}
+fn default_lang_en() -> String {
+    "en".into()
+}
+fn default_true_cfg() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub config_version: u32,
@@ -360,6 +370,18 @@ pub struct AppConfig {
     pub export_formats: Vec<ExportFormat>,
     pub enable_hallucination_filter: bool,
     pub enable_repetition_removal: bool,
+    #[serde(default = "default_lang_auto")]
+    pub source_language: String,
+    #[serde(default = "default_lang_en")]
+    pub target_language: String,
+    #[serde(default)]
+    pub capture_mode: AudioCaptureMode,
+    #[serde(default)]
+    pub overlay_mode: OverlayMode,
+    #[serde(default = "default_true_cfg")]
+    pub enable_transcribe: bool,
+    #[serde(default = "default_true_cfg")]
+    pub enable_translate: bool,
     pub audio: AudioConfig,
     pub translator: TranslatorConfig,
     pub overlay: OverlayConfig,
@@ -388,6 +410,12 @@ impl Default for AppConfig {
             ],
             enable_hallucination_filter: true,
             enable_repetition_removal: true,
+            source_language: "auto".into(),
+            target_language: "en".into(),
+            capture_mode: AudioCaptureMode::Microphone,
+            overlay_mode: OverlayMode::Bilingual,
+            enable_transcribe: true,
+            enable_translate: true,
             audio: AudioConfig::default(),
             translator: TranslatorConfig::default(),
             overlay: OverlayConfig::default(),

@@ -1,5 +1,5 @@
-use crate::config::{AudioCaptureMode, OverlayMode, TranslatorKind};
-use crate::model_spec::ModelInferenceParams;
+use crate::config::TranslatorKind;
+use crate::model_spec::{ComputeDevice, ModelInferenceParams};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use thiserror::Error;
@@ -18,174 +18,421 @@ pub enum ProfileError {
     Json(#[from] serde_json::Error),
 }
 
-/// A named, quick-switchable preset bundling ASR model, inference overrides, translation, audio,
-/// diarization/alignment, TTS/S2S, and subtitle overlay preferences.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    /// Selected ASR model ID from the transparent Model Registry.
-    pub asr_model_id: String,
-    /// Optional per-profile inference parameter overrides (merged over the model's defaults).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asr_params_override: Option<ModelInferenceParams>,
-    /// Source language (`"auto"`, `"en"`, `"ja"`, etc.).
-    pub source_language: String,
-    /// Target translation language (`"en"`, `"id"`, `"ja"`, etc.).
-    pub target_language: String,
-    pub enable_transcribe: bool,
-    pub enable_translate: bool,
-    pub translator: TranslatorKind,
-    /// Optional local NMT model ID when `translator == TranslatorKind::LocalOnnxNmt`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_nmt_model_id: Option<String>,
-    /// Optional custom LLM system prompt for subtitle-context translation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_prompt: Option<String>,
-    pub capture_mode: AudioCaptureMode,
-    pub enable_vad: bool,
-    pub vad_model_id: String,
-    pub vad_threshold: f32,
-    pub enable_forced_alignment: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alignment_model_id: Option<String>,
-    pub enable_diarization: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diarization_model_id: Option<String>,
-    pub enable_s2s_tts: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tts_model_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tts_voice: Option<String>,
-    pub overlay_mode: OverlayMode,
+/// Which ASR backend family an ASR profile belongs to (maps to Settings -> Speech & ASR tabs).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum AsrBackendTab {
+    WhisperCpp,
+    OnnxLocal,
+    CloudOpenAi,
 }
 
-impl Profile {
-    pub fn default_profiles() -> Vec<Profile> {
-        vec![
-            Profile {
-                id: "balanced-local".into(),
-                name: "Balanced Local (Low VRAM)".into(),
-                description: "Quantized Whisper Small Q5_1 + Google Translate. Fast on 2-4GB VRAM or modern CPUs.".into(),
-                asr_model_id: "whisper-small-q5_1".into(),
-                asr_params_override: None,
-                source_language: "auto".into(),
-                target_language: "en".into(),
-                enable_transcribe: true,
-                enable_translate: true,
-                translator: TranslatorKind::Google,
-                local_nmt_model_id: None,
-                llm_prompt: None,
-                capture_mode: AudioCaptureMode::Microphone,
-                enable_vad: true,
-                vad_model_id: "silero-vad-v5".into(),
-                vad_threshold: 0.55,
-                enable_forced_alignment: false,
-                alignment_model_id: Some("wav2vec2-align-en".into()),
-                enable_diarization: false,
-                diarization_model_id: Some("pyannote-diarize-v3".into()),
-                enable_s2s_tts: false,
-                tts_model_id: Some("kokoro-82m-onnx".into()),
-                tts_voice: Some("af_heart".into()),
-                overlay_mode: OverlayMode::Bilingual,
-            },
-            Profile {
-                id: "fast-cpu-edge".into(),
-                name: "Ultra-Fast CPU (Moonshine / Tiny)".into(),
-                description: "Built for CPU-only laptops & low-end hardware (#43, #76).".into(),
-                asr_model_id: "whisper-tiny-q5_1".into(),
-                asr_params_override: None,
-                source_language: "en".into(),
-                target_language: "id".into(),
-                enable_transcribe: true,
-                enable_translate: true,
-                translator: TranslatorKind::Google,
-                local_nmt_model_id: None,
-                llm_prompt: None,
-                capture_mode: AudioCaptureMode::Microphone,
-                enable_vad: true,
-                vad_model_id: "silero-vad-v5".into(),
-                vad_threshold: 0.6,
-                enable_forced_alignment: false,
-                alignment_model_id: None,
-                enable_diarization: false,
-                diarization_model_id: None,
-                enable_s2s_tts: false,
-                tts_model_id: Some("piper-en-amy".into()),
-                tts_voice: None,
-                overlay_mode: OverlayMode::Bilingual,
-            },
-            Profile {
-                id: "meeting-diarization".into(),
-                name: "Meeting & Podcast (WhisperX + Speakers)".into(),
-                description: "Large-v3-Turbo Q5_0 + Forced Alignment + Speaker Diarization + DeepL (#38, #72, #86, #94).".into(),
-                asr_model_id: "whisper-large-v3-turbo-q5_0".into(),
-                asr_params_override: None,
-                source_language: "auto".into(),
-                target_language: "en".into(),
-                enable_transcribe: true,
-                enable_translate: true,
-                translator: TranslatorKind::DeepL,
-                local_nmt_model_id: None,
-                llm_prompt: None,
-                capture_mode: AudioCaptureMode::SystemLoopback,
-                enable_vad: true,
-                vad_model_id: "silero-vad-v5".into(),
-                vad_threshold: 0.5,
-                enable_forced_alignment: true,
-                alignment_model_id: Some("wav2vec2-align-en".into()),
-                enable_diarization: true,
-                diarization_model_id: Some("pyannote-diarize-v3".into()),
-                enable_s2s_tts: false,
-                tts_model_id: Some("kokoro-82m-onnx".into()),
-                tts_voice: Some("af_heart".into()),
-                overlay_mode: OverlayMode::Separate,
-            },
-            Profile {
-                id: "cloud-groq-s2s".into(),
-                name: "Cloud Ultra-Fast + Speech-to-Speech".into(),
-                description: "Zero local VRAM: Groq Whisper Large-v3-Turbo + OpenAI/LLM Translate + Kokoro/Edge TTS (#65, #79).".into(),
-                asr_model_id: "cloud-groq-whisper-large-v3-turbo".into(),
-                asr_params_override: None,
-                source_language: "auto".into(),
-                target_language: "en".into(),
-                enable_transcribe: true,
-                enable_translate: true,
-                translator: TranslatorKind::LlmOpenAiCompat,
-                local_nmt_model_id: None,
-                llm_prompt: Some("Translate spoken subtitles naturally and concisely. Return only the translation.".into()),
-                capture_mode: AudioCaptureMode::SystemLoopback,
-                enable_vad: true,
-                vad_model_id: "silero-vad-v5".into(),
-                vad_threshold: 0.5,
-                enable_forced_alignment: false,
-                alignment_model_id: None,
-                enable_diarization: false,
-                diarization_model_id: None,
-                enable_s2s_tts: true,
-                tts_model_id: Some("kokoro-82m-onnx".into()),
-                tts_voice: Some("af_heart".into()),
-                overlay_mode: OverlayMode::Bilingual,
-            },
-        ]
+impl AsrBackendTab {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::WhisperCpp => "whisper.cpp",
+            Self::OnnxLocal => "ONNX (Parakeet / SenseVoice / Moonshine)",
+            Self::CloudOpenAi => "Cloud / OpenAI-Compatible",
+        }
+    }
+
+    pub fn short_tag(&self) -> &'static str {
+        match self {
+            Self::WhisperCpp => "whisper.cpp",
+            Self::OnnxLocal => "ONNX",
+            Self::CloudOpenAi => "Cloud",
+        }
     }
 }
 
-/// Persistent collection of user profiles stored transparently in `profiles.json`.
+/// A user-configurable ASR engine profile — each entry appears directly in the main window's
+/// ASR Engine ComboBox (e.g. `[whisper.cpp · GPU] Large-v3-Turbo (Q5_0)`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AsrEngineProfile {
+    pub id: String,
+    pub name: String,
+    pub backend: AsrBackendTab,
+    /// Model ID in the transparent `ModelRegistry` (or custom local/HF/API model).
+    pub model_id: String,
+    /// Optional custom API base URL (for Cloud / Colab / self-hosted WhisperX servers #79).
+    #[serde(default)]
+    pub base_url: String,
+    /// Optional API key (or references Settings key when empty).
+    #[serde(default)]
+    pub api_key: String,
+    /// Remote model identifier for Cloud APIs (e.g. `whisper-large-v3-turbo`).
+    #[serde(default)]
+    pub remote_model: String,
+    #[serde(default)]
+    pub params: ModelInferenceParams,
+    #[serde(default)]
+    pub enable_vad: bool,
+    #[serde(default)]
+    pub enable_forced_alignment: bool,
+    #[serde(default)]
+    pub enable_diarization: bool,
+}
+
+impl AsrEngineProfile {
+    /// Formatted label shown in the main window's ASR ComboBox (matching `[PaddleOCR · GPU] PP-OCRv6`).
+    pub fn dropdown_label(&self) -> String {
+        let dev = match self.params.device {
+            ComputeDevice::Cpu => "CPU",
+            ComputeDevice::Auto | ComputeDevice::Vulkan | ComputeDevice::Cuda { .. } | ComputeDevice::Metal | ComputeDevice::DirectMl { .. } | ComputeDevice::CoreMl => {
+                if self.backend == AsrBackendTab::CloudOpenAi {
+                    "API"
+                } else {
+                    "GPU"
+                }
+            }
+        };
+        format!("[{} · {}] {}", self.backend.short_tag(), dev, self.name)
+    }
+}
+
+/// Which Translation tab owns a translator profile (mirrors Screen Translate's Translation tabs).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslatorTab {
+    WebTranslators,
+    OfflineOnnxNmt,
+    LibreTranslate,
+    OpenRouter,
+    OpenAiCompatible,
+    DeepL,
+}
+
+impl TranslatorTab {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::WebTranslators => "Web Translators",
+            Self::OfflineOnnxNmt => "Offline NMT",
+            Self::LibreTranslate => "LibreTranslate",
+            Self::OpenRouter => "OpenRouter",
+            Self::OpenAiCompatible => "OpenAI-compatible",
+            Self::DeepL => "DeepL",
+        }
+    }
+}
+
+/// A user-configurable Translator engine profile — every profile created under DeepL, OpenRouter,
+/// OpenAI-compatible, LibreTranslate, Web Translators, or Offline NMT appears as its own entry
+/// in the main window's Translator ComboBox!
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TranslatorProfile {
+    pub id: String,
+    pub name: String,
+    pub tab: TranslatorTab,
+    pub kind: TranslatorKind,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_timeout")]
+    pub timeout_secs: u32,
+    #[serde(default)]
+    pub system_template: String,
+    #[serde(default)]
+    pub user_template: String,
+    #[serde(default)]
+    pub include_in_pool: bool,
+    #[serde(default)]
+    pub debug_logging: bool,
+}
+
+fn default_timeout() -> u32 {
+    30
+}
+
+impl TranslatorProfile {
+    pub fn dropdown_label(&self) -> String {
+        match self.tab {
+            TranslatorTab::WebTranslators => self.name.clone(),
+            TranslatorTab::DeepL => format!("DeepL · {}", self.name),
+            TranslatorTab::OpenRouter => format!("OpenRouter · {}", self.name),
+            TranslatorTab::OpenAiCompatible => format!("OpenAI · {}", self.name),
+            TranslatorTab::LibreTranslate => format!("LibreTranslate · {}", self.name),
+            TranslatorTab::OfflineOnnxNmt => format!("Offline NMT · {}", self.name),
+        }
+    }
+}
+
+/// A user-configurable TTS / Speech-to-Speech profile (#65).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TtsProfile {
+    pub id: String,
+    pub name: String,
+    pub model_id: String,
+    pub voice: String,
+    pub speed: f32,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+/// Backward-compatible legacy alias kept for `st-core` exports while exposing full per-engine profiles.
+pub type Profile = AsrEngineProfile;
+
+/// Persistent store of per-engine ASR, Translator, and TTS profiles stored in `profiles.json`.
+/// Every profile created in Settings automatically populates the main window's ComboBoxes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileStore {
-    pub active_profile_id: String,
-    pub profiles: Vec<Profile>,
+    pub active_asr_profile_id: String,
+    pub active_translator_profile_id: String,
+    pub active_tts_profile_id: String,
+    pub asr_profiles: Vec<AsrEngineProfile>,
+    pub translator_profiles: Vec<TranslatorProfile>,
+    pub tts_profiles: Vec<TtsProfile>,
+    /// Multi-account DeepL pool mode (`"single"`, `"chain"`, `"random"`).
+    #[serde(default = "default_pool_mode")]
+    pub deepl_pool_mode: String,
+    #[serde(default = "default_true")]
+    pub deepl_auto_switch: bool,
+}
+
+fn default_pool_mode() -> String {
+    "single".into()
+}
+fn default_true() -> bool {
+    true
 }
 
 impl Default for ProfileStore {
     fn default() -> Self {
-        let profiles = Profile::default_profiles();
-        let active_profile_id = profiles[0].id.clone();
+        let asr_profiles = vec![
+            AsrEngineProfile {
+                id: "whisper-small-gpu".into(),
+                name: "Whisper Small (Q5_1)".into(),
+                backend: AsrBackendTab::WhisperCpp,
+                model_id: "whisper-small-q5_1".into(),
+                base_url: String::new(),
+                api_key: String::new(),
+                remote_model: String::new(),
+                params: ModelInferenceParams::default(),
+                enable_vad: true,
+                enable_forced_alignment: false,
+                enable_diarization: false,
+            },
+            AsrEngineProfile {
+                id: "whisper-turbo-gpu".into(),
+                name: "Whisper Large-v3-Turbo (Q5_0)".into(),
+                backend: AsrBackendTab::WhisperCpp,
+                model_id: "whisper-large-v3-turbo-q5_0".into(),
+                base_url: String::new(),
+                api_key: String::new(),
+                remote_model: String::new(),
+                params: ModelInferenceParams::default(),
+                enable_vad: true,
+                enable_forced_alignment: true,
+                enable_diarization: false,
+            },
+            AsrEngineProfile {
+                id: "whisper-distil-en".into(),
+                name: "Distil-Whisper Large-v3 (Q5_0)".into(),
+                backend: AsrBackendTab::WhisperCpp,
+                model_id: "whisper-distil-large-v3-q5_0".into(),
+                base_url: String::new(),
+                api_key: String::new(),
+                remote_model: String::new(),
+                params: ModelInferenceParams::default(),
+                enable_vad: true,
+                enable_forced_alignment: false,
+                enable_diarization: false,
+            },
+            AsrEngineProfile {
+                id: "onnx-parakeet-v2".into(),
+                name: "NVIDIA Parakeet TDT 0.6B".into(),
+                backend: AsrBackendTab::OnnxLocal,
+                model_id: "onnx-parakeet-tdt-0.6b-v2-int8".into(),
+                base_url: String::new(),
+                api_key: String::new(),
+                remote_model: String::new(),
+                params: ModelInferenceParams::default(),
+                enable_vad: true,
+                enable_forced_alignment: false,
+                enable_diarization: false,
+            },
+            AsrEngineProfile {
+                id: "onnx-sensevoice".into(),
+                name: "SenseVoice Small (CJK+EN)".into(),
+                backend: AsrBackendTab::OnnxLocal,
+                model_id: "onnx-sensevoice-small-int8".into(),
+                base_url: String::new(),
+                api_key: String::new(),
+                remote_model: String::new(),
+                params: ModelInferenceParams::default(),
+                enable_vad: true,
+                enable_forced_alignment: false,
+                enable_diarization: false,
+            },
+            AsrEngineProfile {
+                id: "cloud-groq-turbo".into(),
+                name: "Groq Whisper Large-v3-Turbo".into(),
+                backend: AsrBackendTab::CloudOpenAi,
+                model_id: "cloud-groq-whisper-large-v3-turbo".into(),
+                base_url: "https://api.groq.com/openai/v1".into(),
+                api_key: String::new(),
+                remote_model: "whisper-large-v3-turbo".into(),
+                params: ModelInferenceParams::default(),
+                enable_vad: true,
+                enable_forced_alignment: false,
+                enable_diarization: false,
+            },
+        ];
+
+        let default_sys = "You are a precise subtitle translation engine.\nTranslate from {{source_language}} to {{target_language}}.\nReturn only the translated text.";
+        let translator_profiles = vec![
+            TranslatorProfile {
+                id: "web-google".into(),
+                name: "Google Translate".into(),
+                tab: TranslatorTab::WebTranslators,
+                kind: TranslatorKind::Google,
+                base_url: "https://translate.googleapis.com".into(),
+                api_key: String::new(),
+                model: String::new(),
+                timeout_secs: 15,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "web-yandex".into(),
+                name: "Yandex Translate".into(),
+                tab: TranslatorTab::WebTranslators,
+                kind: TranslatorKind::Yandex,
+                base_url: "https://translate.api.cloud.yandex.net/translate/v2/translate".into(),
+                api_key: String::new(),
+                model: String::new(),
+                timeout_secs: 15,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "web-mymemory".into(),
+                name: "MyMemory".into(),
+                tab: TranslatorTab::WebTranslators,
+                kind: TranslatorKind::MyMemory,
+                base_url: "https://api.mymemory.translated.net".into(),
+                api_key: String::new(),
+                model: String::new(),
+                timeout_secs: 15,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "deepl-default".into(),
+                name: "Official (Default)".into(),
+                tab: TranslatorTab::DeepL,
+                kind: TranslatorKind::DeepL,
+                base_url: "https://api-free.deepl.com/v2/translate".into(),
+                api_key: String::new(),
+                model: String::new(),
+                timeout_secs: 20,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: true,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "openrouter-free".into(),
+                name: "openrouter/free".into(),
+                tab: TranslatorTab::OpenRouter,
+                kind: TranslatorKind::LlmOpenAiCompat,
+                base_url: "https://openrouter.ai/api/v1".into(),
+                api_key: String::new(),
+                model: "openrouter/free".into(),
+                timeout_secs: 60,
+                system_template: default_sys.into(),
+                user_template: "{{text}}".into(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "openai-gpt4o-mini".into(),
+                name: "gpt-4o-mini / Ollama".into(),
+                tab: TranslatorTab::OpenAiCompatible,
+                kind: TranslatorKind::LlmOpenAiCompat,
+                base_url: "https://api.openai.com/v1".into(),
+                api_key: String::new(),
+                model: "gpt-4o-mini".into(),
+                timeout_secs: 45,
+                system_template: default_sys.into(),
+                user_template: "{{text}}".into(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "libre-local".into(),
+                name: "Local Server".into(),
+                tab: TranslatorTab::LibreTranslate,
+                kind: TranslatorKind::LibreTranslate,
+                base_url: "http://localhost:5000".into(),
+                api_key: String::new(),
+                model: String::new(),
+                timeout_secs: 15,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+            TranslatorProfile {
+                id: "nmt-nllb-600m".into(),
+                name: "NLLB-200 Distilled 600M".into(),
+                tab: TranslatorTab::OfflineOnnxNmt,
+                kind: TranslatorKind::LocalOnnxNmt,
+                base_url: String::new(),
+                api_key: String::new(),
+                model: "onnx-nllb-200-distilled-600m".into(),
+                timeout_secs: 30,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
+        ];
+
+        let tts_profiles = vec![
+            TtsProfile {
+                id: "tts-system".into(),
+                name: "System OS Neural/SAPI Voice".into(),
+                model_id: "kokoro-82m-onnx".into(),
+                voice: "default".into(),
+                speed: 1.0,
+                api_key: String::new(),
+            },
+            TtsProfile {
+                id: "tts-kokoro".into(),
+                name: "Kokoro-82M (Local ONNX)".into(),
+                model_id: "kokoro-82m-onnx".into(),
+                voice: "af_heart".into(),
+                speed: 1.0,
+                api_key: String::new(),
+            },
+            TtsProfile {
+                id: "tts-openai".into(),
+                name: "OpenAI gpt-4o-mini-tts".into(),
+                model_id: "cloud-openai-gpt4o-transcribe".into(),
+                voice: "alloy".into(),
+                speed: 1.0,
+                api_key: String::new(),
+            },
+        ];
+
         Self {
-            active_profile_id,
-            profiles,
+            active_asr_profile_id: asr_profiles[0].id.clone(),
+            active_translator_profile_id: translator_profiles[0].id.clone(),
+            active_tts_profile_id: tts_profiles[0].id.clone(),
+            asr_profiles,
+            translator_profiles,
+            tts_profiles,
+            deepl_pool_mode: default_pool_mode(),
+            deepl_auto_switch: true,
         }
     }
 }
@@ -195,11 +442,22 @@ impl ProfileStore {
         if path.exists() {
             if let Ok(raw) = std::fs::read_to_string(path) {
                 if let Ok(mut store) = serde_json::from_str::<ProfileStore>(&raw) {
-                    if store.profiles.is_empty() {
+                    if store.asr_profiles.is_empty() || store.translator_profiles.is_empty() {
                         store = Self::default();
                     }
-                    if !store.profiles.iter().any(|p| p.id == store.active_profile_id) {
-                        store.active_profile_id = store.profiles[0].id.clone();
+                    if !store.asr_profiles.iter().any(|p| p.id == store.active_asr_profile_id) {
+                        store.active_asr_profile_id = store.asr_profiles[0].id.clone();
+                    }
+                    if !store
+                        .translator_profiles
+                        .iter()
+                        .any(|p| p.id == store.active_translator_profile_id)
+                    {
+                        store.active_translator_profile_id = store.translator_profiles[0].id.clone();
+                    }
+                    if store.tts_profiles.is_empty() {
+                        store.tts_profiles = Self::default().tts_profiles;
+                        store.active_tts_profile_id = store.tts_profiles[0].id.clone();
                     }
                     return store;
                 }
@@ -219,66 +477,130 @@ impl ProfileStore {
         Ok(())
     }
 
-    pub fn active(&self) -> &Profile {
-        self.profiles
+    pub fn active_asr(&self) -> &AsrEngineProfile {
+        self.asr_profiles
             .iter()
-            .find(|p| p.id == self.active_profile_id)
-            .unwrap_or(&self.profiles[0])
+            .find(|p| p.id == self.active_asr_profile_id)
+            .unwrap_or(&self.asr_profiles[0])
     }
 
-    pub fn active_mut(&mut self) -> &mut Profile {
+    pub fn active_asr_mut(&mut self) -> &mut AsrEngineProfile {
         let idx = self
-            .profiles
+            .asr_profiles
             .iter()
-            .position(|p| p.id == self.active_profile_id)
+            .position(|p| p.id == self.active_asr_profile_id)
             .unwrap_or(0);
-        &mut self.profiles[idx]
+        &mut self.asr_profiles[idx]
     }
 
-    pub fn set_active(&mut self, id: &str) -> Result<&Profile, ProfileError> {
-        if !self.profiles.iter().any(|p| p.id == id) {
+    pub fn set_active_asr(&mut self, id: &str) -> Result<&AsrEngineProfile, ProfileError> {
+        if !self.asr_profiles.iter().any(|p| p.id == id) {
             return Err(ProfileError::NotFound(id.to_string()));
         }
-        self.active_profile_id = id.to_string();
-        Ok(self.active())
+        self.active_asr_profile_id = id.to_string();
+        Ok(self.active_asr())
     }
 
-    pub fn upsert(&mut self, profile: Profile) {
-        if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
-            *existing = profile;
-        } else {
-            self.profiles.push(profile);
-        }
+    pub fn active_translator(&self) -> &TranslatorProfile {
+        self.translator_profiles
+            .iter()
+            .find(|p| p.id == self.active_translator_profile_id)
+            .unwrap_or(&self.translator_profiles[0])
     }
 
-    pub fn duplicate(&mut self, source_id: &str, new_id: String, new_name: String) -> Result<Profile, ProfileError> {
-        if self.profiles.iter().any(|p| p.id == new_id) {
-            return Err(ProfileError::AlreadyExists(new_id));
+    pub fn active_translator_mut(&mut self) -> &mut TranslatorProfile {
+        let idx = self
+            .translator_profiles
+            .iter()
+            .position(|p| p.id == self.active_translator_profile_id)
+            .unwrap_or(0);
+        &mut self.translator_profiles[idx]
+    }
+
+    pub fn set_active_translator(&mut self, id: &str) -> Result<&TranslatorProfile, ProfileError> {
+        if !self.translator_profiles.iter().any(|p| p.id == id) {
+            return Err(ProfileError::NotFound(id.to_string()));
         }
+        self.active_translator_profile_id = id.to_string();
+        Ok(self.active_translator())
+    }
+
+    pub fn active_tts(&self) -> &TtsProfile {
+        self.tts_profiles
+            .iter()
+            .find(|p| p.id == self.active_tts_profile_id)
+            .unwrap_or(&self.tts_profiles[0])
+    }
+
+    pub fn add_asr_profile(&mut self, profile: AsrEngineProfile) {
+        self.active_asr_profile_id = profile.id.clone();
+        self.asr_profiles.push(profile);
+    }
+
+    pub fn duplicate_asr_profile(&mut self, source_id: &str) -> Result<AsrEngineProfile, ProfileError> {
         let mut copy = self
-            .profiles
+            .asr_profiles
             .iter()
             .find(|p| p.id == source_id)
             .ok_or_else(|| ProfileError::NotFound(source_id.to_string()))?
             .clone();
-        copy.id = new_id;
-        copy.name = new_name;
-        self.profiles.push(copy.clone());
+        let n = self.asr_profiles.len() + 1;
+        copy.id = format!("{}-copy-{n}", copy.id);
+        copy.name = format!("{} (Copy)", copy.name);
+        self.asr_profiles.push(copy.clone());
         Ok(copy)
     }
 
-    pub fn delete(&mut self, id: &str) -> Result<(), ProfileError> {
-        if self.profiles.len() <= 1 {
+    pub fn delete_asr_profile(&mut self, id: &str) -> Result<(), ProfileError> {
+        if self.asr_profiles.len() <= 1 {
             return Err(ProfileError::CannotDeleteLast);
         }
         let pos = self
-            .profiles
+            .asr_profiles
             .iter()
             .position(|p| p.id == id)
             .ok_or_else(|| ProfileError::NotFound(id.to_string()))?;
-        self.profiles.remove(pos);
-        if self.active_profile_id == id {
-            self.active_profile_id = self.profiles[0].id.clone();
+        self.asr_profiles.remove(pos);
+        if self.active_asr_profile_id == id {
+            self.active_asr_profile_id = self.asr_profiles[0].id.clone();
+        }
+        Ok(())
+    }
+
+    pub fn add_translator_profile(&mut self, profile: TranslatorProfile) {
+        self.active_translator_profile_id = profile.id.clone();
+        self.translator_profiles.push(profile);
+    }
+
+    pub fn duplicate_translator_profile(
+        &mut self,
+        source_id: &str,
+    ) -> Result<TranslatorProfile, ProfileError> {
+        let mut copy = self
+            .translator_profiles
+            .iter()
+            .find(|p| p.id == source_id)
+            .ok_or_else(|| ProfileError::NotFound(source_id.to_string()))?
+            .clone();
+        let n = self.translator_profiles.len() + 1;
+        copy.id = format!("{}-copy-{n}", copy.id);
+        copy.name = format!("{} (Copy)", copy.name);
+        self.translator_profiles.push(copy.clone());
+        Ok(copy)
+    }
+
+    pub fn delete_translator_profile(&mut self, id: &str) -> Result<(), ProfileError> {
+        if self.translator_profiles.len() <= 1 {
+            return Err(ProfileError::CannotDeleteLast);
+        }
+        let pos = self
+            .translator_profiles
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| ProfileError::NotFound(id.to_string()))?;
+        self.translator_profiles.remove(pos);
+        if self.active_translator_profile_id == id {
+            self.active_translator_profile_id = self.translator_profiles[0].id.clone();
         }
         Ok(())
     }
@@ -289,15 +611,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_crud_works() {
+    fn per_engine_profiles_populate_dropdowns() {
         let mut store = ProfileStore::default();
-        let dup = store
-            .duplicate("balanced-local", "anime-jp".into(), "Anime JP→EN".into())
-            .unwrap();
-        assert_eq!(dup.id, "anime-jp");
-        store.set_active("anime-jp").unwrap();
-        assert_eq!(store.active().name, "Anime JP→EN");
-        store.delete("anime-jp").unwrap();
-        assert_eq!(store.active().id, "balanced-local");
+        let dup = store.duplicate_asr_profile("whisper-small-gpu").unwrap();
+        assert!(dup.dropdown_label().contains("[whisper.cpp"));
+        store.set_active_asr(&dup.id).unwrap();
+        assert_eq!(store.active_asr().id, dup.id);
+
+        let tdup = store.duplicate_translator_profile("openrouter-free").unwrap();
+        assert!(tdup.dropdown_label().starts_with("OpenRouter · "));
+        store.set_active_translator(&tdup.id).unwrap();
+        store.delete_translator_profile(&tdup.id).unwrap();
     }
 }

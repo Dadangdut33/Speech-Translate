@@ -4,7 +4,9 @@ pub mod diarization;
 pub mod onnx;
 pub mod whisper_cpp;
 
-pub use batch::{BatchFileResult, BatchProgress, process_media_file};
+pub use batch::{
+    BatchFileResult, BatchProgress, config_with_translator_profile, process_media_file,
+};
 
 use async_trait::async_trait;
 use st_core::{ModelInferenceParams, ModelRuntime, ModelSource, ModelSpec, Segment};
