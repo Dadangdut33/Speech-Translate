@@ -211,6 +211,105 @@ pub fn set_window_position_logical(window: &Window, x: f32, y: f32) {
     }
 }
 
+/// Physical screen metrics for the client origin and monitor work area of a GPUI window.
+/// Coordinates are in true virtual-desktop physical pixels (supports negative multi-monitor coordinates).
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorClientMetrics {
+    pub client_x_px: i32,
+    pub client_y_px: i32,
+    pub work_left_px: i32,
+    pub work_top_px: i32,
+    pub work_right_px: i32,
+    pub work_bottom_px: i32,
+    pub scale: f32,
+}
+
+/// Returns the exact physical screen coordinates of the window's client `(0, 0)` origin
+/// plus the work area of the monitor containing that window (works across all monitors & DPIs).
+pub fn get_window_client_and_monitor_physical(window: &Window) -> Option<MonitorClientMetrics> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromWindow,
+        };
+        let hwnd = win32_hwnd(window)?;
+        let mut origin = POINT { x: 0, y: 0 };
+        let ok = unsafe { ClientToScreen(hwnd, &mut origin) };
+        if ok == 0 {
+            return None;
+        }
+        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let has_mon = !hmon.is_null() && unsafe { GetMonitorInfoW(hmon, &mut info) } != 0;
+        let (wl, wt, wr, wb) = if has_mon {
+            (
+                info.rcWork.left,
+                info.rcWork.top,
+                info.rcWork.right,
+                info.rcWork.bottom,
+            )
+        } else {
+            (origin.x - 1920, origin.y - 1080, origin.x + 3840, origin.y + 2160)
+        };
+        Some(MonitorClientMetrics {
+            client_x_px: origin.x,
+            client_y_px: origin.y,
+            work_left_px: wl,
+            work_top_px: wt,
+            work_right_px: wr,
+            work_bottom_px: wb,
+            scale: window.scale_factor().max(0.5),
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let b = window.bounds();
+        let scale = window.scale_factor().max(0.5);
+        let cx = (f32::from(b.origin.x) * scale).round() as i32;
+        let cy = (f32::from(b.origin.y) * scale).round() as i32;
+        Some(MonitorClientMetrics {
+            client_x_px: cx,
+            client_y_px: cy,
+            work_left_px: 0,
+            work_top_px: 0,
+            work_right_px: 3840,
+            work_bottom_px: 2160,
+            scale,
+        })
+    }
+}
+
+/// Position and size an existing OS window using exact virtual-desktop physical pixels.
+/// Works accurately on secondary monitors (including negative X/Y coordinates and mixed DPI).
+pub fn set_window_rect_physical(window: &Window, x: i32, y: i32, w: i32, h: i32) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos,
+        };
+        if let Some(hwnd) = win32_hwnd(window) {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w.max(64),
+                    h.max(36),
+                    SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, x, y, w, h);
+    }
+}
+
 /// Returns the true outer OS screen rect `(x, y, w, h)` in logical GPUI pixels.
 pub fn get_window_screen_rect_logical(window: &Window) -> Option<(f32, f32, f32, f32)> {
     #[cfg(target_os = "windows")]

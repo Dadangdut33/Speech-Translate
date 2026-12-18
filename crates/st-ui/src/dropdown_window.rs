@@ -1,17 +1,78 @@
 use crate::fluent::*;
-use crate::platform::{apply_overlay_window_flags, get_window_screen_rect_logical};
+use crate::platform::{
+    apply_overlay_window_flags, get_window_client_and_monitor_physical,
+    get_window_screen_rect_logical, set_window_rect_physical,
+};
 use crate::state::AppState;
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Instant;
+
+thread_local! {
+    /// Ring buffer of recently painted trigger bounds `(WindowId, Bounds<Pixels>)` so every
+    /// `combo_trigger` (and custom popup button) automatically reports its pixel-exact rect.
+    static TRIGGER_BOUNDS: RefCell<Vec<(WindowId, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
+    /// Stashed physical multi-monitor anchor computed by `popup_anchor_below_click` right before `open`.
+    static PENDING_ANCHOR: RefCell<Option<PopupAnchorMeta>> = const { RefCell::new(None) };
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PopupAnchorMeta {
+    trig_left_px: i32,
+    trig_top_px: i32,
+    trig_bottom_px: i32,
+    trig_width_logical: f32,
+    work_left_px: i32,
+    work_top_px: i32,
+    work_right_px: i32,
+    work_bottom_px: i32,
+    scale: f32,
+    display_id: Option<DisplayId>,
+}
+
+/// Record a trigger element's painted bounds for the current window.
+pub fn record_trigger_bounds(window_id: WindowId, bounds: Bounds<Pixels>) {
+    TRIGGER_BOUNDS.with(|cell| {
+        let mut list = cell.borrow_mut();
+        if list.len() >= 128 {
+            list.drain(0..64);
+        }
+        list.push((window_id, bounds));
+    });
+}
+
+fn find_trigger_bounds_at(window_id: WindowId, pos: Point<Pixels>) -> Option<Bounds<Pixels>> {
+    TRIGGER_BOUNDS.with(|cell| {
+        let list = cell.borrow();
+        list.iter()
+            .rev()
+            .find(|(wid, b)| *wid == window_id && b.contains(&pos))
+            .map(|(_, b)| *b)
+    })
+}
+
+/// Zero-cost transparent overlay child that records its parent trigger's exact painted `Bounds<Pixels>`.
+pub fn trigger_bounds_tracker() -> impl IntoElement {
+    canvas(
+        |bounds, window, _cx| {
+            record_trigger_bounds(window.window_handle().window_id(), bounds);
+        },
+        |_bounds, _state, _window, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+}
 
 #[derive(Clone)]
 pub struct DropdownOption {
     pub id: String,
     pub label: String,
     pub subtitle: Option<String>,
+    pub icon: Option<&'static str>,
     pub selected: bool,
 }
 
@@ -21,6 +82,22 @@ impl DropdownOption {
             id: id.into(),
             label: label.into(),
             subtitle: None,
+            icon: None,
+            selected,
+        }
+    }
+
+    pub fn with_icon(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        icon: &'static str,
+        selected: bool,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            subtitle: None,
+            icon: Some(icon),
             selected,
         }
     }
@@ -35,6 +112,7 @@ impl DropdownOption {
             id: id.into(),
             label: label.into(),
             subtitle: Some(subtitle.into()),
+            icon: None,
             selected,
         }
     }
@@ -49,23 +127,74 @@ pub struct DropdownRequest {
     pub on_select: Arc<dyn Fn(String) + 'static>,
 }
 
-/// Computes exact screen-space anchor right below a clicked trigger in a GPUI window.
-pub fn popup_anchor_below_click(window: &Window, click_pos: Point<Pixels>, width: f32) -> Point<Pixels> {
-    if let Some((wx, wy, _, _)) = get_window_screen_rect_logical(window) {
-        let sx = (wx + f32::from(click_pos.x) - width * 0.25).max(8.0);
-        let sy = (wy + f32::from(click_pos.y) + 18.0).max(8.0);
+/// Computes exact multi-monitor screen-space anchor for a clicked ComboBox or popup button.
+/// Automatically captures the trigger's exact rendered width and top/bottom edges so the popup
+/// matches the trigger width and flips above/below cleanly on ANY monitor (including negative X/Y).
+pub fn popup_anchor_below_click(
+    window: &Window,
+    click_pos: Point<Pixels>,
+    fallback_width: f32,
+) -> Point<Pixels> {
+    let wid = window.window_handle().window_id();
+    let trigger = find_trigger_bounds_at(wid, click_pos);
+
+    if let Some(m) = get_window_client_and_monitor_physical(window) {
+        let (trig_x, trig_y, trig_w, trig_h) = if let Some(b) = trigger {
+            (
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            )
+        } else {
+            (
+                f32::from(click_pos.x) - fallback_width * 0.25,
+                f32::from(click_pos.y) - 14.0,
+                fallback_width,
+                32.0,
+            )
+        };
+
+        let trig_left_px = m.client_x_px + (trig_x * m.scale).round() as i32;
+        let trig_top_px = m.client_y_px + (trig_y * m.scale).round() as i32;
+        let trig_bottom_px = m.client_y_px + ((trig_y + trig_h) * m.scale).round() as i32;
+
+        PENDING_ANCHOR.with(|cell| {
+            *cell.borrow_mut() = Some(PopupAnchorMeta {
+                trig_left_px,
+                trig_top_px,
+                trig_bottom_px,
+                trig_width_logical: trig_w,
+                work_left_px: m.work_left_px,
+                work_top_px: m.work_top_px,
+                work_right_px: m.work_right_px,
+                work_bottom_px: m.work_bottom_px,
+                scale: m.scale,
+                display_id: None,
+            });
+        });
+
+        point(
+            px(trig_left_px as f32 / m.scale),
+            px((trig_bottom_px + 4) as f32 / m.scale),
+        )
+    } else if let Some((wx, wy, _, _)) = get_window_screen_rect_logical(window) {
+        let sx = wx + f32::from(click_pos.x) - fallback_width * 0.25;
+        let sy = wy + f32::from(click_pos.y) + 18.0;
         point(px(sx), px(sy))
     } else {
         let wb = window.bounds();
         point(
-            (wb.origin.x + click_pos.x - px(width * 0.25)).max(px(8.0)),
-            (wb.origin.y + click_pos.y + px(18.0)).max(px(8.0)),
+            wb.origin.x + click_pos.x - px(fallback_width * 0.25),
+            wb.origin.y + click_pos.y + px(18.0),
         )
     }
 }
 
-/// True separate OS Popup Window for ComboBox dropdowns.
-/// Extends freely outside parent windows so menus are NEVER clipped by window edges or scroll areas!
+/// True separate OS Popup Window for ComboBox dropdowns & compact button menus.
+/// - Works across all monitors (including secondary monitors with negative virtual coordinates)
+/// - Automatically matches trigger width and flips above/below based on monitor work area
+/// - Smooth Fluent appear animation (slide + opacity fade)
 pub struct DropdownPopupWindow {
     state: Arc<Mutex<AppState>>,
     options: Vec<DropdownOption>,
@@ -74,6 +203,11 @@ pub struct DropdownPopupWindow {
     on_select: Arc<dyn Fn(String) + 'static>,
     focus_handle: FocusHandle,
     had_focus: bool,
+    opened_at: Instant,
+    opened_above: bool,
+    target_height: f32,
+    physical_rect: Option<(i32, i32, i32, i32)>,
+    applied_physical_pos: bool,
 }
 
 impl DropdownPopupWindow {
@@ -84,15 +218,75 @@ impl DropdownPopupWindow {
     }
 
     pub fn open(state: Arc<Mutex<AppState>>, req: DropdownRequest, cx: &mut App) {
-        // Close any existing dropdown popup first
         Self::close(&state, cx);
+
+        let anchor = PENDING_ANCHOR.with(|cell| cell.borrow_mut().take());
 
         let item_count = req.options.len().max(1);
         let search_h = if req.searchable { 42.0 } else { 0.0 };
-        let desired_h = (item_count as f32 * 30.0 + search_h + 14.0).clamp(56.0, req.max_height);
-        let width = req.width.clamp(160.0, 480.0);
+        let raw_h = (item_count as f32 * 30.0 + search_h + 14.0).clamp(54.0, req.max_height);
 
-        let bounds = Bounds::new(req.screen_origin, size(px(width), px(desired_h)));
+        // Match exact trigger width when available (ensuring searchable popups have comfortable room)
+        let min_w = if req.searchable { 180.0 } else { 116.0 };
+        let width = if let Some(a) = anchor {
+            a.trig_width_logical.max(min_w).clamp(min_w, 640.0)
+        } else {
+            req.width.clamp(min_w, 640.0)
+        };
+
+        // Compute exact multi-monitor physical rect with automatic above/below flip
+        let (logical_origin, desired_h, opened_above, physical_rect, display_id) =
+            if let Some(a) = anchor {
+                let scale = a.scale.max(0.5);
+                let gap_px = (4.0 * scale).round() as i32;
+                let margin_px = (6.0 * scale).round() as i32;
+                let work_h_px = (a.work_bottom_px - a.work_top_px - margin_px * 2).max(80);
+                let desired_h_px = ((raw_h * scale).round() as i32).min(work_h_px);
+                let desired_w_px = (width * scale).round() as i32;
+
+                let space_below = a.work_bottom_px - (a.trig_bottom_px + gap_px) - margin_px;
+                let space_above = (a.trig_top_px - gap_px) - a.work_top_px - margin_px;
+
+                let (py_px, final_h_px, above) = if space_below >= desired_h_px {
+                    (a.trig_bottom_px + gap_px, desired_h_px, false)
+                } else if space_above >= desired_h_px {
+                    (a.trig_top_px - gap_px - desired_h_px, desired_h_px, true)
+                } else if space_above > space_below {
+                    let h = desired_h_px.min(space_above.max(72));
+                    (a.trig_top_px - gap_px - h, h, true)
+                } else {
+                    let h = desired_h_px.min(space_below.max(72));
+                    (a.trig_bottom_px + gap_px, h, false)
+                };
+
+                let min_x = a.work_left_px + margin_px;
+                let max_x = (a.work_right_px - desired_w_px - margin_px).max(min_x);
+                let px_x = a.trig_left_px.clamp(min_x, max_x);
+
+                let min_y = a.work_top_px + margin_px;
+                let max_y = (a.work_bottom_px - final_h_px - margin_px).max(min_y);
+                let px_y = py_px.clamp(min_y, max_y);
+
+                let final_h_logical = final_h_px as f32 / scale;
+                let logical_pt = point(px(px_x as f32 / scale), px(px_y as f32 / scale));
+                let matched_display = a.display_id.or_else(|| {
+                    cx.displays()
+                        .into_iter()
+                        .find(|d| d.bounds().contains(&logical_pt))
+                        .map(|d| d.id())
+                });
+                (
+                    logical_pt,
+                    final_h_logical,
+                    above,
+                    Some((px_x, px_y, desired_w_px, final_h_px)),
+                    matched_display,
+                )
+            } else {
+                (req.screen_origin, raw_h, false, None, None)
+            };
+
+        let bounds = Bounds::new(logical_origin, size(px(width), px(desired_h)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -102,6 +296,7 @@ impl DropdownPopupWindow {
             show: true,
             is_movable: false,
             is_resizable: false,
+            display_id,
             ..Default::default()
         };
 
@@ -113,6 +308,9 @@ impl DropdownPopupWindow {
         cx.open_window(options, move |window, cx| {
             st.lock().dropdown_popup_win = Some(window.window_handle());
             apply_overlay_window_flags(window, true, false);
+            if let Some((px_x, px_y, px_w, px_h)) = physical_rect {
+                set_window_rect_physical(window, px_x, px_y, px_w, px_h);
+            }
             window.activate_window();
 
             cx.new(|cx| {
@@ -132,7 +330,7 @@ impl DropdownPopupWindow {
                     window.focus(&fh, cx);
                 }
 
-                // Auto-dismiss when the popup window loses OS activation (user clicked outside!)
+                // Auto-dismiss when the popup window loses OS activation (user clicked outside)
                 let st_blur = Arc::clone(&st);
                 cx.observe_window_activation(window, move |this, win, _cx| {
                     if win.is_window_active() {
@@ -152,6 +350,11 @@ impl DropdownPopupWindow {
                     on_select,
                     focus_handle: fh,
                     had_focus: false,
+                    opened_at: Instant::now(),
+                    opened_above,
+                    target_height: desired_h,
+                    physical_rect,
+                    applied_physical_pos: false,
                 }
             })
         })
@@ -160,11 +363,35 @@ impl DropdownPopupWindow {
 }
 
 impl Render for DropdownPopupWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme_mode = self.state.lock().config.theme;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.applied_physical_pos {
+            self.applied_physical_pos = true;
+            if let Some((px_x, px_y, px_w, px_h)) = self.physical_rect {
+                set_window_rect_physical(window, px_x, px_y, px_w, px_h);
+            }
+        }
+        let (theme_mode, anim_enabled, dur_ms) = {
+            let s = self.state.lock();
+            (
+                s.config.theme,
+                s.config.animations.enabled && s.config.animations.popup_motion,
+                s.config.animations.duration_ms(135.0),
+            )
+        };
         let t = FluentTheme::from_mode(theme_mode);
         self.search_input
             .update(cx, |inp, _| inp.set_theme_mode(theme_mode));
+
+        // Smooth Fluent unfold/appear animation (cubic ease-out)
+        let anim_p = if !anim_enabled {
+            1.0
+        } else {
+            let raw = (self.opened_at.elapsed().as_secs_f32() * 1000.0 / dur_ms.max(40.0)).clamp(0.0, 1.0);
+            if raw < 1.0 {
+                window.request_animation_frame();
+            }
+            1.0 - (1.0 - raw).powi(3)
+        };
 
         let q = self.search_input.read(cx).value().trim().to_lowercase();
         let filtered: Vec<&DropdownOption> = self
@@ -232,14 +459,35 @@ impl Render for DropdownPopupWindow {
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_xs()
-                                .text_color(if is_sel { t.text_primary } else { t.text_secondary })
-                                .font_weight(if is_sel {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when_some(opt.icon, |d, icon_name| {
+                                    d.child(fluent_icon(
+                                        icon_name,
+                                        14.0,
+                                        if is_sel { t.accent } else { t.text_secondary },
+                                    ))
                                 })
-                                .child(opt.label.clone()),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_xs()
+                                        .text_color(if is_sel {
+                                            t.text_primary
+                                        } else {
+                                            t.text_secondary
+                                        })
+                                        .font_weight(if is_sel {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(opt.label.clone()),
+                                ),
                         )
                         .when_some(opt.subtitle.clone(), |d, sub| {
                             d.child(
@@ -254,24 +502,23 @@ impl Render for DropdownPopupWindow {
             }
         }
 
-        div()
-            .id("ddwin-root")
-            .track_focus(&self.focus_handle)
-            .size_full()
+        let reveal_h = (self.target_height * (0.72 + 0.28 * anim_p)).max(36.0);
+        let slide_offset = (1.0 - anim_p) * 8.0;
+
+        let card = div()
+            .w_full()
+            .h(px(reveal_h))
+            .opacity(0.15 + 0.85 * anim_p)
             .rounded(px(8.0))
             .bg(t.bg_popup)
             .border_1()
             .border_color(t.border_control)
+            .shadow_lg()
             .p(px(5.0))
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, win, _| {
-                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-                    this.state.lock().dropdown_popup_win = None;
-                    win.remove_window();
-                }
-            }))
+            .overflow_hidden()
             .when(self.searchable, |d| {
                 d.child(
                     div()
@@ -288,6 +535,22 @@ impl Render for DropdownPopupWindow {
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .child(list),
-            )
+            );
+
+        div()
+            .id("ddwin-root")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(self.opened_above, |d| d.justify_end().pb(px(slide_offset)))
+            .when(!self.opened_above, |d| d.justify_start().pt(px(slide_offset)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, win, _| {
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    this.state.lock().dropdown_popup_win = None;
+                    win.remove_window();
+                }
+            }))
+            .child(card)
     }
 }

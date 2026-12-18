@@ -405,8 +405,11 @@ pub fn guarded_btn(
 }
 
 /// Exact PyQt-Fluent-Widgets ComboBox trigger with right chevron & cyan active border.
+/// Automatically tracks its painted `Bounds<Pixels>` so `DropdownPopupWindow` matches its exact
+/// width and anchors cleanly below or above it on any monitor.
 pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bool) -> Div {
     div()
+        .relative()
         .h(px(32.0))
         .px(px(10.0))
         .rounded(px(5.0))
@@ -419,8 +422,11 @@ pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bo
         .gap(px(8.0))
         .cursor_pointer()
         .hover(move |s| s.bg(t.bg_control_hover))
+        .child(crate::dropdown_window::trigger_bounds_tracker())
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_xs()
                 .text_color(t.text_primary)
                 .overflow_hidden()
@@ -868,5 +874,204 @@ pub fn fluent_pagination_bar(
                     .px(px(7.0))
                     .child(">>"),
                 ),
+        )
+}
+
+/// Crisp subtle horizontal divider line matching Fluent / Screen Translate row & section separators.
+pub fn fluent_divider(t: FluentTheme) -> Div {
+    div().w_full().h(px(1.0)).bg(t.border_subtle).my(px(2.0))
+}
+
+/// Standardized Settings page header that constrains title + subtitle width so long descriptions
+/// wrap cleanly and NEVER collide with or push right-side action buttons off-screen.
+pub fn settings_page_header(
+    t: FluentTheme,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    actions: impl IntoElement,
+) -> Div {
+    div()
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(16.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .max_w(px(560.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_muted)
+                        .child(subtitle.into()),
+                ),
+        )
+        .child(div().flex_shrink_0().child(actions))
+}
+
+/// Visible Fluent vertical scrollbar overlay paired with a GPUI `ScrollHandle`.
+/// Auto-hides when content fits vertically and supports click-to-jump scrolling.
+pub fn fluent_v_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
+    let h_paint = handle.clone();
+    let h_click = handle.clone();
+    let thumb_col = if t.is_dark {
+        rgba(0xffffff48)
+    } else {
+        rgba(0x0000003c)
+    };
+    let track_col = if t.is_dark {
+        rgba(0xffffff0c)
+    } else {
+        rgba(0x0000000c)
+    };
+
+    div()
+        .absolute()
+        .top(px(4.0))
+        .bottom(px(12.0))
+        .right(px(2.0))
+        .w(px(8.0))
+        .on_mouse_down(MouseButton::Left, move |ev, _window, cx| {
+            let max_y = f32::from(h_click.max_offset().y);
+            if max_y <= 1.0 {
+                return;
+            }
+            cx.stop_propagation();
+            let b = h_click.bounds();
+            let rel_y = (f32::from(ev.position.y - b.origin.y) / f32::from(b.size.height).max(1.0))
+                .clamp(0.0, 1.0);
+            let cur = h_click.offset();
+            h_click.set_offset(point(cur.x, px(-(rel_y * max_y))));
+        })
+        .child(
+            canvas(
+                move |bounds, _window, _cx| bounds,
+                move |bounds, _, window, _cx| {
+                    let max_y = f32::from(h_paint.max_offset().y);
+                    if max_y <= 1.0 {
+                        return;
+                    }
+                    let view_h = f32::from(h_paint.bounds().size.height).max(1.0);
+                    let track_h = f32::from(bounds.size.height).max(20.0);
+                    let cur_y = (-f32::from(h_paint.offset().y)).clamp(0.0, max_y);
+                    let frac = (view_h / (view_h + max_y)).clamp(0.08, 1.0);
+                    let thumb_h = (track_h * frac).clamp(24.0, track_h);
+                    let thumb_y = (cur_y / max_y) * (track_h - thumb_h);
+
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(1.0), bounds.origin.y),
+                            size(px(6.0), bounds.size.height),
+                        ),
+                        corner_radii: Corners::all(px(3.0)),
+                        background: track_col.into(),
+                        border_widths: Edges::default(),
+                        border_color: rgba(0x00000000).into(),
+                        border_style: BorderStyle::Solid,
+                    });
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(1.0), bounds.origin.y + px(thumb_y)),
+                            size(px(6.0), px(thumb_h)),
+                        ),
+                        corner_radii: Corners::all(px(3.0)),
+                        background: thumb_col.into(),
+                        border_widths: Edges::default(),
+                        border_color: rgba(0x00000000).into(),
+                        border_style: BorderStyle::Solid,
+                    });
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// Visible Fluent horizontal scrollbar overlay paired with a GPUI `ScrollHandle`.
+/// Auto-hides when content fits horizontally and supports click-to-jump scrolling.
+pub fn fluent_h_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
+    let h_paint = handle.clone();
+    let h_click = handle.clone();
+    let thumb_col = if t.is_dark {
+        rgba(0xffffff48)
+    } else {
+        rgba(0x0000003c)
+    };
+    let track_col = if t.is_dark {
+        rgba(0xffffff0c)
+    } else {
+        rgba(0x0000000c)
+    };
+
+    div()
+        .absolute()
+        .left(px(4.0))
+        .right(px(12.0))
+        .bottom(px(2.0))
+        .h(px(8.0))
+        .on_mouse_down(MouseButton::Left, move |ev, _window, cx| {
+            let max_x = f32::from(h_click.max_offset().x);
+            if max_x <= 1.0 {
+                return;
+            }
+            cx.stop_propagation();
+            let b = h_click.bounds();
+            let rel_x = (f32::from(ev.position.x - b.origin.x) / f32::from(b.size.width).max(1.0))
+                .clamp(0.0, 1.0);
+            let cur = h_click.offset();
+            h_click.set_offset(point(px(-(rel_x * max_x)), cur.y));
+        })
+        .child(
+            canvas(
+                move |bounds, _window, _cx| bounds,
+                move |bounds, _, window, _cx| {
+                    let max_x = f32::from(h_paint.max_offset().x);
+                    if max_x <= 1.0 {
+                        return;
+                    }
+                    let view_w = f32::from(h_paint.bounds().size.width).max(1.0);
+                    let track_w = f32::from(bounds.size.width).max(20.0);
+                    let cur_x = (-f32::from(h_paint.offset().x)).clamp(0.0, max_x);
+                    let frac = (view_w / (view_w + max_x)).clamp(0.08, 1.0);
+                    let thumb_w = (track_w * frac).clamp(28.0, track_w);
+                    let thumb_x = (cur_x / max_x) * (track_w - thumb_w);
+
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x, bounds.origin.y + px(1.0)),
+                            size(bounds.size.width, px(6.0)),
+                        ),
+                        corner_radii: Corners::all(px(3.0)),
+                        background: track_col.into(),
+                        border_widths: Edges::default(),
+                        border_color: rgba(0x00000000).into(),
+                        border_style: BorderStyle::Solid,
+                    });
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(thumb_x), bounds.origin.y + px(1.0)),
+                            size(px(thumb_w), px(6.0)),
+                        ),
+                        corner_radii: Corners::all(px(3.0)),
+                        background: thumb_col.into(),
+                        border_widths: Edges::default(),
+                        border_color: rgba(0x00000000).into(),
+                        border_style: BorderStyle::Solid,
+                    });
+                },
+            )
+            .size_full(),
         )
 }
