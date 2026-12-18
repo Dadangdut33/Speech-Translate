@@ -1,0 +1,25 @@
+[package]
+name = "st-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+st-core.workspace = true
+st-models.workspace = true
+st-audio.workspace = true
+st-asr.workspace = true
+st-translate.workspace = true
+st-ipc.workspace = true
+st-hotkeys.workspace = true
+gpui.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+open.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }

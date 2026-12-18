@@ -1,0 +1,34 @@
+[package]
+name = "st-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "speech-translate"
+path = "src/main.rs"
+
+[features]
+default = []
+whisper-cpp = ["st-asr/whisper-cpp"]
+whisper-vulkan = ["st-asr/whisper-vulkan"]
+whisper-cuda = ["st-asr/whisper-cuda"]
+whisper-metal = ["st-asr/whisper-metal"]
+onnx-runtime = ["st-asr/onnx-runtime"]
+
+[dependencies]
+st-core.workspace = true
+st-models.workspace = true
+st-audio.workspace = true
+st-asr.workspace = true
+st-translate.workspace = true
+st-ipc.workspace = true
+st-hotkeys.workspace = true
+st-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
