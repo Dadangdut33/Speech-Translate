@@ -1,3 +1,10 @@
+pub mod web_free;
+
+pub use web_free::{
+    FREE_WEB_PROVIDERS, FreeWebProviderInfo, ProviderProbeResult, probe_free_provider,
+    provider_display_name, translate_free_web,
+};
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use st_core::{TranslatorConfig, TranslatorKind};
@@ -5,7 +12,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum TranslateError {
-    #[error("Missing API key for {0}. Add it in Settings → Translation.")]
+    #[error("Missing API key for {0}. Configure it in Settings -> Translation.")]
     MissingApiKey(String),
     #[error("Unsupported translation engine in text API path: {0}")]
     UnsupportedEngine(String),
@@ -27,8 +34,8 @@ pub trait Translator: Send + Sync {
     ) -> Result<Vec<String>, TranslateError>;
 }
 
-/// Unified async translator supporting Google, DeepL (#74, #86), Yandex (#74),
-/// LibreTranslate, MyMemory, and context-aware OpenAI-compatible LLMs (OpenAI/Gemini/Claude/Ollama).
+/// Unified async translator supporting 39 zero-API-key free web providers (with automatic fallback),
+/// DeepL API, Yandex Cloud API, LibreTranslate, and OpenAI-compatible LLMs (OpenRouter / OpenAI / Ollama).
 pub async fn translate_texts(
     kind: &TranslatorKind,
     cfg: &TranslatorConfig,
@@ -43,27 +50,51 @@ pub async fn translate_texts(
     let client = build_client(cfg)?;
 
     match kind {
-        TranslatorKind::Google => translate_google(&client, texts, source_lang, target_lang).await,
-        TranslatorKind::DeepL => translate_deepl(&client, cfg, texts, source_lang, target_lang).await,
-        TranslatorKind::Yandex => translate_yandex(&client, cfg, texts, source_lang, target_lang).await,
-        TranslatorKind::LibreTranslate => translate_libre(&client, cfg, texts, source_lang, target_lang).await,
-        TranslatorKind::MyMemory => translate_mymemory(&client, texts, source_lang, target_lang).await,
+        TranslatorKind::WebFree { provider } => {
+            translate_free_web(&client, cfg, provider, texts, source_lang, target_lang).await
+        }
+        TranslatorKind::Google => {
+            translate_free_web(&client, cfg, "google", texts, source_lang, target_lang).await
+        }
+        TranslatorKind::MicrosoftBing => {
+            translate_free_web(&client, cfg, "bing", texts, source_lang, target_lang).await
+        }
+        TranslatorKind::MyMemory => {
+            translate_free_web(&client, cfg, "mymemory", texts, source_lang, target_lang).await
+        }
+        TranslatorKind::DeepL => {
+            if cfg.deepl_api_key.trim().is_empty() {
+                // Zero-key convenience: fall back to DeepL Web when no API key is configured.
+                translate_free_web(&client, cfg, "deepl_web", texts, source_lang, target_lang).await
+            } else {
+                translate_deepl(&client, cfg, texts, source_lang, target_lang).await
+            }
+        }
+        TranslatorKind::Yandex => {
+            if cfg.yandex_api_key.trim().is_empty() {
+                translate_free_web(&client, cfg, "yandex_web", texts, source_lang, target_lang).await
+            } else {
+                translate_yandex(&client, cfg, texts, source_lang, target_lang).await
+            }
+        }
+        TranslatorKind::LibreTranslate => {
+            translate_libre(&client, cfg, texts, source_lang, target_lang).await
+        }
         TranslatorKind::LlmOpenAiCompat => {
             translate_llm(&client, cfg, texts, source_lang, target_lang, custom_llm_prompt).await
         }
-        TranslatorKind::MicrosoftBing => translate_google(&client, texts, source_lang, target_lang).await,
         TranslatorKind::WhisperNativeToEnglish => Err(TranslateError::UnsupportedEngine(
             "WhisperDirect translates directly during ASR inference (set target = English)".into(),
         )),
         TranslatorKind::LocalOnnxNmt => Err(TranslateError::UnsupportedEngine(
-            "Offline ONNX NMT requires downloading an NLLB/Opus-MT model in Model Hub".into(),
+            "Offline ONNX NMT requires downloading an NLLB or Opus-MT model in Settings -> Translation".into(),
         )),
     }
 }
 
-fn build_client(cfg: &TranslatorConfig) -> Result<reqwest::Client, TranslateError> {
+pub fn build_client(cfg: &TranslatorConfig) -> Result<reqwest::Client, TranslateError> {
     let mut builder = reqwest::Client::builder()
-        .user_agent("Speech-Translate/2.0")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
         .timeout(std::time::Duration::from_secs(20));
     if cfg.enable_proxy && !cfg.http_proxy.trim().is_empty() {
         if let Ok(proxy) = reqwest::Proxy::all(cfg.http_proxy.trim()) {
@@ -71,53 +102,6 @@ fn build_client(cfg: &TranslatorConfig) -> Result<reqwest::Client, TranslateErro
         }
     }
     Ok(builder.build()?)
-}
-
-async fn translate_google(
-    client: &reqwest::Client,
-    texts: &[String],
-    source_lang: &str,
-    target_lang: &str,
-) -> Result<Vec<String>, TranslateError> {
-    let sl = if source_lang.is_empty() || source_lang == "auto" {
-        "auto"
-    } else {
-        source_lang
-    };
-    let mut results = Vec::with_capacity(texts.len());
-    for text in texts {
-        if text.trim().is_empty() {
-            results.push(String::new());
-            continue;
-        }
-        let url = format!(
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t&q={}",
-            urlencoding::encode(sl),
-            urlencoding::encode(target_lang),
-            urlencoding::encode(text)
-        );
-        let resp = client.get(&url).send().await?;
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            return Err(TranslateError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
-        let json: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| TranslateError::Parse(e.to_string()))?;
-        let mut joined = String::new();
-        if let Some(arr) = json.get(0).and_then(|v| v.as_array()) {
-            for item in arr {
-                if let Some(seg) = item.get(0).and_then(|v| v.as_str()) {
-                    joined.push_str(seg);
-                }
-            }
-        }
-        results.push(joined);
-    }
-    Ok(results)
 }
 
 async fn translate_deepl(
@@ -275,46 +259,6 @@ async fn translate_libre(
             .unwrap_or("")
             .to_string();
         results.push(translated);
-    }
-    Ok(results)
-}
-
-async fn translate_mymemory(
-    client: &reqwest::Client,
-    texts: &[String],
-    source_lang: &str,
-    target_lang: &str,
-) -> Result<Vec<String>, TranslateError> {
-    let sl = if source_lang == "auto" || source_lang.is_empty() {
-        "en"
-    } else {
-        source_lang
-    };
-    let pair = format!("{sl}|{target_lang}");
-    let mut results = Vec::with_capacity(texts.len());
-    for text in texts {
-        let url = format!(
-            "https://api.mymemory.translated.net/get?q={}&langpair={}",
-            urlencoding::encode(text),
-            urlencoding::encode(&pair)
-        );
-        let resp = client.get(&url).send().await?;
-        let status = resp.status();
-        let raw = resp.text().await?;
-        if !status.is_success() {
-            return Err(TranslateError::HttpStatus {
-                status: status.as_u16(),
-                body: raw,
-            });
-        }
-        let json: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
-        let tl = json
-            .pointer("/responseData/translatedText")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        results.push(tl);
     }
     Ok(results)
 }
