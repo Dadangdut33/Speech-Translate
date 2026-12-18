@@ -364,12 +364,7 @@ impl DropdownPopupWindow {
 
 impl Render for DropdownPopupWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.applied_physical_pos {
-            self.applied_physical_pos = true;
-            if let Some((px_x, px_y, px_w, px_h)) = self.physical_rect {
-                set_window_rect_physical(window, px_x, px_y, px_w, px_h);
-            }
-        }
+        let _ = (&self.physical_rect, &self.applied_physical_pos);
         let (theme_mode, anim_enabled, dur_ms) = {
             let s = self.state.lock();
             (

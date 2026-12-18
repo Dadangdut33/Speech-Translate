@@ -11,8 +11,106 @@ fn win32_hwnd(window: &Window) -> Option<*mut core::ffi::c_void> {
     }
 }
 
-/// Apply Windows 11 native Fluent dark titlebar & Mica backdrop when supported.
+const EMBEDDED_APP_ICON_ICO: &[u8] = include_bytes!("../../../assets/icon.ico");
+
+#[cfg(target_os = "windows")]
+fn cached_win32_hicon(target_px: i32) -> Option<*mut core::ffi::c_void> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, LR_DEFAULTCOLOR};
+
+    static HICON_SMALL: OnceLock<usize> = OnceLock::new();
+    static HICON_BIG: OnceLock<usize> = OnceLock::new();
+    let slot = if target_px <= 20 { &HICON_SMALL } else { &HICON_BIG };
+
+    let val = *slot.get_or_init(|| {
+        let data = EMBEDDED_APP_ICON_ICO;
+        if data.len() < 6 {
+            return 0;
+        }
+        let count = u16::from_le_bytes([data[4], data[5]]) as usize;
+        if count == 0 || data.len() < 6 + count * 16 {
+            return 0;
+        }
+        let mut best: Option<(usize, usize, i32)> = None;
+        for i in 0..count {
+            let off = 6 + i * 16;
+            let w_raw = data[off] as i32;
+            let w = if w_raw == 0 { 256 } else { w_raw };
+            let bytes_in_res = u32::from_le_bytes([
+                data[off + 8],
+                data[off + 9],
+                data[off + 10],
+                data[off + 11],
+            ]) as usize;
+            let image_offset = u32::from_le_bytes([
+                data[off + 12],
+                data[off + 13],
+                data[off + 14],
+                data[off + 15],
+            ]) as usize;
+            if image_offset + bytes_in_res > data.len() {
+                continue;
+            }
+            let diff = (w - target_px).abs();
+            if best.map(|(_, _, bd)| diff < bd).unwrap_or(true) {
+                best = Some((image_offset, bytes_in_res, diff));
+            }
+        }
+        let Some((img_off, img_len, _)) = best else {
+            return 0;
+        };
+        let slice = &data[img_off..img_off + img_len];
+        let hicon = unsafe {
+            CreateIconFromResourceEx(
+                slice.as_ptr(),
+                slice.len() as u32,
+                1,
+                0x0003_0000,
+                target_px,
+                target_px,
+                LR_DEFAULTCOLOR,
+            )
+        };
+        hicon as usize
+    });
+
+    if val != 0 {
+        Some(val as *mut core::ffi::c_void)
+    } else {
+        None
+    }
+}
+
+/// Apply the embedded Speech Translate application icon to any OS window (titlebar + taskbar).
+pub fn apply_window_app_icon(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
+        };
+        let Some(hwnd) = win32_hwnd(window) else {
+            return;
+        };
+        if let Some(small) = cached_win32_hicon(16) {
+            unsafe {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small as isize);
+            }
+        }
+        if let Some(big) = cached_win32_hicon(48) {
+            unsafe {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big as isize);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
+/// Apply Windows 11 native Fluent dark titlebar, Mica backdrop, and the Speech Translate window icon.
 pub fn apply_fluent_window_backdrop(window: &Window, is_dark: bool, enable_mica: bool) {
+    apply_window_app_icon(window);
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -283,25 +381,29 @@ pub fn get_window_client_and_monitor_physical(window: &Window) -> Option<Monitor
 }
 
 /// Position and size an existing OS window using exact virtual-desktop physical pixels.
-/// Works accurately on secondary monitors (including negative X/Y coordinates and mixed DPI).
+/// Uses `SWP_ASYNCWINDOWPOS` from a lightweight helper thread so Win32 posts the move/resize
+/// to the UI message loop cleanly without re-entering GPUI's `App` borrow (`RefCell already borrowed`).
 pub fn set_window_rect_physical(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos,
+            HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SetWindowPos,
         };
         if let Some(hwnd) = win32_hwnd(window) {
-            unsafe {
+            let hwnd_addr = hwnd as usize;
+            let w_clamped = w.max(64);
+            let h_clamped = h.max(36);
+            std::thread::spawn(move || unsafe {
                 SetWindowPos(
-                    hwnd,
+                    hwnd_addr as *mut core::ffi::c_void,
                     HWND_TOPMOST,
                     x,
                     y,
-                    w.max(64),
-                    h.max(36),
-                    SWP_NOACTIVATE,
+                    w_clamped,
+                    h_clamped,
+                    SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 );
-            }
+            });
         }
     }
     #[cfg(not(target_os = "windows"))]
