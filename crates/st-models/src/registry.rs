@@ -1,0 +1,353 @@
+use crate::catalog::builtin_catalog;
+use serde::{Deserialize, Serialize};
+use st_core::{ModelKind, ModelSource, ModelSpec};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum RegistryError {
+    #[error("Model '{0}' not found")]
+    NotFound(String),
+    #[error("Model ID '{0}' already exists")]
+    AlreadyExists(String),
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstalledState {
+    /// Cloud / API model — ready immediately (subject to API key if required).
+    CloudReady,
+    /// Local weights exist on disk at the resolved path.
+    Installed { path: PathBuf, total_bytes: u64 },
+    /// Local weights not yet downloaded.
+    NotDownloaded,
+    /// User-specified local path does not exist.
+    MissingLocalFile { expected_path: PathBuf },
+}
+
+impl InstalledState {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::CloudReady | Self::Installed { .. })
+    }
+
+    pub fn badge_label(&self) -> String {
+        match self {
+            Self::CloudReady => "Cloud Ready".into(),
+            Self::Installed { total_bytes, .. } => {
+                let mb = *total_bytes as f64 / (1024.0 * 1024.0);
+                format!("Installed ({mb:.1} MB)")
+            }
+            Self::NotDownloaded => "Not Downloaded".into(),
+            Self::MissingLocalFile { .. } => "Missing File".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelWithStatus {
+    pub spec: ModelSpec,
+    pub state: InstalledState,
+}
+
+/// Transparent user overlay stored at `<config_dir>/user_models.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct UserModelOverlay {
+    /// Overrides for built-in models (keyed by model ID).
+    #[serde(default)]
+    overrides: BTreeMap<String, ModelSpec>,
+    /// Completely custom models added by the user.
+    #[serde(default)]
+    custom_models: Vec<ModelSpec>,
+    /// Built-in model IDs hidden by the user.
+    #[serde(default)]
+    hidden_builtins: BTreeSet<String>,
+}
+
+/// Transparent, user-editable Model Registry merging curated built-ins with `user_models.json`.
+#[derive(Debug, Clone)]
+pub struct ModelRegistry {
+    builtins: Vec<ModelSpec>,
+    overlay: UserModelOverlay,
+    user_file: PathBuf,
+    models_dir: PathBuf,
+}
+
+impl ModelRegistry {
+    pub fn load(user_file: PathBuf, models_dir: PathBuf) -> Self {
+        let overlay = if user_file.exists() {
+            std::fs::read_to_string(&user_file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<UserModelOverlay>(&raw).ok())
+                .unwrap_or_default()
+        } else {
+            UserModelOverlay::default()
+        };
+        Self {
+            builtins: builtin_catalog(),
+            overlay,
+            user_file,
+            models_dir,
+        }
+    }
+
+    pub fn set_models_dir(&mut self, models_dir: PathBuf) {
+        self.models_dir = models_dir;
+    }
+
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    pub fn user_file(&self) -> &Path {
+        &self.user_file
+    }
+
+    pub fn save(&self) -> Result<(), RegistryError> {
+        if let Some(parent) = self.user_file.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(&self.overlay)?;
+        std::fs::write(&self.user_file, json)?;
+        Ok(())
+    }
+
+    /// Return all visible models (built-ins with user overrides applied + user custom models).
+    pub fn list(&self, kind_filter: Option<ModelKind>) -> Vec<ModelWithStatus> {
+        let mut items = Vec::new();
+        for b in &self.builtins {
+            if self.overlay.hidden_builtins.contains(&b.id) {
+                continue;
+            }
+            let spec = self
+                .overlay
+                .overrides
+                .get(&b.id)
+                .cloned()
+                .unwrap_or_else(|| b.clone());
+            if kind_filter.is_none_or(|k| spec.kind == k) {
+                let state = self.installed_state(&spec);
+                items.push(ModelWithStatus { spec, state });
+            }
+        }
+        for c in &self.overlay.custom_models {
+            if kind_filter.is_none_or(|k| c.kind == k) {
+                let state = self.installed_state(c);
+                items.push(ModelWithStatus {
+                    spec: c.clone(),
+                    state,
+                });
+            }
+        }
+        items
+    }
+
+    pub fn get(&self, id: &str) -> Option<ModelWithStatus> {
+        self.list(None).into_iter().find(|m| m.spec.id == id)
+    }
+
+    /// Add a brand-new user-defined model (local file, HF repo, direct URL, or custom Cloud API).
+    pub fn add_custom_model(&mut self, mut spec: ModelSpec) -> Result<(), RegistryError> {
+        if self.get(&spec.id).is_some() {
+            return Err(RegistryError::AlreadyExists(spec.id));
+        }
+        spec.is_user_defined = true;
+        spec.is_modified = false;
+        self.overlay.custom_models.push(spec);
+        self.save()
+    }
+
+    /// Modify ANY model — either a custom model or overriding a built-in model transparently.
+    pub fn update_model(&mut self, mut spec: ModelSpec) -> Result<(), RegistryError> {
+        if let Some(existing) = self
+            .overlay
+            .custom_models
+            .iter_mut()
+            .find(|m| m.id == spec.id)
+        {
+            spec.is_user_defined = true;
+            *existing = spec;
+            return self.save();
+        }
+        if self.builtins.iter().any(|b| b.id == spec.id) {
+            spec.is_user_defined = false;
+            spec.is_modified = true;
+            self.overlay.overrides.insert(spec.id.clone(), spec);
+            return self.save();
+        }
+        Err(RegistryError::NotFound(spec.id))
+    }
+
+    /// Revert a modified built-in model back to its curated defaults.
+    pub fn reset_builtin_model(&mut self, id: &str) -> Result<(), RegistryError> {
+        self.overlay.overrides.remove(id);
+        self.overlay.hidden_builtins.remove(id);
+        self.save()
+    }
+
+    /// Remove a custom model (or hide a built-in model from the list).
+    pub fn remove_model(&mut self, id: &str) -> Result<(), RegistryError> {
+        if let Some(pos) = self.overlay.custom_models.iter().position(|m| m.id == id) {
+            self.overlay.custom_models.remove(pos);
+            return self.save();
+        }
+        if self.builtins.iter().any(|b| b.id == id) {
+            self.overlay.hidden_builtins.insert(id.to_string());
+            return self.save();
+        }
+        Err(RegistryError::NotFound(id.to_string()))
+    }
+
+    /// Delete downloaded local weight files for a model (leaves Cloud or user-imported external paths untouched).
+    pub fn delete_downloaded_files(&self, id: &str) -> Result<(), RegistryError> {
+        let model = self
+            .get(id)
+            .ok_or_else(|| RegistryError::NotFound(id.to_string()))?;
+        if matches!(model.spec.source, ModelSource::LocalPath { .. } | ModelSource::CloudApi { .. }) {
+            return Ok(());
+        }
+        let dir = self.model_dir_for(&model.spec);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+
+    /// Resolve the local storage directory for a downloadable model (`PathBuf`, fixing #80!).
+    pub fn model_dir_for(&self, spec: &ModelSpec) -> PathBuf {
+        self.models_dir.join(spec.storage_subdir())
+    }
+
+    /// Resolve the primary model file path on disk (for whisper.cpp `.bin` or single-file ONNX).
+    pub fn primary_file_for(&self, spec: &ModelSpec) -> Option<PathBuf> {
+        match &spec.source {
+            ModelSource::LocalPath { path } => Some(PathBuf::from(path)),
+            ModelSource::DirectUrl { filename, .. } => Some(self.model_dir_for(spec).join(filename)),
+            ModelSource::HuggingFace { files, .. } => files.first().map(|f| {
+                let leaf = Path::new(f)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| f.clone());
+                self.model_dir_for(spec).join(leaf)
+            }),
+            ModelSource::CloudApi { .. } => None,
+        }
+    }
+
+    pub fn installed_state(&self, spec: &ModelSpec) -> InstalledState {
+        match &spec.source {
+            ModelSource::CloudApi { .. } => InstalledState::CloudReady,
+            ModelSource::LocalPath { path } => {
+                let p = PathBuf::from(path);
+                if p.exists() {
+                    let bytes = dir_or_file_size(&p);
+                    InstalledState::Installed {
+                        path: p,
+                        total_bytes: bytes,
+                    }
+                } else {
+                    InstalledState::MissingLocalFile { expected_path: p }
+                }
+            }
+            ModelSource::DirectUrl { filename, .. } => {
+                let target = self.model_dir_for(spec).join(filename);
+                if target.exists() {
+                    InstalledState::Installed {
+                        total_bytes: dir_or_file_size(&target),
+                        path: target,
+                    }
+                } else {
+                    InstalledState::NotDownloaded
+                }
+            }
+            ModelSource::HuggingFace { files, .. } => {
+                let dir = self.model_dir_for(spec);
+                if files.is_empty() {
+                    return InstalledState::NotDownloaded;
+                }
+                let mut total = 0u64;
+                for f in files {
+                    let leaf = Path::new(f)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| f.clone());
+                    let p = dir.join(leaf);
+                    if !p.exists() {
+                        return InstalledState::NotDownloaded;
+                    }
+                    total += dir_or_file_size(&p);
+                }
+                InstalledState::Installed {
+                    path: dir,
+                    total_bytes: total,
+                }
+            }
+        }
+    }
+}
+
+fn dir_or_file_size(path: &Path) -> u64 {
+    if path.is_file() {
+        return std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for e in entries.flatten() {
+            total += dir_or_file_size(&e.path());
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use st_core::{ModelInferenceParams, ModelRuntime, Quantization};
+
+    #[test]
+    fn supports_custom_models_and_builtin_overrides() {
+        let tmp = std::env::temp_dir().join(format!("st-reg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut reg = ModelRegistry::load(tmp.join("user_models.json"), tmp.join("models"));
+
+        let mut custom = ModelSpec {
+            id: "my-custom-whisper".into(),
+            display_name: "My Fine-Tuned Whisper".into(),
+            description: "Custom local GGML weights".into(),
+            kind: ModelKind::Asr,
+            runtime: ModelRuntime::WhisperCpp,
+            quantization: Quantization::Q5_0,
+            source: ModelSource::LocalPath {
+                path: tmp.join("custom.bin").to_string_lossy().to_string(),
+            },
+            sha256: None,
+            size_mb: 120,
+            vram_mb: 500,
+            languages: vec!["id".into()],
+            supports_translate_to_en: true,
+            supports_word_timestamps: true,
+            supports_streaming: false,
+            params: ModelInferenceParams::default(),
+            is_user_defined: true,
+            is_modified: false,
+            tags: vec!["custom".into()],
+        };
+        reg.add_custom_model(custom.clone()).unwrap();
+        assert!(reg.get("my-custom-whisper").is_some());
+
+        // Modify a built-in model transparently
+        let mut small = reg.get("whisper-small-q5_1").unwrap().spec;
+        small.params.beam_size = 5;
+        reg.update_model(small).unwrap();
+
+        // Reload from disk and verify persistence
+        let reloaded = ModelRegistry::load(tmp.join("user_models.json"), tmp.join("models"));
+        assert_eq!(reloaded.get("whisper-small-q5_1").unwrap().spec.params.beam_size, 5);
+        assert!(reloaded.get("whisper-small-q5_1").unwrap().spec.is_modified);
+        custom.display_name = "Updated Custom".into();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
