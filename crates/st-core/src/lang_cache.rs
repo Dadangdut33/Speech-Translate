@@ -1,4 +1,5 @@
-use crate::model_spec::ModelRuntime;
+use crate::config::TranslatorKind;
+use crate::model_spec::{ModelRuntime, ModelSpec};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,11 +18,21 @@ impl LanguageEntry {
     }
 }
 
+fn entries(raw: &[(&str, &str)]) -> Vec<LanguageEntry> {
+    raw.iter()
+        .map(|(c, n)| LanguageEntry {
+            code: (*c).into(),
+            name: (*n).into(),
+        })
+        .collect()
+}
+
 /// Dynamically cached per-provider language lists stored in `{base_dir}/cache/languages.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LanguageCache {
     pub updated_at: DateTime<Utc>,
-    /// Keyed by provider/engine id (`"default"`, `"google"`, `"deepl"`, `"libre"`, `"whisper"`, `"sensevoice"`, `"parakeet"`, etc.).
+    /// Keyed by method/provider id (`"default"`, `"whisper"`, `"sensevoice"`, `"parakeet"`, `"canary"`,
+    /// `"deepl"`, `"web:papago"`, `"web:baidu"`, `"web:reverso"`, `"web:google"`, `"libre"`, `"nmt"`, etc.).
     pub by_provider: BTreeMap<String, Vec<LanguageEntry>>,
 }
 
@@ -30,26 +41,46 @@ impl Default for LanguageCache {
         let mut by_provider = BTreeMap::new();
         let all = builtin_languages();
         by_provider.insert("default".into(), all.clone());
-        by_provider.insert("whisper".into(), all);
+        by_provider.insert("whisper".into(), all.clone());
+        by_provider.insert("web:google".into(), all.clone());
+        by_provider.insert("web:bing".into(), all.clone());
+        by_provider.insert("web:yandex".into(), all.clone());
+        by_provider.insert("llm".into(), all);
+
+        // Per-ASR runtime realistic language capabilities
+        by_provider.insert("en_only".into(), entries(&[("en", "English")]));
+        by_provider.insert("parakeet".into(), entries(&[("en", "English")]));
+        by_provider.insert("moonshine".into(), entries(&[("en", "English")]));
         by_provider.insert(
-            "parakeet".into(),
-            vec![LanguageEntry { code: "en".into(), name: "English".into() }],
-        );
-        by_provider.insert(
-            "moonshine".into(),
-            vec![LanguageEntry { code: "en".into(), name: "English".into() }],
+            "canary".into(),
+            entries(&[
+                ("en", "English"),
+                ("de", "German"),
+                ("es", "Spanish"),
+                ("fr", "French"),
+            ]),
         );
         by_provider.insert(
             "sensevoice".into(),
-            vec![
-                LanguageEntry { code: "auto".into(), name: "Auto Detect".into() },
-                LanguageEntry { code: "zh".into(), name: "Chinese".into() },
-                LanguageEntry { code: "en".into(), name: "English".into() },
-                LanguageEntry { code: "ja".into(), name: "Japanese".into() },
-                LanguageEntry { code: "ko".into(), name: "Korean".into() },
-                LanguageEntry { code: "yue".into(), name: "Cantonese".into() },
-            ],
+            entries(&[
+                ("auto", "Auto Detect"),
+                ("zh", "Chinese"),
+                ("en", "English"),
+                ("ja", "Japanese"),
+                ("ko", "Korean"),
+                ("yue", "Cantonese"),
+            ]),
         );
+
+        // Per-Translator realistic supported language catalogs
+        by_provider.insert("deepl".into(), deepl_languages());
+        by_provider.insert("web:deepl".into(), deepl_languages());
+        by_provider.insert("web:papago".into(), papago_languages());
+        by_provider.insert("web:baidu".into(), baidu_languages());
+        by_provider.insert("web:reverso".into(), reverso_languages());
+        by_provider.insert("libre".into(), libre_default_languages());
+        by_provider.insert("nmt".into(), nmt_default_languages());
+
         Self {
             updated_at: Utc::now(),
             by_provider,
@@ -59,18 +90,20 @@ impl Default for LanguageCache {
 
 impl LanguageCache {
     pub fn load_or_default(path: &Path) -> Self {
+        let defaults = Self::default();
         if path.exists() {
             if let Ok(raw) = std::fs::read_to_string(path) {
-                if let Ok(cache) = serde_json::from_str::<Self>(&raw) {
-                    if !cache.by_provider.is_empty() {
-                        return cache;
+                if let Ok(mut cache) = serde_json::from_str::<Self>(&raw) {
+                    // Backfill any newly added per-method catalogs that older cache files lacked
+                    for (k, v) in defaults.by_provider {
+                        cache.by_provider.entry(k).or_insert(v);
                     }
+                    return cache;
                 }
             }
         }
-        let c = Self::default();
-        let _ = c.save(path);
-        c
+        let _ = defaults.save(path);
+        defaults
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -107,13 +140,56 @@ impl LanguageCache {
     }
 }
 
-/// Returns the supported languages for a given local/cloud ASR runtime (displayed in Settings -> Speech & ASR).
+/// Returns the supported languages for a given local/cloud ASR runtime.
 pub fn languages_for_asr_runtime(runtime: &ModelRuntime, cache: &LanguageCache) -> Vec<LanguageEntry> {
     match runtime {
         ModelRuntime::OnnxParakeet => cache.for_provider("parakeet").to_vec(),
         ModelRuntime::OnnxMoonshine => cache.for_provider("moonshine").to_vec(),
+        ModelRuntime::OnnxCanary => cache.for_provider("canary").to_vec(),
         ModelRuntime::OnnxSenseVoice => cache.for_provider("sensevoice").to_vec(),
+        ModelRuntime::OnnxZipformerStreaming => cache.for_provider("en_only").to_vec(),
         _ => cache.for_provider("whisper").to_vec(),
+    }
+}
+
+/// Returns the supported source languages for a specific ASR `ModelSpec` (respecting English-only `.en` models too).
+pub fn languages_for_asr_model(spec: &ModelSpec, cache: &LanguageCache) -> Vec<LanguageEntry> {
+    if spec.id.ends_with("-en")
+        || spec.id.contains(".en")
+        || (spec.languages.len() == 1 && spec.languages[0].eq_ignore_ascii_case("en"))
+    {
+        return cache.for_provider("en_only").to_vec();
+    }
+    languages_for_asr_runtime(&spec.runtime, cache)
+}
+
+/// Returns the supported languages for a specific translation method (`TranslatorKind`).
+pub fn languages_for_translator(kind: &TranslatorKind, cache: &LanguageCache) -> Vec<LanguageEntry> {
+    match kind {
+        TranslatorKind::WhisperNativeToEnglish => cache.for_provider("en_only").to_vec(),
+        TranslatorKind::DeepL => cache.for_provider("deepl").to_vec(),
+        TranslatorKind::LibreTranslate => cache.for_provider("libre").to_vec(),
+        TranslatorKind::LocalOnnxNmt => cache.for_provider("nmt").to_vec(),
+        TranslatorKind::LlmOpenAiCompat => cache.for_provider("llm").to_vec(),
+        TranslatorKind::Yandex => cache.for_provider("web:yandex").to_vec(),
+        TranslatorKind::Google | TranslatorKind::MyMemory => cache.for_provider("web:google").to_vec(),
+        TranslatorKind::MicrosoftBing => cache.for_provider("web:bing").to_vec(),
+        TranslatorKind::WebFree { provider } => {
+            let key = format!("web:{}", provider.to_lowercase());
+            if let Some(list) = cache.by_provider.get(&key) {
+                list.clone()
+            } else if provider.eq_ignore_ascii_case("deepl") {
+                cache.for_provider("deepl").to_vec()
+            } else if provider.eq_ignore_ascii_case("papago") {
+                cache.for_provider("web:papago").to_vec()
+            } else if provider.eq_ignore_ascii_case("baidu") {
+                cache.for_provider("web:baidu").to_vec()
+            } else if provider.eq_ignore_ascii_case("reverso") {
+                cache.for_provider("web:reverso").to_vec()
+            } else {
+                cache.for_provider("default").to_vec()
+            }
+        }
     }
 }
 
@@ -133,9 +209,223 @@ pub fn resolve_language_key(
     lang_code.to_lowercase()
 }
 
-/// Comprehensive 100+ language baseline catalog (Whisper + major translation providers).
+pub fn deepl_languages() -> Vec<LanguageEntry> {
+    entries(&[
+        ("ar", "Arabic"),
+        ("bg", "Bulgarian"),
+        ("cs", "Czech"),
+        ("da", "Danish"),
+        ("de", "German"),
+        ("el", "Greek"),
+        ("en", "English"),
+        ("en-GB", "English (British)"),
+        ("en-US", "English (American)"),
+        ("es", "Spanish"),
+        ("et", "Estonian"),
+        ("fi", "Finnish"),
+        ("fr", "French"),
+        ("hu", "Hungarian"),
+        ("id", "Indonesian"),
+        ("it", "Italian"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("lt", "Lithuanian"),
+        ("lv", "Latvian"),
+        ("nb", "Norwegian (Bokmål)"),
+        ("nl", "Dutch"),
+        ("pl", "Polish"),
+        ("pt-BR", "Portuguese (Brazilian)"),
+        ("pt-PT", "Portuguese (European)"),
+        ("ro", "Romanian"),
+        ("ru", "Russian"),
+        ("sk", "Slovak"),
+        ("sl", "Slovenian"),
+        ("sv", "Swedish"),
+        ("tr", "Turkish"),
+        ("uk", "Ukrainian"),
+        ("zh-HANS", "Chinese (Simplified)"),
+        ("zh-HANT", "Chinese (Traditional)"),
+    ])
+}
+
+pub fn papago_languages() -> Vec<LanguageEntry> {
+    entries(&[
+        ("ko", "Korean"),
+        ("en", "English"),
+        ("ja", "Japanese"),
+        ("zh-CN", "Chinese (Simplified)"),
+        ("zh-TW", "Chinese (Traditional)"),
+        ("vi", "Vietnamese"),
+        ("id", "Indonesian"),
+        ("th", "Thai"),
+        ("de", "German"),
+        ("ru", "Russian"),
+        ("es", "Spanish"),
+        ("it", "Italian"),
+        ("fr", "French"),
+        ("hi", "Hindi"),
+        ("pt", "Portuguese"),
+    ])
+}
+
+pub fn baidu_languages() -> Vec<LanguageEntry> {
+    entries(&[
+        ("zh", "Chinese (Simplified)"),
+        ("cht", "Chinese (Traditional)"),
+        ("yue", "Cantonese"),
+        ("en", "English"),
+        ("jp", "Japanese"),
+        ("kor", "Korean"),
+        ("fra", "French"),
+        ("spa", "Spanish"),
+        ("th", "Thai"),
+        ("ara", "Arabic"),
+        ("ru", "Russian"),
+        ("pt", "Portuguese"),
+        ("de", "German"),
+        ("it", "Italian"),
+        ("el", "Greek"),
+        ("nl", "Dutch"),
+        ("pl", "Polish"),
+        ("bul", "Bulgarian"),
+        ("est", "Estonian"),
+        ("dan", "Danish"),
+        ("fin", "Finnish"),
+        ("cs", "Czech"),
+        ("rom", "Romanian"),
+        ("slo", "Slovenian"),
+        ("swe", "Swedish"),
+        ("hu", "Hungarian"),
+        ("vie", "Vietnamese"),
+        ("id", "Indonesian"),
+    ])
+}
+
+pub fn reverso_languages() -> Vec<LanguageEntry> {
+    entries(&[
+        ("en", "English"),
+        ("ar", "Arabic"),
+        ("zh", "Chinese"),
+        ("cs", "Czech"),
+        ("da", "Danish"),
+        ("nl", "Dutch"),
+        ("fr", "French"),
+        ("de", "German"),
+        ("el", "Greek"),
+        ("he", "Hebrew"),
+        ("hi", "Hindi"),
+        ("hu", "Hungarian"),
+        ("it", "Italian"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("fa", "Persian"),
+        ("pl", "Polish"),
+        ("pt", "Portuguese"),
+        ("ro", "Romanian"),
+        ("ru", "Russian"),
+        ("sk", "Slovak"),
+        ("es", "Spanish"),
+        ("sv", "Swedish"),
+        ("th", "Thai"),
+        ("tr", "Turkish"),
+        ("uk", "Ukrainian"),
+    ])
+}
+
+pub fn libre_default_languages() -> Vec<LanguageEntry> {
+    entries(&[
+        ("en", "English"),
+        ("ar", "Arabic"),
+        ("az", "Azerbaijani"),
+        ("bg", "Bulgarian"),
+        ("bn", "Bengali"),
+        ("ca", "Catalan"),
+        ("cs", "Czech"),
+        ("da", "Danish"),
+        ("de", "German"),
+        ("el", "Greek"),
+        ("eo", "Esperanto"),
+        ("es", "Spanish"),
+        ("et", "Estonian"),
+        ("fa", "Persian"),
+        ("fi", "Finnish"),
+        ("fr", "French"),
+        ("he", "Hebrew"),
+        ("hi", "Hindi"),
+        ("hu", "Hungarian"),
+        ("id", "Indonesian"),
+        ("it", "Italian"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("lt", "Lithuanian"),
+        ("lv", "Latvian"),
+        ("ms", "Malay"),
+        ("nb", "Norwegian"),
+        ("nl", "Dutch"),
+        ("pl", "Polish"),
+        ("pt", "Portuguese"),
+        ("ro", "Romanian"),
+        ("ru", "Russian"),
+        ("sk", "Slovak"),
+        ("sl", "Slovenian"),
+        ("sq", "Albanian"),
+        ("sv", "Swedish"),
+        ("th", "Thai"),
+        ("tl", "Tagalog"),
+        ("tr", "Turkish"),
+        ("uk", "Ukrainian"),
+        ("vi", "Vietnamese"),
+        ("zh", "Chinese"),
+        ("zt", "Chinese (Traditional)"),
+    ])
+}
+
+pub fn nmt_default_languages() -> Vec<LanguageEntry> {
+    entries(&[
+        ("en", "English"),
+        ("ar", "Arabic"),
+        ("bn", "Bengali"),
+        ("bg", "Bulgarian"),
+        ("zh", "Chinese (Simplified)"),
+        ("zh-TW", "Chinese (Traditional)"),
+        ("cs", "Czech"),
+        ("da", "Danish"),
+        ("nl", "Dutch"),
+        ("fi", "Finnish"),
+        ("fr", "French"),
+        ("de", "German"),
+        ("el", "Greek"),
+        ("he", "Hebrew"),
+        ("hi", "Hindi"),
+        ("hu", "Hungarian"),
+        ("id", "Indonesian"),
+        ("it", "Italian"),
+        ("ja", "Japanese"),
+        ("jv", "Javanese"),
+        ("ko", "Korean"),
+        ("ms", "Malay"),
+        ("no", "Norwegian"),
+        ("fa", "Persian"),
+        ("pl", "Polish"),
+        ("pt", "Portuguese"),
+        ("ro", "Romanian"),
+        ("ru", "Russian"),
+        ("es", "Spanish"),
+        ("su", "Sundanese"),
+        ("sv", "Swedish"),
+        ("tl", "Tagalog"),
+        ("ta", "Tamil"),
+        ("th", "Thai"),
+        ("tr", "Turkish"),
+        ("uk", "Ukrainian"),
+        ("ur", "Urdu"),
+        ("vi", "Vietnamese"),
+    ])
+}
+
+/// Comprehensive 100+ language baseline catalog (Whisper + major multilingual providers).
 pub fn builtin_languages() -> Vec<LanguageEntry> {
-    const RAW: &[(&str, &str)] = &[
+    entries(&[
         ("auto", "Auto Detect"),
         ("af", "Afrikaans"),
         ("sq", "Albanian"),
@@ -238,11 +528,5 @@ pub fn builtin_languages() -> Vec<LanguageEntry> {
         ("cy", "Welsh"),
         ("yi", "Yiddish"),
         ("yo", "Yoruba"),
-    ];
-    RAW.iter()
-        .map(|(c, n)| LanguageEntry {
-            code: (*c).into(),
-            name: (*n).into(),
-        })
-        .collect()
+    ])
 }

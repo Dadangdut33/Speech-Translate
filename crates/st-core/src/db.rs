@@ -328,6 +328,8 @@ mod tests {
         let toolbar = db.load_or_seed_overlay_toolbar().unwrap();
         assert!(toolbar.len() >= 10);
         let tasks = db.load_or_seed_custom_tasks().unwrap();
-        assert!(tasks.len() >= 2);
+        assert!(tasks.is_empty());
+        db.save_custom_tasks(&[CustomTask::default()]).unwrap();
+        assert_eq!(db.load_or_seed_custom_tasks().unwrap().len(), 1);
     }
 }

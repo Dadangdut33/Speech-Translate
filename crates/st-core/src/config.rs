@@ -204,6 +204,34 @@ impl Default for SoundFeedbackConfig {
     }
 }
 
+/// Offline ONNX Neural Machine Translation settings (local weights — no Base URL or API key).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NmtOfflineSettings {
+    #[serde(default)]
+    pub compute_device: ComputeDevice,
+    #[serde(default = "default_nmt_model")]
+    pub model_id: String,
+    #[serde(default = "default_nmt_beam")]
+    pub beam_size: u32,
+    #[serde(default = "default_nmt_maxlen")]
+    pub max_output_length: u32,
+}
+
+fn default_nmt_model() -> String { "onnx-nllb-200-distilled-600m".into() }
+fn default_nmt_beam() -> u32 { 2 }
+fn default_nmt_maxlen() -> u32 { 256 }
+
+impl Default for NmtOfflineSettings {
+    fn default() -> Self {
+        Self {
+            compute_device: ComputeDevice::Auto,
+            model_id: default_nmt_model(),
+            beam_size: default_nmt_beam(),
+            max_output_length: default_nmt_maxlen(),
+        }
+    }
+}
+
 /// Customizable Text-to-Speech studio settings (System Speech / Kokoro-ONNX / Piper-TTS / Cloud).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TtsStudioSettings {
@@ -885,7 +913,10 @@ pub struct AppConfig {
     pub theme: ThemeMode,
     pub accent_color_hex: String,
     pub enable_mica_backdrop: bool,
+    #[serde(default = "default_true_cfg")]
     pub check_updates_on_start: bool,
+    #[serde(default = "default_true_cfg")]
+    pub close_to_tray: bool,
     pub minimize_to_tray: bool,
     /// Optional override for models dir (`"auto"` follows `{base_dir}/models`).
     pub models_dir: String,
@@ -920,6 +951,8 @@ pub struct AppConfig {
     pub sound: SoundFeedbackConfig,
     #[serde(default)]
     pub tts_studio: TtsStudioSettings,
+    #[serde(default)]
+    pub nmt_offline: NmtOfflineSettings,
     /// Per-ASR-engine to translation-provider language key overrides (`"{asr}:{tl}:{code}" -> "{override}"`).
     #[serde(default)]
     pub language_key_overrides: BTreeMap<String, String>,
@@ -939,6 +972,7 @@ impl Default for AppConfig {
             accent_color_hex: "#22D3EE".into(),
             enable_mica_backdrop: true,
             check_updates_on_start: true,
+            close_to_tray: true,
             minimize_to_tray: false,
             models_dir: "auto".into(),
             exports_dir: "auto".into(),
@@ -963,6 +997,7 @@ impl Default for AppConfig {
             proxy: ProxySettings::default(),
             sound: SoundFeedbackConfig::default(),
             tts_studio: TtsStudioSettings::default(),
+            nmt_offline: NmtOfflineSettings::default(),
             language_key_overrides: BTreeMap::new(),
             audio: AudioConfig::default(),
             translator: TranslatorConfig::default(),

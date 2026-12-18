@@ -365,7 +365,8 @@ impl CustomTaskStep {
     }
 }
 
-/// ShareX-style multi-step Custom Task bindable to a Hotkey, IPC command, or Overlay Toolbar button.
+/// ShareX-style Custom Task Preset (strictly user-created presets with per-task overrides,
+/// completely separate from built-in app actions & hotkeys).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomTask {
     pub id: String,
@@ -373,37 +374,62 @@ pub struct CustomTask {
     pub description: String,
     #[serde(default)]
     pub hotkey: String,
+    #[serde(default)]
+    pub override_capture: bool,
+    #[serde(default)]
+    pub capture_source: String,
+    #[serde(default)]
+    pub override_asr: bool,
+    #[serde(default)]
+    pub asr_profile_id: String,
+    #[serde(default)]
+    pub override_translator: bool,
+    #[serde(default)]
+    pub translator_id: String,
+    #[serde(default)]
+    pub override_languages: bool,
+    #[serde(default)]
+    pub source_language: String,
+    #[serde(default)]
+    pub target_language: String,
+    #[serde(default)]
+    pub override_overlay_mode: bool,
+    #[serde(default)]
+    pub overlay_mode: String,
+    #[serde(default)]
     pub steps: Vec<CustomTaskStep>,
     #[serde(default)]
     pub after_workflow: AfterCaptureWorkflow,
 }
 
+impl Default for CustomTask {
+    fn default() -> Self {
+        Self {
+            id: "custom-task-1".into(),
+            name: "New Custom Task".into(),
+            description: String::new(),
+            hotkey: String::new(),
+            override_capture: false,
+            capture_source: "mic".into(),
+            override_asr: false,
+            asr_profile_id: String::new(),
+            override_translator: false,
+            translator_id: String::new(),
+            override_languages: false,
+            source_language: "auto".into(),
+            target_language: "en".into(),
+            override_overlay_mode: false,
+            overlay_mode: "bilingual".into(),
+            steps: Vec::new(),
+            after_workflow: AfterCaptureWorkflow::default(),
+        }
+    }
+}
+
 impl CustomTask {
+    /// Returns an empty list by default so Custom Tasks are strictly user-created presets
+    /// and never mixed with built-in original app actions.
     pub fn default_tasks() -> Vec<Self> {
-        vec![
-            Self {
-                id: "quick-stream-sub".into(),
-                name: "Stream Speaker Subtitles".into(),
-                description: "Clear subtitles, open the floating overlay, and start system audio capture.".into(),
-                hotkey: "Alt+Shift+1".into(),
-                steps: vec![
-                    CustomTaskStep::ClearSubtitles,
-                    CustomTaskStep::ToggleOverlay,
-                    CustomTaskStep::StartSpeakerCapture,
-                ],
-                after_workflow: AfterCaptureWorkflow::default(),
-            },
-            Self {
-                id: "copy-and-speak".into(),
-                name: "Copy & Speak Translation".into(),
-                description: "Copy the latest translated subtitle to clipboard and synthesize it with TTS.".into(),
-                hotkey: "Alt+Shift+2".into(),
-                steps: vec![
-                    CustomTaskStep::CopyLatestTranslated,
-                    CustomTaskStep::SpeakLatestTranslated,
-                ],
-                after_workflow: AfterCaptureWorkflow::default(),
-            },
-        ]
+        Vec::new()
     }
 }

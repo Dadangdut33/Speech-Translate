@@ -10,8 +10,8 @@ pub mod transcript;
 
 pub use config::{
     AnimationConfig, AnimationPreset, AppConfig, AppPaths, AudioCaptureMode, AudioConfig,
-    BootstrapConfig, FUNDING_YML, IpcConfig, LlmProviderConfig, OverlayConfig, OverlayMode,
-    PerformancePolicy, ProxyCollection, ProxySettings, S2sConfig, ShortcutConfig,
+    BootstrapConfig, FUNDING_YML, IpcConfig, LlmProviderConfig, NmtOfflineSettings, OverlayConfig,
+    OverlayMode, PerformancePolicy, ProxyCollection, ProxySettings, S2sConfig, ShortcutConfig,
     SoundActionConfig, SoundFeedbackConfig, ThemeMode, TranslatorConfig, TranslatorKind,
     TtsStudioSettings, VadConfig, WebTranslatorsParams, default_sound_actions,
 };
@@ -25,8 +25,8 @@ pub use filter::{
     remove_repetitions,
 };
 pub use lang_cache::{
-    LanguageCache, LanguageEntry, builtin_languages, languages_for_asr_runtime,
-    resolve_language_key,
+    LanguageCache, LanguageEntry, builtin_languages, languages_for_asr_model,
+    languages_for_asr_runtime, languages_for_translator, resolve_language_key,
 };
 pub use model_spec::{
     ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime, ModelSource, ModelSpec,
