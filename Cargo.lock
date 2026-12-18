@@ -5565,6 +5565,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5622,6 +5623,15 @@ dependencies = [
  "tokio-util",
  "tracing",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "st-worker"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

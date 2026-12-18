@@ -12,6 +12,7 @@ members = [
     "crates/st-ui",
     "crates/st-app",
     "crates/st-cli",
+    "crates/st-worker",
 ]
 
 [workspace.package]
