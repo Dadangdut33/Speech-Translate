@@ -1,15 +1,17 @@
 use chrono::Local;
+use gpui::AnyWindowHandle;
 use parking_lot::Mutex;
-use st_audio::{AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devices};
+use st_audio::{AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devices, play_sound_cue};
 use st_core::{
     AppConfig, AppDatabase, AppPaths, AsrBackendTab, CustomTask, HallucinationFilter,
-    HallucinationFilterPack, HistoryEntry, OverlayToolbarItem, ProfileStore, Segment, Transcript,
-    TranslatorTab,
+    HallucinationFilterPack, HistoryEntry, LanguageCache, OverlayToolbarItem, ProfileStore,
+    Segment, Transcript, TranslatorTab,
 };
 use st_models::{
     DownloadProgress, HardwareTelemetry, ModelRegistry, PerformanceSnapshot, RuntimePackInfo,
     TelemetrySnapshot, WorkerManager, inspect_runtime_packs,
 };
+use st_translate::FREE_WEB_PROVIDERS;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
     Transcribe,
+    Tools,
     BatchFiles,
     SpeechToSpeech,
     History,
@@ -29,14 +32,15 @@ pub enum NavPage {
 }
 
 impl NavPage {
-    /// Slot index for the top 5 main pages so the sliding cyan nav indicator glides smoothly.
+    /// Slot index for the top 6 main pages so the sliding cyan nav indicator glides smoothly.
     pub fn top_slot_index(self) -> Option<usize> {
         match self {
             Self::Transcribe => Some(0),
-            Self::BatchFiles => Some(1),
-            Self::SpeechToSpeech => Some(2),
-            Self::History => Some(3),
-            Self::Log => Some(4),
+            Self::Tools => Some(1),
+            Self::BatchFiles => Some(2),
+            Self::SpeechToSpeech => Some(3),
+            Self::History => Some(4),
+            Self::Log => Some(5),
             Self::About | Self::Settings => None,
         }
     }
@@ -48,8 +52,10 @@ pub enum SettingsSection {
     General,
     Appearance,
     Animations,
+    Sound,
     AudioVad,
     SpeechAsr,
+    KeyOverrides,
     HallucinationFilters,
     Translation,
     TtsS2s,
@@ -64,7 +70,7 @@ pub enum SettingsSection {
     HardwareDebug,
 }
 
-/// Active open floating dropdown popup (strictly one open at a time, rendered via GPUI `deferred`).
+/// Active open floating searchable dropdown popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenDropdown {
     MainAsrProfile,
@@ -77,6 +83,12 @@ pub enum OpenDropdown {
     SettingsWebProvider,
     SettingsTtsProfile,
     LogLevel,
+    TranslatorTestFrom,
+    TranslatorTestTo,
+    TranslatorTestEngine,
+    ProxyCollection,
+    KeyOverrideProvider,
+    TtsVoice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +112,6 @@ pub struct BatchQueueItem {
     pub segments_count: usize,
 }
 
-/// Session history item synced with SQLite `history` table.
 #[derive(Debug, Clone)]
 pub struct HistoryRecord {
     pub id: i64,
@@ -134,6 +145,46 @@ pub struct LogEntry {
     pub message: String,
 }
 
+/// In-app GitHub Release Updater state (progress displayed in About page & Update dialog).
+#[derive(Debug, Clone)]
+pub struct UpdaterState {
+    pub checking: bool,
+    pub status_text: String,
+    pub latest_version: Option<String>,
+    pub release_notes: String,
+    pub release_url: String,
+    pub download_url: Option<String>,
+    pub update_available: bool,
+    pub dialog_open: bool,
+    pub downloading: bool,
+    pub completed: bool,
+    pub bytes_done: u64,
+    pub bytes_total: Option<u64>,
+    pub elapsed_secs: u64,
+    pub eta_secs: Option<u64>,
+}
+
+impl Default for UpdaterState {
+    fn default() -> Self {
+        Self {
+            checking: false,
+            status_text: "Update status: not checked yet".into(),
+            latest_version: None,
+            release_notes: String::new(),
+            release_url: "https://github.com/Dadangdut33/Speech-Translate/releases".into(),
+            download_url: None,
+            update_available: false,
+            dialog_open: false,
+            downloading: false,
+            completed: false,
+            bytes_done: 0,
+            bytes_total: None,
+            elapsed_secs: 0,
+            eta_secs: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     Refresh,
@@ -144,37 +195,8 @@ pub enum UiEvent {
     OpenSubtitleEditor,
     OpenSettingsSection(SettingsSection),
     RunCustomTask(String),
-}
-
-pub const LANGUAGES: &[(&str, &str)] = &[
-    ("auto", "[AUTO] Auto Detect"),
-    ("en", "[EN] English"),
-    ("ja", "[JA] Japanese"),
-    ("id", "[ID] Indonesian"),
-    ("zh", "[ZH] Chinese"),
-    ("ko", "[KO] Korean"),
-    ("es", "[ES] Spanish"),
-    ("fr", "[FR] French"),
-    ("de", "[DE] German"),
-    ("ru", "[RU] Russian"),
-    ("pt", "[PT] Portuguese"),
-    ("it", "[IT] Italian"),
-    ("nl", "[NL] Dutch"),
-    ("ar", "[AR] Arabic"),
-    ("hi", "[HI] Hindi"),
-    ("vi", "[VI] Vietnamese"),
-    ("th", "[TH] Thai"),
-    ("tr", "[TR] Turkish"),
-    ("pl", "[PL] Polish"),
-    ("uk", "[UK] Ukrainian"),
-];
-
-pub fn language_display(code: &str) -> String {
-    LANGUAGES
-        .iter()
-        .find(|(c, _)| c.eq_ignore_ascii_case(code))
-        .map(|(_, label)| (*label).to_string())
-        .unwrap_or_else(|| format!("[{}] {code}", code.to_uppercase()))
+    ShowMainWindow,
+    QuitApp,
 }
 
 pub struct EditorState {
@@ -284,6 +306,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub profiles: ProfileStore,
     pub registry: ModelRegistry,
+    pub lang_cache: LanguageCache,
     pub runtime_packs: Vec<RuntimePackInfo>,
     pub worker_manager: WorkerManager,
     pub perf_snapshot: PerformanceSnapshot,
@@ -312,7 +335,18 @@ pub struct AppState {
     pub log_wrap_text: bool,
     pub notice: Option<BannerNotice>,
     pub subtitle_broadcast: broadcast::Sender<String>,
-    // Settings & interactive UI state
+    // Tracked single-instance window handles (strict window counts + Tools page)
+    pub main_window_handle: Option<AnyWindowHandle>,
+    pub main_win_bounds: (f32, f32, f32, f32),
+    pub main_win_always_on_top: bool,
+    pub combined_overlay_win: Option<AnyWindowHandle>,
+    pub source_overlay_win: Option<AnyWindowHandle>,
+    pub translated_overlay_win: Option<AnyWindowHandle>,
+    pub overlay_toolbar_win: Option<AnyWindowHandle>,
+    pub overlay_ctx_win: Option<AnyWindowHandle>,
+    pub overlay_win_bounds: (f32, f32, f32, f32),
+    pub editor_win: Option<AnyWindowHandle>,
+    // Settings & modal state
     pub settings_section: SettingsSection,
     pub settings_asr_tab: AsrBackendTab,
     pub settings_tl_tab: TranslatorTab,
@@ -320,10 +354,24 @@ pub struct AppState {
     pub settings_selected_tl_profile_id: String,
     pub settings_web_provider: String,
     pub web_probe_status: String,
+    pub tl_test_engine: String,
+    pub tl_test_from: String,
+    pub tl_test_to: String,
+    pub tl_test_output: String,
+    pub tl_test_latency_ms: Option<u128>,
+    pub key_override_asr_tab: AsrBackendTab,
+    pub key_override_provider: String,
+    pub key_override_show_incompat: bool,
+    pub key_override_editing_code: Option<String>,
     pub selected_hallucination_pack_id: String,
+    pub hal_lang_filter: String,
     pub editing_toolbar_item_id: Option<String>,
     pub editing_toolbar_modal_tab: u8,
     pub selected_custom_task_id: Option<String>,
+    pub custom_model_modal_open: bool,
+    pub custom_model_fetch_status: String,
+    pub support_dialog_open: bool,
+    pub updater: UpdaterState,
     pub open_dropdown: Option<OpenDropdown>,
     pub deepl_quota_status: String,
     pub deepl_quota_fraction: f32,
@@ -344,6 +392,7 @@ impl AppState {
 
         let profiles = ProfileStore::load_or_create(&paths.profiles_file());
         let registry = ModelRegistry::load(paths.user_models_file(), paths.models_dir.clone());
+        let lang_cache = LanguageCache::load_or_default(&paths.cache_dir.join("languages.json"));
         let runtime_packs = inspect_runtime_packs(&paths.runtimes_dir);
 
         let hallucination_packs = db
@@ -379,7 +428,7 @@ impl AppState {
         let sel_pack = hallucination_packs
             .first()
             .map(|p| p.id.clone())
-            .unwrap_or_else(|| "global-whisper".into());
+            .unwrap_or_else(|| "base-filter".into());
         let sel_task = custom_tasks.first().map(|t| t.id.clone());
 
         let mut logs = VecDeque::with_capacity(400);
@@ -394,18 +443,6 @@ impl AppState {
                 telemetry_snapshot.status_pill_text()
             ),
         });
-        logs.push_back(LogEntry {
-            timestamp: Local::now().format("%H:%M:%S").to_string(),
-            level: "DEBUG".into(),
-            target: "st_models::registry".into(),
-            message: format!(
-                "Loaded {} ASR profiles, {} Translator profiles, {} hallucination packs, {} catalog models",
-                profiles.asr_profiles.len(),
-                profiles.translator_profiles.len(),
-                hallucination_packs.len(),
-                registry.list(None).len()
-            ),
-        });
 
         Arc::new(Mutex::new(Self {
             tokio_rt,
@@ -416,6 +453,7 @@ impl AppState {
             config,
             profiles,
             registry,
+            lang_cache,
             runtime_packs,
             worker_manager,
             perf_snapshot,
@@ -444,25 +482,145 @@ impl AppState {
             log_wrap_text: true,
             notice: None,
             subtitle_broadcast,
+            main_window_handle: None,
+            main_win_bounds: (160.0, 120.0, 1240.0, 760.0),
+            main_win_always_on_top: false,
+            combined_overlay_win: None,
+            source_overlay_win: None,
+            translated_overlay_win: None,
+            overlay_toolbar_win: None,
+            overlay_ctx_win: None,
+            overlay_win_bounds: (300.0, 560.0, 840.0, 180.0),
+            editor_win: None,
             settings_section: SettingsSection::SpeechAsr,
             settings_asr_tab: AsrBackendTab::WhisperCpp,
             settings_tl_tab: TranslatorTab::WebTranslators,
             settings_selected_asr_profile_id: sel_asr,
             settings_selected_tl_profile_id: sel_tl,
             settings_web_provider: "google".into(),
-            web_probe_status: "Select any of the 39 free zero-key web providers and click Test.".into(),
+            web_probe_status: String::new(),
+            tl_test_engine: "web:google".into(),
+            tl_test_from: "en".into(),
+            tl_test_to: "ja".into(),
+            tl_test_output: String::new(),
+            tl_test_latency_ms: None,
+            key_override_asr_tab: AsrBackendTab::WhisperCpp,
+            key_override_provider: "google".into(),
+            key_override_show_incompat: true,
+            key_override_editing_code: None,
             selected_hallucination_pack_id: sel_pack,
+            hal_lang_filter: "english".into(),
             editing_toolbar_item_id: None,
             editing_toolbar_modal_tab: 0,
             selected_custom_task_id: sel_task,
+            custom_model_modal_open: false,
+            custom_model_fetch_status: String::new(),
+            support_dialog_open: false,
+            updater: UpdaterState::default(),
             open_dropdown: None,
-            deepl_quota_status: "Not checked yet — click Test connection / Refresh quota".into(),
+            deepl_quota_status: "Not checked yet".into(),
             deepl_quota_fraction: 0.0,
         }))
     }
 
     pub fn notify_ui(&self) {
         let _ = self.ui_tx.send(UiEvent::Refresh);
+    }
+
+    pub fn play_sound(&self, action_id: &str) {
+        if !self.config.sound.enabled {
+            return;
+        }
+        if let Some(act) = self.config.sound.actions.iter().find(|a| a.id == action_id) {
+            if act.enabled {
+                play_sound_cue(&act.sound_id, &act.custom_path, self.config.sound.volume);
+            }
+        }
+    }
+
+    pub fn language_display(&self, code: &str) -> String {
+        self.lang_cache.display_for(code)
+    }
+
+    /// Returns only ASR profiles that are actually usable in the main ComboBox:
+    /// local models MUST be downloaded on disk before appearing; cloud API profiles appear when configured.
+    pub fn ready_asr_profiles(&self) -> Vec<st_core::AsrEngineProfile> {
+        self.profiles
+            .asr_profiles
+            .iter()
+            .filter(|p| {
+                if let Some(m) = self.registry.get(&p.model_id) {
+                    if m.spec.runtime.is_local() {
+                        m.state.is_ready()
+                    } else {
+                        true
+                    }
+                } else {
+                    false
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Returns ALL 39 built-in Web Translators PLUS all user-configured API/Offline Translator profiles
+    /// for the main Translator ComboBox and Settings Translator Tester.
+    pub fn translator_combobox_entries(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        // 1. All 39 built-in free web translators (hardcoded engines, no fake profiles)
+        for prov in FREE_WEB_PROVIDERS {
+            out.push((
+                format!("web:{}", prov.id),
+                format!("{} (Web)", prov.display_name),
+            ));
+        }
+        // 2. User-configured API / self-hosted / offline profiles (DeepL, OpenRouter, OpenAI, Libre, NMT)
+        for p in &self.profiles.translator_profiles {
+            if p.tab != TranslatorTab::WebTranslators {
+                out.push((p.id.clone(), p.dropdown_label()));
+            }
+        }
+        out
+    }
+
+    /// Human label for the currently active translator (handles both `web:<id>` and user profile IDs).
+    pub fn active_translator_display(&self) -> String {
+        let id = &self.profiles.active_translator_profile_id;
+        if let Some(prov_id) = id.strip_prefix("web:") {
+            if let Some(p) = FREE_WEB_PROVIDERS.iter().find(|x| x.id == prov_id) {
+                return format!("{} (Web)", p.display_name);
+            }
+        }
+        self.profiles.active_translator().dropdown_label()
+    }
+
+    /// Resolves the active translator into a `(TranslatorKind, TranslatorProfile)` pair for execution.
+    pub fn resolve_translator_by_id(&self, id: &str) -> (st_core::TranslatorKind, st_core::TranslatorProfile) {
+        if let Some(prov_id) = id.strip_prefix("web:") {
+            let disp = st_translate::provider_display_name(prov_id);
+            let prof = st_core::TranslatorProfile {
+                id: id.to_string(),
+                name: disp,
+                tab: TranslatorTab::WebTranslators,
+                kind: st_core::TranslatorKind::WebFree {
+                    provider: prov_id.to_string(),
+                },
+                base_url: String::new(),
+                api_key: String::new(),
+                model: prov_id.to_string(),
+                timeout_secs: self.config.translator.web_params.timeout_secs as u32,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            };
+            return (prof.kind.clone(), prof);
+        }
+        if let Some(p) = self.profiles.translator_profiles.iter().find(|x| x.id == id) {
+            return (p.kind.clone(), p.clone());
+        }
+        let p = self.profiles.active_translator().clone();
+        (p.kind.clone(), p)
     }
 
     pub fn push_log(&mut self, level: &str, target: &str, msg: impl Into<String>) {
@@ -485,6 +643,9 @@ impl AppState {
             InfoSeverity::Warning => "WARN",
             InfoSeverity::Error => "ERROR",
         };
+        if severity == InfoSeverity::Error {
+            self.play_sound("error_alert");
+        }
         self.push_log(lvl, "st_ui", msg.clone());
         self.notice = Some(BannerNotice {
             severity,
@@ -497,6 +658,7 @@ impl AppState {
         let _ = self.config.save(&self.paths.config_file());
         let _ = self.profiles.save(&self.paths.profiles_file());
         let _ = self.registry.save();
+        let _ = self.lang_cache.save(&self.paths.cache_dir.join("languages.json"));
         if let Some(db) = &self.db {
             let _ = db.save_config(&self.config);
             let _ = db.save_hallucination_packs(&self.hallucination_packs);
@@ -558,7 +720,6 @@ impl AppState {
         self.selected_history_id = None;
     }
 
-    /// Relocates the entire `{base_dir}` hierarchy cleanly, opening SQLite in the new base directory.
     pub fn relocate_base_dir(&mut self, new_base: PathBuf) -> Result<(), String> {
         let new_paths = AppPaths::set_base_dir(&new_base).map_err(|e| e.to_string())?;
         self.paths = new_paths.clone();
@@ -588,8 +749,13 @@ impl AppState {
         self.notify_ui();
     }
 
-    /// Action-readiness helper: checks if the active ASR profile can run right now.
     pub fn asr_readiness_reason(&self) -> Option<String> {
+        let ready = self.ready_asr_profiles();
+        if ready.is_empty() {
+            return Some(
+                "No ASR model downloaded yet. Download a local model or configure a Cloud API in Settings -> Speech & ASR.".into(),
+            );
+        }
         let asr = self.profiles.active_asr();
         let Some(model) = self.registry.get(&asr.model_id) else {
             return Some(format!("Model '{}' is missing from the registry.", asr.model_id));
@@ -603,7 +769,6 @@ impl AppState {
         None
     }
 
-    /// Action-readiness helper: checks if audio input devices exist for the given capture mode.
     pub fn capture_readiness_reason(&self, mode: st_core::AudioCaptureMode) -> Option<String> {
         if let Some(asr_reason) = self.asr_readiness_reason() {
             return Some(asr_reason);
@@ -613,10 +778,10 @@ impl AppState {
                 .audio_devices
                 .iter()
                 .any(|d| d.kind == st_audio::AudioDeviceKind::Microphone),
-            st_core::AudioCaptureMode::SystemLoopback => self
-                .audio_devices
-                .iter()
-                .any(|d| d.kind == st_audio::AudioDeviceKind::SystemLoopback || d.kind == st_audio::AudioDeviceKind::Output),
+            st_core::AudioCaptureMode::SystemLoopback => self.audio_devices.iter().any(|d| {
+                d.kind == st_audio::AudioDeviceKind::SystemLoopback
+                    || d.kind == st_audio::AudioDeviceKind::Output
+            }),
         };
         if !has_dev {
             return Some(format!("No audio device detected for {mode:?}. Click Refresh to rescan."));

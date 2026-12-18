@@ -2,15 +2,17 @@ use crate::app_view::SpeechTranslateApp;
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
-use crate::state::{LANGUAGES, OpenDropdown, SettingsSection, language_display};
+use crate::state::{OpenDropdown, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::AudioCaptureMode;
 
-/// Primary Transcribe workspace with:
-/// - True floating `deferred()` ComboBox popovers (zero layout reflow!)
-/// - Draggable top/bottom split-pane resizer persisted to SQLite
-/// - Precondition `ActionGuard` disabled states & explanatory tooltips on every control
+/// Primary Transcribe workspace:
+/// - Searchable floating `deferred()` ComboBoxes (ASR only shows downloaded/ready models;
+///   Translator lists all 39 built-in Web Translators + all user API profiles;
+///   From/To languages come from the dynamic local `LanguageCache`)
+/// - Draggable top/bottom split-pane resizer persisted in SQLite
+/// - Precondition `ActionGuard` disabled states & explanatory tooltips
 pub fn render_transcribe_page(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -20,11 +22,15 @@ pub fn render_transcribe_page(
         is_recording,
         capture_mode,
         active_asr,
-        active_tl,
-        asr_profiles,
-        tl_profiles,
+        ready_asr_profiles,
+        active_tl_id,
+        active_tl_label,
+        tl_entries,
+        cached_langs,
         src_lang,
         tgt_lang,
+        src_disp,
+        tgt_disp,
         segments,
         speakers,
         open_dd,
@@ -45,11 +51,15 @@ pub fn render_transcribe_page(
             s.is_recording,
             s.config.capture_mode,
             s.profiles.active_asr().clone(),
-            s.profiles.active_translator().clone(),
-            s.profiles.asr_profiles.clone(),
-            s.profiles.translator_profiles.clone(),
+            s.ready_asr_profiles(),
+            s.profiles.active_translator_profile_id.clone(),
+            s.active_translator_display(),
+            s.translator_combobox_entries(),
+            s.lang_cache.for_provider("default").to_vec(),
             s.config.source_language.clone(),
             s.config.target_language.clone(),
+            s.language_display(&s.config.source_language),
+            s.language_display(&s.config.target_language),
             s.live_transcript.segments.clone(),
             s.live_transcript.speakers.clone(),
             s.open_dropdown,
@@ -63,12 +73,33 @@ pub fn render_transcribe_page(
     };
 
     let popup_p = app.animator.popup_enter.value();
+    let search_q = app.dropdown_search_input.read(cx).value().trim().to_lowercase();
     let meter_pct = ((metrics.rms_db + 70.0) / 70.0).clamp(0.0, 1.0);
 
-    // ---- True floating dropdowns anchored cleanly under each trigger ----
+    let search_box = || {
+        div()
+            .pb(px(3.0))
+            .border_b_1()
+            .border_color(t.border_subtle)
+            .child(app.dropdown_search_input.clone())
+            .into_any_element()
+    };
+
+    // ---- 1. Searchable ASR Dropdown (strictly only downloaded/ready models!) ----
+    let asr_trigger_label = if ready_asr_profiles.is_empty() {
+        "No ASR model downloaded yet — click to download".to_string()
+    } else if ready_asr_profiles.iter().any(|p| p.id == active_asr.id) {
+        active_asr.dropdown_label()
+    } else {
+        ready_asr_profiles[0].dropdown_label()
+    };
+
     let asr_dropdown = if open_dd == Some(OpenDropdown::MainAsrProfile) {
-        let items: Vec<AnyElement> = asr_profiles
+        let mut items: Vec<AnyElement> = ready_asr_profiles
             .iter()
+            .filter(|p| {
+                search_q.is_empty() || p.dropdown_label().to_lowercase().contains(&search_q)
+            })
             .map(|p| {
                 let is_sel = p.id == active_asr.id;
                 let pid = p.id.clone();
@@ -101,17 +132,49 @@ pub fn render_transcribe_page(
                     .into_any_element()
             })
             .collect();
-        Some(floating_dropdown(t, "dd-asr-scroll", 300.0, 320.0, popup_p, items))
+        if ready_asr_profiles.is_empty() {
+            items.push(
+                div()
+                    .id("dd-asr-go-dl")
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(0x22d3ee1a))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
+                    }))
+                    .text_xs()
+                    .text_color(t.accent)
+                    .child("Open Settings -> Speech & ASR to download a local model")
+                    .into_any_element(),
+            );
+        }
+        Some(searchable_floating_dropdown(
+            t,
+            "dd-asr-scroll",
+            310.0,
+            320.0,
+            popup_p,
+            Some(search_box()),
+            items,
+        ))
     } else {
         None
     };
 
+    // ---- 2. Searchable Translator Dropdown (All 39 built-in Web Translators + user API profiles!) ----
     let tl_dropdown = if open_dd == Some(OpenDropdown::MainTranslatorProfile) {
-        let items: Vec<AnyElement> = tl_profiles
+        let items: Vec<AnyElement> = tl_entries
             .iter()
-            .map(|p| {
-                let is_sel = p.id == active_tl.id;
-                let pid = p.id.clone();
+            .filter(|(id, label)| {
+                search_q.is_empty()
+                    || label.to_lowercase().contains(&search_q)
+                    || id.to_lowercase().contains(&search_q)
+            })
+            .map(|(id, label)| {
+                let is_sel = *id == active_tl_id;
+                let pid = id.clone();
                 div()
                     .id(SharedString::from(format!("dd-tl-{pid}")))
                     .px(px(8.0))
@@ -125,7 +188,7 @@ pub fn render_transcribe_page(
                     .hover(move |s| s.bg(t.bg_control_hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let mut s = this.state.lock();
-                        let _ = s.profiles.set_active_translator(&pid);
+                        s.profiles.active_translator_profile_id = pid.clone();
                         s.open_dropdown = None;
                         s.save_all();
                         cx.notify();
@@ -137,25 +200,39 @@ pub fn render_transcribe_page(
                             .rounded(px(999.0))
                             .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
                     )
-                    .child(div().text_xs().text_color(t.text_primary).child(p.dropdown_label()))
+                    .child(div().text_xs().text_color(t.text_primary).child(label.clone()))
                     .into_any_element()
             })
             .collect();
-        Some(floating_dropdown(t, "dd-tl-scroll", 300.0, 320.0, popup_p, items))
+        Some(searchable_floating_dropdown(
+            t,
+            "dd-tl-scroll",
+            320.0,
+            340.0,
+            popup_p,
+            Some(search_box()),
+            items,
+        ))
     } else {
         None
     };
 
+    // ---- 3. Searchable Dynamic Cached Language Dropdowns ----
     let build_lang_dropdown = |is_src: bool, cx: &mut Context<SpeechTranslateApp>| {
         let current = if is_src { &src_lang } else { &tgt_lang };
-        let items: Vec<AnyElement> = LANGUAGES
+        let items: Vec<AnyElement> = cached_langs
             .iter()
-            .filter(|(c, _)| is_src || *c != "auto")
-            .map(|(code, label)| {
-                let is_sel = current.eq_ignore_ascii_case(code);
-                let code_owned = (*code).to_string();
+            .filter(|entry| is_src || !entry.code.eq_ignore_ascii_case("auto"))
+            .filter(|entry| {
+                search_q.is_empty()
+                    || entry.code.to_lowercase().contains(&search_q)
+                    || entry.name.to_lowercase().contains(&search_q)
+            })
+            .map(|entry| {
+                let is_sel = current.eq_ignore_ascii_case(&entry.code);
+                let code_owned = entry.code.clone();
                 div()
-                    .id(SharedString::from(format!("dd-lang-{is_src}-{code}")))
+                    .id(SharedString::from(format!("dd-lang-{is_src}-{}", entry.code)))
                     .px(px(8.0))
                     .py(px(5.0))
                     .rounded(px(4.0))
@@ -183,26 +260,27 @@ pub fn render_transcribe_page(
                             .rounded(px(999.0))
                             .bg(if is_sel { t.accent } else { rgba(0x00000000) }),
                     )
-                    .child(div().text_xs().text_color(t.text_primary).child(*label))
+                    .child(div().text_xs().text_color(t.text_primary).child(entry.display_label()))
                     .into_any_element()
             })
             .collect();
-        floating_dropdown(
+        searchable_floating_dropdown(
             t,
             if is_src { "dd-src-lang-scroll" } else { "dd-tgt-lang-scroll" },
-            240.0,
-            300.0,
+            260.0,
+            320.0,
             popup_p,
+            Some(search_box()),
             items,
         )
     };
 
-    let src_dropdown = (open_dd == Some(OpenDropdown::SourceLanguage))
-        .then(|| build_lang_dropdown(true, cx));
-    let tgt_dropdown = (open_dd == Some(OpenDropdown::TargetLanguage))
-        .then(|| build_lang_dropdown(false, cx));
+    let src_dropdown =
+        (open_dd == Some(OpenDropdown::SourceLanguage)).then(|| build_lang_dropdown(true, cx));
+    let tgt_dropdown =
+        (open_dd == Some(OpenDropdown::TargetLanguage)).then(|| build_lang_dropdown(false, cx));
 
-    // ---- Action Guards with explanatory tooltips ----
+    // ---- Action Guards ----
     let mic_guard = if is_recording && capture_mode == AudioCaptureMode::Microphone {
         ActionGuard::ready("Stop Microphone capture")
     } else if let Some(reason) = mic_reason {
@@ -216,7 +294,7 @@ pub fn render_transcribe_page(
     } else if let Some(reason) = spk_reason {
         ActionGuard::disabled(reason)
     } else {
-        ActionGuard::ready("Start live System Audio / Loopback transcription")
+        ActionGuard::ready("Start live System Audio transcription")
     };
 
     let clear_guard = ActionGuard::check(
@@ -291,7 +369,7 @@ pub fn render_transcribe_page(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        // Row 1: Compact icon toolbar + ASR Engine Profile ComboBox + Translator Profile ComboBox + Refresh
+        // Row 1: Compact icon toolbar + ASR ComboBox + Translator ComboBox + Refresh
         .child(
             div()
                 .flex()
@@ -335,7 +413,7 @@ pub fn render_transcribe_page(
                     "tb-editor-win",
                     "editor",
                     false,
-                    ActionGuard::ready("Open dedicated Subtitle Editor window"),
+                    ActionGuard::ready("Open Subtitle Editor window"),
                     cx.listener(|this, _, _, cx| {
                         SubtitleEditorWindow::open(this.state.clone(), cx);
                     }),
@@ -356,20 +434,20 @@ pub fn render_transcribe_page(
                     "tb-settings",
                     "settings",
                     false,
-                    ActionGuard::ready("Configure ASR & Translation profiles"),
+                    ActionGuard::ready("Configure ASR & Translation settings"),
                     cx.listener(|this, _, _, cx| {
                         this.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
                     }),
                 ))
-                // ASR Engine Profile ComboBox (relative parent for deferred floating popover)
                 .child(
                     div()
                         .relative()
                         .w(px(270.0))
+                        .min_w(px(140.0))
                         .child(
                             combo_trigger(
                                 t,
-                                active_asr.dropdown_label(),
+                                asr_trigger_label,
                                 open_dd == Some(OpenDropdown::MainAsrProfile),
                             )
                             .id("cb-asr-profile")
@@ -381,15 +459,15 @@ pub fn render_transcribe_page(
                         )
                         .when_some(asr_dropdown, |d, pop| d.child(pop)),
                 )
-                // Translator Profile ComboBox
                 .child(
                     div()
                         .relative()
                         .flex_1()
+                        .min_w(px(140.0))
                         .child(
                             combo_trigger(
                                 t,
-                                active_tl.dropdown_label(),
+                                active_tl_label,
                                 open_dd == Some(OpenDropdown::MainTranslatorProfile),
                             )
                             .id("cb-tl-profile")
@@ -406,14 +484,15 @@ pub fn render_transcribe_page(
                     "tb-refresh",
                     "refresh",
                     false,
-                    ActionGuard::ready("Refresh audio devices, GPU telemetry & model status"),
+                    ActionGuard::ready("Refresh audio devices, languages cache, GPU telemetry & models"),
                     cx.listener(|this, _, _, cx| {
                         this.state.lock().refresh_hardware();
+                        this.refresh_dynamic_languages_cache();
                         cx.notify();
                     }),
                 )),
         )
-        // Row 2: From / To language ComboBoxes + Swap + Diarize + S2S
+        // Row 2: From / To Language ComboBoxes + Swap + Diarize + S2S
         .child(
             div()
                 .flex()
@@ -424,10 +503,11 @@ pub fn render_transcribe_page(
                     div()
                         .relative()
                         .flex_1()
+                        .min_w(px(120.0))
                         .child(
                             combo_trigger(
                                 t,
-                                language_display(&src_lang),
+                                src_disp,
                                 open_dd == Some(OpenDropdown::SourceLanguage),
                             )
                             .id("cb-src-lang")
@@ -444,10 +524,11 @@ pub fn render_transcribe_page(
                     div()
                         .relative()
                         .flex_1()
+                        .min_w(px(120.0))
                         .child(
                             combo_trigger(
                                 t,
-                                language_display(&tgt_lang),
+                                tgt_disp,
                                 open_dd == Some(OpenDropdown::TargetLanguage),
                             )
                             .id("cb-tgt-lang")
@@ -499,9 +580,9 @@ pub fn render_transcribe_page(
                     "headphones",
                     s2s_on,
                     ActionGuard::ready(if s2s_on {
-                        "Live Speech-to-Speech TTS: ON (click to disable)"
+                        "Speech-to-Speech TTS: ON (click to disable)"
                     } else {
-                        "Live Speech-to-Speech TTS: OFF (click to enable)"
+                        "Speech-to-Speech TTS: OFF (click to enable)"
                     }),
                     cx.listener(|this, _, _, cx| {
                         let mut s = this.state.lock();
@@ -511,7 +592,6 @@ pub fn render_transcribe_page(
                     }),
                 )),
         )
-        // Live VU / VAD bar (only when capturing)
         .when(is_recording, |d| {
             d.child(
                 div()
@@ -532,14 +612,13 @@ pub fn render_transcribe_page(
                     ),
             )
         })
-        // Resizable Split Pane Container (Top Transcribed + Drag Divider + Bottom Translated)
+        // Resizable Top / Bottom Split Pane
         .child(
             div()
                 .flex_1()
                 .min_h(px(0.0))
                 .flex()
                 .flex_col()
-                // Top Panel: Transcribed speech
                 .child(
                     div()
                         .id("panel-orig-scroll")
@@ -554,7 +633,6 @@ pub fn render_transcribe_page(
                         .overflow_y_scroll()
                         .child(orig_content),
                 )
-                // Draggable Resizer Handle (drag vertically to resize, double-click to reset 50/50)
                 .child(
                     with_fluent_tooltip(
                         div()
@@ -601,7 +679,6 @@ pub fn render_transcribe_page(
                         false,
                     ),
                 )
-                // Bottom Panel: Translated result
                 .child(
                     div()
                         .id("panel-tl-scroll")

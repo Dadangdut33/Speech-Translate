@@ -15,13 +15,14 @@ use st_audio::AudioCaptureHandle;
 use st_core::{
     AudioCaptureMode, CustomTaskStep, ModelSource, TranslatorConfig, TranslatorKind,
     TranslatorProfile, TranslatorTab, is_hallucination_in_packs, remove_repetitions,
+    resolve_language_key,
 };
 use st_hotkeys::{HotkeyAction, HotkeyService};
 use st_ipc::{IpcCommand, IpcResponse, start_ipc_server, start_obs_caption_bridge};
 use st_models::WorkerRole;
-use st_translate::translate_texts;
+use st_translate::{build_client, fetch_dynamic_languages, translate_texts};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// Root Fluent Design GPUI shell featuring:
@@ -64,15 +65,38 @@ pub struct SpeechTranslateApp {
     pub task_desc_input: Entity<FluentTextInput>,
     pub task_hotkey_input: Entity<FluentTextInput>,
     pub task_cmd_input: Entity<FluentTextInput>,
+    pub dropdown_search_input: Entity<FluentTextInput>,
+    pub tl_test_input: Entity<FluentTextInput>,
+    pub key_override_search_input: Entity<FluentTextInput>,
+    pub key_override_value_input: Entity<FluentTextInput>,
+    pub proxy_col_name_input: Entity<FluentTextInput>,
+    pub proxy_http_input: Entity<FluentTextInput>,
+    pub proxy_https_input: Entity<FluentTextInput>,
+    pub proxy_no_proxy_input: Entity<FluentTextInput>,
+    pub custom_model_url_input: Entity<FluentTextInput>,
+    pub custom_model_name_input: Entity<FluentTextInput>,
+    pub custom_model_file_input: Entity<FluentTextInput>,
+    pub custom_model_docs_input: Entity<FluentTextInput>,
+    pub custom_model_notes_input: Entity<FluentTextInput>,
+    pub hal_tag_input: Entity<FluentTextInput>,
+    pub hal_rule_search_input: Entity<FluentTextInput>,
+    pub model_lang_search_input: Entity<FluentTextInput>,
 }
 
 impl SpeechTranslateApp {
     pub fn new(state: Arc<Mutex<AppState>>, cx: &mut Context<Self>) -> Self {
-        let (shortcut_cfg, ipc_cfg, rt, sub_rx, ui_rx, init_asr, init_tl) = {
+        let (shortcut_cfg, ipc_cfg, rt, sub_rx, ui_rx, init_asr, init_tl, init_prx, check_upd_on_start) = {
             let mut s = state.lock();
             let c = s.config.clone();
             let asr = s.profiles.active_asr().clone();
             let tl = s.profiles.active_translator().clone();
+            let prx = c
+                .proxy
+                .collections
+                .iter()
+                .find(|p| p.id == c.proxy.active_collection_id)
+                .cloned()
+                .unwrap_or_default();
             (
                 c.shortcuts.clone(),
                 c.ipc.clone(),
@@ -81,6 +105,8 @@ impl SpeechTranslateApp {
                 s.ui_rx.take(),
                 asr,
                 tl,
+                prx,
+                c.check_updates_on_start,
             )
         };
 
@@ -178,6 +204,54 @@ impl SpeechTranslateApp {
         let task_cmd_input = cx.new(|cx| {
             FluentTextInput::new("", "Optional shell command or webhook...", false, cx)
         });
+        let dropdown_search_input = cx.new(|cx| {
+            FluentTextInput::new("", "Search...", false, cx)
+        });
+        let tl_test_input = cx.new(|cx| {
+            FluentTextInput::new("Hello, how are you today?", "Type text to test translation...", false, cx)
+        });
+        let key_override_search_input = cx.new(|cx| {
+            FluentTextInput::new("", "Search language code, name, or override...", false, cx)
+        });
+        let key_override_value_input = cx.new(|cx| {
+            FluentTextInput::new("", "Target key (e.g. zh-Hans, pt-BR, ja)...", false, cx)
+        });
+        let proxy_col_name_input = cx.new(|cx| {
+            FluentTextInput::new(init_prx.name.clone(), "Collection name...", false, cx)
+        });
+        let proxy_http_input = cx.new(|cx| {
+            FluentTextInput::new(init_prx.http_proxies.clone(), "http://127.0.0.1:7890", false, cx)
+        });
+        let proxy_https_input = cx.new(|cx| {
+            FluentTextInput::new(init_prx.https_proxies.clone(), "http://127.0.0.1:7890", false, cx)
+        });
+        let proxy_no_proxy_input = cx.new(|cx| {
+            FluentTextInput::new(init_prx.no_proxy.clone(), "localhost, 127.0.0.1, ::1", false, cx)
+        });
+        let custom_model_url_input = cx.new(|cx| {
+            FluentTextInput::new("", "HuggingFace repo/URL, GitHub URL, or direct .bin/.onnx link...", false, cx)
+        });
+        let custom_model_name_input = cx.new(|cx| {
+            FluentTextInput::new("", "Display name shown in the model list", false, cx)
+        });
+        let custom_model_file_input = cx.new(|cx| {
+            FluentTextInput::new("", "e.g. ggml-small-q5_1.bin or model.int8.onnx", false, cx)
+        });
+        let custom_model_docs_input = cx.new(|cx| {
+            FluentTextInput::new("", "Optional documentation or repository URL", false, cx)
+        });
+        let custom_model_notes_input = cx.new(|cx| {
+            FluentTextInput::new("", "Optional short note", false, cx)
+        });
+        let hal_tag_input = cx.new(|cx| {
+            FluentTextInput::new("", "Add tag (e.g. podcast, gaming)...", false, cx)
+        });
+        let hal_rule_search_input = cx.new(|cx| {
+            FluentTextInput::new("", "Search phrases...", false, cx)
+        });
+        let model_lang_search_input = cx.new(|cx| {
+            FluentTextInput::new("", "Filter languages...", false, cx)
+        });
 
         let hotkeys = HotkeyService::new(&shortcut_cfg).ok();
 
@@ -264,6 +338,17 @@ impl SpeechTranslateApp {
                                     UiEvent::RunCustomTask(task_id) => {
                                         this.run_custom_task(&task_id, cx);
                                     }
+                                    UiEvent::ShowMainWindow => {
+                                        let h = this.state.lock().main_window_handle;
+                                        if let Some(win_h) = h {
+                                            let _ = win_h.update(cx, |_, win, _| {
+                                                win.activate_window();
+                                            });
+                                        }
+                                    }
+                                    UiEvent::QuitApp => {
+                                        cx.quit();
+                                    }
                                 }
                             }
 
@@ -287,6 +372,7 @@ impl SpeechTranslateApp {
                                 s.is_recording
                                     || !s.active_downloads.is_empty()
                                     || s.batch_running
+                                    || s.updater.downloading
                                     || perf_visible
                             };
                             if dirty || active_stream {
@@ -302,7 +388,7 @@ impl SpeechTranslateApp {
             .detach();
         }
 
-        Self {
+        let app = Self {
             state,
             active_page: NavPage::Transcribe,
             nav_collapsed: true,
@@ -333,7 +419,27 @@ impl SpeechTranslateApp {
             task_desc_input,
             task_hotkey_input,
             task_cmd_input,
+            dropdown_search_input,
+            tl_test_input,
+            key_override_search_input,
+            key_override_value_input,
+            proxy_col_name_input,
+            proxy_http_input,
+            proxy_https_input,
+            proxy_no_proxy_input,
+            custom_model_url_input,
+            custom_model_name_input,
+            custom_model_file_input,
+            custom_model_docs_input,
+            custom_model_notes_input,
+            hal_tag_input,
+            hal_rule_search_input,
+            model_lang_search_input,
+        };
+        if check_upd_on_start {
+            app.check_for_updates(false);
         }
+        app
     }
 
     pub fn navigate_to_page(&mut self, page: NavPage, cx: &mut Context<Self>) {
@@ -386,9 +492,448 @@ impl SpeechTranslateApp {
             (now_open, s.config.animations.clone())
         };
         if opened {
+            self.dropdown_search_input
+                .update(cx, |inp, cx| inp.set_value("", cx));
             self.animator.trigger_popup_open(&anim_cfg);
         }
         cx.notify();
+    }
+
+    pub fn load_active_proxy_collection_into_inputs(&self, cx: &mut Context<Self>) {
+        let col = {
+            let s = self.state.lock();
+            s.config
+                .proxy
+                .collections
+                .iter()
+                .find(|c| c.id == s.config.proxy.active_collection_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        self.proxy_col_name_input
+            .update(cx, |i, cx| i.set_value(col.name, cx));
+        self.proxy_http_input
+            .update(cx, |i, cx| i.set_value(col.http_proxies, cx));
+        self.proxy_https_input
+            .update(cx, |i, cx| i.set_value(col.https_proxies, cx));
+        self.proxy_no_proxy_input
+            .update(cx, |i, cx| i.set_value(col.no_proxy, cx));
+    }
+
+    pub fn save_active_proxy_collection_from_inputs(&self, cx: &App) {
+        let name = self.proxy_col_name_input.read(cx).value().trim().to_string();
+        let http = self.proxy_http_input.read(cx).value().trim().to_string();
+        let https = self.proxy_https_input.read(cx).value().trim().to_string();
+        let no_p = self.proxy_no_proxy_input.read(cx).value().trim().to_string();
+        let mut s = self.state.lock();
+        let active_id = s.config.proxy.active_collection_id.clone();
+        if let Some(c) = s
+            .config
+            .proxy
+            .collections
+            .iter_mut()
+            .find(|c| c.id == active_id)
+        {
+            if !name.is_empty() {
+                c.name = name;
+            }
+            c.http_proxies = http;
+            c.https_proxies = https;
+            c.no_proxy = no_p;
+        }
+        if let Some(u) = s.config.proxy.first_proxy_url(&active_id) {
+            s.config.translator.http_proxy = u;
+        }
+        s.save_all();
+    }
+
+    /// Dynamically refreshes supported language list from online providers and persists to local cache.
+    pub fn refresh_dynamic_languages_cache(&self) {
+        let (cfg, rt, cache_path) = {
+            let mut s = self.state.lock();
+            s.set_notice(InfoSeverity::Info, "Refreshing language catalog...");
+            (
+                s.config.translator.clone(),
+                s.tokio_rt.clone(),
+                s.paths.cache_dir.join("languages.json"),
+            )
+        };
+        let state = self.state.clone();
+        rt.spawn(async move {
+            let Ok(client) = build_client(&cfg) else {
+                return;
+            };
+            let fetched = fetch_dynamic_languages(&client, &cfg, "google").await;
+            let count = fetched.len();
+            if count > 0 {
+                let mut s = state.lock();
+                s.lang_cache.update_provider("default", fetched.clone());
+                s.lang_cache.update_provider("web:google", fetched);
+                let _ = s.lang_cache.save(&cache_path);
+                s.set_notice(
+                    InfoSeverity::Success,
+                    format!("Refreshed {count} languages and updated local cache."),
+                );
+                s.notify_ui();
+            }
+        });
+    }
+
+    /// Checks GitHub Releases for newer Speech Translate versions.
+    pub fn check_for_updates(&self, manual: bool) {
+        let rt = {
+            let mut s = self.state.lock();
+            if s.updater.checking {
+                return;
+            }
+            s.updater.checking = true;
+            s.updater.status_text = "Checking GitHub Releases...".into();
+            s.tokio_rt.clone()
+        };
+        let state = self.state.clone();
+        let current_ver = env!("CARGO_PKG_VERSION").to_string();
+        rt.spawn(async move {
+            let client = reqwest::Client::builder()
+                .user_agent("Speech-Translate-Updater/2.0")
+                .timeout(Duration::from_secs(12))
+                .build();
+            let Ok(client) = client else {
+                let mut s = state.lock();
+                s.updater.checking = false;
+                s.updater.status_text = "Failed to initialize HTTP client.".into();
+                s.notify_ui();
+                return;
+            };
+            let url = "https://api.github.com/repos/Dadangdut33/Speech-Translate/releases/latest";
+            match client.get(url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        let tag = json
+                            .get("tag_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let notes = json
+                            .get("body")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("See release notes on GitHub.")
+                            .to_string();
+                        let html_url = json
+                            .get("html_url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("https://github.com/Dadangdut33/Speech-Translate/releases")
+                            .to_string();
+                        let asset_url = json
+                            .get("assets")
+                            .and_then(|v| v.as_array())
+                            .and_then(|arr| {
+                                arr.iter()
+                                    .find(|a| {
+                                        let n = a
+                                            .get("name")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("")
+                                            .to_lowercase();
+                                        #[cfg(target_os = "windows")]
+                                        let want = n.ends_with(".exe")
+                                            || n.ends_with(".msi")
+                                            || n.ends_with(".zip");
+                                        #[cfg(not(target_os = "windows"))]
+                                        let want = n.ends_with(".appimage")
+                                            || n.ends_with(".tar.gz")
+                                            || n.ends_with(".deb");
+                                        want
+                                    })
+                                    .or_else(|| arr.first())
+                                    .and_then(|a| {
+                                        a.get("browser_download_url").and_then(|u| u.as_str())
+                                    })
+                            })
+                            .unwrap_or(&html_url)
+                            .to_string();
+
+                        let clean_tag = tag.trim_start_matches('v');
+                        let is_newer = !clean_tag.is_empty() && clean_tag != current_ver;
+                        let mut s = state.lock();
+                        s.updater.checking = false;
+                        s.updater.latest_version = if tag.is_empty() { None } else { Some(tag.clone()) };
+                        s.updater.release_notes = notes;
+                        s.updater.download_url = Some(asset_url);
+                        if is_newer {
+                            s.updater.status_text =
+                                format!("Update available: {tag} (current: v{current_ver})");
+                            s.updater.dialog_open = true;
+                        } else {
+                            s.updater.status_text = format!(
+                                "You are up to date (v{current_ver} · latest release: {tag})."
+                            );
+                            if manual {
+                                s.set_notice(
+                                    InfoSeverity::Success,
+                                    format!("Speech Translate v{current_ver} is up to date."),
+                                );
+                            }
+                        }
+                        s.notify_ui();
+                    }
+                }
+                Ok(resp) => {
+                    let mut s = state.lock();
+                    s.updater.checking = false;
+                    s.updater.status_text =
+                        format!("Update check returned HTTP {}.", resp.status());
+                    s.notify_ui();
+                }
+                Err(e) => {
+                    let mut s = state.lock();
+                    s.updater.checking = false;
+                    s.updater.status_text = format!("Update check failed: {e}");
+                    s.notify_ui();
+                }
+            }
+        });
+    }
+
+    /// Streams the latest release asset into `{base_dir}/cache/` with live elapsed, ETA, and percentage.
+    pub fn download_latest_update(&self) {
+        let (url_opt, cache_dir, ver_tag, rt) = {
+            let mut s = self.state.lock();
+            if s.updater.downloading {
+                return;
+            }
+            let Some(u) = s.updater.download_url.clone() else {
+                s.set_notice(InfoSeverity::Warning, "Check for updates first.");
+                return;
+            };
+            s.updater.downloading = true;
+            s.updater.completed = false;
+            s.updater.bytes_done = 0;
+            s.updater.bytes_total = None;
+            s.updater.elapsed_secs = 0;
+            s.updater.eta_secs = None;
+            s.updater.dialog_open = false;
+            let tag = s
+                .updater
+                .latest_version
+                .clone()
+                .unwrap_or_else(|| "latest".into());
+            (Some(u), s.paths.cache_dir.clone(), tag, s.tokio_rt.clone())
+        };
+        let Some(url) = url_opt else {
+            return;
+        };
+        let state = self.state.clone();
+        rt.spawn(async move {
+            let started = Instant::now();
+            let client = reqwest::Client::builder()
+                .user_agent("Speech-Translate-Updater/2.0")
+                .build();
+            let Ok(client) = client else {
+                state.lock().updater.downloading = false;
+                return;
+            };
+            match client.get(&url).send().await {
+                Ok(mut resp) if resp.status().is_success() => {
+                    let total = resp.content_length();
+                    let fname = url
+                        .rsplit('/')
+                        .next()
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or("speech-translate-update.bin");
+                    let _ = std::fs::create_dir_all(&cache_dir);
+                    let dest = cache_dir.join(format!("update-{ver_tag}-{fname}"));
+                    {
+                        let mut s = state.lock();
+                        s.updater.bytes_total = total;
+                        s.notify_ui();
+                    }
+                    let Ok(mut file) = std::fs::File::create(&dest) else {
+                        state.lock().updater.downloading = false;
+                        return;
+                    };
+                    let mut downloaded: u64 = 0;
+                    use std::io::Write;
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        if file.write_all(&chunk).is_err() {
+                            break;
+                        }
+                        downloaded += chunk.len() as u64;
+                        let elapsed = started.elapsed().as_secs();
+                        let eta = total.and_then(|tot| {
+                            if downloaded > 0 && elapsed > 0 && tot > downloaded {
+                                let bps = downloaded as f64 / elapsed as f64;
+                                Some(((tot - downloaded) as f64 / bps).round() as u64)
+                            } else {
+                                None
+                            }
+                        });
+                        let mut s = state.lock();
+                        s.updater.bytes_done = downloaded;
+                        s.updater.elapsed_secs = elapsed;
+                        s.updater.eta_secs = eta;
+                        s.notify_ui();
+                    }
+                    let mut s = state.lock();
+                    s.updater.downloading = false;
+                    s.updater.completed = true;
+                    s.updater.elapsed_secs = started.elapsed().as_secs();
+                    s.updater.eta_secs = None;
+                    s.updater.status_text = format!("Downloaded to {}", dest.display());
+                    s.set_notice(
+                        InfoSeverity::Success,
+                        format!("Update downloaded to {}", dest.display()),
+                    );
+                    s.play_sound("success");
+                    s.notify_ui();
+                }
+                Ok(resp) => {
+                    let mut s = state.lock();
+                    s.updater.downloading = false;
+                    s.updater.status_text = format!("Download failed: HTTP {}", resp.status());
+                    s.notify_ui();
+                }
+                Err(e) => {
+                    let mut s = state.lock();
+                    s.updater.downloading = false;
+                    s.updater.status_text = format!("Download error: {e}");
+                    s.notify_ui();
+                }
+            }
+        });
+    }
+
+    /// Queries HuggingFace or GitHub API to auto-fill Display Name, weight filenames, and Docs URL.
+    pub fn fetch_custom_model_metadata(&self, cx: &mut Context<Self>) {
+        let raw = self.custom_model_url_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let rt = {
+            let mut s = self.state.lock();
+            s.custom_model_fetch_status = "Fetching metadata...".into();
+            s.tokio_rt.clone()
+        };
+        let state = self.state.clone();
+        let name_inp = self.custom_model_name_input.clone();
+        let file_inp = self.custom_model_file_input.clone();
+        let docs_inp = self.custom_model_docs_input.clone();
+        let notes_inp = self.custom_model_notes_input.clone();
+
+        cx.spawn(async move |weak, cx| {
+            let fetched: Result<(String, String, String, String), String> = rt
+                .spawn(async move {
+                    let client = reqwest::Client::builder()
+                        .user_agent("Speech-Translate/2.0")
+                        .timeout(Duration::from_secs(12))
+                        .build()
+                        .map_err(|e| e.to_string())?;
+
+                    if raw.contains("github.com/") {
+                        let slug = raw
+                            .split("github.com/")
+                            .nth(1)
+                            .unwrap_or("")
+                            .trim_matches('/')
+                            .split('/')
+                            .take(2)
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        let api = format!("https://api.github.com/repos/{slug}");
+                        let json: serde_json::Value = client
+                            .get(&api)
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .json()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let disp = json
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&slug)
+                            .to_string();
+                        let desc = json
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("GitHub repository model")
+                            .to_string();
+                        let docs = json
+                            .get("html_url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&raw)
+                            .to_string();
+                        Ok((disp, "model.bin".into(), docs, desc))
+                    } else {
+                        let repo = if raw.contains("huggingface.co/") {
+                            raw.split("huggingface.co/")
+                                .nth(1)
+                                .unwrap_or(&raw)
+                                .trim_matches('/')
+                                .split('/')
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join("/")
+                        } else {
+                            raw.clone()
+                        };
+                        let api = format!("https://huggingface.co/api/models/{repo}");
+                        let json: serde_json::Value = client
+                            .get(&api)
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .json()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let files: Vec<String> = json
+                            .get("siblings")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|f| f.get("rfilename").and_then(|x| x.as_str()))
+                                    .filter(|n| {
+                                        n.ends_with(".bin")
+                                            || n.ends_with(".gguf")
+                                            || n.ends_with(".onnx")
+                                    })
+                                    .take(4)
+                                    .map(|s| s.to_string())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let disp = repo.rsplit('/').next().unwrap_or(&repo).to_string();
+                        let file_str = if files.is_empty() {
+                            "model.bin".into()
+                        } else {
+                            files.join(", ")
+                        };
+                        let docs = format!("https://huggingface.co/{repo}");
+                        let note = format!(
+                            "Fetched from HuggingFace ({} weight file(s) found)",
+                            files.len().max(1)
+                        );
+                        Ok((disp, file_str, docs, note))
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+
+            let _ = weak.update(cx, |_, cx| match fetched {
+                Ok((disp, files, docs, note)) => {
+                    name_inp.update(cx, |i, cx| i.set_value(disp, cx));
+                    file_inp.update(cx, |i, cx| i.set_value(files, cx));
+                    docs_inp.update(cx, |i, cx| i.set_value(docs, cx));
+                    notes_inp.update(cx, |i, cx| i.set_value(note.clone(), cx));
+                    state.lock().custom_model_fetch_status = format!("Fetched: {note}");
+                    cx.notify();
+                }
+                Err(e) => {
+                    state.lock().custom_model_fetch_status = format!("Fetch failed: {e}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_settings_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -714,6 +1259,7 @@ impl SpeechTranslateApp {
                 tok.cancel();
             }
             s.is_recording = false;
+            s.play_sound("capture_stop");
             s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
             cx.notify();
             return;
@@ -761,6 +1307,7 @@ impl SpeechTranslateApp {
                     s.capture_handle = Some(handle);
                     s.recording_cancel = Some(cancel.clone());
                     s.is_recording = true;
+                    s.play_sound("capture_start");
                     s.set_notice(
                         InfoSeverity::Success,
                         format!("Listening on '{dev_name}' ({mode:?})"),
@@ -803,6 +1350,7 @@ impl SpeechTranslateApp {
         let active = self.active_page == page;
         let btn = div()
             .id(SharedString::from(format!("nav-{page:?}")))
+            .relative()
             .h(px(34.0))
             .px(if !show_label { px(0.0) } else { px(10.0) })
             .rounded(px(5.0))
@@ -816,15 +1364,6 @@ impl SpeechTranslateApp {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate_to_page(page, cx);
             }))
-            .when(show_static_pill && active, |d| {
-                d.child(
-                    div()
-                        .w(px(3.0))
-                        .h(px(16.0))
-                        .rounded(px(999.0))
-                        .bg(t.accent),
-                )
-            })
             .child(fluent_icon(
                 icon_name,
                 16.0,
@@ -842,6 +1381,18 @@ impl SpeechTranslateApp {
                         })
                         .text_color(if active { t.text_primary } else { t.text_secondary })
                         .child(label.to_string()),
+                )
+            })
+            .when(show_static_pill && active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(1.0))
+                        .top(px(9.0))
+                        .w(px(3.0))
+                        .h(px(16.0))
+                        .rounded(px(999.0))
+                        .bg(t.accent),
                 )
             });
         if !show_label {
@@ -935,6 +1486,17 @@ impl Render for SpeechTranslateApp {
             )
         };
 
+        // Track main window bounds for Tools Window Manager page
+        {
+            let b = window.bounds();
+            self.state.lock().main_win_bounds = (
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            );
+        }
+
         // Responsive auto-collapse of Settings inner sidebar when window width < 920px
         let win_w = f32::from(window.viewport_size().width);
         if self.active_page == NavPage::Settings && self.settings_sidebar_manual_pin.is_none() {
@@ -981,12 +1543,29 @@ impl Render for SpeechTranslateApp {
             &self.task_desc_input,
             &self.task_hotkey_input,
             &self.task_cmd_input,
+            &self.dropdown_search_input,
+            &self.tl_test_input,
+            &self.key_override_search_input,
+            &self.key_override_value_input,
+            &self.proxy_col_name_input,
+            &self.proxy_http_input,
+            &self.proxy_https_input,
+            &self.proxy_no_proxy_input,
+            &self.custom_model_url_input,
+            &self.custom_model_name_input,
+            &self.custom_model_file_input,
+            &self.custom_model_docs_input,
+            &self.custom_model_notes_input,
+            &self.hal_tag_input,
+            &self.hal_rule_search_input,
+            &self.model_lang_search_input,
         ] {
             input.update(cx, |inp, _| inp.set_theme_mode(theme_mode));
         }
 
         let page_content = match self.active_page {
             NavPage::Transcribe => pages::live::render_transcribe_page(self, t, cx),
+            NavPage::Tools => pages::tools::render_tools_page(self, t, cx),
             NavPage::BatchFiles => pages::batch::render_batch_files(self, t, cx),
             NavPage::SpeechToSpeech => pages::s2s::render_s2s_studio(self, t, cx),
             NavPage::History => pages::history::render_history_page(self, t, cx),
@@ -1133,30 +1712,27 @@ impl Render for SpeechTranslateApp {
                                     .when(show_rail_labels, |d| {
                                         d.child(section_label(t, "Pages"))
                                     })
-                                    // Top 5 pages wrapper with smoothly sliding 3px electric cyan indicator!
+                                    // Top 6 pages wrapper — sliding 3px cyan pill painted AFTER items so it is never obscured!
                                     .child(
                                         div()
                                             .relative()
                                             .flex()
                                             .flex_col()
                                             .gap(px(2.0))
-                                            .when(show_top_pill, |d| {
-                                                d.child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(1.0))
-                                                        .top(px(nav_pill_y + 9.0))
-                                                        .w(px(3.0))
-                                                        .h(px(16.0))
-                                                        .rounded(px(999.0))
-                                                        .bg(t.accent),
-                                                )
-                                            })
                                             .child(self.render_nav_item(
                                                 t,
                                                 NavPage::Transcribe,
                                                 "mic",
                                                 "Transcribe",
+                                                false,
+                                                show_rail_labels,
+                                                cx,
+                                            ))
+                                            .child(self.render_nav_item(
+                                                t,
+                                                NavPage::Tools,
+                                                "layout",
+                                                "Tools",
                                                 false,
                                                 show_rail_labels,
                                                 cx,
@@ -1196,7 +1772,19 @@ impl Render for SpeechTranslateApp {
                                                 false,
                                                 show_rail_labels,
                                                 cx,
-                                            )),
+                                            ))
+                                            .when(show_top_pill, |d| {
+                                                d.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(px(1.0))
+                                                        .top(px(nav_pill_y + 9.0))
+                                                        .w(px(3.0))
+                                                        .h(px(16.0))
+                                                        .rounded(px(999.0))
+                                                        .bg(t.accent),
+                                                )
+                                            }),
                                     )
                                     .child(div().my(px(6.0)).h(px(1.0)).bg(t.border_subtle))
                                     .when(show_rail_labels, |d| {
@@ -1445,7 +2033,7 @@ impl Render for SpeechTranslateApp {
     }
 }
 
-fn build_translator_config_from_profile(
+pub fn build_translator_config_from_profile(
     base: &TranslatorConfig,
     prof: &TranslatorProfile,
 ) -> TranslatorConfig {
@@ -1515,7 +2103,9 @@ async fn process_live_segment(
     ) = {
         let s = state.lock();
         let asr_prof = s.profiles.active_asr().clone();
-        let tl_prof = s.profiles.active_translator().clone();
+        let active_tl_id = s.profiles.active_translator_profile_id.clone();
+        let (tl_kind_resolved, mut tl_prof) = s.resolve_translator_by_id(&active_tl_id);
+        tl_prof.kind = tl_kind_resolved;
         let tts_prof = s.profiles.active_tts().clone();
 
         let Some(mut model) = s.registry.get(&asr_prof.model_id) else {
@@ -1560,6 +2150,19 @@ async fn process_live_segment(
                 .cloned()
         };
 
+        let src_lang = resolve_language_key(
+            &s.config.language_key_overrides,
+            asr_prof.backend.short_tag(),
+            &active_tl_id,
+            &s.config.source_language,
+        );
+        let tgt_lang = resolve_language_key(
+            &s.config.language_key_overrides,
+            asr_prof.backend.short_tag(),
+            &active_tl_id,
+            &s.config.target_language,
+        );
+
         (
             model.spec,
             s.registry.clone(),
@@ -1567,8 +2170,8 @@ async fn process_live_segment(
             asr_prof,
             tl_prof,
             effective_tl_cfg,
-            s.config.source_language.clone(),
-            s.config.target_language.clone(),
+            src_lang,
+            tgt_lang,
             s.config.enable_translate,
             s.config.s2s.clone(),
             tts_prof,
@@ -1677,6 +2280,11 @@ async fn process_live_segment(
 
                     s.live_transcript.segments.push(seg);
                 }
+                s.play_sound(if enable_translate {
+                    "translation_complete"
+                } else {
+                    "transcription_complete"
+                });
                 s.notify_ui();
             }
 
@@ -1709,14 +2317,15 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
         IpcCommand::Status => {
             let s = state.lock();
             let asr = s.profiles.active_asr();
-            let tl = s.profiles.active_translator();
+            let tl_id = s.profiles.active_translator_profile_id.clone();
+            let tl_disp = s.active_translator_display();
             let data = serde_json::json!({
                 "is_recording": s.is_recording,
                 "active_asr_profile": asr.id,
                 "asr_label": asr.dropdown_label(),
                 "asr_model": asr.model_id,
-                "active_translator_profile": tl.id,
-                "translator_label": tl.dropdown_label(),
+                "active_translator_profile": tl_id,
+                "translator_label": tl_disp,
                 "source_language": s.config.source_language,
                 "target_language": s.config.target_language,
                 "segments": s.live_transcript.segments.len(),
@@ -1725,6 +2334,10 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
                 "workers_count": s.perf_snapshot.workers.len(),
             });
             IpcResponse::ok("status", Some(data))
+        }
+        IpcCommand::ShowMainWindow => {
+            let _ = state.lock().ui_tx.send(UiEvent::ShowMainWindow);
+            IpcResponse::ok("Showing main window", None)
         }
         IpcCommand::SubtitleClear => {
             state.lock().clear_live_subtitles();
