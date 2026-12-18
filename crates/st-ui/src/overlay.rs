@@ -1,12 +1,15 @@
 use crate::fluent::*;
-use crate::platform::apply_overlay_window_flags;
+use crate::platform::{
+    apply_overlay_window_flags, begin_native_window_drag, begin_native_window_resize,
+    get_window_screen_rect_logical, set_window_position_logical,
+};
 use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
 use st_core::{AudioCaptureMode, OverlayMode, OverlayToolbarAction, OverlayToolbarItem};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlaySlot {
@@ -58,8 +61,13 @@ impl SubtitleOverlayWindow {
             Self::open_or_focus_slot(state.clone(), OverlaySlot::Combined, cx);
         }
 
-        // Open detached floating toolbar above the subtitle window if enabled
-        if state.lock().config.overlay.show_toolbar {
+        // Only open toolbar immediately if always-visible (`show_controls_on_hover == false`);
+        // when `show_controls_on_hover == true`, it appears cleanly above the subtitle window on hover!
+        let (show_tb, hover_only) = {
+            let s = state.lock();
+            (s.config.overlay.show_toolbar, s.config.overlay.show_controls_on_hover)
+        };
+        if show_tb && !hover_only {
             OverlayToolbarWindow::open(state, cx);
         }
     }
@@ -115,6 +123,15 @@ impl SubtitleOverlayWindow {
             bounds.origin.y -= px(h * 0.6);
         } else if slot == OverlaySlot::TranslatedOnly {
             bounds.origin.y += px(h * 0.6 + 10.0);
+        }
+        // Record accurate target bounds BEFORE opening toolbar so toolbar always spawns directly above!
+        if slot == OverlaySlot::Combined || slot == OverlaySlot::SourceOnly {
+            state.lock().overlay_win_bounds = (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            );
         }
 
         let options = WindowOptions {
@@ -186,13 +203,17 @@ impl Render for SubtitleOverlayWindow {
         let (theme_mode, overlay_cfg, mode, segments, speakers) = {
             let mut s = self.state.lock();
             if self.slot == OverlaySlot::Combined || self.slot == OverlaySlot::SourceOnly {
-                let b = window.bounds();
-                s.overlay_win_bounds = (
-                    f32::from(b.origin.x),
-                    f32::from(b.origin.y),
-                    f32::from(b.size.width),
-                    f32::from(b.size.height),
-                );
+                if let Some(rect) = get_window_screen_rect_logical(window) {
+                    s.overlay_win_bounds = rect;
+                } else {
+                    let b = window.bounds();
+                    s.overlay_win_bounds = (
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                    );
+                }
             }
             let max_lines = s.config.overlay.max_visible_lines.max(1);
             let total = s.live_transcript.segments.len();
@@ -305,16 +326,39 @@ impl Render for SubtitleOverlayWindow {
             .bg(bg)
             .border_2()
             .border_color(border_col)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 this.hovered = *hovered;
+                let (should_open_tb, rect) = {
+                    let mut s = this.state.lock();
+                    s.overlay_sub_hovered = *hovered;
+                    s.overlay_last_hover_at = Some(Instant::now());
+                    if let Some(r) = get_window_screen_rect_logical(window) {
+                        s.overlay_win_bounds = r;
+                    }
+                    (
+                        *hovered && s.config.overlay.show_toolbar,
+                        s.overlay_win_bounds,
+                    )
+                };
+                if should_open_tb {
+                    let existing = this.state.lock().overlay_toolbar_win;
+                    if let Some(tb_h) = existing {
+                        let _ = tb_h.update(cx, |_, tb_win, _| {
+                            let tb_y = (rect.1 - 74.0 - 6.0).max(8.0);
+                            set_window_position_logical(tb_win, rect.0, tb_y);
+                        });
+                    } else {
+                        OverlayToolbarWindow::open(this.state.clone(), cx);
+                    }
+                }
                 cx.notify();
             }))
-            // Left-drag anywhere on glass moves window when unlocked
+            // Native OS drag anywhere on glass moves window smoothly when unlocked
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     if !locked {
-                        window.start_window_move();
+                        begin_native_window_drag(window);
                     }
                     // Dismiss any detached context menu
                     if let Some(h) = this.state.lock().overlay_ctx_win.take() {
@@ -326,8 +370,12 @@ impl Render for SubtitleOverlayWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    let wb = window.bounds();
-                    let screen_pt = point(wb.origin.x + ev.position.x, wb.origin.y + ev.position.y);
+                    let screen_pt = if let Some((wx, wy, _, _)) = get_window_screen_rect_logical(window) {
+                        point(px(wx) + ev.position.x, px(wy) + ev.position.y)
+                    } else {
+                        let wb = window.bounds();
+                        point(wb.origin.x + ev.position.x, wb.origin.y + ev.position.y)
+                    };
                     OverlayContextMenuWindow::open(this.state.clone(), screen_pt, cx);
                 }),
             )
@@ -361,7 +409,7 @@ fn resize_edge_zone(id: &'static str, edge: ResizeEdge, cursor: CursorStyle) -> 
         .cursor(cursor)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
-            window.start_window_resize(edge);
+            begin_native_window_resize(window, edge);
         })
 }
 
@@ -384,10 +432,8 @@ impl OverlayToolbarWindow {
         let (ox, oy, ow, _) = state.lock().overlay_win_bounds;
         let tb_w = ow.clamp(560.0, 840.0);
         let tb_h = 74.0;
-        let bounds = Bounds::new(
-            point(px(ox), px((oy - tb_h - 8.0).max(20.0))),
-            size(px(tb_w), px(tb_h)),
-        );
+        let tb_y = (oy - tb_h - 6.0).max(8.0);
+        let bounds = Bounds::new(point(px(ox), px(tb_y)), size(px(tb_w), px(tb_h)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -401,16 +447,40 @@ impl OverlayToolbarWindow {
 
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
-            st.lock().overlay_toolbar_win = Some(window.window_handle());
+            let tb_handle = window.window_handle();
+            st.lock().overlay_toolbar_win = Some(tb_handle);
             apply_overlay_window_flags(window, true, false);
+            set_window_position_logical(window, ox, tb_y);
             cx.new(|cx| {
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
-                    st_drop.lock().overlay_toolbar_win = None;
+                    let mut s = st_drop.lock();
+                    s.overlay_toolbar_win = None;
+                    s.overlay_tb_hovered = false;
                 })
                 .detach();
+                let st_poll = Arc::clone(&st);
                 cx.spawn(async move |weak, cx| loop {
-                    cx.background_executor().timer(Duration::from_millis(160)).await;
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    let should_hide = {
+                        let s = st_poll.lock();
+                        if !s.config.overlay.show_toolbar {
+                            true
+                        } else if s.config.overlay.show_controls_on_hover
+                            && !s.overlay_sub_hovered
+                            && !s.overlay_tb_hovered
+                        {
+                            s.overlay_last_hover_at
+                                .map(|t| t.elapsed() >= Duration::from_millis(420))
+                                .unwrap_or(true)
+                        } else {
+                            false
+                        }
+                    };
+                    if should_hide {
+                        let _ = tb_handle.update(cx, |_, win, _| win.remove_window());
+                        break;
+                    }
                     if weak.update(cx, |_, cx| cx.notify()).is_err() {
                         break;
                     }
@@ -429,7 +499,7 @@ impl OverlayToolbarWindow {
         cx: &mut Context<Self>,
     ) {
         match action {
-            OverlayToolbarAction::DragHandle => window.start_window_move(),
+            OverlayToolbarAction::DragHandle => begin_native_window_drag(window),
             OverlayToolbarAction::FlexibleSpacer | OverlayToolbarAction::DividerLine => {}
             OverlayToolbarAction::ModeSwitch => {
                 let next = {
@@ -598,6 +668,7 @@ impl Render for OverlayToolbarWindow {
         let t = FluentTheme::from_mode(theme_mode);
 
         let mut container = div()
+            .id("overlay-tb-root")
             .size_full()
             .rounded(px(8.0))
             .bg(rgba(0x1b1b1ef2))
@@ -609,7 +680,12 @@ impl Render for OverlayToolbarWindow {
             .flex_col()
             .justify_center()
             .gap(px(4.0))
-            .on_mouse_down(MouseButton::Left, |_, win, _| win.start_window_move());
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                let mut s = this.state.lock();
+                s.overlay_tb_hovered = *hovered;
+                s.overlay_last_hover_at = Some(Instant::now());
+            }))
+            .on_mouse_down(MouseButton::Left, |_, win, _| begin_native_window_drag(win));
 
         for row_num in 1u8..=4u8 {
             let row_items: Vec<&OverlayToolbarItem> = toolbar_items

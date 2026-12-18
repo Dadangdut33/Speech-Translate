@@ -151,30 +151,37 @@ pub fn render_batch_files(
                                 "b-add-files",
                                 false,
                                 ActionGuard::ready("Select one or more audio or video files to transcribe"),
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(files) = rfd::FileDialog::new()
-                                        .set_title("Import Audio / Video Files")
-                                        .add_filter(
-                                            "Audio & Video",
-                                            &[
-                                                "opus", "mp3", "wav", "flac", "ogg", "m4a", "aac",
-                                                "wma", "mp4", "mkv", "webm", "avi", "mov",
-                                            ],
-                                        )
-                                        .pick_files()
-                                    {
-                                        let mut s = this.state.lock();
-                                        for f in files {
-                                            s.batch_queue.push(BatchQueueItem {
-                                                path: f.display().to_string(),
-                                                status: "Queued".into(),
-                                                segments_count: 0,
-                                            });
+                                cx.listener(|this, _, _, _| {
+                                    let st = this.state.clone();
+                                    std::thread::spawn(move || {
+                                        if let Some(files) = rfd::FileDialog::new()
+                                            .set_title("Import Audio / Video Files")
+                                            .add_filter(
+                                                "Audio & Video",
+                                                &[
+                                                    "opus", "mp3", "wav", "flac", "ogg", "m4a",
+                                                    "aac", "wma", "mp4", "mkv", "webm", "avi",
+                                                    "mov",
+                                                ],
+                                            )
+                                            .pick_files()
+                                        {
+                                            let mut s = st.lock();
+                                            for f in files {
+                                                s.batch_queue.push(BatchQueueItem {
+                                                    path: f.display().to_string(),
+                                                    status: "Queued".into(),
+                                                    segments_count: 0,
+                                                });
+                                            }
+                                            let qlen = s.batch_queue.len();
+                                            s.set_notice(
+                                                InfoSeverity::Info,
+                                                format!("Queued {qlen} file(s)"),
+                                            );
+                                            s.notify_ui();
                                         }
-                                        let qlen = s.batch_queue.len();
-                                        s.set_notice(InfoSeverity::Info, format!("Queued {qlen} file(s)"));
-                                        cx.notify();
-                                    }
+                                    });
                                 }),
                             )
                             .child(fluent_icon("plus", 13.0, t.text_primary))

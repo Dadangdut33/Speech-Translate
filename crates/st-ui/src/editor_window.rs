@@ -460,48 +460,62 @@ impl Render for SubtitleEditorWindow {
                             .child(
                                 fluent_btn(t, true)
                                     .id("nle-import-media")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .set_title("Import Audio or Video File")
-                                            .add_filter(
-                                                "Audio & Video",
-                                                &[
-                                                    "mp4", "mkv", "webm", "avi", "mov", "opus",
-                                                    "mp3", "wav", "flac", "ogg", "m4a",
-                                                ],
-                                            )
-                                            .pick_file()
-                                        {
-                                            match decode_file_to_16khz_mono(&path) {
-                                                Ok(dec) => {
-                                                    let mut s = this.state.lock();
-                                                    let out_dev =
-                                                        s.config.audio.preferred_output_device.clone();
-                                                    let _ = s.editor.player.load_pcm(
-                                                        &dec.pcm_16khz,
-                                                        dec.sample_rate,
-                                                        out_dev.as_deref(),
-                                                    );
-                                                    s.editor.audio_loaded = true;
-                                                    s.editor.waveform_peaks = dec.peaks;
-                                                    s.editor.duration_ms = dec.duration_ms.max(1000);
-                                                    s.editor.media_filename = path
-                                                        .file_name()
-                                                        .map(|f| f.to_string_lossy().to_string());
-                                                    s.set_notice(
-                                                        InfoSeverity::Success,
-                                                        format!("Loaded media {}", path.display()),
-                                                    );
-                                                }
-                                                Err(e) => {
-                                                    this.state.lock().set_notice(
-                                                        InfoSeverity::Error,
-                                                        format!("Media decode failed: {e}"),
-                                                    );
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        let st = this.state.clone();
+                                        std::thread::spawn(move || {
+                                            if let Some(path) = rfd::FileDialog::new()
+                                                .set_title("Import Audio or Video File")
+                                                .add_filter(
+                                                    "Audio & Video",
+                                                    &[
+                                                        "mp4", "mkv", "webm", "avi", "mov", "opus",
+                                                        "mp3", "wav", "flac", "ogg", "m4a",
+                                                    ],
+                                                )
+                                                .pick_file()
+                                            {
+                                                match decode_file_to_16khz_mono(&path) {
+                                                    Ok(dec) => {
+                                                        let mut s = st.lock();
+                                                        let out_dev = s
+                                                            .config
+                                                            .audio
+                                                            .preferred_output_device
+                                                            .clone();
+                                                        let _ = s.editor.player.load_pcm(
+                                                            &dec.pcm_16khz,
+                                                            dec.sample_rate,
+                                                            out_dev.as_deref(),
+                                                        );
+                                                        s.editor.audio_loaded = true;
+                                                        s.editor.waveform_peaks = dec.peaks;
+                                                        s.editor.duration_ms =
+                                                            dec.duration_ms.max(1000);
+                                                        s.editor.media_filename = path
+                                                            .file_name()
+                                                            .map(|f| {
+                                                                f.to_string_lossy().to_string()
+                                                            });
+                                                        s.set_notice(
+                                                            InfoSeverity::Success,
+                                                            format!(
+                                                                "Loaded media {}",
+                                                                path.display()
+                                                            ),
+                                                        );
+                                                        s.notify_ui();
+                                                    }
+                                                    Err(e) => {
+                                                        let mut s = st.lock();
+                                                        s.set_notice(
+                                                            InfoSeverity::Error,
+                                                            format!("Media decode failed: {e}"),
+                                                        );
+                                                        s.notify_ui();
+                                                    }
                                                 }
                                             }
-                                            cx.notify();
-                                        }
+                                        });
                                     }))
                                     .child(fluent_icon("waveform", 14.0, t.accent_text))
                                     .child("Import Audio / Video"),
@@ -509,45 +523,57 @@ impl Render for SubtitleEditorWindow {
                             .child(
                                 fluent_btn(t, false)
                                     .id("nle-import-sub")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .set_title("Import Subtitle File (.srt, .vtt, .json)")
-                                            .add_filter("Subtitles & JSON", &["srt", "vtt", "json"])
-                                            .pick_file()
-                                        {
-                                            if let Ok(raw) = std::fs::read_to_string(&path) {
-                                                let ext = path
-                                                    .extension()
-                                                    .map(|e| e.to_string_lossy().to_lowercase())
-                                                    .unwrap_or_default();
-                                                let title = path
-                                                    .file_stem()
-                                                    .map(|x| x.to_string_lossy().to_string())
-                                                    .unwrap_or_else(|| "Imported".into());
-                                                let loaded = match ext.as_str() {
-                                                    "json" => Transcript::from_json_compat(&raw).ok(),
-                                                    "vtt" => Some(import_vtt(&raw, title)),
-                                                    _ => Some(import_srt(&raw, title)),
-                                                };
-                                                if let Some(tr) = loaded {
-                                                    let max_end = tr
-                                                        .segments
-                                                        .iter()
-                                                        .map(|x| x.end_ms)
-                                                        .max()
-                                                        .unwrap_or(10_000);
-                                                    {
-                                                        let mut s = this.state.lock();
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        let st = this.state.clone();
+                                        std::thread::spawn(move || {
+                                            if let Some(path) = rfd::FileDialog::new()
+                                                .set_title(
+                                                    "Import Subtitle File (.srt, .vtt, .json)",
+                                                )
+                                                .add_filter(
+                                                    "Subtitles & JSON",
+                                                    &["srt", "vtt", "json"],
+                                                )
+                                                .pick_file()
+                                            {
+                                                if let Ok(raw) = std::fs::read_to_string(&path) {
+                                                    let ext = path
+                                                        .extension()
+                                                        .map(|e| {
+                                                            e.to_string_lossy().to_lowercase()
+                                                        })
+                                                        .unwrap_or_default();
+                                                    let title = path
+                                                        .file_stem()
+                                                        .map(|x| x.to_string_lossy().to_string())
+                                                        .unwrap_or_else(|| "Imported".into());
+                                                    let loaded = match ext.as_str() {
+                                                        "json" => {
+                                                            Transcript::from_json_compat(&raw).ok()
+                                                        }
+                                                        "vtt" => Some(import_vtt(&raw, title)),
+                                                        _ => Some(import_srt(&raw, title)),
+                                                    };
+                                                    if let Some(tr) = loaded {
+                                                        let max_end = tr
+                                                            .segments
+                                                            .iter()
+                                                            .map(|x| x.end_ms)
+                                                            .max()
+                                                            .unwrap_or(10_000);
+                                                        let mut s = st.lock();
                                                         s.editor.push_undo();
-                                                        s.editor.duration_ms =
-                                                            s.editor.duration_ms.max(max_end + 1000);
+                                                        s.editor.duration_ms = s
+                                                            .editor
+                                                            .duration_ms
+                                                            .max(max_end + 1000);
                                                         s.editor.transcript = tr;
                                                         s.editor.selected_index = Some(0);
+                                                        s.notify_ui();
                                                     }
-                                                    this.select_cue(0, cx);
                                                 }
                                             }
-                                        }
+                                        });
                                     }))
                                     .child(fluent_icon("folder", 14.0, t.text_primary))
                                     .child("Import Subtitle"),

@@ -67,6 +67,19 @@ fn main() -> anyhow::Result<()> {
                         ..Default::default()
                     },
                     move |window, cx| {
+                        let st_close = state_for_win.clone();
+                        window.on_window_should_close(cx, move |win, _cx| {
+                            let (close_to_tray, quitting) = {
+                                let s = st_close.lock();
+                                (s.config.close_to_tray, s.quitting)
+                            };
+                            if close_to_tray && !quitting {
+                                st_ui::platform::hide_window_to_tray(win);
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         state_for_win.lock().main_window_handle = Some(window.window_handle());
                         cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx))
                     },
