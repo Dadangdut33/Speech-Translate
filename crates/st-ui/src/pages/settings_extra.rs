@@ -1680,8 +1680,9 @@ pub fn render_overlay_toolbar_settings(
                                             if let Ok(r) = val.parse::<u8>() {
                                                 let mut s = st_cb.lock();
                                                 if let Some(x) = s.overlay_toolbar.get_mut(idx) {
-                                                    x.row = r;
+                                                    x.row = r.clamp(1, 4);
                                                 }
+                                                s.overlay_toolbar.sort_by_key(|x| x.row);
                                                 s.save_all();
                                             }
                                         }),
@@ -1723,11 +1724,29 @@ pub fn render_overlay_toolbar_settings(
                         SharedString::from(format!("otb-up-{idx}")),
                         "arrow-up",
                         false,
-                        ActionGuard::check(idx > 0, "Move item up", "Already first item"),
+                        ActionGuard::check(
+                            idx > 0 || it.row > 1,
+                            "Move item up (promotes to previous row when crossing row boundary)",
+                            "Already first item in Row 1",
+                        ),
                         cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
-                            if idx > 0 && idx < s.overlay_toolbar.len() {
-                                s.overlay_toolbar.swap(idx, idx - 1);
+                            if idx < s.overlay_toolbar.len() {
+                                let cur_row = s.overlay_toolbar[idx].row;
+                                if idx > 0 && s.overlay_toolbar[idx - 1].row == cur_row {
+                                    s.overlay_toolbar.swap(idx, idx - 1);
+                                } else if cur_row > 1 {
+                                    // Crossing top boundary of this row -> promote cleanly to end of previous row
+                                    let mut item = s.overlay_toolbar.remove(idx);
+                                    item.row = cur_row - 1;
+                                    let insert_at = s
+                                        .overlay_toolbar
+                                        .iter()
+                                        .rposition(|x| x.row <= item.row)
+                                        .map(|p| p + 1)
+                                        .unwrap_or(0);
+                                    s.overlay_toolbar.insert(insert_at, item);
+                                }
                                 s.save_all();
                             }
                             cx.notify();
@@ -1743,14 +1762,29 @@ pub fn render_overlay_toolbar_settings(
                         "arrow-down",
                         false,
                         ActionGuard::check(
-                            idx + 1 < total_len,
-                            "Move item down",
-                            "Already last item",
+                            idx + 1 < total_len || it.row < 4,
+                            "Move item down (demotes to next row when crossing row boundary)",
+                            "Already last item in Row 4",
                         ),
                         cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
-                            if idx + 1 < s.overlay_toolbar.len() {
-                                s.overlay_toolbar.swap(idx, idx + 1);
+                            if idx < s.overlay_toolbar.len() {
+                                let cur_row = s.overlay_toolbar[idx].row;
+                                if idx + 1 < s.overlay_toolbar.len()
+                                    && s.overlay_toolbar[idx + 1].row == cur_row
+                                {
+                                    s.overlay_toolbar.swap(idx, idx + 1);
+                                } else if cur_row < 4 {
+                                    // Crossing bottom boundary of this row -> demote cleanly to start of next row
+                                    let mut item = s.overlay_toolbar.remove(idx);
+                                    item.row = cur_row + 1;
+                                    let insert_at = s
+                                        .overlay_toolbar
+                                        .iter()
+                                        .position(|x| x.row >= item.row)
+                                        .unwrap_or(s.overlay_toolbar.len());
+                                    s.overlay_toolbar.insert(insert_at, item);
+                                }
                                 s.save_all();
                             }
                             cx.notify();

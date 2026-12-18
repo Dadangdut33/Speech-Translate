@@ -42,6 +42,7 @@ pub fn render_settings_page(
         .overflow_y_scroll()
         .child(
             div()
+                .flex_shrink_0()
                 .h(px(30.0))
                 .px(if show_labels { px(8.0) } else { px(0.0) })
                 .flex()
@@ -184,6 +185,7 @@ fn settings_nav_item(
     let item = div()
         .id(SharedString::from(format!("snav-{target:?}")))
         .relative()
+        .flex_shrink_0()
         .h(px(30.0))
         .px(if show_label { px(10.0) } else { px(0.0) })
         .rounded(px(5.0))
@@ -248,11 +250,15 @@ fn render_speech_asr(
         models,
         downloads,
         models_dir,
+        runtimes_dir,
         vram_total,
         custom_model_modal_open,
         lang_cache,
         models_page,
         lang_page,
+        cloud_testing,
+        cloud_status,
+        onnx_rt_installed,
     ) = {
         let s = app.state.lock();
         let tab = s.settings_asr_tab;
@@ -291,23 +297,38 @@ fn render_speech_asr(
                         | ModelRuntime::OnnxWav2Vec2Align
                         | ModelRuntime::OnnxPyannoteDiarize
                 ),
-                AsrBackendTab::CloudOpenAi => !m.spec.runtime.is_local() && m.spec.kind == ModelKind::Asr,
+                AsrBackendTab::CloudOpenAi => false,
             })
             .collect();
 
+        let onnx_installed = s
+            .runtime_packs
+            .iter()
+            .any(|p| p.id.contains("onnx") && p.installed);
+        let active_ready = s.asr_readiness_reason().is_none();
+        let active_lbl = if active_ready {
+            s.profiles.active_asr().dropdown_label()
+        } else {
+            "Not configured yet".into()
+        };
+
         (
             tab,
-            s.profiles.active_asr().dropdown_label(),
+            active_lbl,
             matching,
             sel,
             filtered,
             s.active_downloads.clone(),
             s.paths.models_dir.clone(),
+            s.paths.runtimes_dir.clone(),
             s.telemetry_snapshot.primary_gpu().and_then(|g| g.vram_total_mb),
             s.custom_model_modal_open,
             s.lang_cache.clone(),
             s.models_table_page,
             s.model_lang_page,
+            s.cloud_asr_testing,
+            s.cloud_asr_test_status.clone(),
+            onnx_installed,
         )
     };
 
@@ -316,11 +337,6 @@ fn render_speech_asr(
         .filter(|m| m.state.is_ready())
         .count();
     let is_gpu = !matches!(selected_prof.params.device, ComputeDevice::Cpu);
-    let runtime_ready = match tab {
-        AsrBackendTab::WhisperCpp => st_asr::WHISPER_CPP_ENABLED,
-        AsrBackendTab::OnnxLocal => st_asr::ONNX_ENABLED,
-        AsrBackendTab::CloudOpenAi => true,
-    };
 
     let asr_prof_opts: Vec<DropdownOption> = tab_profiles
         .iter()
@@ -383,10 +399,18 @@ fn render_speech_asr(
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .flex_col()
                         .child(div().text_color(t.text_primary).child(spec.display_name.clone()))
-                        .child(div().text_size(px(10.5)).text_color(t.text_muted).child(spec.id.clone())),
+                        .child(div().text_size(px(10.5)).text_color(t.text_muted).child(
+                            match &spec.source {
+                                ModelSource::HuggingFace { repo_id, .. } => format!("HuggingFace · {repo_id}"),
+                                ModelSource::DirectUrl { url, .. } => url.clone(),
+                                ModelSource::LocalPath { path } => format!("Local · {path}"),
+                                ModelSource::CloudApi { base_url, .. } => format!("API · {base_url}"),
+                            },
+                        )),
                 )
                 .child(div().w(px(70.0)).text_color(t.text_secondary).child(spec.quantization.label()))
                 .child(div().w(px(80.0)).text_color(t.text_secondary).child(vram_note))
@@ -593,45 +617,132 @@ fn render_speech_asr(
                         })),
                 ),
         )
-        // 3-Step Readiness Stepper (Image #11 & #12!)
-        .child(
-            div()
+        // Engine Info, Sources & Documentation Card (mirrors Screen Translate neural_ocr.py / vision.py)
+        .child({
+            let (title, best_for, source_note, docs): (&str, &str, &str, Vec<(&str, &str)>) = match tab {
+                AsrBackendTab::WhisperCpp => (
+                    "whisper.cpp (Local · Free)",
+                    "Best for: Offline multilingual speech transcription (99 languages) on CPU or GPU (Vulkan / CUDA / Metal).",
+                    "Models are standard GGML .bin files downloaded from HuggingFace (ggerganov/whisper.cpp) into your Models folder. Runs directly in the built-in st-worker binary — no external Python environment required.",
+                    vec![
+                        ("whisper.cpp GitHub", "https://github.com/ggml-org/whisper.cpp"),
+                        ("GGML Models (HuggingFace)", "https://huggingface.co/ggerganov/whisper.cpp"),
+                    ],
+                ),
+                AsrBackendTab::OnnxLocal => (
+                    "ONNX Local Models (Parakeet / SenseVoice / Moonshine)",
+                    "Best for: Fast low-latency local speech recognition using NVIDIA Parakeet TDT, SenseVoice (CJK+EN), and Moonshine.",
+                    "Requires the ONNX Runtime shared library (onnxruntime.dll / libonnxruntime.so / libonnxruntime.dylib) in your Runtimes folder plus ONNX model files downloaded from HuggingFace into your Models folder.",
+                    vec![
+                        ("ONNX Runtime Releases", "https://github.com/microsoft/onnxruntime/releases"),
+                        ("Parakeet TDT (HuggingFace)", "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"),
+                        ("SenseVoice (HuggingFace)", "https://huggingface.co/FunAudioLLM/SenseVoiceSmall"),
+                        ("Moonshine (HuggingFace)", "https://huggingface.co/UsefulSensors/moonshine"),
+                    ],
+                ),
+                AsrBackendTab::CloudOpenAi => (
+                    "Cloud / OpenAI-Compatible Speech API",
+                    "Best for: Sending audio to a remote cloud provider (OpenAI, Groq, Deepgram) or a local OpenAI-compatible Whisper server (faster-whisper-server / whisper.cpp server).",
+                    "No local model weights or runtime downloads are needed. Configure your endpoint below and click 'Test connection' — a profile only becomes Ready in Live Transcribe after the connection test succeeds.",
+                    vec![
+                        ("OpenAI Audio API Docs", "https://platform.openai.com/docs/guides/speech-to-text"),
+                        ("Groq Speech-to-Text Docs", "https://console.groq.com/docs/speech-to-text"),
+                        ("faster-whisper-server (Local)", "https://github.com/speaches-ai/speaches"),
+                    ],
+                ),
+            };
+            let mut links_row = div().flex().items_center().gap(px(12.0)).flex_wrap();
+            for (li, (lbl, url)) in docs.into_iter().enumerate() {
+                let u = url.to_string();
+                links_row = links_row.child(
+                    div()
+                        .id(SharedString::from(format!("asr-doc-{tab:?}-{li}")))
+                        .text_size(px(11.0))
+                        .text_color(t.accent)
+                        .cursor_pointer()
+                        .on_click(move |_, _, _| {
+                            let _ = open::that(&u);
+                        })
+                        .child(format!("{lbl} ->")),
+                );
+            }
+            let rt_dir_open = runtimes_dir.clone();
+            group_box(t)
                 .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(stepper_step(
-                    t,
-                    "1",
-                    "Step 1 · Runtime",
-                    if runtime_ready {
-                        "Compiled & ready"
-                    } else {
-                        "Build with --features whisper-vulkan / onnx-runtime"
-                    },
-                    runtime_ready,
-                    !runtime_ready,
-                ))
-                .child(stepper_step(
-                    t,
-                    "2",
-                    "Step 2 · Models",
-                    format!("{downloaded_count} ready"),
-                    downloaded_count > 0,
-                    runtime_ready && downloaded_count == 0,
-                ))
-                .child(stepper_step(
-                    t,
-                    "3",
-                    "Ready",
-                    if runtime_ready && downloaded_count > 0 {
-                        "Ready to transcribe"
-                    } else {
-                        "Complete Step 1 & 2"
-                    },
-                    runtime_ready && downloaded_count > 0,
-                    false,
-                )),
-        )
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(title),
+                        )
+                        .child(match tab {
+                            AsrBackendTab::WhisperCpp => badge(
+                                if downloaded_count > 0 { t.success_bg } else { t.bg_control },
+                                if downloaded_count > 0 { t.success } else { t.text_muted },
+                                if downloaded_count > 0 {
+                                    format!("{downloaded_count} model(s) ready")
+                                } else {
+                                    "Download a model below to start".into()
+                                },
+                            ),
+                            AsrBackendTab::OnnxLocal => badge(
+                                if onnx_rt_installed && downloaded_count > 0 { t.success_bg } else { t.bg_control },
+                                if onnx_rt_installed && downloaded_count > 0 { t.success } else { t.warning },
+                                if onnx_rt_installed {
+                                    format!("ONNX library found · {downloaded_count} model(s)")
+                                } else {
+                                    format!("Place onnxruntime library in {}", runtimes_dir.display())
+                                },
+                            ),
+                            AsrBackendTab::CloudOpenAi => badge(
+                                if selected_prof.verified { t.success_bg } else { t.bg_control },
+                                if selected_prof.verified { t.success } else { t.warning },
+                                if selected_prof.verified {
+                                    "Verified & Ready"
+                                } else {
+                                    "Not tested yet"
+                                },
+                            ),
+                        }),
+                )
+                .child(div().text_xs().text_color(t.text_secondary).child(best_for))
+                .child(div().text_size(px(11.0)).text_color(t.text_muted).child(source_note))
+                .when(tab == AsrBackendTab::OnnxLocal, |d| {
+                    d.child(
+                        div()
+                            .pt(px(2.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_muted)
+                                    .child(format!("Runtimes folder: {}", runtimes_dir.display())),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("asr-open-rt-dir")
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .on_click(move |_, _, _| {
+                                        let _ = open::that(&rt_dir_open);
+                                    })
+                                    .child("Open Runtimes Folder"),
+                            ),
+                    )
+                })
+                .child(links_row)
+        })
         // Compute Device Segmented Toggle (Image #12: [ CPU | GPU ])
         .when(tab != AsrBackendTab::CloudOpenAi, |d| {
             d.child(
@@ -774,13 +885,13 @@ fn render_speech_asr(
                                             backend: tab,
                                             model_id: default_model.into(),
                                             base_url: if tab == AsrBackendTab::CloudOpenAi {
-                                                "https://api.groq.com/openai/v1".into()
+                                                "http://127.0.0.1:8000/v1".into()
                                             } else {
                                                 String::new()
                                             },
                                             api_key: String::new(),
                                             remote_model: if tab == AsrBackendTab::CloudOpenAi {
-                                                "whisper-large-v3-turbo".into()
+                                                "whisper-1".into()
                                             } else {
                                                 String::new()
                                             },
@@ -789,6 +900,7 @@ fn render_speech_asr(
                                             enable_forced_alignment: false,
                                             enable_diarization: false,
                                             hallucination_pack_ids: vec!["base-filter".into()],
+                                            verified: false,
                                         });
                                         s.settings_selected_asr_profile_id = id;
                                         s.save_all();
@@ -1028,34 +1140,68 @@ fn render_speech_asr(
                                 }),
                         )
                         .child(
-                            fluent_btn(t, true)
-                                .id("asr-prof-save")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.save_asr_profile_inputs(cx);
-                                    cx.notify();
-                                }))
-                                .child("Save Profile"),
-                        ),
-                ),
-        )
-        // STEP 2: MODELS TABLE & MODEL DIRECTORY (Image #12 & #13!)
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Step 2 · Models & Weights (Transparent Registry)"),
-                        )
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(tab == AsrBackendTab::CloudOpenAi, |d| {
+                                    d.child(
+                                        guarded_btn(
+                                            t,
+                                            "asr-cloud-test",
+                                            true,
+                                            ActionGuard::check(
+                                                !cloud_testing,
+                                                "Test connection against {base_url}/models and mark profile Ready on success",
+                                                "Connection test is already running",
+                                            ),
+                                            cx.listener(|this, _, _, cx| {
+                                                this.test_cloud_asr_connection(cx);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(if cloud_testing { "Testing..." } else { "Test connection" }),
+                                    )
+                                })
+                                .child(
+                                    fluent_btn(t, tab != AsrBackendTab::CloudOpenAi)
+                                        .id("asr-prof-save")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_asr_profile_inputs(cx);
+                                            cx.notify();
+                                        }))
+                                        .child("Save Profile"),
+                                ),
+                        ),
+                )
+                .when(tab == AsrBackendTab::CloudOpenAi && !cloud_status.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(if selected_prof.verified { t.success } else { t.warning })
+                            .child(cloud_status),
+                    )
+                }),
+        )
+        // LOCAL MODELS & WEIGHTS TABLE (hidden on Cloud / OpenAI-Compatible tab)
+        .when(tab != AsrBackendTab::CloudOpenAi, |outer| {
+            outer.child(
+                group_box(t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Models & Weights"),
+                            )
                         .child(
                             div()
                                 .flex()
@@ -1176,7 +1322,8 @@ fn render_speech_asr(
                             }),
                         )),
                 ),
-        )
+            )
+        })
         // Paginated Model Supported Languages table
         .child(
             group_box(t)
@@ -2553,7 +2700,7 @@ fn render_storage(
         .child(storage_row(t, "Hallucination Packs ({base_dir}/hallucinations)", h_dir.display().to_string(), fmt_bytes(h_bytes), "st-open-h", cx.listener(move |_, _, _, _| { let _ = open::that(&h_dir); })))
         .child(storage_row(t, "Subtitle & Audio Exports ({base_dir}/exports)", e_dir.display().to_string(), fmt_bytes(exports_bytes), "st-open-e", cx.listener(move |_, _, _, _| { let _ = open::that(&e_dir); })))
         .child(storage_row(t, "Application Logs ({base_dir}/logs)", l_dir.display().to_string(), fmt_bytes(logs_bytes), "st-open-l", cx.listener(move |_, _, _, _| { let _ = open::that(&l_dir); })))
-        .child(storage_row(t, "Config & Transparent JSON ({base_dir}/config)", c_dir.display().to_string(), fmt_bytes(config_bytes), "st-open-c", cx.listener(move |_, _, _, _| { let _ = open::that(&c_dir); })))
+        .child(storage_row(t, "Config & Profiles ({base_dir}/config)", c_dir.display().to_string(), fmt_bytes(config_bytes), "st-open-c", cx.listener(move |_, _, _, _| { let _ = open::that(&c_dir); })))
 }
 
 fn storage_row(
@@ -3109,11 +3256,12 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                 .child(fluent_checkbox(t, entry.enabled, "")),
                         ),
                 )
-                // Task icon + ComboBox + Edit pencil
+                // Task icon + ComboBox + Edit pencil (strictly clipped so long labels never overlap Action)
                 .child(
                     div()
-                        .w(px(196.0))
+                        .w(px(220.0))
                         .flex_shrink_0()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(5.0))
@@ -3122,6 +3270,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                             combo_trigger(t, resolved_lbl.clone(), false)
                                 .id(SharedString::from(format!("hk-task-cb-{abs_idx}")))
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .h(px(28.0))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -3181,6 +3330,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                     );
                                 }),
                             )
+                            .flex_shrink_0()
                             .w(px(26.0))
                             .h(px(26.0)),
                         ),
@@ -3189,10 +3339,10 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(110.0))
+                        .min_w(px(130.0))
+                        .overflow_hidden()
                         .text_xs()
                         .text_color(t.text_primary)
-                        .overflow_hidden()
                         .whitespace_nowrap()
                         .child(action_text),
                 )
@@ -3807,6 +3957,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         // Full Hotkeys Table (Image #5)
         .child(
             div()
+                .min_w(px(860.0))
                 .rounded(px(6.0))
                 .bg(t.bg_card)
                 .border_1()
@@ -3825,13 +3976,13 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .child(div().w(px(28.0)).text_center().child("On"))
-                        .child(div().w(px(196.0)).text_center().child("Task"))
-                        .child(div().flex_1().min_w(px(110.0)).text_center().child("Action"))
-                        .child(div().w(px(112.0)).text_center().child("IPC Name"))
-                        .child(div().w(px(184.0)).text_center().child("Hotkey"))
-                        .child(div().w(px(88.0)).text_center().child("Delay (ms)"))
-                        .child(div().w(px(26.0))),
+                        .child(div().w(px(28.0)).flex_shrink_0().text_center().child("On"))
+                        .child(div().w(px(220.0)).flex_shrink_0().text_center().child("Task"))
+                        .child(div().flex_1().min_w(px(130.0)).text_center().child("Action"))
+                        .child(div().w(px(112.0)).flex_shrink_0().text_center().child("IPC Name"))
+                        .child(div().w(px(184.0)).flex_shrink_0().text_center().child("Hotkey"))
+                        .child(div().w(px(88.0)).flex_shrink_0().text_center().child("Delay (ms)"))
+                        .child(div().w(px(26.0)).flex_shrink_0()),
                 )
                 .child(rows)
                 .when(total_entries > per_page, |d| {

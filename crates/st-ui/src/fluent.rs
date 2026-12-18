@@ -410,6 +410,7 @@ pub fn guarded_btn(
 pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bool) -> Div {
     div()
         .relative()
+        .min_w(px(0.0))
         .h(px(32.0))
         .px(px(10.0))
         .rounded(px(5.0))
@@ -420,6 +421,7 @@ pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bo
         .items_center()
         .justify_between()
         .gap(px(8.0))
+        .overflow_hidden()
         .cursor_pointer()
         .hover(move |s| s.bg(t.bg_control_hover))
         .child(crate::dropdown_window::trigger_bounds_tracker())
@@ -770,6 +772,7 @@ pub fn badge(bg_color: Rgba, fg_color: Rgba, label: impl Into<SharedString>) -> 
 
 pub fn section_label(t: FluentTheme, text: impl Into<SharedString>) -> Div {
     div()
+        .flex_shrink_0()
         .text_size(px(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.text_muted)
