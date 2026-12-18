@@ -112,11 +112,21 @@ impl FluentTextInput {
             .unwrap_or(self.value.len())
     }
 
+    pub(crate) fn sanitize_for_single_line(text: &str) -> String {
+        text.chars()
+            .map(|c| match c {
+                '\n' => '↵',
+                '\r' => ' ',
+                _ => c,
+            })
+            .collect()
+    }
+
     fn display_string(&self) -> String {
         if self.masked {
             "•".repeat(self.char_len())
         } else {
-            self.value.clone()
+            Self::sanitize_for_single_line(&self.value)
         }
     }
 
@@ -501,10 +511,11 @@ impl Render for FluentTextInput {
         let text_canvas = canvas(
             move |bounds, window, _cx| {
                 let text_to_shape = if is_empty {
-                    placeholder_text.to_string()
+                    FluentTextInput::sanitize_for_single_line(placeholder_text.as_ref())
                 } else {
-                    display_text.clone()
+                    FluentTextInput::sanitize_for_single_line(&display_text)
                 };
+                let safe_cursor_byte = cursor_byte.min(text_to_shape.len());
                 let run = TextRun {
                     len: text_to_shape.len(),
                     font: font.clone(),
@@ -523,7 +534,7 @@ impl Render for FluentTextInput {
                 let caret_x = if is_empty {
                     0.0
                 } else {
-                    f32::from(shaped.x_for_index(cursor_byte))
+                    f32::from(shaped.x_for_index(safe_cursor_byte))
                 };
                 if caret_x - scroll_x > vw - 4.0 {
                     scroll_x = (caret_x - vw + 12.0).max(0.0);
@@ -651,5 +662,19 @@ impl Render for FluentTextInput {
             .overflow_hidden()
             .cursor_text()
             .child(text_canvas)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FluentTextInput;
+
+    #[test]
+    fn sanitize_single_line_strips_newlines_with_1_to_1_char_count() {
+        let raw = "localhost\n127.0.0.1\r\n::1";
+        let safe = FluentTextInput::sanitize_for_single_line(raw);
+        assert!(!safe.contains('\n'));
+        assert!(!safe.contains('\r'));
+        assert_eq!(safe.chars().count(), raw.chars().count());
     }
 }
