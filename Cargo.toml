@@ -1,0 +1,86 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/st-core",
+    "crates/st-models",
+    "crates/st-audio",
+    "crates/st-asr",
+    "crates/st-translate",
+    "crates/st-tts",
+    "crates/st-ipc",
+    "crates/st-hotkeys",
+    "crates/st-ui",
+    "crates/st-app",
+    "crates/st-cli",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Async & concurrency
+tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
+tokio-util = "0.7"
+async-trait = "0.1"
+futures = "0.3"
+parking_lot = "0.12"
+
+# Serialization & data
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.18", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Error & logging
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+# Filesystem & OS
+directories = "6.0"
+sysinfo = "0.40"
+sha2 = "0.10"
+hex = "0.4"
+open = "5.3"
+
+# Networking & HTTP
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+urlencoding = "2.1"
+
+# Audio & Media
+cpal = "0.18"
+hound = "3.5"
+symphonia = { version = "0.5", features = ["all"] }
+
+# Native AI runtimes (optional features for fast dev iteration & flexible packaging)
+whisper-rs = { version = "0.16", default-features = false }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray"] }
+
+# IPC, Hotkeys & CLI
+interprocess = { version = "2.4", features = ["tokio"] }
+global-hotkey = "0.11"
+clap = { version = "4.6", features = ["derive"] }
+
+# UI (GPUI 0.3 + Platform)
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+
+# Workspace crates
+st-core = { path = "crates/st-core" }
+st-models = { path = "crates/st-models" }
+st-audio = { path = "crates/st-audio" }
+st-asr = { path = "crates/st-asr" }
+st-translate = { path = "crates/st-translate" }
+st-tts = { path = "crates/st-tts" }
+st-ipc = { path = "crates/st-ipc" }
+st-hotkeys = { path = "crates/st-hotkeys" }
+st-ui = { path = "crates/st-ui" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
