@@ -8,6 +8,9 @@ pub use batch::{
     BatchFileResult, BatchProgress, config_with_translator_profile, process_media_file,
 };
 
+pub const WHISPER_CPP_ENABLED: bool = cfg!(feature = "whisper-cpp");
+pub const ONNX_ENABLED: bool = cfg!(feature = "onnx-runtime");
+
 use async_trait::async_trait;
 use st_core::{ModelInferenceParams, ModelRuntime, ModelSource, ModelSpec, Segment};
 use st_models::{ModelRegistry, RuntimeAccelerator};
