@@ -143,33 +143,19 @@ pub fn apply_fluent_window_backdrop(window: &Window, is_dark: bool, enable_mica:
 }
 
 /// Apply native Always-on-Top and Click-Through OS window attributes for floating Subtitle Overlays.
+/// Dispatches `SetWindowPos` asynchronously (`SWP_ASYNCWINDOWPOS`) so it NEVER re-enters GPUI's `App` borrow.
 pub fn apply_overlay_window_flags(window: &Window, always_on_top: bool, click_through: bool) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
+            GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
             WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         };
         let Some(hwnd) = win32_hwnd(window) else {
             return;
         };
         unsafe {
-            let z = if always_on_top {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            };
-            let _ = SetWindowPos(
-                hwnd,
-                z,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let mut new_ex = ex | (WS_EX_TOOLWINDOW as isize);
             if click_through {
@@ -181,6 +167,23 @@ pub fn apply_overlay_window_flags(window: &Window, always_on_top: bool, click_th
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
             }
         }
+        let hwnd_addr = hwnd as usize;
+        std::thread::spawn(move || unsafe {
+            let z = if always_on_top {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            };
+            let _ = SetWindowPos(
+                hwnd_addr as *mut core::ffi::c_void,
+                z,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        });
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -188,14 +191,31 @@ pub fn apply_overlay_window_flags(window: &Window, always_on_top: bool, click_th
     }
 }
 
-/// Hide a window cleanly into the system tray (no taskbar button).
+/// Returns true if the OS window is currently visible (not hidden to tray).
+pub fn is_window_visible(window: &Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        if let Some(hwnd) = win32_hwnd(window) {
+            return unsafe { IsWindowVisible(hwnd) != 0 };
+        }
+        true
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        true
+    }
+}
+
+/// Hide a window cleanly into the system tray (no taskbar button) without re-entering GPUI's `App` borrow.
 pub fn hide_window_to_tray(window: &Window) {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
         if let Some(hwnd) = win32_hwnd(window) {
             unsafe {
-                ShowWindow(hwnd, SW_HIDE);
+                ShowWindowAsync(hwnd, SW_HIDE);
             }
         }
     }
@@ -205,24 +225,33 @@ pub fn hide_window_to_tray(window: &Window) {
     }
 }
 
-/// Restore and focus a window hidden in the system tray.
+/// Restore and focus a window hidden in the system tray without re-entering GPUI's `App` borrow.
 pub fn show_window_from_tray(window: &Window) {
+    focus_window_async(window);
+}
+
+/// Focus/restore an existing OS window asynchronously so Win32 `WM_ACTIVATE` / `WM_SHOWWINDOW`
+/// never re-enters GPUI's active `App` borrow (`RefCell already borrowed`).
+pub fn focus_window_async(window: &Window) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+            SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindowAsync,
         };
         if let Some(hwnd) = win32_hwnd(window) {
-            unsafe {
-                ShowWindow(hwnd, SW_SHOW);
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
-            }
+            let hwnd_addr = hwnd as usize;
+            std::thread::spawn(move || unsafe {
+                let h = hwnd_addr as *mut core::ffi::c_void;
+                ShowWindowAsync(h, SW_SHOW);
+                ShowWindowAsync(h, SW_RESTORE);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                SetForegroundWindow(h);
+            });
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = window;
+        window.activate_window();
     }
 }
 
@@ -279,33 +308,82 @@ pub fn begin_native_window_resize(window: &Window, edge: ResizeEdge) {
     }
 }
 
-/// Reposition an existing OS window in logical GPUI pixels without activating or resizing it.
+/// Reposition an existing OS window in logical GPUI pixels without re-entering GPUI's `App` borrow.
 pub fn set_window_position_logical(window: &Window, x: f32, y: f32) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
         };
         if let Some(hwnd) = win32_hwnd(window) {
             let scale = window.scale_factor();
             let px_x = (x * scale).round() as i32;
             let px_y = (y * scale).round() as i32;
-            unsafe {
+            let hwnd_addr = hwnd as usize;
+            std::thread::spawn(move || unsafe {
                 SetWindowPos(
-                    hwnd,
+                    hwnd_addr as *mut core::ffi::c_void,
                     core::ptr::null_mut(),
                     px_x,
                     px_y,
                     0,
                     0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 );
-            }
+            });
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (window, x, y);
+    }
+}
+
+/// Returns the current global OS mouse cursor position in physical screen pixels.
+pub fn get_cursor_screen_pos_physical() -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } != 0 {
+            return Some((pt.x, pt.y));
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Returns the true outer OS window rect `(left, top, right, bottom)` in physical screen pixels.
+pub fn get_window_screen_rect_physical(window: &Window) -> Option<(i32, i32, i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let hwnd = win32_hwnd(window)?;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
+            return Some((rect.left, rect.top, rect.right, rect.bottom));
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let b = window.bounds();
+        let s = window.scale_factor().max(0.5);
+        let l = (f32::from(b.origin.x) * s).round() as i32;
+        let t = (f32::from(b.origin.y) * s).round() as i32;
+        let w = (f32::from(b.size.width) * s).round() as i32;
+        let h = (f32::from(b.size.height) * s).round() as i32;
+        Some((l, t, l + w, t + h))
     }
 }
 

@@ -1097,7 +1097,10 @@ pub struct CustomTasksManagerWindow {
 impl CustomTasksManagerWindow {
     pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
         if let Some(existing) = state.lock().custom_tasks_win {
-            if existing.update(cx, |_, win, _| win.activate_window()).is_ok() {
+            if existing
+                .update(cx, |_, win, _| crate::platform::focus_window_async(win))
+                .is_ok()
+            {
                 return;
             }
             state.lock().custom_tasks_win = None;

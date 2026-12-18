@@ -324,6 +324,7 @@ impl SpeechTranslateApp {
 
             // Event-driven GPUI UI loop
             if let Some(mut rx) = ui_rx {
+                let state_for_ev = Arc::clone(&state);
                 cx.spawn(async move |weak, cx| {
                     let mut tick_count: u32 = 0;
                     loop {
@@ -333,6 +334,7 @@ impl SpeechTranslateApp {
                         while let Ok(ev) = rx.try_recv() {
                             events.push(ev);
                         }
+                        let mut deferred_app_events: Vec<UiEvent> = Vec::new();
                         let alive = weak
                             .update(cx, |this, cx| {
                                 let mut dirty = !events.is_empty();
@@ -350,31 +352,19 @@ impl SpeechTranslateApp {
                                                 this.toggle_live_recording(cx);
                                             }
                                         }
-                                        UiEvent::ToggleOverlay => {
-                                            let mode = this.state.lock().config.overlay_mode;
-                                            SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
-                                        }
-                                        UiEvent::OpenSubtitleEditor => {
-                                            SubtitleEditorWindow::open(this.state.clone(), cx);
-                                        }
                                         UiEvent::OpenSettingsSection(sec) => {
                                             this.navigate_to_settings_section(sec, cx);
                                         }
                                         UiEvent::RunCustomTask(task_id) => {
                                             this.run_custom_task(&task_id, cx);
                                         }
-                                        UiEvent::ShowMainWindow => {
-                                            let h = this.state.lock().main_window_handle;
-                                            if let Some(win_h) = h {
-                                                let _ = win_h.update(cx, |_, win, _| {
-                                                    crate::platform::show_window_from_tray(win);
-                                                    win.activate_window();
-                                                });
-                                            }
-                                        }
-                                        UiEvent::QuitApp => {
-                                            this.state.lock().quitting = true;
-                                            cx.quit();
+                                        // Window & app lifecycle actions run AFTER `weak.update` releases `SpeechTranslateApp`
+                                        UiEvent::ToggleOverlay
+                                        | UiEvent::OpenSubtitleEditor
+                                        | UiEvent::ShowMainWindow
+                                        | UiEvent::ToggleMainWindow
+                                        | UiEvent::QuitApp => {
+                                            deferred_app_events.push(ev);
                                         }
                                     }
                                 }
@@ -417,6 +407,63 @@ impl SpeechTranslateApp {
                             .is_ok();
                         if !alive {
                             break;
+                        }
+                        if !deferred_app_events.is_empty() {
+                            let st_ev = Arc::clone(&state_for_ev);
+                            let _ = cx.update(|app| {
+                                for ev in deferred_app_events {
+                                    match ev {
+                                        UiEvent::ToggleOverlay => {
+                                            let (any_open, mode) = {
+                                                let s = st_ev.lock();
+                                                (
+                                                    s.combined_overlay_win.is_some()
+                                                        || s.source_overlay_win.is_some()
+                                                        || s.translated_overlay_win.is_some(),
+                                                    s.config.overlay_mode,
+                                                )
+                                            };
+                                            if any_open {
+                                                SubtitleOverlayWindow::close_all(&st_ev, app);
+                                            } else {
+                                                SubtitleOverlayWindow::open(
+                                                    st_ev.clone(),
+                                                    mode,
+                                                    app,
+                                                );
+                                            }
+                                        }
+                                        UiEvent::OpenSubtitleEditor => {
+                                            SubtitleEditorWindow::open(st_ev.clone(), app);
+                                        }
+                                        UiEvent::ShowMainWindow => {
+                                            let h = st_ev.lock().main_window_handle;
+                                            if let Some(win_h) = h {
+                                                let _ = win_h.update(app, |_, win, _| {
+                                                    crate::platform::show_window_from_tray(win);
+                                                });
+                                            }
+                                        }
+                                        UiEvent::ToggleMainWindow => {
+                                            let h = st_ev.lock().main_window_handle;
+                                            if let Some(win_h) = h {
+                                                let _ = win_h.update(app, |_, win, _| {
+                                                    if crate::platform::is_window_visible(win) {
+                                                        crate::platform::hide_window_to_tray(win);
+                                                    } else {
+                                                        crate::platform::show_window_from_tray(win);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        UiEvent::QuitApp => {
+                                            st_ev.lock().quitting = true;
+                                            app.quit();
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            });
                         }
                     }
                 })

@@ -208,6 +208,7 @@ pub enum UiEvent {
     OpenSettingsSection(SettingsSection),
     RunCustomTask(String),
     ShowMainWindow,
+    ToggleMainWindow,
     QuitApp,
 }
 

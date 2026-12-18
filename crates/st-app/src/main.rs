@@ -155,6 +155,7 @@ fn init_system_tray(
     let tray = TrayIconBuilder::new()
         .with_tooltip("Speech Translate v2.0.0")
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_icon(icon)
         .build()
         .ok()?;
@@ -186,8 +187,15 @@ fn init_system_tray(
                 }
             }
             while let Ok(ev) = tray_rx.try_recv() {
-                if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
-                    let _ = ui_tx.send(UiEvent::ShowMainWindow);
+                if matches!(
+                    ev,
+                    TrayIconEvent::Click {
+                        button: tray_icon::MouseButton::Left,
+                        button_state: tray_icon::MouseButtonState::Up,
+                        ..
+                    }
+                ) {
+                    let _ = ui_tx.send(UiEvent::ToggleMainWindow);
                 }
             }
             std::thread::sleep(Duration::from_millis(80));

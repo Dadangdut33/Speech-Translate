@@ -28,7 +28,10 @@ impl SubtitleEditorWindow {
     /// Enforces strictly 1 Subtitle Editor window: focuses the existing window if already open.
     pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
         if let Some(existing) = state.lock().editor_win {
-            if existing.update(cx, |_, win, _| win.activate_window()).is_ok() {
+            if existing
+                .update(cx, |_, win, _| crate::platform::focus_window_async(win))
+                .is_ok()
+            {
                 return;
             }
             state.lock().editor_win = None;
