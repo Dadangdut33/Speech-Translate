@@ -196,26 +196,38 @@ pub fn render_about_page(
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
+                        .items_center()
+                        .gap(px(14.0))
                         .child(
-                            div()
-                                .text_xl()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child("Speech Translate"),
+                            img("app/icon.png")
+                                .size(px(52.0))
+                                .rounded(px(10.0))
+                                .flex_shrink_0(),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child("Version 2.0.0 (Rust · GPUI · SQLite)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_muted)
-                                .child("Cross-platform real-time speech transcription, translation, speaker diarization, Speech-to-Speech, and subtitle alignment."),
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xl()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Speech Translate"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child("Version 2.0.0 (Rust · GPUI · SQLite)"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_muted)
+                                        .child("Cross-platform real-time speech transcription, translation, speaker diarization, Speech-to-Speech, and subtitle alignment."),
+                                ),
                         ),
                 )
                 .child(

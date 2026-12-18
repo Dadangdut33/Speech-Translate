@@ -45,8 +45,10 @@ fn main() -> anyhow::Result<()> {
 
     let state = AppState::init(tokio_rt.handle().clone());
 
+    let cache_dir = state.lock().paths.cache_dir.clone();
+
     // Initialize native cross-platform System Tray icon + menu
-    let _tray_guard = init_system_tray(state.lock().ui_tx.clone());
+    let _tray_guard = init_system_tray(state.lock().ui_tx.clone(), &cache_dir);
 
     gpui_platform::application()
         .with_assets(FluentAssets)
@@ -96,7 +98,11 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn init_system_tray(ui_tx: tokio::sync::mpsc::UnboundedSender<UiEvent>) -> Option<TrayIcon> {
+fn init_system_tray(
+    ui_tx: tokio::sync::mpsc::UnboundedSender<UiEvent>,
+    cache_dir: &std::path::Path,
+) -> Option<TrayIcon> {
+    const EMBEDDED_ICON_ICO: &[u8] = include_bytes!("../../../assets/icon.ico");
     let menu = Menu::new();
     let show_item = MenuItem::with_id("tray-show", "Show Speech Translate", true, None);
     let rec_item = MenuItem::with_id("tray-rec", "Toggle Live Capture", true, None);
@@ -111,30 +117,41 @@ fn init_system_tray(ui_tx: tokio::sync::mpsc::UnboundedSender<UiEvent>) -> Optio
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&quit_item);
 
-    // Procedurally generate crisp 32x32 Speech Translate tray icon (dark rounded square + cyan waveform)
-    let mut rgba = vec![0u8; 32 * 32 * 4];
-    for y in 0..32usize {
-        for x in 0..32usize {
-            let idx = (y * 32 + x) * 4;
-            let in_box = x >= 2 && x <= 29 && y >= 2 && y <= 29;
-            let is_wave = ((x == 9 || x == 10) && y >= 12 && y <= 20)
-                || ((x == 13 || x == 14) && y >= 8 && y <= 24)
-                || ((x == 17 || x == 18) && y >= 6 && y <= 26)
-                || ((x == 21 || x == 22) && y >= 11 && y <= 21);
-            if is_wave {
-                rgba[idx] = 0x22;
-                rgba[idx + 1] = 0xd3;
-                rgba[idx + 2] = 0xee;
-                rgba[idx + 3] = 0xff;
-            } else if in_box {
-                rgba[idx] = 0x20;
-                rgba[idx + 1] = 0x20;
-                rgba[idx + 2] = 0x24;
-                rgba[idx + 3] = 0xff;
+    // Load the real embedded Speech Translate icon (`assets/icon.ico`) on Windows, with clean RGBA fallback on other OSes
+    let ico_path = cache_dir.join("app_icon.ico");
+    let _ = std::fs::write(&ico_path, EMBEDDED_ICON_ICO);
+
+    #[cfg(target_os = "windows")]
+    let icon = Icon::from_path(&ico_path, Some((32, 32))).ok().or_else(|| {
+        let rgba = vec![0x22u8; 32 * 32 * 4];
+        Icon::from_rgba(rgba, 32, 32).ok()
+    })?;
+    #[cfg(not(target_os = "windows"))]
+    let icon = {
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 0..32usize {
+            for x in 0..32usize {
+                let idx = (y * 32 + x) * 4;
+                let in_box = (2..=29).contains(&x) && (2..=29).contains(&y);
+                let is_wave = ((x == 9 || x == 10) && (12..=20).contains(&y))
+                    || ((x == 13 || x == 14) && (8..=24).contains(&y))
+                    || ((x == 17 || x == 18) && (6..=26).contains(&y))
+                    || ((x == 21 || x == 22) && (11..=21).contains(&y));
+                if is_wave {
+                    rgba[idx] = 0x22;
+                    rgba[idx + 1] = 0xd3;
+                    rgba[idx + 2] = 0xee;
+                    rgba[idx + 3] = 0xff;
+                } else if in_box {
+                    rgba[idx] = 0x20;
+                    rgba[idx + 1] = 0x20;
+                    rgba[idx + 2] = 0x24;
+                    rgba[idx + 3] = 0xff;
+                }
             }
         }
-    }
-    let icon = Icon::from_rgba(rgba, 32, 32).ok()?;
+        Icon::from_rgba(rgba, 32, 32).ok()?
+    };
     let tray = TrayIconBuilder::new()
         .with_tooltip("Speech Translate v2.0.0")
         .with_menu(Box::new(menu))
