@@ -73,6 +73,7 @@ pub struct DropdownOption {
     pub label: String,
     pub subtitle: Option<String>,
     pub icon: Option<&'static str>,
+    pub flag_code: Option<String>,
     pub selected: bool,
 }
 
@@ -83,6 +84,7 @@ impl DropdownOption {
             label: label.into(),
             subtitle: None,
             icon: None,
+            flag_code: None,
             selected,
         }
     }
@@ -98,6 +100,7 @@ impl DropdownOption {
             label: label.into(),
             subtitle: None,
             icon: Some(icon),
+            flag_code: None,
             selected,
         }
     }
@@ -112,6 +115,31 @@ impl DropdownOption {
             id: id.into(),
             label: label.into(),
             subtitle: Some(subtitle.into()),
+            icon: None,
+            flag_code: None,
+            selected,
+        }
+    }
+
+    pub fn language(
+        code: impl Into<String>,
+        name: impl Into<String>,
+        show_flag: bool,
+        show_code: bool,
+        selected: bool,
+    ) -> Self {
+        let c = code.into();
+        let n = name.into();
+        let label = if show_code {
+            format!("[{}] {}", c.to_uppercase(), n)
+        } else {
+            n
+        };
+        Self {
+            flag_code: if show_flag { Some(c.clone()) } else { None },
+            id: c,
+            label,
+            subtitle: None,
             icon: None,
             selected,
         }
@@ -337,6 +365,7 @@ impl DropdownPopupWindow {
                         this.had_focus = true;
                     } else if this.had_focus {
                         st_blur.lock().dropdown_popup_win = None;
+                        crate::platform::hide_window_to_tray(win);
                         win.remove_window();
                     }
                 })
@@ -436,6 +465,7 @@ impl Render for DropdownPopupWindow {
                             let mut s = this.state.lock();
                             s.dropdown_popup_win = None;
                             s.notify_ui();
+                            crate::platform::hide_window_to_tray(win);
                             win.remove_window();
                         }))
                         .when(is_sel, |d| {
@@ -457,6 +487,9 @@ impl Render for DropdownPopupWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
+                                .when_some(opt.flag_code.as_deref(), |d, fc| {
+                                    d.child(language_flag_badge(fc, t))
+                                })
                                 .when_some(opt.icon, |d, icon_name| {
                                     d.child(fluent_icon(
                                         icon_name,

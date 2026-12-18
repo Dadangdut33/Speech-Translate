@@ -404,10 +404,15 @@ pub fn guarded_btn(
     with_fluent_tooltip(base, t, tip, !enabled)
 }
 
-/// Exact PyQt-Fluent-Widgets ComboBox trigger with right chevron & cyan active border.
+/// Exact PyQt-Fluent-Widgets ComboBox trigger with optional leading icon/flag & right chevron.
 /// Automatically tracks its painted `Bounds<Pixels>` so `DropdownPopupWindow` matches its exact
 /// width and anchors cleanly below or above it on any monitor.
-pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bool) -> Div {
+pub fn combo_trigger_with_leading(
+    t: FluentTheme,
+    leading: Option<AnyElement>,
+    label: impl Into<SharedString>,
+    is_open: bool,
+) -> Div {
     div()
         .relative()
         .min_w(px(0.0))
@@ -420,11 +425,12 @@ pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bo
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .overflow_hidden()
         .cursor_pointer()
         .hover(move |s| s.bg(t.bg_control_hover))
         .child(crate::dropdown_window::trigger_bounds_tracker())
+        .when_some(leading, |d, el| d.child(div().flex_shrink_0().child(el)))
         .child(
             div()
                 .flex_1()
@@ -436,6 +442,20 @@ pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bo
                 .child(label.into()),
         )
         .child(fluent_icon("chevron-down", 13.0, t.text_secondary))
+}
+
+pub fn combo_trigger(t: FluentTheme, label: impl Into<SharedString>, is_open: bool) -> Div {
+    combo_trigger_with_leading(t, None, label, is_open)
+}
+
+pub fn combo_trigger_with_flag(
+    t: FluentTheme,
+    flag_code: Option<&str>,
+    label: impl Into<SharedString>,
+    is_open: bool,
+) -> Div {
+    let leading = flag_code.map(|c| language_flag_badge(c, t).into_any_element());
+    combo_trigger_with_leading(t, leading, label, is_open)
 }
 
 /// True floating searchable dropdown menu using GPUI `deferred(...).with_priority(15)`.
@@ -1069,6 +1089,394 @@ pub fn fluent_h_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
                         ),
                         corner_radii: Corners::all(px(3.0)),
                         background: thumb_col.into(),
+                        border_widths: Edges::default(),
+                        border_color: rgba(0x00000000).into(),
+                        border_style: BorderStyle::Solid,
+                    });
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// Crisp 18x12 miniature vector language flag rendered natively in GPUI (zero emojis, crisp on
+/// Windows, Linux, and macOS in both Dark and Light themes).
+pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
+    let raw = code.trim().to_lowercase();
+    let base = raw.split(['-', '_']).next().unwrap_or(&raw);
+
+    if raw.is_empty() || base == "auto" {
+        return div()
+            .w(px(18.0))
+            .h(px(12.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(fluent_icon("globe", 13.0, t.accent));
+    }
+
+    let frame = || {
+        div()
+            .relative()
+            .w(px(18.0))
+            .h(px(12.0))
+            .rounded(px(2.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgba(0xffffff28))
+            .flex()
+            .flex_shrink_0()
+    };
+    let h3 = |c1: u32, c2: u32, c3: u32| {
+        frame()
+            .flex_col()
+            .child(div().flex_1().w_full().bg(rgb(c1)))
+            .child(div().flex_1().w_full().bg(rgb(c2)))
+            .child(div().flex_1().w_full().bg(rgb(c3)))
+    };
+    let h2 = |c1: u32, c2: u32| {
+        frame()
+            .flex_col()
+            .child(div().flex_1().w_full().bg(rgb(c1)))
+            .child(div().flex_1().w_full().bg(rgb(c2)))
+    };
+    let v3 = |c1: u32, c2: u32, c3: u32| {
+        frame()
+            .flex_row()
+            .child(div().flex_1().h_full().bg(rgb(c1)))
+            .child(div().flex_1().h_full().bg(rgb(c2)))
+            .child(div().flex_1().h_full().bg(rgb(c3)))
+    };
+    let nordic = |bg_c: u32, cross_c: u32| {
+        frame()
+            .bg(rgb(bg_c))
+            .child(div().absolute().top(px(4.5)).left_0().right_0().h(px(2.5)).bg(rgb(cross_c)))
+            .child(div().absolute().left(px(5.0)).top_0().bottom_0().w(px(2.5)).bg(rgb(cross_c)))
+    };
+
+    match raw.as_str() {
+        "en-gb" | "en_gb" => frame()
+            .bg(rgb(0x012169))
+            .child(div().absolute().top(px(4.0)).left_0().right_0().h(px(4.0)).bg(rgb(0xffffff)))
+            .child(div().absolute().left(px(7.0)).top_0().bottom_0().w(px(4.0)).bg(rgb(0xffffff)))
+            .child(div().absolute().top(px(4.8)).left_0().right_0().h(px(2.4)).bg(rgb(0xc8102e)))
+            .child(div().absolute().left(px(7.8)).top_0().bottom_0().w(px(2.4)).bg(rgb(0xc8102e))),
+        "zh-tw" | "zh-hant" => frame()
+            .bg(rgb(0xfe0000))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(9.0))
+                    .h(px(6.0))
+                    .bg(rgb(0x000095))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(rgb(0xffffff))),
+            ),
+        "pt-br" => frame()
+            .bg(rgb(0x009c3b))
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(10.0))
+                    .h(px(7.0))
+                    .rounded(px(2.0))
+                    .bg(rgb(0xffdf00))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().w(px(4.5)).h(px(4.5)).rounded(px(999.0)).bg(rgb(0x002776))),
+            ),
+        _ => match base {
+            // US English
+            "en" => frame()
+                .flex_col()
+                .child(div().flex_1().w_full().bg(rgb(0xb22234)))
+                .child(div().flex_1().w_full().bg(rgb(0xffffff)))
+                .child(div().flex_1().w_full().bg(rgb(0xb22234)))
+                .child(div().flex_1().w_full().bg(rgb(0xffffff)))
+                .child(div().flex_1().w_full().bg(rgb(0xb22234)))
+                .child(div().absolute().top_0().left_0().w(px(8.0)).h(px(6.0)).bg(rgb(0x3c3b6e))),
+            // Japan
+            "ja" | "jp" => frame()
+                .bg(rgb(0xffffff))
+                .items_center()
+                .justify_center()
+                .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(rgb(0xbc002d))),
+            // China
+            "zh" | "cn" => frame()
+                .bg(rgb(0xde2910))
+                .child(div().absolute().top(px(2.0)).left(px(2.5)).w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(rgb(0xffde00)))
+                .child(div().absolute().top(px(2.0)).left(px(7.0)).w(px(1.5)).h(px(1.5)).rounded(px(999.0)).bg(rgb(0xffde00)))
+                .child(div().absolute().top(px(4.5)).left(px(7.0)).w(px(1.5)).h(px(1.5)).rounded(px(999.0)).bg(rgb(0xffde00))),
+            // South Korea
+            "ko" | "kr" => frame()
+                .bg(rgb(0xffffff))
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded(px(999.0))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(div().flex_1().bg(rgb(0xcd2e3a)))
+                        .child(div().flex_1().bg(rgb(0x0047a0))),
+                ),
+            // Indonesia
+            "id" => h2(0xce1126, 0xffffff),
+            // Germany
+            "de" => h3(0x111111, 0xdd0000, 0xffce00),
+            // France
+            "fr" => v3(0x0055a4, 0xffffff, 0xef4135),
+            // Spain
+            "es" => frame()
+                .flex_col()
+                .child(div().h(px(3.0)).w_full().bg(rgb(0xaa151b)))
+                .child(div().flex_1().w_full().bg(rgb(0xf1bf00)))
+                .child(div().h(px(3.0)).w_full().bg(rgb(0xaa151b))),
+            // Italy
+            "it" => v3(0x009246, 0xffffff, 0xce2b37),
+            // Russia
+            "ru" => h3(0xffffff, 0x0039a6, 0xd52b1e),
+            // Portugal
+            "pt" => frame()
+                .flex_row()
+                .child(div().w(px(7.0)).h_full().bg(rgb(0x006600)))
+                .child(div().flex_1().h_full().bg(rgb(0xff0000)))
+                .child(div().absolute().left(px(5.5)).top(px(4.0)).w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(rgb(0xffcc00))),
+            // Netherlands
+            "nl" => h3(0xae1c28, 0xffffff, 0x21468b),
+            // Poland
+            "pl" => h2(0xffffff, 0xdc143c),
+            // Turkey
+            "tr" => frame()
+                .bg(rgb(0xe30a17))
+                .items_center()
+                .justify_center()
+                .child(div().w(px(5.0)).h(px(5.0)).rounded(px(999.0)).bg(rgb(0xffffff))),
+            // Vietnam
+            "vi" => frame()
+                .bg(rgb(0xda251d))
+                .items_center()
+                .justify_center()
+                .child(div().w(px(5.0)).h(px(5.0)).rounded(px(1.0)).bg(rgb(0xffff00))),
+            // Thailand
+            "th" => frame()
+                .flex_col()
+                .child(div().h(px(2.0)).w_full().bg(rgb(0xa51931)))
+                .child(div().h(px(2.0)).w_full().bg(rgb(0xffffff)))
+                .child(div().flex_1().w_full().bg(rgb(0x2d2a4a)))
+                .child(div().h(px(2.0)).w_full().bg(rgb(0xffffff)))
+                .child(div().h(px(2.0)).w_full().bg(rgb(0xa51931))),
+            // Arabic
+            "ar" => frame()
+                .bg(rgb(0x006c35))
+                .items_center()
+                .justify_center()
+                .child(div().w(px(10.0)).h(px(2.0)).bg(rgb(0xffffff))),
+            // Hindi / India
+            "hi" | "bn" | "ta" | "te" | "mr" => h3(0xff9933, 0xffffff, 0x138808),
+            // Ukraine
+            "uk" => h2(0x0057b7, 0xffd700),
+            // Nordic
+            "sv" => nordic(0x006aa7, 0xfecc00),
+            "no" | "nb" | "nn" => nordic(0xba0c2f, 0x00205b),
+            "da" => nordic(0xc60c30, 0xffffff),
+            "fi" => nordic(0xffffff, 0x003580),
+            // Czech / Slovak
+            "cs" | "sk" => frame()
+                .flex_col()
+                .child(div().flex_1().w_full().bg(rgb(0xffffff)))
+                .child(div().flex_1().w_full().bg(rgb(0xd7141a)))
+                .child(div().absolute().top_0().left_0().bottom_0().w(px(7.0)).bg(rgb(0x11457e))),
+            // Greece
+            "el" => frame()
+                .flex_col()
+                .child(div().flex_1().w_full().bg(rgb(0x0d5eaf)))
+                .child(div().flex_1().w_full().bg(rgb(0xffffff)))
+                .child(div().flex_1().w_full().bg(rgb(0x0d5eaf)))
+                .child(div().flex_1().w_full().bg(rgb(0xffffff)))
+                .child(div().absolute().top_0().left_0().w(px(7.0)).h(px(6.0)).bg(rgb(0x0d5eaf))),
+            // Hebrew
+            "he" | "iw" => frame()
+                .bg(rgb(0xffffff))
+                .child(div().absolute().top(px(1.5)).left_0().right_0().h(px(2.0)).bg(rgb(0x0038b8)))
+                .child(div().absolute().bottom(px(1.5)).left_0().right_0().h(px(2.0)).bg(rgb(0x0038b8))),
+            // Malay / Filipino
+            "ms" => frame()
+                .flex_col()
+                .child(div().flex_1().w_full().bg(rgb(0xcc0001)))
+                .child(div().flex_1().w_full().bg(rgb(0xffffff)))
+                .child(div().flex_1().w_full().bg(rgb(0xcc0001)))
+                .child(div().absolute().top_0().left_0().w(px(8.0)).h(px(6.0)).bg(rgb(0x010066))),
+            "tl" | "fil" => frame()
+                .flex_col()
+                .child(div().flex_1().w_full().bg(rgb(0x0038a8)))
+                .child(div().flex_1().w_full().bg(rgb(0xce1126)))
+                .child(div().absolute().top_0().left_0().bottom_0().w(px(6.0)).bg(rgb(0xffffff))),
+            // Central/Eastern Europe
+            "ro" => v3(0x002b7f, 0xfcd116, 0xce1126),
+            "hu" => h3(0xcd2a3e, 0xffffff, 0x436f4d),
+            "bg" => h3(0xffffff, 0x00966e, 0xd62612),
+            "fa" => h3(0x239f40, 0xffffff, 0xda0000),
+            "ur" => frame()
+                .flex_row()
+                .child(div().w(px(5.0)).h_full().bg(rgb(0xffffff)))
+                .child(div().flex_1().h_full().bg(rgb(0x01411c))),
+            "ca" => frame()
+                .flex_col()
+                .child(div().flex_1().w_full().bg(rgb(0xfcdd09)))
+                .child(div().flex_1().w_full().bg(rgb(0xda121a)))
+                .child(div().flex_1().w_full().bg(rgb(0xfcdd09)))
+                .child(div().flex_1().w_full().bg(rgb(0xda121a))),
+            // Clean neutral ISO pill fallback for uncommon languages
+            other => {
+                let short: String = other.chars().take(2).collect::<String>().to_uppercase();
+                frame()
+                    .bg(t.bg_control_hover)
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_size(px(7.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(t.text_secondary)
+                            .child(short),
+                    )
+            }
+        },
+    }
+}
+
+/// Interactive Fluent horizontal slider supporting click-anywhere AND smooth click-and-drag along
+/// the track with a recessed rail, cyan active fill, and circular Fluent thumb knob.
+pub fn fluent_slider(
+    id: impl Into<ElementId>,
+    t: FluentTheme,
+    value_0_1: f32,
+    on_change: impl Fn(&f32, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let clamped = value_0_1.clamp(0.0, 1.0);
+    let bounds_slot: std::sync::Arc<parking_lot::Mutex<Option<Bounds<Pixels>>>> =
+        std::sync::Arc::new(parking_lot::Mutex::new(None));
+    let b_paint = std::sync::Arc::clone(&bounds_slot);
+    let b_down = std::sync::Arc::clone(&bounds_slot);
+    let b_move = std::sync::Arc::clone(&bounds_slot);
+    let cb: std::sync::Arc<dyn Fn(&f32, &mut Window, &mut App) + 'static> =
+        std::sync::Arc::new(on_change);
+    let cb_move = std::sync::Arc::clone(&cb);
+
+    let compute_val = |b: Option<Bounds<Pixels>>, x: Pixels| -> Option<f32> {
+        let b = b?;
+        let pad = 8.0_f32;
+        let usable = (f32::from(b.size.width) - pad * 2.0).max(1.0);
+        let rel = (f32::from(x - b.origin.x) - pad) / usable;
+        Some(rel.clamp(0.0, 1.0))
+    };
+
+    let rail_bg = if t.is_dark {
+        rgba(0xffffff26)
+    } else {
+        rgba(0x00000026)
+    };
+    let thumb_outer = if t.is_dark { rgb(0x3a3a3d) } else { rgb(0xffffff) };
+    let thumb_border = if t.is_dark {
+        rgba(0xffffff38)
+    } else {
+        rgba(0x00000028)
+    };
+
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .min_w(px(120.0))
+        .h(px(24.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+            cx.stop_propagation();
+            if let Some(v) = compute_val(*b_down.lock(), ev.position.x) {
+                cb(&v, win, cx);
+            }
+        })
+        .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                if let Some(v) = compute_val(*b_move.lock(), ev.position.x) {
+                    cb_move(&v, win, cx);
+                }
+            }
+        })
+        .child(
+            canvas(
+                move |bounds, _win, _cx| {
+                    *b_paint.lock() = Some(bounds);
+                    bounds
+                },
+                move |bounds, _, window, _cx| {
+                    let pad = 8.0_f32;
+                    let w = f32::from(bounds.size.width);
+                    let usable = (w - pad * 2.0).max(1.0);
+                    let cy = bounds.origin.y + bounds.size.height * 0.5;
+                    let track_h = 4.0_f32;
+                    let fill_w = usable * clamped;
+
+                    // Full background rail
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(pad), cy - px(track_h * 0.5)),
+                            size(px(usable), px(track_h)),
+                        ),
+                        corner_radii: Corners::all(px(2.0)),
+                        background: rail_bg.into(),
+                        border_widths: Edges::default(),
+                        border_color: rgba(0x00000000).into(),
+                        border_style: BorderStyle::Solid,
+                    });
+
+                    // Active cyan fill
+                    if fill_w > 0.5 {
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                point(bounds.origin.x + px(pad), cy - px(track_h * 0.5)),
+                                size(px(fill_w), px(track_h)),
+                            ),
+                            corner_radii: Corners::all(px(2.0)),
+                            background: t.accent.into(),
+                            border_widths: Edges::default(),
+                            border_color: rgba(0x00000000).into(),
+                            border_style: BorderStyle::Solid,
+                        });
+                    }
+
+                    // Fluent circular thumb outer ring + cyan inner core
+                    let thumb_cx = bounds.origin.x + px(pad + fill_w);
+                    let outer_d = 16.0_f32;
+                    let inner_d = 8.0_f32;
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(thumb_cx - px(outer_d * 0.5), cy - px(outer_d * 0.5)),
+                            size(px(outer_d), px(outer_d)),
+                        ),
+                        corner_radii: Corners::all(px(outer_d * 0.5)),
+                        background: thumb_outer.into(),
+                        border_widths: Edges::all(px(1.0)),
+                        border_color: thumb_border.into(),
+                        border_style: BorderStyle::Solid,
+                    });
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(thumb_cx - px(inner_d * 0.5), cy - px(inner_d * 0.5)),
+                            size(px(inner_d), px(inner_d)),
+                        ),
+                        corner_radii: Corners::all(px(inner_d * 0.5)),
+                        background: t.accent.into(),
                         border_widths: Edges::default(),
                         border_color: rgba(0x00000000).into(),
                         border_style: BorderStyle::Solid,

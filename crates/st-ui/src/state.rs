@@ -63,7 +63,6 @@ pub enum SettingsSection {
     Hotkeys,
     Overlays,
     OverlayToolbar,
-    CustomTasks,
     IpcBridge,
     Performance,
     Storage,
@@ -356,7 +355,9 @@ pub struct AppState {
     pub combined_overlay_win: Option<AnyWindowHandle>,
     pub source_overlay_win: Option<AnyWindowHandle>,
     pub translated_overlay_win: Option<AnyWindowHandle>,
-    pub overlay_toolbar_win: Option<AnyWindowHandle>,
+    pub combined_toolbar_win: Option<AnyWindowHandle>,
+    pub source_toolbar_win: Option<AnyWindowHandle>,
+    pub translated_toolbar_win: Option<AnyWindowHandle>,
     pub overlay_ctx_win: Option<AnyWindowHandle>,
     pub overlay_win_bounds: (f32, f32, f32, f32),
     pub overlay_sub_hovered: bool,
@@ -544,7 +545,9 @@ impl AppState {
             combined_overlay_win: None,
             source_overlay_win: None,
             translated_overlay_win: None,
-            overlay_toolbar_win: None,
+            combined_toolbar_win: None,
+            source_toolbar_win: None,
+            translated_toolbar_win: None,
             overlay_ctx_win: None,
             overlay_win_bounds: (300.0, 560.0, 840.0, 180.0),
             overlay_sub_hovered: false,
@@ -642,8 +645,99 @@ impl AppState {
         }
     }
 
+    pub fn any_toolbar_open(&self) -> bool {
+        self.combined_toolbar_win.is_some()
+            || self.source_toolbar_win.is_some()
+            || self.translated_toolbar_win.is_some()
+    }
+
     pub fn language_display(&self, code: &str) -> String {
-        self.lang_cache.display_for(code)
+        let name = self
+            .lang_cache
+            .for_provider("default")
+            .iter()
+            .find(|l| l.code.eq_ignore_ascii_case(code))
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| code.to_uppercase());
+        if self.config.show_language_codes {
+            format!("[{}] {}", code.to_uppercase(), name)
+        } else {
+            name
+        }
+    }
+
+    pub fn language_compact_display(&self, code: &str) -> String {
+        if self.config.show_language_codes {
+            code.to_uppercase()
+        } else {
+            self.lang_cache
+                .for_provider("default")
+                .iter()
+                .find(|l| l.code.eq_ignore_ascii_case(code))
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| code.to_uppercase())
+        }
+    }
+
+    /// Returns `(current_label, options)` for either Microphone or System Loopback audio device selectors.
+    pub fn audio_device_dropdown(
+        &self,
+        mode: st_core::AudioCaptureMode,
+    ) -> (String, Vec<crate::dropdown_window::DropdownOption>) {
+        use crate::dropdown_window::DropdownOption;
+        use st_audio::AudioDeviceKind;
+
+        let (kind, selected, default_label, icon) = match mode {
+            st_core::AudioCaptureMode::Microphone => (
+                AudioDeviceKind::Microphone,
+                self.config.audio.preferred_mic_device.as_deref(),
+                "Default Microphone",
+                "mic",
+            ),
+            st_core::AudioCaptureMode::SystemLoopback => (
+                AudioDeviceKind::SystemLoopback,
+                self.config.audio.preferred_loopback_device.as_deref(),
+                "Default System Audio",
+                "speaker",
+            ),
+        };
+        let mut opts = vec![DropdownOption::with_icon(
+            "__default__",
+            default_label,
+            icon,
+            selected.is_none(),
+        )];
+        for d in self.audio_devices.iter().filter(|d| d.kind == kind) {
+            let is_sel = selected == Some(d.name.as_str()) || selected == Some(d.id.as_str());
+            let lbl = if d.is_default {
+                format!("{} (System Default)", d.name)
+            } else {
+                d.name.clone()
+            };
+            opts.push(DropdownOption::with_icon(d.name.clone(), lbl, icon, is_sel));
+        }
+        let current_label = selected
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| default_label.to_string());
+        (current_label, opts)
+    }
+
+    pub fn set_preferred_audio_device(&mut self, mode: st_core::AudioCaptureMode, value: &str) {
+        let val = if value == "__default__" || value.trim().is_empty() {
+            None
+        } else {
+            Some(value.to_string())
+        };
+        match mode {
+            st_core::AudioCaptureMode::Microphone => {
+                self.config.audio.preferred_mic_device = val;
+            }
+            st_core::AudioCaptureMode::SystemLoopback => {
+                self.config.audio.preferred_loopback_device = val;
+            }
+        }
+        self.save_all();
     }
 
     /// Returns only ASR profiles that are actually usable in the main ComboBox:

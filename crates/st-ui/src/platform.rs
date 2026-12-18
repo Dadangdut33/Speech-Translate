@@ -225,6 +225,23 @@ pub fn hide_window_to_tray(window: &Window) {
     }
 }
 
+/// Show a floating overlay/toolbar window WITHOUT stealing keyboard focus or re-entering GPUI's `App` borrow.
+pub fn show_window_no_activate(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindowAsync};
+        if let Some(hwnd) = win32_hwnd(window) {
+            unsafe {
+                ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
 /// Restore and focus a window hidden in the system tray without re-entering GPUI's `App` borrow.
 pub fn show_window_from_tray(window: &Window) {
     focus_window_async(window);

@@ -35,6 +35,12 @@ pub fn render_transcribe_page(
         tgt_lang,
         src_disp,
         tgt_disp,
+        show_flags,
+        show_codes,
+        mic_dev_lbl,
+        mic_dev_opts,
+        spk_dev_lbl,
+        spk_dev_opts,
         segments,
         speakers,
         s2s_on,
@@ -50,6 +56,8 @@ pub fn render_transcribe_page(
             .as_ref()
             .map(|h| h.metrics.lock().clone())
             .unwrap_or_default();
+        let (mic_lbl, mic_opts) = s.audio_device_dropdown(AudioCaptureMode::Microphone);
+        let (spk_lbl, spk_opts) = s.audio_device_dropdown(AudioCaptureMode::SystemLoopback);
         (
             s.is_recording,
             s.config.capture_mode,
@@ -64,6 +72,12 @@ pub fn render_transcribe_page(
             s.config.target_language.clone(),
             s.language_display(&s.config.source_language),
             s.language_display(&s.config.target_language),
+            s.config.show_language_flags,
+            s.config.show_language_codes,
+            mic_lbl,
+            mic_opts,
+            spk_lbl,
+            spk_opts,
             s.live_transcript.segments.clone(),
             s.live_transcript.speakers.clone(),
             s.config.s2s.enabled,
@@ -105,9 +119,11 @@ pub fn render_transcribe_page(
     let src_opts: Vec<DropdownOption> = src_langs
         .iter()
         .map(|l| {
-            DropdownOption::simple(
+            DropdownOption::language(
                 l.code.clone(),
-                l.display_label(),
+                l.name.clone(),
+                show_flags,
+                show_codes,
                 src_lang.eq_ignore_ascii_case(&l.code),
             )
         })
@@ -115,9 +131,11 @@ pub fn render_transcribe_page(
     let tgt_opts: Vec<DropdownOption> = tgt_langs
         .iter()
         .map(|l| {
-            DropdownOption::simple(
+            DropdownOption::language(
                 l.code.clone(),
-                l.display_label(),
+                l.name.clone(),
+                show_flags,
+                show_codes,
                 tgt_lang.eq_ignore_ascii_case(&l.code),
             )
         })
@@ -410,8 +428,13 @@ pub fn render_transcribe_page(
                         .flex_1()
                         .min_w(px(120.0))
                         .child(
-                            combo_trigger(t, src_disp, false)
-                                .id("cb-src-lang")
+                            combo_trigger_with_flag(
+                                t,
+                                if show_flags { Some(src_lang.as_str()) } else { None },
+                                src_disp,
+                                false,
+                            )
+                            .id("cb-src-lang")
                                 .w_full()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -449,8 +472,13 @@ pub fn render_transcribe_page(
                         .flex_1()
                         .min_w(px(120.0))
                         .child(
-                            combo_trigger(t, tgt_disp, false)
-                                .id("cb-tgt-lang")
+                            combo_trigger_with_flag(
+                                t,
+                                if show_flags { Some(tgt_lang.as_str()) } else { None },
+                                tgt_disp,
+                                false,
+                            )
+                            .id("cb-tgt-lang")
                                 .w_full()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -533,6 +561,105 @@ pub fn render_transcribe_page(
                         cx.notify();
                     }),
                 )),
+        )
+        // Row 3: Microphone & System Speaker Device Selectors
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().text_xs().text_color(t.text_secondary).child("Mic:"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(120.0))
+                        .child(
+                            combo_trigger_with_leading(
+                                t,
+                                Some(fluent_icon("mic", 13.0, if capture_mode == AudioCaptureMode::Microphone { t.accent } else { t.text_secondary }).into_any_element()),
+                                mic_dev_lbl,
+                                false,
+                            )
+                            .id("cb-mic-device")
+                            .h(px(28.0))
+                            .w_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                280.0,
+                                            ),
+                                            width: 280.0,
+                                            max_height: 280.0,
+                                            searchable: true,
+                                            options: mic_dev_opts.clone(),
+                                            on_select: Arc::new(move |dev| {
+                                                st_cb.lock().set_preferred_audio_device(
+                                                    AudioCaptureMode::Microphone,
+                                                    &dev,
+                                                );
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                )
+                .child(div().text_xs().text_color(t.text_secondary).child("Speaker:"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(120.0))
+                        .child(
+                            combo_trigger_with_leading(
+                                t,
+                                Some(fluent_icon("speaker", 13.0, if capture_mode == AudioCaptureMode::SystemLoopback { t.accent } else { t.text_secondary }).into_any_element()),
+                                spk_dev_lbl,
+                                false,
+                            )
+                            .id("cb-spk-device")
+                            .h(px(28.0))
+                            .w_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                280.0,
+                                            ),
+                                            width: 280.0,
+                                            max_height: 280.0,
+                                            searchable: true,
+                                            options: spk_dev_opts.clone(),
+                                            on_select: Arc::new(move |dev| {
+                                                st_cb.lock().set_preferred_audio_device(
+                                                    AudioCaptureMode::SystemLoopback,
+                                                    &dev,
+                                                );
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                ),
         )
         .when(is_recording, |d| {
             d.child(
