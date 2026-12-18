@@ -1,7 +1,9 @@
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
 use crate::pages;
-use crate::state::{AppState, InfoSeverity, NavPage};
+use crate::platform::apply_fluent_window_backdrop;
+use crate::state::{AppState, InfoSeverity, NavPage, UiEvent};
+use crate::text_input::{FluentTextInput, TextInputEvent};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
@@ -16,29 +18,158 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// Root Fluent Design GPUI View (PyQt-Fluent-Widgets / WinUI 3 layout).
+/// Root Fluent Design GPUI View (PyQt-Fluent-Widgets / WinUI 3 layout)
+/// with event-driven Tokio→GPUI reactivity, FluentTextInput entities, live IPC control,
+/// global hotkeys, and native Windows 11 Mica backdrop.
 pub struct SpeechTranslateApp {
     pub state: Arc<Mutex<AppState>>,
     pub active_page: NavPage,
     pub nav_collapsed: bool,
     hotkeys: Option<HotkeyService>,
+    // Idiomatic GPUI Entity inputs across Editor, Settings, S2S, and Model Hub
+    pub editor_text_input: Entity<FluentTextInput>,
+    pub editor_tl_input: Entity<FluentTextInput>,
+    pub s2s_test_input: Entity<FluentTextInput>,
+    pub custom_model_name_input: Entity<FluentTextInput>,
+    pub custom_model_source_input: Entity<FluentTextInput>,
+    pub deepl_key_input: Entity<FluentTextInput>,
+    pub yandex_key_input: Entity<FluentTextInput>,
+    pub groq_key_input: Entity<FluentTextInput>,
+    pub openai_key_input: Entity<FluentTextInput>,
+    pub llm_url_input: Entity<FluentTextInput>,
+    pub llm_model_input: Entity<FluentTextInput>,
+    pub libre_url_input: Entity<FluentTextInput>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SpeechTranslateApp {
     pub fn new(state: Arc<Mutex<AppState>>, cx: &mut Context<Self>) -> Self {
-        let (shortcut_cfg, ipc_cfg, rt, sub_rx) = {
-            let s = state.lock();
+        let (
+            shortcut_cfg,
+            ipc_cfg,
+            rt,
+            sub_rx,
+            ui_rx,
+            cfg_snapshot,
+            first_cue_txt,
+            first_cue_tl,
+        ) = {
+            let mut s = state.lock();
+            let c = s.config.clone();
+            let t0 = s
+                .editor
+                .transcript
+                .segments
+                .first()
+                .map(|x| x.text.clone())
+                .unwrap_or_default();
+            let tl0 = s
+                .editor
+                .transcript
+                .segments
+                .first()
+                .and_then(|x| x.translated_text.clone())
+                .unwrap_or_default();
             (
-                s.config.shortcuts.clone(),
-                s.config.ipc.clone(),
+                c.shortcuts.clone(),
+                c.ipc.clone(),
                 s.tokio_rt.clone(),
                 s.subtitle_broadcast.subscribe(),
+                s.ui_rx.take(),
+                c,
+                t0,
+                tl0,
             )
         };
 
+        let editor_text_input = cx.new(|cx| {
+            FluentTextInput::new(first_cue_txt, "Select a cue to edit original text...", false, cx)
+        });
+        let editor_tl_input = cx.new(|cx| {
+            FluentTextInput::new(first_cue_tl, "Translated text for selected cue...", false, cx)
+        });
+        let s2s_test_input = cx.new(|cx| {
+            FluentTextInput::new(
+                "Hello! Speech-Translate v2 real-time voice synthesis is working.",
+                "Type text to speak...",
+                false,
+                cx,
+            )
+        });
+        let custom_model_name_input = cx.new(|cx| {
+            FluentTextInput::new("", "Custom model name (e.g. My Colab Whisper)...", false, cx)
+        });
+        let custom_model_source_input = cx.new(|cx| {
+            FluentTextInput::new(
+                "",
+                "Local path, HF repo (owner/repo), direct .bin URL, or OpenAI-compatible http://... URL",
+                false,
+                cx,
+            )
+        });
+
+        let deepl_key_input = cx.new(|cx| {
+            FluentTextInput::new(cfg_snapshot.translator.deepl_api_key.clone(), "DeepL API Key...", true, cx)
+        });
+        let yandex_key_input = cx.new(|cx| {
+            FluentTextInput::new(cfg_snapshot.translator.yandex_api_key.clone(), "Yandex API Key...", true, cx)
+        });
+        let groq_key_input = cx.new(|cx| {
+            FluentTextInput::new(
+                cfg_snapshot.translator.cloud_api_keys.get("groq_api_key").cloned().unwrap_or_default(),
+                "gsk_... (Groq Cloud Whisper)",
+                true,
+                cx,
+            )
+        });
+        let openai_key_input = cx.new(|cx| {
+            FluentTextInput::new(
+                cfg_snapshot.translator.cloud_api_keys.get("openai_api_key").cloned().unwrap_or_default(),
+                "sk-... (OpenAI ASR/LLM/TTS)",
+                true,
+                cx,
+            )
+        });
+        let llm_url_input = cx.new(|cx| {
+            FluentTextInput::new(cfg_snapshot.translator.llm.base_url.clone(), "https://api.openai.com/v1 or http://localhost:11434/v1", false, cx)
+        });
+        let llm_model_input = cx.new(|cx| {
+            FluentTextInput::new(cfg_snapshot.translator.llm.model.clone(), "gpt-4o-mini / llama3.2...", false, cx)
+        });
+        let libre_url_input = cx.new(|cx| {
+            FluentTextInput::new(cfg_snapshot.translator.libre_url.clone(), "http://localhost:5000", false, cx)
+        });
+
+        // Subscribe to Subtitle Editor inline text input edits
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe(&editor_text_input, |this, _, ev: &TextInputEvent, cx| {
+            let (TextInputEvent::Changed(new_val) | TextInputEvent::Submit(new_val)) = ev;
+            let mut s = this.state.lock();
+            if let Some(idx) = s.editor.selected_index {
+                if let Some(seg) = s.editor.transcript.segments.get_mut(idx) {
+                    seg.text = new_val.clone();
+                }
+            }
+            cx.notify();
+        }));
+        subs.push(cx.subscribe(&editor_tl_input, |this, _, ev: &TextInputEvent, cx| {
+            let (TextInputEvent::Changed(new_val) | TextInputEvent::Submit(new_val)) = ev;
+            let mut s = this.state.lock();
+            if let Some(idx) = s.editor.selected_index {
+                if let Some(seg) = s.editor.transcript.segments.get_mut(idx) {
+                    seg.translated_text = if new_val.trim().is_empty() {
+                        None
+                    } else {
+                        Some(new_val.clone())
+                    };
+                }
+            }
+            cx.notify();
+        }));
+
         let hotkeys = HotkeyService::new(&shortcut_cfg).ok();
 
-        // Start cross-platform IPC server & optional OBS caption bridge on the Tokio runtime
+        // Cross-platform IPC server & optional OBS caption bridge
         let state_ipc = Arc::clone(&state);
         let ipc_cancel = CancellationToken::new();
         if ipc_cfg.enabled {
@@ -61,41 +192,106 @@ impl SpeechTranslateApp {
             });
         }
 
-        // Smooth 120ms UI refresh + global hotkey poller
-        cx.spawn(async move |weak, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(120)).await;
-            let alive = weak
-                .update(cx, |this, cx| {
-                    let mut actions = Vec::new();
-                    if let Some(hk) = &this.hotkeys {
-                        while let Some(action) = hk.poll_action() {
-                            actions.push(action);
+        // Event-driven GPUI UI loop: drains UiEvent channel from Tokio/IPC/Downloads + polls hotkeys & active audio meters.
+        if let Some(mut rx) = ui_rx {
+            cx.spawn(async move |weak, cx| loop {
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                let mut events = Vec::new();
+                while let Ok(ev) = rx.try_recv() {
+                    events.push(ev);
+                }
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        let mut dirty = !events.is_empty();
+                        for ev in events {
+                            match ev {
+                                UiEvent::Refresh => {}
+                                UiEvent::RecordToggle => this.toggle_live_recording(cx),
+                                UiEvent::RecordStart => {
+                                    if !this.state.lock().is_recording {
+                                        this.toggle_live_recording(cx);
+                                    }
+                                }
+                                UiEvent::RecordStop => {
+                                    if this.state.lock().is_recording {
+                                        this.toggle_live_recording(cx);
+                                    }
+                                }
+                                UiEvent::ToggleOverlay => {
+                                    let mode = this.state.lock().profiles.active().overlay_mode;
+                                    SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
+                                }
+                            }
                         }
-                    }
-                    for action in actions {
-                        this.handle_hotkey(action, cx);
-                    }
-                    let should_notify = {
-                        let s = this.state.lock();
-                        s.is_recording || !s.active_downloads.is_empty()
-                    };
-                    if should_notify {
-                        cx.notify();
-                    }
-                })
-                .is_ok();
-            if !alive {
-                break;
-            }
-        })
-        .detach();
+
+                        let mut actions = Vec::new();
+                        if let Some(hk) = &this.hotkeys {
+                            while let Some(action) = hk.poll_action() {
+                                actions.push(action);
+                            }
+                        }
+                        for action in actions {
+                            this.handle_hotkey(action, cx);
+                            dirty = true;
+                        }
+
+                        let active_stream = {
+                            let s = this.state.lock();
+                            s.is_recording
+                                || !s.active_downloads.is_empty()
+                                || s.editor.player.is_playing()
+                        };
+                        if dirty || active_stream {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            })
+            .detach();
+        }
 
         Self {
             state,
             active_page: NavPage::LiveStudio,
             nav_collapsed: false,
             hotkeys,
+            editor_text_input,
+            editor_tl_input,
+            s2s_test_input,
+            custom_model_name_input,
+            custom_model_source_input,
+            deepl_key_input,
+            yandex_key_input,
+            groq_key_input,
+            openai_key_input,
+            llm_url_input,
+            llm_model_input,
+            libre_url_input,
+            _subscriptions: subs,
         }
+    }
+
+    pub fn sync_inputs_to_config(&self, cx: &App) {
+        let mut s = self.state.lock();
+        s.config.translator.deepl_api_key = self.deepl_key_input.read(cx).value().trim().to_string();
+        s.config.translator.yandex_api_key = self.yandex_key_input.read(cx).value().trim().to_string();
+        s.config.translator.libre_url = self.libre_url_input.read(cx).value().trim().to_string();
+        s.config.translator.llm.base_url = self.llm_url_input.read(cx).value().trim().to_string();
+        s.config.translator.llm.model = self.llm_model_input.read(cx).value().trim().to_string();
+        let openai = self.openai_key_input.read(cx).value().trim().to_string();
+        let groq = self.groq_key_input.read(cx).value().trim().to_string();
+        s.config.translator.llm.api_key = openai.clone();
+        s.config
+            .translator
+            .cloud_api_keys
+            .insert("openai_api_key".into(), openai);
+        s.config
+            .translator
+            .cloud_api_keys
+            .insert("groq_api_key".into(), groq);
     }
 
     fn handle_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
@@ -140,7 +336,6 @@ impl SpeechTranslateApp {
         }
     }
 
-    /// Starts or stops the real-time Audio Capture → VAD → ASR → Diarization → Translate pipeline.
     pub fn toggle_live_recording(&mut self, cx: &mut Context<Self>) {
         let already_recording = self.state.lock().is_recording;
         if already_recording {
@@ -197,10 +392,9 @@ impl SpeechTranslateApp {
                 });
             }
             Err(e) => {
-                self.state.lock().set_notice(
-                    InfoSeverity::Error,
-                    format!("Audio capture error: {e}"),
-                );
+                self.state
+                    .lock()
+                    .set_notice(InfoSeverity::Error, format!("Audio capture error: {e}"));
             }
         }
         cx.notify();
@@ -230,7 +424,6 @@ impl SpeechTranslateApp {
                 this.active_page = page;
                 cx.notify();
             }))
-            // Signature PyQt-Fluent-Widgets 3px vertical accent pill
             .child(
                 div()
                     .w(px(3.0))
@@ -256,11 +449,12 @@ impl SpeechTranslateApp {
 }
 
 impl Render for SpeechTranslateApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, notice, pill_text, active_profile_name, is_recording) = {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme_mode, mica, notice, pill_text, active_profile_name, is_recording) = {
             let s = self.state.lock();
             (
                 s.config.theme,
+                s.config.enable_mica_backdrop,
                 s.notice.clone(),
                 s.telemetry_snapshot.status_pill_text(),
                 s.profiles.active().name.clone(),
@@ -268,6 +462,25 @@ impl Render for SpeechTranslateApp {
             )
         };
         let t = FluentTheme::from_mode(theme_mode);
+        apply_fluent_window_backdrop(window, t.is_dark, mica);
+
+        // Keep input entities in sync with dark/light mode
+        for input in [
+            &self.editor_text_input,
+            &self.editor_tl_input,
+            &self.s2s_test_input,
+            &self.custom_model_name_input,
+            &self.custom_model_source_input,
+            &self.deepl_key_input,
+            &self.yandex_key_input,
+            &self.groq_key_input,
+            &self.openai_key_input,
+            &self.llm_url_input,
+            &self.llm_model_input,
+            &self.libre_url_input,
+        ] {
+            input.update(cx, |inp, _| inp.set_theme_mode(theme_mode));
+        }
 
         let page_content = match self.active_page {
             NavPage::LiveStudio => pages::live::render_live_studio(self, t, cx),
@@ -285,7 +498,6 @@ impl Render for SpeechTranslateApp {
             .text_color(t.text_primary)
             .flex()
             .flex_col()
-            // Top Fluent Header Bar
             .child(
                 div()
                     .h(px(44.0))
@@ -351,13 +563,11 @@ impl Render for SpeechTranslateApp {
                             ),
                     ),
             )
-            // Main Body: Fluent NavigationView + Scrollable Page Area
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h(px(0.0))
-                    // Left Fluent Navigation Rail
                     .child(
                         div()
                             .w(if self.nav_collapsed { px(58.0) } else { px(214.0) })
@@ -392,7 +602,6 @@ impl Render for SpeechTranslateApp {
                                     .child(self.render_nav_item(t, NavPage::Settings, "⚙️", "Settings", cx)),
                             ),
                     )
-                    // Right Content Surface
                     .child(
                         div()
                             .id("main-scroll-area")
@@ -439,7 +648,6 @@ impl Render for SpeechTranslateApp {
                             .child(page_content),
                     ),
             )
-            // Bottom Status Bar with Hardware Acceleration Pill (#81)
             .child(
                 div()
                     .h(px(28.0))
@@ -473,7 +681,19 @@ async fn process_live_segment(
     diarizer: &mut OnlineSpeakerClusterer,
     captured: st_audio::CapturedSegment,
 ) {
-    let (spec, registry, api_key, profile, tl_cfg, filter, use_filter, use_dedupe) = {
+    let (
+        spec,
+        registry,
+        api_key,
+        profile,
+        tl_cfg,
+        s2s_cfg,
+        tts_spec,
+        tts_api_key,
+        filter,
+        use_filter,
+        use_dedupe,
+    ) = {
         let s = state.lock();
         let prof = s.profiles.active().clone();
         let Some(model) = s.registry.get(&prof.asr_model_id) else {
@@ -488,12 +708,23 @@ async fn process_live_segment(
                 .cloned(),
             _ => None,
         };
+        let tid = prof.tts_model_id.as_deref().unwrap_or("kokoro-82m-onnx");
+        let tts_sp = s.registry.get(tid).map(|m| m.spec);
+        let tts_key = s
+            .config
+            .translator
+            .cloud_api_keys
+            .get("openai_api_key")
+            .cloned();
         (
             model.spec,
             s.registry.clone(),
             key,
             prof,
             s.config.translator.clone(),
+            s.config.s2s.clone(),
+            tts_sp,
+            tts_key,
             s.hallucination_filter.clone(),
             s.config.enable_hallucination_filter,
             s.config.enable_repetition_removal,
@@ -554,26 +785,49 @@ async fn process_live_segment(
                 }
             }
 
-            let mut s = state.lock();
-            s.telemetry.record_inference(
-                spec.display_name.clone(),
-                out.accelerator,
-                out.audio_duration_ms,
-                out.inference_ms,
-            );
-            s.telemetry_snapshot = s.telemetry.snapshot();
+            let mut speak_batch = Vec::new();
+            {
+                let mut s = state.lock();
+                s.telemetry.record_inference(
+                    spec.display_name.clone(),
+                    out.accelerator,
+                    out.audio_duration_ms,
+                    out.inference_ms,
+                );
+                s.telemetry_snapshot = s.telemetry.snapshot();
 
-            for mut seg in segments {
-                if let Some(ref sid) = speaker_id {
-                    s.live_transcript.ensure_speaker(sid);
-                    seg.speaker_id = Some(sid.clone());
+                for mut seg in segments {
+                    if let Some(ref sid) = speaker_id {
+                        s.live_transcript.ensure_speaker(sid);
+                        seg.speaker_id = Some(sid.clone());
+                    }
+                    let broadcast_line = seg
+                        .translated_text
+                        .clone()
+                        .unwrap_or_else(|| seg.text.clone());
+                    let _ = s.subtitle_broadcast.send(broadcast_line.clone());
+                    if profile.enable_s2s_tts {
+                        speak_batch.push(broadcast_line);
+                    }
+                    s.live_transcript.segments.push(seg);
                 }
-                let broadcast_line = seg
-                    .translated_text
-                    .clone()
-                    .unwrap_or_else(|| seg.text.clone());
-                let _ = s.subtitle_broadcast.send(broadcast_line);
-                s.live_transcript.segments.push(seg);
+                s.notify_ui();
+            }
+
+            // Live Speech-to-Speech playback (#65)
+            if profile.enable_s2s_tts && !speak_batch.is_empty() {
+                if let Some(tts_model) = tts_spec {
+                    let combined = speak_batch.join(" ");
+                    let _ = st_tts::speak_to_device(
+                        &tts_model,
+                        tts_api_key.as_deref(),
+                        &combined,
+                        profile.tts_voice.as_deref(),
+                        s2s_cfg.speed,
+                        s2s_cfg.output_device,
+                    )
+                    .await;
+                }
             }
         }
         Err(e) => {
@@ -619,6 +873,7 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
                 Ok(p) => {
                     let name = p.name.clone();
                     s.save_all();
+                    s.notify_ui();
                     IpcResponse::ok(format!("Switched to profile '{name}'"), None)
                 }
                 Err(e) => IpcResponse::err(e.to_string()),
@@ -633,10 +888,24 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
                     segments_count: 0,
                 });
             }
+            s.notify_ui();
             IpcResponse::ok(format!("Queued {} file(s)", paths.len()), None)
         }
-        IpcCommand::RecordStart | IpcCommand::RecordStop | IpcCommand::RecordToggle | IpcCommand::OverlayToggle => {
-            IpcResponse::ok("Command acknowledged", None)
+        IpcCommand::RecordStart => {
+            let _ = state.lock().ui_tx.send(UiEvent::RecordStart);
+            IpcResponse::ok("Recording start requested", None)
+        }
+        IpcCommand::RecordStop => {
+            let _ = state.lock().ui_tx.send(UiEvent::RecordStop);
+            IpcResponse::ok("Recording stop requested", None)
+        }
+        IpcCommand::RecordToggle => {
+            let _ = state.lock().ui_tx.send(UiEvent::RecordToggle);
+            IpcResponse::ok("Recording toggle requested", None)
+        }
+        IpcCommand::OverlayToggle => {
+            let _ = state.lock().ui_tx.send(UiEvent::ToggleOverlay);
+            IpcResponse::ok("Overlay toggle requested", None)
         }
     }
 }

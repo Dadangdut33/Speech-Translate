@@ -7,7 +7,7 @@ use st_core::{
 use st_models::{DownloadProgress, HardwareTelemetry, ModelRegistry, TelemetrySnapshot};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,16 @@ pub struct LogEntry {
     pub message: String,
 }
 
+/// Event-driven notifications pushed from Tokio workers, IPC, and downloads to GPUI.
+#[derive(Debug, Clone)]
+pub enum UiEvent {
+    Refresh,
+    RecordStart,
+    RecordStop,
+    RecordToggle,
+    ToggleOverlay,
+}
+
 pub struct EditorState {
     pub transcript: Transcript,
     pub waveform_peaks: Vec<f32>,
@@ -58,6 +68,7 @@ pub struct EditorState {
     pub undo_stack: Vec<Transcript>,
     pub redo_stack: Vec<Transcript>,
     pub player: AudioPlayer,
+    pub audio_loaded: bool,
 }
 
 impl Default for EditorState {
@@ -68,16 +79,19 @@ impl Default for EditorState {
         demo.ensure_speaker("SPEAKER_01");
         let mut s1 = Segment::new(500, 3400, "Welcome to Speech-Translate v2 built in Rust and GPUI.");
         s1.speaker_id = Some("SPEAKER_00".into());
-        s1.translated_text = Some("Selamat datang di Speech-Translate v2 yang dibangun dengan Rust dan GPUI.".into());
+        s1.translated_text = Some(
+            "Selamat datang di Speech-Translate v2 yang dibangun dengan Rust dan GPUI.".into(),
+        );
         let mut s2 = Segment::new(3600, 7100, "Drag cues, nudge timestamps, or auto-align with WhisperX.");
         s2.speaker_id = Some("SPEAKER_01".into());
-        s2.translated_text = Some("Geser cue, atur stempel waktu, atau selaraskan otomatis dengan WhisperX.".into());
+        s2.translated_text = Some(
+            "Geser cue, atur stempel waktu, atau selaraskan otomatis dengan WhisperX.".into(),
+        );
         let mut s3 = Segment::new(7500, 11200, "Export cleanly to SRT, VTT, ASS, LRC, or JSON.");
         s3.speaker_id = Some("SPEAKER_00".into());
         s3.translated_text = Some("Ekspor bersih ke SRT, VTT, ASS, LRC, atau JSON.".into());
         demo.segments = vec![s1, s2, s3];
 
-        // Synthetic smooth waveform preview until real media is loaded.
         let peaks: Vec<f32> = (0..180)
             .map(|i| {
                 let x = i as f32 * 0.23;
@@ -94,6 +108,7 @@ impl Default for EditorState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             player: AudioPlayer::new(),
+            audio_loaded: false,
         }
     }
 }
@@ -128,9 +143,11 @@ impl EditorState {
     }
 }
 
-/// Central reactive application state shared between GPUI views, IPC, Hotkeys, and async workers.
+/// Central application state shared across GPUI views, IPC, Hotkeys, and async Tokio workers.
 pub struct AppState {
     pub tokio_rt: tokio::runtime::Handle,
+    pub ui_tx: mpsc::UnboundedSender<UiEvent>,
+    pub ui_rx: Option<mpsc::UnboundedReceiver<UiEvent>>,
     pub paths: AppPaths,
     pub config: AppConfig,
     pub profiles: ProfileStore,
@@ -144,6 +161,8 @@ pub struct AppState {
     pub is_recording: bool,
     pub live_transcript: Transcript,
     pub batch_queue: Vec<BatchQueueItem>,
+    pub batch_running: bool,
+    pub batch_cancel: Option<CancellationToken>,
     pub editor: EditorState,
     pub active_downloads: BTreeMap<String, DownloadProgress>,
     pub download_cancels: BTreeMap<String, CancellationToken>,
@@ -153,7 +172,7 @@ pub struct AppState {
     pub model_hub_tab: Option<ModelKind>,
     pub show_profiles_tab: bool,
     pub inspecting_model_id: Option<String>,
-    pub show_add_custom_model: bool,
+    pub custom_model_runtime_idx: usize,
 }
 
 impl AppState {
@@ -170,6 +189,7 @@ impl AppState {
         let telemetry_snapshot = telemetry.snapshot();
         let audio_devices = list_audio_devices();
         let (subtitle_broadcast, _) = broadcast::channel(64);
+        let (ui_tx, ui_rx) = mpsc::unbounded_channel();
 
         let mut logs = VecDeque::with_capacity(256);
         logs.push_back(LogEntry {
@@ -184,6 +204,8 @@ impl AppState {
 
         Arc::new(Mutex::new(Self {
             tokio_rt,
+            ui_tx,
+            ui_rx: Some(ui_rx),
             paths,
             config,
             profiles,
@@ -197,6 +219,8 @@ impl AppState {
             is_recording: false,
             live_transcript: Transcript::new("Live Session", "auto"),
             batch_queue: Vec::new(),
+            batch_running: false,
+            batch_cancel: None,
             editor: EditorState::default(),
             active_downloads: BTreeMap::new(),
             download_cancels: BTreeMap::new(),
@@ -206,8 +230,12 @@ impl AppState {
             model_hub_tab: None,
             show_profiles_tab: false,
             inspecting_model_id: None,
-            show_add_custom_model: false,
+            custom_model_runtime_idx: 0,
         }))
+    }
+
+    pub fn notify_ui(&self) {
+        let _ = self.ui_tx.send(UiEvent::Refresh);
     }
 
     pub fn push_log(&mut self, level: &str, msg: impl Into<String>) {
@@ -235,6 +263,7 @@ impl AppState {
             severity,
             message: msg,
         });
+        self.notify_ui();
     }
 
     pub fn save_all(&self) {
@@ -247,10 +276,12 @@ impl AppState {
         self.live_transcript.segments.clear();
         let _ = self.subtitle_broadcast.send(String::new());
         self.push_log("INFO", "Cleared live subtitles (#85)");
+        self.notify_ui();
     }
 
     pub fn refresh_hardware(&mut self) {
         self.telemetry_snapshot = self.telemetry.snapshot();
         self.audio_devices = list_audio_devices();
+        self.notify_ui();
     }
 }
