@@ -240,13 +240,14 @@ impl Default for NmtOfflineSettings {
     }
 }
 
-/// Customizable Text-to-Speech studio settings (System Speech / Kokoro-ONNX / Piper-TTS / Cloud).
+/// Customizable Text-to-Speech studio settings (System OS / Kokoro-ONNX / Piper-TTS / Edge TTS / Cloud).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TtsStudioSettings {
     #[serde(default = "default_tts_engine")]
     pub active_engine: String,
     #[serde(default)]
     pub compute_device: ComputeDevice,
+    // Kokoro-ONNX
     #[serde(default = "default_kokoro_variant")]
     pub kokoro_variant: String,
     #[serde(default = "default_kokoro_voice")]
@@ -257,6 +258,40 @@ pub struct TtsStudioSettings {
     pub preview_lang: String,
     #[serde(default = "default_tts_speed")]
     pub speaking_speed: f32,
+    // System OS Speech
+    #[serde(default = "default_sys_voice")]
+    pub system_voice: String,
+    #[serde(default = "default_tts_speed")]
+    pub system_rate: f32,
+    #[serde(default = "default_tts_speed")]
+    pub system_pitch: f32,
+    // Piper-TTS (Local ONNX)
+    #[serde(default = "default_piper_voice")]
+    pub piper_voice_model: String,
+    #[serde(default = "default_tts_speed")]
+    pub piper_length_scale: f32,
+    #[serde(default = "default_piper_noise")]
+    pub piper_noise_scale: f32,
+    // Edge TTS (Free Online Neural)
+    #[serde(default = "default_edge_voice")]
+    pub edge_voice: String,
+    #[serde(default)]
+    pub edge_rate_pct: i32,
+    #[serde(default)]
+    pub edge_pitch_hz: i32,
+    // Cloud TTS (ElevenLabs / OpenAI-compatible)
+    #[serde(default = "default_cloud_tts_provider")]
+    pub cloud_provider: String,
+    #[serde(default = "default_cloud_tts_url")]
+    pub cloud_base_url: String,
+    #[serde(default = "default_cloud_tts_model")]
+    pub cloud_model: String,
+    #[serde(default = "default_cloud_tts_voice")]
+    pub cloud_voice: String,
+    #[serde(default = "default_cloud_stability")]
+    pub cloud_stability: f32,
+    #[serde(default = "default_cloud_similarity")]
+    pub cloud_similarity: f32,
 }
 
 fn default_tts_engine() -> String { "kokoro".into() }
@@ -265,6 +300,16 @@ fn default_kokoro_voice() -> String { "af_heart (English US Female)".into() }
 fn default_phonemizer() -> String { "Automatic (match text and voice)".into() }
 fn default_preview_lang() -> String { "English (US)".into() }
 fn default_tts_speed() -> f32 { 1.0 }
+fn default_sys_voice() -> String { "OS Default Speech Voice".into() }
+fn default_piper_voice() -> String { "en_US-lessac-medium".into() }
+fn default_piper_noise() -> f32 { 0.667 }
+fn default_edge_voice() -> String { "en-US-AriaNeural".into() }
+fn default_cloud_tts_provider() -> String { "elevenlabs".into() }
+fn default_cloud_tts_url() -> String { "https://api.openai.com/v1".into() }
+fn default_cloud_tts_model() -> String { "eleven_multilingual_v2".into() }
+fn default_cloud_tts_voice() -> String { "Rachel (21m00Tcm4TlvDq8ikWAM)".into() }
+fn default_cloud_stability() -> f32 { 0.50 }
+fn default_cloud_similarity() -> f32 { 0.75 }
 
 impl Default for TtsStudioSettings {
     fn default() -> Self {
@@ -276,6 +321,21 @@ impl Default for TtsStudioSettings {
             phonemizer_lang: default_phonemizer(),
             preview_lang: default_preview_lang(),
             speaking_speed: 1.0,
+            system_voice: default_sys_voice(),
+            system_rate: 1.0,
+            system_pitch: 1.0,
+            piper_voice_model: default_piper_voice(),
+            piper_length_scale: 1.0,
+            piper_noise_scale: default_piper_noise(),
+            edge_voice: default_edge_voice(),
+            edge_rate_pct: 0,
+            edge_pitch_hz: 0,
+            cloud_provider: default_cloud_tts_provider(),
+            cloud_base_url: default_cloud_tts_url(),
+            cloud_model: default_cloud_tts_model(),
+            cloud_voice: default_cloud_tts_voice(),
+            cloud_stability: default_cloud_stability(),
+            cloud_similarity: default_cloud_similarity(),
         }
     }
 }
@@ -601,6 +661,18 @@ fn default_border_opacity() -> f32 {
 fn default_border_hex() -> String {
     "#22D3EE".into()
 }
+fn default_sub_pill_bg() -> String {
+    "#080808".into()
+}
+fn default_sub_pill_opacity() -> f32 {
+    0.78
+}
+fn default_sub_pill_radius() -> f32 {
+    6.0
+}
+fn default_sub_font_scale() -> f32 {
+    1.15
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverlayConfig {
@@ -621,6 +693,21 @@ pub struct OverlayConfig {
     pub pinned_frameless: bool,
     #[serde(default = "default_true_cfg")]
     pub show_toolbar: bool,
+    /// Quick YouTube-style caption mode: frameless transparent canvas with dark rounded caption pills hugging each line.
+    #[serde(default)]
+    pub subtitle_style_enabled: bool,
+    #[serde(default = "default_sub_pill_bg")]
+    pub subtitle_pill_bg_hex: String,
+    #[serde(default = "default_sub_pill_opacity")]
+    pub subtitle_pill_opacity: f32,
+    #[serde(default = "default_sub_pill_radius")]
+    pub subtitle_pill_radius: f32,
+    #[serde(default = "default_true_cfg")]
+    pub subtitle_center_align: bool,
+    #[serde(default = "default_sub_font_scale")]
+    pub subtitle_font_scale: f32,
+    #[serde(default = "default_true_cfg")]
+    pub subtitle_hide_border_idle: bool,
     pub font_family: String,
     pub font_size: f32,
     pub text_color_hex: String,
@@ -646,6 +733,13 @@ impl Default for OverlayConfig {
             lock_position: false,
             pinned_frameless: true,
             show_toolbar: true,
+            subtitle_style_enabled: false,
+            subtitle_pill_bg_hex: default_sub_pill_bg(),
+            subtitle_pill_opacity: default_sub_pill_opacity(),
+            subtitle_pill_radius: default_sub_pill_radius(),
+            subtitle_center_align: true,
+            subtitle_font_scale: default_sub_font_scale(),
+            subtitle_hide_border_idle: true,
             font_family: "Segoe UI".into(),
             font_size: 20.0,
             text_color_hex: "#FFFFFF".into(),
@@ -928,6 +1022,12 @@ fn default_true_cfg() -> bool {
 fn default_split_ratio() -> f32 {
     0.50
 }
+fn default_win_width() -> f32 {
+    1240.0
+}
+fn default_win_height() -> f32 {
+    760.0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -940,6 +1040,33 @@ pub struct AppConfig {
     #[serde(default = "default_true_cfg")]
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
+    /// Display vector country/language flags in language dropdowns & triggers.
+    #[serde(default = "default_true_cfg")]
+    pub show_language_flags: bool,
+    /// Display ISO language codes (e.g. `[EN]`, `[JA]`) next to language names.
+    #[serde(default = "default_true_cfg")]
+    pub show_language_codes: bool,
+    /// Default initial window width when `remember_window_size` is off or no saved size exists.
+    #[serde(default = "default_win_width")]
+    pub initial_window_width: f32,
+    /// Default initial window height when `remember_window_size` is off or no saved size exists.
+    #[serde(default = "default_win_height")]
+    pub initial_window_height: f32,
+    /// Remember previous main window size, position, maximized, and fullscreen state across restarts.
+    #[serde(default = "default_true_cfg")]
+    pub remember_window_size: bool,
+    #[serde(default)]
+    pub last_window_width: Option<f32>,
+    #[serde(default)]
+    pub last_window_height: Option<f32>,
+    #[serde(default)]
+    pub last_window_x: Option<f32>,
+    #[serde(default)]
+    pub last_window_y: Option<f32>,
+    #[serde(default)]
+    pub last_window_maximized: bool,
+    #[serde(default)]
+    pub last_window_fullscreen: bool,
     /// Optional override for models dir (`"auto"` follows `{base_dir}/models`).
     pub models_dir: String,
     /// Optional override for exports dir (`"auto"` follows `{base_dir}/exports`).
@@ -996,6 +1123,17 @@ impl Default for AppConfig {
             check_updates_on_start: true,
             close_to_tray: true,
             minimize_to_tray: false,
+            show_language_flags: true,
+            show_language_codes: true,
+            initial_window_width: default_win_width(),
+            initial_window_height: default_win_height(),
+            remember_window_size: true,
+            last_window_width: None,
+            last_window_height: None,
+            last_window_x: None,
+            last_window_y: None,
+            last_window_maximized: false,
+            last_window_fullscreen: false,
             models_dir: "auto".into(),
             exports_dir: "auto".into(),
             huggingface_mirror: "https://huggingface.co".into(),
