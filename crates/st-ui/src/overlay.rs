@@ -1,6 +1,6 @@
 use crate::fluent::*;
 use crate::platform::apply_overlay_window_flags;
-use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent, language_display};
+use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
@@ -8,28 +8,115 @@ use st_core::{AudioCaptureMode, OverlayMode, OverlayToolbarAction, OverlayToolba
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Next-gen customizable floating Subtitle Overlay Window matching Screen Translate's
-/// frameless translucent region + customizable multi-row toolbar + right-click context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlaySlot {
+    Combined,
+    SourceOnly,
+    TranslatedOnly,
+}
+
+/// Pure, edge-resizable, frameless translucent Subtitle Overlay Window.
+/// - Strictly max 1 window in Combined mode (`Bilingual` / `TranscribeOnly` / `TranslateOnly`)
+/// - Strictly max 2 windows in `Separate` mode (`SourceOnly` + `TranslatedOnly`)
+/// - Detached `OverlayToolbarWindow` floats cleanly ABOVE the subtitle window
+/// - Detached `OverlayContextMenuWindow` pops up outside the subtitle window on right-click (never clipped!)
 pub struct SubtitleOverlayWindow {
     state: Arc<Mutex<AppState>>,
-    mode: OverlayMode,
+    slot: OverlaySlot,
     hovered: bool,
-    context_menu_pos: Option<Point<Pixels>>,
 }
 
 impl SubtitleOverlayWindow {
+    /// Opens or focuses the Subtitle Overlay(s) respecting strict window limits:
+    /// 1 window for Combined mode, 2 windows (Source + Translated) for Separate mode.
     pub fn open(state: Arc<Mutex<AppState>>, mode: OverlayMode, cx: &mut App) {
+        {
+            let mut s = state.lock();
+            s.config.overlay_mode = mode;
+            s.play_sound("overlay_ready");
+        }
+
+        if mode == OverlayMode::Separate {
+            // Close combined window if open
+            if let Some(comb) = state.lock().combined_overlay_win.take() {
+                let _ = comb.update(cx, |_, win, _| win.remove_window());
+            }
+            Self::open_or_focus_slot(state.clone(), OverlaySlot::SourceOnly, cx);
+            Self::open_or_focus_slot(state.clone(), OverlaySlot::TranslatedOnly, cx);
+        } else {
+            // Close separate windows if open
+            let (s_win, t_win) = {
+                let mut s = state.lock();
+                (s.source_overlay_win.take(), s.translated_overlay_win.take())
+            };
+            if let Some(w) = s_win {
+                let _ = w.update(cx, |_, win, _| win.remove_window());
+            }
+            if let Some(w) = t_win {
+                let _ = w.update(cx, |_, win, _| win.remove_window());
+            }
+            Self::open_or_focus_slot(state.clone(), OverlaySlot::Combined, cx);
+        }
+
+        // Open detached floating toolbar above the subtitle window if enabled
+        if state.lock().config.overlay.show_toolbar {
+            OverlayToolbarWindow::open(state, cx);
+        }
+    }
+
+    pub fn close_all(state: &Arc<Mutex<AppState>>, cx: &mut App) {
+        let handles = {
+            let mut s = state.lock();
+            [
+                s.combined_overlay_win.take(),
+                s.source_overlay_win.take(),
+                s.translated_overlay_win.take(),
+                s.overlay_toolbar_win.take(),
+                s.overlay_ctx_win.take(),
+            ]
+        };
+        for h in handles.into_iter().flatten() {
+            let _ = h.update(cx, |_, win, _| win.remove_window());
+        }
+    }
+
+    fn open_or_focus_slot(state: Arc<Mutex<AppState>>, slot: OverlaySlot, cx: &mut App) {
+        let existing = {
+            let s = state.lock();
+            match slot {
+                OverlaySlot::Combined => s.combined_overlay_win,
+                OverlaySlot::SourceOnly => s.source_overlay_win,
+                OverlaySlot::TranslatedOnly => s.translated_overlay_win,
+            }
+        };
+        if let Some(h) = existing {
+            if h.update(cx, |_, win, _| win.activate_window()).is_ok() {
+                return;
+            }
+        }
+
         let (w, h, always_on_top, click_through) = {
             let s = state.lock();
             (
                 s.config.overlay.width,
-                s.config.overlay.height,
+                match slot {
+                    OverlaySlot::Combined => s.config.overlay.height,
+                    OverlaySlot::SourceOnly | OverlaySlot::TranslatedOnly => {
+                        (s.config.overlay.height * 0.65).max(115.0)
+                    }
+                },
                 s.config.overlay.always_on_top,
                 s.config.overlay.click_through,
             )
         };
 
-        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        if slot == OverlaySlot::SourceOnly {
+            bounds.origin.y -= px(h * 0.6);
+        } else if slot == OverlaySlot::TranslatedOnly {
+            bounds.origin.y += px(h * 0.6 + 10.0);
+        }
+
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -38,13 +125,42 @@ impl SubtitleOverlayWindow {
             focus: false,
             show: true,
             is_movable: true,
+            is_resizable: true,
             ..Default::default()
         };
 
         let state_clone = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
+            let handle = window.window_handle();
+            {
+                let mut s = state_clone.lock();
+                match slot {
+                    OverlaySlot::Combined => s.combined_overlay_win = Some(handle),
+                    OverlaySlot::SourceOnly => s.source_overlay_win = Some(handle),
+                    OverlaySlot::TranslatedOnly => s.translated_overlay_win = Some(handle),
+                }
+                let b = window.bounds();
+                s.overlay_win_bounds = (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                );
+            }
             apply_overlay_window_flags(window, always_on_top, click_through);
+
             cx.new(|cx| {
+                let st_drop = Arc::clone(&state_clone);
+                cx.on_release(move |_, _| {
+                    let mut s = st_drop.lock();
+                    match slot {
+                        OverlaySlot::Combined => s.combined_overlay_win = None,
+                        OverlaySlot::SourceOnly => s.source_overlay_win = None,
+                        OverlaySlot::TranslatedOnly => s.translated_overlay_win = None,
+                    }
+                })
+                .detach();
+
                 cx.spawn(async move |weak, cx| loop {
                     cx.background_executor().timer(Duration::from_millis(140)).await;
                     let ok = weak.update(cx, |_, cx| cx.notify()).is_ok();
@@ -56,34 +172,278 @@ impl SubtitleOverlayWindow {
 
                 SubtitleOverlayWindow {
                     state: state_clone,
-                    mode,
+                    slot,
                     hovered: false,
-                    context_menu_pos: None,
                 }
             })
         })
         .detach();
     }
+}
 
-    fn execute_toolbar_action(
+impl Render for SubtitleOverlayWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme_mode, overlay_cfg, mode, segments, speakers) = {
+            let mut s = self.state.lock();
+            if self.slot == OverlaySlot::Combined || self.slot == OverlaySlot::SourceOnly {
+                let b = window.bounds();
+                s.overlay_win_bounds = (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                );
+            }
+            let max_lines = s.config.overlay.max_visible_lines.max(1);
+            let total = s.live_transcript.segments.len();
+            let slice = s.live_transcript.segments[total.saturating_sub(max_lines)..].to_vec();
+            (
+                s.config.theme,
+                s.config.overlay.clone(),
+                s.config.overlay_mode,
+                slice,
+                s.live_transcript.speakers.clone(),
+            )
+        };
+        let t = FluentTheme::from_mode(theme_mode);
+        apply_overlay_window_flags(window, overlay_cfg.always_on_top, overlay_cfg.click_through);
+
+        let show_orig = match self.slot {
+            OverlaySlot::SourceOnly => true,
+            OverlaySlot::TranslatedOnly => false,
+            OverlaySlot::Combined => !matches!(mode, OverlayMode::TranslateOnly),
+        };
+        let show_tl = match self.slot {
+            OverlaySlot::SourceOnly => false,
+            OverlaySlot::TranslatedOnly => true,
+            OverlaySlot::Combined => !matches!(mode, OverlayMode::TranscribeOnly),
+        };
+
+        let fill_alpha = if self.hovered {
+            overlay_cfg.hover_opacity
+        } else {
+            overlay_cfg.opacity
+        }
+        .clamp(0.0, 1.0);
+        let bg_base = parse_hex_color(&overlay_cfg.background_hex, rgb(0x141414));
+        let bg = Rgba { a: fill_alpha, ..bg_base };
+        let border_base = parse_hex_color(&overlay_cfg.border_color_hex, t.accent);
+        let border_col = Rgba {
+            a: overlay_cfg.border_opacity.clamp(0.08, 1.0),
+            ..border_base
+        };
+        let tc_color = parse_hex_color(&overlay_cfg.text_color_hex, rgb(0xffffff));
+        let tl_color = parse_hex_color(&overlay_cfg.translated_color_hex, t.accent);
+
+        let empty_hint = match self.slot {
+            OverlaySlot::SourceOnly => "Original speech appears here · Drag edges to resize · Right-click for menu",
+            OverlaySlot::TranslatedOnly => "Translated speech appears here · Drag edges to resize · Right-click for menu",
+            OverlaySlot::Combined => "Live subtitles appear here · Drag edges to resize · Right-click for options",
+        };
+
+        let mut lines = div().flex().flex_col().gap(px(6.0)).flex_1().overflow_hidden();
+        if segments.is_empty() {
+            lines = lines.child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(0xffffff99))
+                    .child(empty_hint),
+            );
+        } else {
+            for seg in segments {
+                let speaker_badge = seg.speaker_id.as_ref().and_then(|sid| {
+                    if !overlay_cfg.show_speaker_badges {
+                        return None;
+                    }
+                    let sp = speakers.iter().find(|x| &x.id == sid);
+                    let name = sp.map(|x| x.display_name.clone()).unwrap_or_else(|| sid.clone());
+                    let color = sp
+                        .map(|x| parse_hex_color(&x.color_hex, t.accent))
+                        .unwrap_or(t.accent);
+                    Some(badge(Rgba { a: 0.25, ..color }, color, name))
+                });
+                let mut row = div().flex().flex_col().gap(px(2.0));
+                if show_orig {
+                    let mut tc_line = div().flex().items_center().gap(px(6.0));
+                    if let Some(b) = speaker_badge {
+                        tc_line = tc_line.child(b);
+                    }
+                    tc_line = tc_line.child(
+                        div()
+                            .text_size(px(overlay_cfg.font_size))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tc_color)
+                            .child(seg.text.clone()),
+                    );
+                    row = row.child(tc_line);
+                }
+                if show_tl {
+                    if let Some(tl) = seg.translated_text {
+                        if !tl.trim().is_empty() {
+                            row = row.child(
+                                div()
+                                    .text_size(px((overlay_cfg.font_size - 1.0).max(12.0)))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tl_color)
+                                    .child(tl),
+                            );
+                        }
+                    }
+                }
+                lines = lines.child(row);
+            }
+        }
+
+        let locked = overlay_cfg.lock_position;
+
+        // Pure translucent subtitle frame with 8 invisible edge/corner resize handles!
+        div()
+            .id("overlay-glass-root")
+            .relative()
+            .size_full()
+            .rounded(px(8.0))
+            .bg(bg)
+            .border_2()
+            .border_color(border_col)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.hovered = *hovered;
+                cx.notify();
+            }))
+            // Left-drag anywhere on glass moves window when unlocked
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    if !locked {
+                        window.start_window_move();
+                    }
+                    // Dismiss any detached context menu
+                    if let Some(h) = this.state.lock().overlay_ctx_win.take() {
+                        let _ = h.update(cx, |_, w, _| w.remove_window());
+                    }
+                }),
+            )
+            // Right-click opens DETACHED context menu window outside this overlay (never clipped!)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    let wb = window.bounds();
+                    let screen_pt = point(wb.origin.x + ev.position.x, wb.origin.y + ev.position.y);
+                    OverlayContextMenuWindow::open(this.state.clone(), screen_pt, cx);
+                }),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .child(lines),
+            )
+            // ---- 8 Edge & Corner Resize Handles (active when not locked) ----
+            .when(!locked, |d| {
+                d.child(resize_edge_zone("rsz-t", ResizeEdge::Top, CursorStyle::ResizeUpDown).top_0().left(px(8.0)).right(px(8.0)).h(px(6.0)))
+                    .child(resize_edge_zone("rsz-b", ResizeEdge::Bottom, CursorStyle::ResizeUpDown).bottom_0().left(px(8.0)).right(px(8.0)).h(px(6.0)))
+                    .child(resize_edge_zone("rsz-l", ResizeEdge::Left, CursorStyle::ResizeLeftRight).left_0().top(px(8.0)).bottom(px(8.0)).w(px(6.0)))
+                    .child(resize_edge_zone("rsz-r", ResizeEdge::Right, CursorStyle::ResizeLeftRight).right_0().top(px(8.0)).bottom(px(8.0)).w(px(6.0)))
+                    .child(resize_edge_zone("rsz-tl", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight).top_0().left_0().w(px(10.0)).h(px(10.0)))
+                    .child(resize_edge_zone("rsz-tr", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft).top_0().right_0().w(px(10.0)).h(px(10.0)))
+                    .child(resize_edge_zone("rsz-bl", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft).bottom_0().left_0().w(px(10.0)).h(px(10.0)))
+                    .child(resize_edge_zone("rsz-br", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight).bottom_0().right_0().w(px(10.0)).h(px(10.0)))
+            })
+    }
+}
+
+fn resize_edge_zone(id: &'static str, edge: ResizeEdge, cursor: CursorStyle) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .cursor(cursor)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            window.start_window_resize(edge);
+        })
+}
+
+// ---------------------------------------------------------------------------
+// DETACHED FLOATING OVERLAY TOOLBAR WINDOW (floats cleanly ABOVE subtitle window)
+// ---------------------------------------------------------------------------
+pub struct OverlayToolbarWindow {
+    state: Arc<Mutex<AppState>>,
+}
+
+impl OverlayToolbarWindow {
+    pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        if let Some(existing) = state.lock().overlay_toolbar_win {
+            if existing.update(cx, |_, win, _| win.activate_window()).is_ok() {
+                return;
+            }
+            state.lock().overlay_toolbar_win = None;
+        }
+
+        let (ox, oy, ow, _) = state.lock().overlay_win_bounds;
+        let tb_w = ow.clamp(560.0, 840.0);
+        let tb_h = 74.0;
+        let bounds = Bounds::new(
+            point(px(ox), px((oy - tb_h - 8.0).max(20.0))),
+            size(px(tb_w), px(tb_h)),
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            window_background: WindowBackgroundAppearance::Transparent,
+            kind: WindowKind::PopUp,
+            focus: false,
+            show: true,
+            is_movable: true,
+            ..Default::default()
+        };
+
+        let st = Arc::clone(&state);
+        cx.open_window(options, move |window, cx| {
+            st.lock().overlay_toolbar_win = Some(window.window_handle());
+            apply_overlay_window_flags(window, true, false);
+            cx.new(|cx| {
+                let st_drop = Arc::clone(&st);
+                cx.on_release(move |_, _| {
+                    st_drop.lock().overlay_toolbar_win = None;
+                })
+                .detach();
+                cx.spawn(async move |weak, cx| loop {
+                    cx.background_executor().timer(Duration::from_millis(160)).await;
+                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                })
+                .detach();
+                OverlayToolbarWindow { state: st }
+            })
+        })
+        .detach();
+    }
+
+    fn execute_action(
         &mut self,
         action: &OverlayToolbarAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
-            OverlayToolbarAction::DragHandle
-            | OverlayToolbarAction::FlexibleSpacer
-            | OverlayToolbarAction::DividerLine => {}
+            OverlayToolbarAction::DragHandle => window.start_window_move(),
+            OverlayToolbarAction::FlexibleSpacer | OverlayToolbarAction::DividerLine => {}
             OverlayToolbarAction::ModeSwitch => {
-                self.mode = match self.mode {
-                    OverlayMode::Bilingual => OverlayMode::TranscribeOnly,
-                    OverlayMode::TranscribeOnly => OverlayMode::TranslateOnly,
-                    OverlayMode::TranslateOnly | OverlayMode::Separate => OverlayMode::Bilingual,
+                let next = {
+                    let s = self.state.lock();
+                    match s.config.overlay_mode {
+                        OverlayMode::Bilingual => OverlayMode::Separate,
+                        OverlayMode::Separate => OverlayMode::TranscribeOnly,
+                        OverlayMode::TranscribeOnly => OverlayMode::TranslateOnly,
+                        OverlayMode::TranslateOnly => OverlayMode::Bilingual,
+                    }
                 };
-                let mut s = self.state.lock();
-                s.config.overlay_mode = self.mode;
-                s.save_all();
+                self.state.lock().config.overlay_mode = next;
+                self.state.lock().save_all();
+                SubtitleOverlayWindow::open(self.state.clone(), next, cx);
             }
             OverlayToolbarAction::RecordMic => {
                 let mut s = self.state.lock();
@@ -119,6 +479,7 @@ impl SubtitleOverlayWindow {
                     .unwrap_or_default();
                 if !txt.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                    self.state.lock().play_sound("copy_text");
                 }
             }
             OverlayToolbarAction::CopyTranslated => {
@@ -132,6 +493,7 @@ impl SubtitleOverlayWindow {
                     .unwrap_or_default();
                 if !txt.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                    self.state.lock().play_sound("copy_text");
                 }
             }
             OverlayToolbarAction::SourceLanguage => {
@@ -169,16 +531,12 @@ impl SubtitleOverlayWindow {
             OverlayToolbarAction::ToggleClickThrough => {
                 let mut s = self.state.lock();
                 s.config.overlay.click_through = !s.config.overlay.click_through;
-                let (top, ct) = (s.config.overlay.always_on_top, s.config.overlay.click_through);
                 s.save_all();
-                apply_overlay_window_flags(window, top, ct);
             }
             OverlayToolbarAction::TogglePin => {
                 let mut s = self.state.lock();
                 s.config.overlay.always_on_top = !s.config.overlay.always_on_top;
-                let (top, ct) = (s.config.overlay.always_on_top, s.config.overlay.click_through);
                 s.save_all();
-                apply_overlay_window_flags(window, top, ct);
             }
             OverlayToolbarAction::LockPosition => {
                 let mut s = self.state.lock();
@@ -186,7 +544,7 @@ impl SubtitleOverlayWindow {
                 s.save_all();
             }
             OverlayToolbarAction::OpenMainWindow => {
-                self.state.lock().set_notice(InfoSeverity::Info, "Main window focused.");
+                let _ = self.state.lock().ui_tx.send(UiEvent::ShowMainWindow);
             }
             OverlayToolbarAction::OpenSettings => {
                 let _ = self
@@ -196,7 +554,7 @@ impl SubtitleOverlayWindow {
                     .send(UiEvent::OpenSettingsSection(SettingsSection::Overlays));
             }
             OverlayToolbarAction::HideOverlay => {
-                window.remove_window();
+                SubtitleOverlayWindow::close_all(&self.state, cx);
                 return;
             }
             OverlayToolbarAction::RunCustomTask { task_id } => {
@@ -209,449 +567,380 @@ impl SubtitleOverlayWindow {
         }
         cx.notify();
     }
-
-    fn render_toolbar_item(
-        &self,
-        t: FluentTheme,
-        item: &OverlayToolbarItem,
-        is_recording: bool,
-        capture_mode: AudioCaptureMode,
-        src_lang: &str,
-        tgt_lang: &str,
-        s2s_on: bool,
-        always_on_top: bool,
-        click_through: bool,
-        lock_pos: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match &item.action {
-            OverlayToolbarAction::FlexibleSpacer => div().flex_1().into_any_element(),
-            OverlayToolbarAction::DividerLine => {
-                div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(t.border_control).into_any_element()
-            }
-            _ => {
-                let active = match &item.action {
-                    OverlayToolbarAction::ModeSwitch => true,
-                    OverlayToolbarAction::RecordMic => {
-                        is_recording && capture_mode == AudioCaptureMode::Microphone
-                    }
-                    OverlayToolbarAction::RecordSpeaker => {
-                        is_recording && capture_mode == AudioCaptureMode::SystemLoopback
-                    }
-                    OverlayToolbarAction::ToggleS2s => s2s_on,
-                    OverlayToolbarAction::TogglePin => always_on_top,
-                    OverlayToolbarAction::ToggleClickThrough => click_through,
-                    OverlayToolbarAction::LockPosition => lock_pos,
-                    _ => false,
-                };
-
-                let label_text: String = match &item.action {
-                    OverlayToolbarAction::ModeSwitch => match self.mode {
-                        OverlayMode::Bilingual => "Bilingual".into(),
-                        OverlayMode::TranscribeOnly => "Original".into(),
-                        OverlayMode::TranslateOnly => "Translated".into(),
-                        OverlayMode::Separate => "Separate".into(),
-                    },
-                    OverlayToolbarAction::SourceLanguage => language_display(src_lang),
-                    OverlayToolbarAction::TargetLanguage => language_display(tgt_lang),
-                    _ => item.label.clone(),
-                };
-
-                let bg_col = if !item.bg_color_hex.is_empty() {
-                    parse_hex_color(&item.bg_color_hex, t.bg_control)
-                } else if active {
-                    t.accent
-                } else {
-                    t.bg_control
-                };
-                let fg_col = if !item.fg_color_hex.is_empty() {
-                    parse_hex_color(&item.fg_color_hex, t.text_primary)
-                } else if active {
-                    t.accent_text
-                } else {
-                    t.text_primary
-                };
-
-                let action = item.action.clone();
-                let tip = item.label.clone();
-                let btn = div()
-                    .id(SharedString::from(format!("ov-tb-{}", item.id)))
-                    .h(px(26.0))
-                    .px(if item.show_text { px(8.0) } else { px(6.0) })
-                    .when(item.expand, |d| d.flex_1())
-                    .rounded(px(5.0))
-                    .bg(bg_col)
-                    .border_1()
-                    .border_color(if active { t.accent } else { t.border_control })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(5.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.opacity(0.9))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.context_menu_pos = None;
-                        this.execute_toolbar_action(&action, window, cx);
-                    }))
-                    .child(fluent_icon(&item.icon, 13.0, fg_col))
-                    .when(item.show_text, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(fg_col)
-                                .whitespace_nowrap()
-                                .child(label_text),
-                        )
-                    });
-                with_fluent_tooltip(btn, t, tip, false).into_any_element()
-            }
-        }
-    }
 }
 
-impl Render for SubtitleOverlayWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Render for OverlayToolbarWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (
             theme_mode,
+            mode,
             overlay_cfg,
             toolbar_items,
-            segments,
-            speakers,
             is_recording,
             capture_mode,
-            src_lang,
-            tgt_lang,
+            src_disp,
+            tgt_disp,
             s2s_on,
         ) = {
             let s = self.state.lock();
-            let max_lines = s.config.overlay.max_visible_lines.max(1);
-            let total = s.live_transcript.segments.len();
-            let slice = s.live_transcript.segments[total.saturating_sub(max_lines)..].to_vec();
             (
                 s.config.theme,
+                s.config.overlay_mode,
                 s.config.overlay.clone(),
                 s.overlay_toolbar.clone(),
-                slice,
-                s.live_transcript.speakers.clone(),
                 s.is_recording,
                 s.config.capture_mode,
-                s.config.source_language.clone(),
-                s.config.target_language.clone(),
+                s.language_display(&s.config.source_language),
+                s.language_display(&s.config.target_language),
                 s.config.s2s.enabled,
             )
         };
         let t = FluentTheme::from_mode(theme_mode);
-        apply_overlay_window_flags(window, overlay_cfg.always_on_top, overlay_cfg.click_through);
 
-        let fill_alpha = if self.hovered {
-            overlay_cfg.hover_opacity
-        } else {
-            overlay_cfg.opacity
-        }
-        .clamp(0.0, 1.0);
-        let bg_base = parse_hex_color(&overlay_cfg.background_hex, rgb(0x141414));
-        let bg = Rgba { a: fill_alpha, ..bg_base };
-        let border_base = parse_hex_color(&overlay_cfg.border_color_hex, t.accent);
-        let border_col = Rgba {
-            a: overlay_cfg.border_opacity.clamp(0.05, 1.0),
-            ..border_base
-        };
-        let tc_color = parse_hex_color(&overlay_cfg.text_color_hex, rgb(0xffffff));
-        let tl_color = parse_hex_color(&overlay_cfg.translated_color_hex, t.accent);
-
-        // Build customizable multi-row toolbar (Rows 1..=4)
-        let show_tb = overlay_cfg.show_toolbar
-            && (!overlay_cfg.show_controls_on_hover || self.hovered || self.context_menu_pos.is_some());
-        let mut tb_rows = div()
-            .rounded(px(7.0))
-            .bg(rgba(0x1c1c1ef0))
+        let mut container = div()
+            .size_full()
+            .rounded(px(8.0))
+            .bg(rgba(0x1b1b1ef2))
             .border_1()
             .border_color(t.border_control)
             .px(px(6.0))
             .py(px(5.0))
             .flex()
             .flex_col()
+            .justify_center()
             .gap(px(4.0))
-            .shadow_md();
+            .on_mouse_down(MouseButton::Left, |_, win, _| win.start_window_move());
 
         for row_num in 1u8..=4u8 {
-            let items_in_row: Vec<&OverlayToolbarItem> = toolbar_items
+            let row_items: Vec<&OverlayToolbarItem> = toolbar_items
                 .iter()
                 .filter(|it| it.enabled && it.row == row_num)
                 .collect();
-            if items_in_row.is_empty() {
+            if row_items.is_empty() {
                 continue;
             }
             let mut r = div().flex().items_center().gap(px(4.0));
-            for it in items_in_row {
-                r = r.child(self.render_toolbar_item(
-                    t,
-                    it,
-                    is_recording,
-                    capture_mode,
-                    &src_lang,
-                    &tgt_lang,
-                    s2s_on,
-                    overlay_cfg.always_on_top,
-                    overlay_cfg.click_through,
-                    overlay_cfg.lock_position,
-                    cx,
-                ));
+            for it in row_items {
+                match &it.action {
+                    OverlayToolbarAction::FlexibleSpacer => {
+                        r = r.child(div().flex_1());
+                    }
+                    OverlayToolbarAction::DividerLine => {
+                        r = r.child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(t.border_control));
+                    }
+                    _ => {
+                        let active = match &it.action {
+                            OverlayToolbarAction::ModeSwitch => true,
+                            OverlayToolbarAction::RecordMic => {
+                                is_recording && capture_mode == AudioCaptureMode::Microphone
+                            }
+                            OverlayToolbarAction::RecordSpeaker => {
+                                is_recording && capture_mode == AudioCaptureMode::SystemLoopback
+                            }
+                            OverlayToolbarAction::ToggleS2s => s2s_on,
+                            OverlayToolbarAction::TogglePin => overlay_cfg.always_on_top,
+                            OverlayToolbarAction::ToggleClickThrough => overlay_cfg.click_through,
+                            OverlayToolbarAction::LockPosition => overlay_cfg.lock_position,
+                            _ => false,
+                        };
+                        let label_txt = match &it.action {
+                            OverlayToolbarAction::ModeSwitch => match mode {
+                                OverlayMode::Bilingual => "Combined".into(),
+                                OverlayMode::Separate => "Separate (2)".into(),
+                                OverlayMode::TranscribeOnly => "Source Only".into(),
+                                OverlayMode::TranslateOnly => "Translated".into(),
+                            },
+                            OverlayToolbarAction::SourceLanguage => src_disp.clone(),
+                            OverlayToolbarAction::TargetLanguage => tgt_disp.clone(),
+                            _ => it.label.clone(),
+                        };
+                        let bg_col = if !it.bg_color_hex.is_empty() {
+                            parse_hex_color(&it.bg_color_hex, t.bg_control)
+                        } else if active {
+                            t.accent
+                        } else {
+                            t.bg_control
+                        };
+                        let fg_col = if !it.fg_color_hex.is_empty() {
+                            parse_hex_color(&it.fg_color_hex, t.text_primary)
+                        } else if active {
+                            t.accent_text
+                        } else {
+                            t.text_primary
+                        };
+                        let action = it.action.clone();
+                        let tip = it.label.clone();
+                        let btn = div()
+                            .id(SharedString::from(format!("ftb-{}", it.id)))
+                            .h(px(26.0))
+                            .px(if it.show_text { px(8.0) } else { px(6.0) })
+                            .when(it.expand, |d| d.flex_1())
+                            .rounded(px(5.0))
+                            .bg(bg_col)
+                            .border_1()
+                            .border_color(if active { t.accent } else { t.border_control })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, win, cx| {
+                                this.execute_action(&action, win, cx);
+                            }))
+                            .child(fluent_icon(&it.icon, 13.0, fg_col))
+                            .when(it.show_text, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(fg_col)
+                                        .whitespace_nowrap()
+                                        .child(label_txt),
+                                )
+                            });
+                        r = r.child(with_fluent_tooltip(btn, t, tip, false));
+                    }
+                }
             }
-            tb_rows = tb_rows.child(r);
+            container = container.child(r);
+        }
+        container
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DETACHED RIGHT-CLICK CONTEXT MENU WINDOW (Never clipped by the overlay box!)
+// ---------------------------------------------------------------------------
+pub struct OverlayContextMenuWindow {
+    state: Arc<Mutex<AppState>>,
+}
+
+impl OverlayContextMenuWindow {
+    pub fn open(state: Arc<Mutex<AppState>>, screen_pos: Point<Pixels>, cx: &mut App) {
+        if let Some(prev) = state.lock().overlay_ctx_win.take() {
+            let _ = prev.update(cx, |_, win, _| win.remove_window());
         }
 
-        // Subtitle lines region
-        let mut lines = div().flex().flex_col().gap(px(6.0)).flex_1().overflow_hidden();
-        if segments.is_empty() {
-            lines = lines.child(
-                div()
-                    .text_sm()
-                    .text_color(rgba(0xffffff99))
-                    .child("Live subtitles appear here · Right-click anywhere for options"),
-            );
-        } else {
-            for seg in segments {
-                let speaker_badge = seg.speaker_id.as_ref().and_then(|sid| {
-                    if !overlay_cfg.show_speaker_badges {
-                        return None;
-                    }
-                    let sp = speakers.iter().find(|x| &x.id == sid);
-                    let name = sp.map(|x| x.display_name.clone()).unwrap_or_else(|| sid.clone());
-                    let color = sp
-                        .map(|x| parse_hex_color(&x.color_hex, t.accent))
-                        .unwrap_or(t.accent);
-                    Some(badge(Rgba { a: 0.25, ..color }, color, name))
-                });
-                let mut row = div().flex().flex_col().gap(px(2.0));
-                if !matches!(self.mode, OverlayMode::TranslateOnly) {
-                    let mut tc_line = div().flex().items_center().gap(px(6.0));
-                    if let Some(b) = speaker_badge {
-                        tc_line = tc_line.child(b);
-                    }
-                    tc_line = tc_line.child(
-                        div()
-                            .text_size(px(overlay_cfg.font_size))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tc_color)
-                            .child(seg.text.clone()),
-                    );
-                    row = row.child(tc_line);
-                }
-                if !matches!(self.mode, OverlayMode::TranscribeOnly) {
-                    if let Some(tl) = seg.translated_text {
-                        if !tl.trim().is_empty() {
-                            row = row.child(
-                                div()
-                                    .text_size(px((overlay_cfg.font_size - 1.0).max(12.0)))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(tl_color)
-                                    .child(tl),
-                            );
-                        }
-                    }
-                }
-                lines = lines.child(row);
-            }
-        }
+        let bounds = Bounds::new(screen_pos, size(px(250.0), px(352.0)));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            window_background: WindowBackgroundAppearance::Transparent,
+            kind: WindowKind::PopUp,
+            focus: true,
+            show: true,
+            is_movable: false,
+            ..Default::default()
+        };
 
-        // Right-click context menu matching Screen Translate Image #3
-        let ctx_menu = self.context_menu_pos.map(|pos| {
-            let menu_row = |id: &'static str,
-                            checked: Option<bool>,
-                            label: String,
-                            on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
-                div()
-                    .id(id)
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(move |ev, win, app| on_click(ev, win, app))
-                    .child(div().w(px(14.0)).when(checked == Some(true), |d| {
-                        d.child(fluent_icon("check", 12.0, t.accent))
-                    }))
-                    .child(div().text_xs().text_color(t.text_primary).child(label))
-            };
+        let st = Arc::clone(&state);
+        cx.open_window(options, move |window, cx| {
+            st.lock().overlay_ctx_win = Some(window.window_handle());
+            apply_overlay_window_flags(window, true, false);
+            cx.new(|cx| {
+                let st_drop = Arc::clone(&st);
+                cx.on_release(move |_, _| {
+                    st_drop.lock().overlay_ctx_win = None;
+                })
+                .detach();
+                OverlayContextMenuWindow { state: st }
+            })
+        })
+        .detach();
+    }
+}
 
-            deferred(
-                div()
-                    .absolute()
-                    .left(pos.x.min(px(560.0)))
-                    .top(pos.y.min(px(20.0)))
-                    .w(px(240.0))
-                    .rounded(px(7.0))
-                    .bg(t.bg_popup)
-                    .border_1()
-                    .border_color(t.border_control)
-                    .shadow_lg()
-                    .p(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(menu_row(
-                        "ctx-hover-ctrl",
-                        Some(overlay_cfg.show_controls_on_hover),
-                        "Show Controls on Hover".into(),
-                        Box::new(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.overlay.show_controls_on_hover =
-                                !s.config.overlay.show_controls_on_hover;
-                            s.save_all();
-                            this.context_menu_pos = None;
-                            cx.notify();
-                        })),
-                    ))
-                    .child(menu_row(
-                        "ctx-clickthrough",
-                        Some(overlay_cfg.click_through),
-                        "Click-through (pass clicks)".into(),
-                        Box::new(cx.listener(|this, _, win, cx| {
-                            this.execute_toolbar_action(
-                                &OverlayToolbarAction::ToggleClickThrough,
-                                win,
-                                cx,
-                            );
-                            this.context_menu_pos = None;
-                        })),
-                    ))
-                    .child(menu_row(
-                        "ctx-lock",
-                        Some(overlay_cfg.lock_position),
-                        "Lock Position & Size".into(),
-                        Box::new(cx.listener(|this, _, win, cx| {
-                            this.execute_toolbar_action(&OverlayToolbarAction::LockPosition, win, cx);
-                            this.context_menu_pos = None;
-                        })),
-                    ))
-                    .child(menu_row(
-                        "ctx-pin",
-                        Some(overlay_cfg.always_on_top),
-                        "Pinned (Frameless)".into(),
-                        Box::new(cx.listener(|this, _, win, cx| {
-                            this.execute_toolbar_action(&OverlayToolbarAction::TogglePin, win, cx);
-                            this.context_menu_pos = None;
-                        })),
-                    ))
-                    .child(div().my(px(3.0)).h(px(1.0)).bg(t.border_subtle))
-                    .child(menu_row(
-                        "ctx-idle-op",
-                        None,
-                        format!("Idle Fill Opacity ({:.0}%)  [+15%]", overlay_cfg.opacity * 100.0),
-                        Box::new(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            let next = s.config.overlay.opacity + 0.15;
-                            s.config.overlay.opacity = if next > 1.0 { 0.0 } else { next };
-                            s.save_all();
-                            cx.notify();
-                        })),
-                    ))
-                    .child(menu_row(
-                        "ctx-border-op",
-                        None,
-                        format!(
-                            "Border Opacity ({:.0}%)  [+20%]",
-                            overlay_cfg.border_opacity * 100.0
-                        ),
-                        Box::new(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            let next = s.config.overlay.border_opacity + 0.20;
-                            s.config.overlay.border_opacity = if next > 1.0 { 0.1 } else { next };
-                            s.save_all();
-                            cx.notify();
-                        })),
-                    ))
-                    .child(div().my(px(3.0)).h(px(1.0)).bg(t.border_subtle))
-                    .child(menu_row(
-                        "ctx-cust-tb",
-                        None,
-                        "Customize Toolbar...".into(),
-                        Box::new(cx.listener(|this, _, _, cx| {
-                            let _ = this
-                                .state
-                                .lock()
-                                .ui_tx
-                                .send(UiEvent::OpenSettingsSection(SettingsSection::OverlayToolbar));
-                            this.context_menu_pos = None;
-                            cx.notify();
-                        })),
-                    ))
-                    .child(menu_row(
-                        "ctx-settings",
-                        None,
-                        "Overlay Settings".into(),
-                        Box::new(cx.listener(|this, _, _, cx| {
-                            let _ = this
-                                .state
-                                .lock()
-                                .ui_tx
-                                .send(UiEvent::OpenSettingsSection(SettingsSection::Overlays));
-                            this.context_menu_pos = None;
-                            cx.notify();
-                        })),
-                    ))
-                    .child(menu_row(
-                        "ctx-close",
-                        None,
-                        "Close Overlay".into(),
-                        Box::new(|_, win, _| win.remove_window()),
-                    )),
-            )
-            .with_priority(20)
-        });
+impl Render for OverlayContextMenuWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme_mode, ov, mode) = {
+            let s = self.state.lock();
+            (s.config.theme, s.config.overlay.clone(), s.config.overlay_mode)
+        };
+        let t = FluentTheme::from_mode(theme_mode);
+
+        let item = |id: &'static str,
+                    checked: Option<bool>,
+                    label: String,
+                    on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.bg_control_hover))
+                .on_click(move |ev, win, app| on_click(ev, win, app))
+                .child(div().w(px(14.0)).when(checked == Some(true), |d| {
+                    d.child(fluent_icon("check", 12.0, t.accent))
+                }))
+                .child(div().text_xs().text_color(t.text_primary).child(label))
+        };
 
         div()
-            .id("overlay-root")
-            .relative()
             .size_full()
+            .rounded(px(8.0))
+            .bg(t.bg_popup)
+            .border_1()
+            .border_color(t.border_control)
+            .shadow_lg()
+            .p(px(5.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.hovered = *hovered;
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.context_menu_pos = Some(ev.position);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.context_menu_pos.is_some() {
-                        this.context_menu_pos = None;
-                        cx.notify();
+            .gap(px(1.0))
+            .on_key_down(|ev, win, _| {
+                if ev.keystroke.key == "escape" {
+                    win.remove_window();
+                }
+            })
+            .child(item(
+                "dctx-combined",
+                Some(mode != OverlayMode::Separate),
+                "Combined Mode (1 Window)".into(),
+                Box::new(cx.listener(|this, _, win, cx| {
+                    win.remove_window();
+                    SubtitleOverlayWindow::open(this.state.clone(), OverlayMode::Bilingual, cx);
+                })),
+            ))
+            .child(item(
+                "dctx-separate",
+                Some(mode == OverlayMode::Separate),
+                "Separate Mode (2 Windows: Source + TL)".into(),
+                Box::new(cx.listener(|this, _, win, cx| {
+                    win.remove_window();
+                    SubtitleOverlayWindow::open(this.state.clone(), OverlayMode::Separate, cx);
+                })),
+            ))
+            .child(div().my(px(3.0)).h(px(1.0)).bg(t.border_subtle))
+            .child(item(
+                "dctx-toolbar",
+                Some(ov.show_toolbar),
+                "Show Floating Toolbar Above".into(),
+                Box::new(cx.listener(|this, _, win, cx| {
+                    let show = {
+                        let mut s = this.state.lock();
+                        s.config.overlay.show_toolbar = !s.config.overlay.show_toolbar;
+                        s.save_all();
+                        s.config.overlay.show_toolbar
+                    };
+                    if show {
+                        OverlayToolbarWindow::open(this.state.clone(), cx);
+                    } else if let Some(h) = this.state.lock().overlay_toolbar_win.take() {
+                        let _ = h.update(cx, |_, w, _| w.remove_window());
                     }
-                }),
-            )
-            // Customizable Floating Multi-Row Toolbar
-            .when(show_tb, |d| d.child(tb_rows))
-            // Translucent Subtitle Frame
-            .child(
-                div()
-                    .flex_1()
-                    .rounded(px(8.0))
-                    .bg(bg)
-                    .border_2()
-                    .border_color(border_col)
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .child(lines),
-            )
-            .when_some(ctx_menu, |d, m| d.child(m))
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
+                "dctx-ct",
+                Some(ov.click_through),
+                "Click-through (pass clicks)".into(),
+                Box::new(cx.listener(|this, _, win, _| {
+                    let mut s = this.state.lock();
+                    s.config.overlay.click_through = !s.config.overlay.click_through;
+                    s.save_all();
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
+                "dctx-lock",
+                Some(ov.lock_position),
+                "Lock Position & Size".into(),
+                Box::new(cx.listener(|this, _, win, _| {
+                    let mut s = this.state.lock();
+                    s.config.overlay.lock_position = !s.config.overlay.lock_position;
+                    s.save_all();
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
+                "dctx-pin",
+                Some(ov.always_on_top),
+                "Pinned (Always on Top)".into(),
+                Box::new(cx.listener(|this, _, win, _| {
+                    let mut s = this.state.lock();
+                    s.config.overlay.always_on_top = !s.config.overlay.always_on_top;
+                    s.save_all();
+                    win.remove_window();
+                })),
+            ))
+            .child(div().my(px(3.0)).h(px(1.0)).bg(t.border_subtle))
+            .child(item(
+                "dctx-idle-op",
+                None,
+                format!("Idle Fill Opacity ({:.0}%)  [+15%]", ov.opacity * 100.0),
+                Box::new(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    let next = s.config.overlay.opacity + 0.15;
+                    s.config.overlay.opacity = if next > 1.0 { 0.0 } else { next };
+                    s.save_all();
+                    cx.notify();
+                })),
+            ))
+            .child(item(
+                "dctx-border-op",
+                None,
+                format!("Border Opacity ({:.0}%)  [+20%]", ov.border_opacity * 100.0),
+                Box::new(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    let next = s.config.overlay.border_opacity + 0.20;
+                    s.config.overlay.border_opacity = if next > 1.0 { 0.1 } else { next };
+                    s.save_all();
+                    cx.notify();
+                })),
+            ))
+            .child(div().my(px(3.0)).h(px(1.0)).bg(t.border_subtle))
+            .child(item(
+                "dctx-show-main",
+                None,
+                "Show Main Window".into(),
+                Box::new(cx.listener(|this, _, win, _| {
+                    let _ = this.state.lock().ui_tx.send(UiEvent::ShowMainWindow);
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
+                "dctx-cust-tb",
+                None,
+                "Customize Toolbar...".into(),
+                Box::new(cx.listener(|this, _, win, _| {
+                    let _ = this
+                        .state
+                        .lock()
+                        .ui_tx
+                        .send(UiEvent::OpenSettingsSection(SettingsSection::OverlayToolbar));
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
+                "dctx-settings",
+                None,
+                "Overlay Settings".into(),
+                Box::new(cx.listener(|this, _, win, _| {
+                    let _ = this
+                        .state
+                        .lock()
+                        .ui_tx
+                        .send(UiEvent::OpenSettingsSection(SettingsSection::Overlays));
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
+                "dctx-close",
+                None,
+                "Close Overlays".into(),
+                Box::new(cx.listener(|this, _, win, cx| {
+                    win.remove_window();
+                    SubtitleOverlayWindow::close_all(&this.state, cx);
+                    this.state.lock().set_notice(InfoSeverity::Info, "Closed subtitle overlays.");
+                })),
+            ))
     }
 }

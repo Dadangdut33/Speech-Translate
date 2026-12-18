@@ -1,5 +1,9 @@
 use gpui::*;
-use st_ui::{AppState, FluentAssets, SpeechTranslateApp};
+use st_ipc::{IpcCommand, send_ipc_command};
+use st_ui::{AppState, FluentAssets, SpeechTranslateApp, state::SettingsSection, state::UiEvent};
+use std::time::Duration;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -14,7 +18,35 @@ fn main() -> anyhow::Result<()> {
         .thread_name("st-async-worker")
         .build()?;
 
+    // Fast single-instance check BEFORE heavy init (audio/GPU/SQLite):
+    // if an instance is already listening on our IPC socket, ask it to show/focus its Main Window and exit immediately!
+    let boot = st_core::AppPaths::resolve(None, None);
+    let sock_name = st_core::AppConfig::load_or_create(&boot.config_file())
+        .ipc
+        .socket_name;
+    let already_running = tokio_rt.block_on(async {
+        match tokio::time::timeout(
+            Duration::from_millis(800),
+            send_ipc_command(&sock_name, &IpcCommand::ShowMainWindow),
+        )
+        .await
+        {
+            Ok(Ok(r)) => {
+                tracing::debug!("Single-instance IPC probe response: {r:?}");
+                true
+            }
+            _ => false,
+        }
+    });
+    if already_running {
+        tracing::info!("Speech Translate is already running — focused existing instance.");
+        return Ok(());
+    }
+
     let state = AppState::init(tokio_rt.handle().clone());
+
+    // Initialize native cross-platform System Tray icon + menu
+    let _tray_guard = init_system_tray(state.lock().ui_tx.clone());
 
     gpui_platform::application()
         .with_assets(FluentAssets)
@@ -34,7 +66,10 @@ fn main() -> anyhow::Result<()> {
                         focus: true,
                         ..Default::default()
                     },
-                    move |_window, cx| cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx)),
+                    move |window, cx| {
+                        state_for_win.lock().main_window_handle = Some(window.window_handle());
+                        cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx))
+                    },
                 );
                 match res.await {
                     Ok(_) => tracing::info!("Main window opened successfully."),
@@ -46,4 +81,88 @@ fn main() -> anyhow::Result<()> {
         });
 
     Ok(())
+}
+
+fn init_system_tray(ui_tx: tokio::sync::mpsc::UnboundedSender<UiEvent>) -> Option<TrayIcon> {
+    let menu = Menu::new();
+    let show_item = MenuItem::with_id("tray-show", "Show Speech Translate", true, None);
+    let rec_item = MenuItem::with_id("tray-rec", "Toggle Live Capture", true, None);
+    let ov_item = MenuItem::with_id("tray-ov", "Toggle Subtitle Overlay", true, None);
+    let set_item = MenuItem::with_id("tray-settings", "Settings", true, None);
+    let quit_item = MenuItem::with_id("tray-quit", "Quit", true, None);
+    let _ = menu.append(&show_item);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&rec_item);
+    let _ = menu.append(&ov_item);
+    let _ = menu.append(&set_item);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&quit_item);
+
+    // Procedurally generate crisp 32x32 Speech Translate tray icon (dark rounded square + cyan waveform)
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for y in 0..32usize {
+        for x in 0..32usize {
+            let idx = (y * 32 + x) * 4;
+            let in_box = x >= 2 && x <= 29 && y >= 2 && y <= 29;
+            let is_wave = ((x == 9 || x == 10) && y >= 12 && y <= 20)
+                || ((x == 13 || x == 14) && y >= 8 && y <= 24)
+                || ((x == 17 || x == 18) && y >= 6 && y <= 26)
+                || ((x == 21 || x == 22) && y >= 11 && y <= 21);
+            if is_wave {
+                rgba[idx] = 0x22;
+                rgba[idx + 1] = 0xd3;
+                rgba[idx + 2] = 0xee;
+                rgba[idx + 3] = 0xff;
+            } else if in_box {
+                rgba[idx] = 0x20;
+                rgba[idx + 1] = 0x20;
+                rgba[idx + 2] = 0x24;
+                rgba[idx + 3] = 0xff;
+            }
+        }
+    }
+    let icon = Icon::from_rgba(rgba, 32, 32).ok()?;
+    let tray = TrayIconBuilder::new()
+        .with_tooltip("Speech Translate v2.0.0")
+        .with_menu(Box::new(menu))
+        .with_icon(icon)
+        .build()
+        .ok()?;
+
+    // Poll tray clicks & menu items on a tiny background thread
+    std::thread::spawn(move || {
+        let menu_rx = MenuEvent::receiver();
+        let tray_rx = TrayIconEvent::receiver();
+        loop {
+            while let Ok(ev) = menu_rx.try_recv() {
+                match ev.id.0.as_str() {
+                    "tray-show" => {
+                        let _ = ui_tx.send(UiEvent::ShowMainWindow);
+                    }
+                    "tray-rec" => {
+                        let _ = ui_tx.send(UiEvent::RecordToggle);
+                    }
+                    "tray-ov" => {
+                        let _ = ui_tx.send(UiEvent::ToggleOverlay);
+                    }
+                    "tray-settings" => {
+                        let _ = ui_tx.send(UiEvent::ShowMainWindow);
+                        let _ = ui_tx.send(UiEvent::OpenSettingsSection(SettingsSection::General));
+                    }
+                    "tray-quit" => {
+                        let _ = ui_tx.send(UiEvent::QuitApp);
+                    }
+                    _ => {}
+                }
+            }
+            while let Ok(ev) = tray_rx.try_recv() {
+                if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
+                    let _ = ui_tx.send(UiEvent::ShowMainWindow);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    });
+
+    Some(tray)
 }

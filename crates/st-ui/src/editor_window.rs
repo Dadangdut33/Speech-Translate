@@ -25,7 +25,15 @@ pub struct SubtitleEditorWindow {
 }
 
 impl SubtitleEditorWindow {
+    /// Enforces strictly 1 Subtitle Editor window: focuses the existing window if already open.
     pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        if let Some(existing) = state.lock().editor_win {
+            if existing.update(cx, |_, win, _| win.activate_window()).is_ok() {
+                return;
+            }
+            state.lock().editor_win = None;
+        }
+
         let bounds = Bounds::centered(None, size(px(1380.0), px(840.0)), cx);
         let state_clone = Arc::clone(&state);
 
@@ -41,6 +49,7 @@ impl SubtitleEditorWindow {
                 ..Default::default()
             },
             move |window, cx| {
+                state_clone.lock().editor_win = Some(window.window_handle());
                 let (is_dark, mica) = {
                     let s = state_clone.lock();
                     (
@@ -51,6 +60,11 @@ impl SubtitleEditorWindow {
                 apply_fluent_window_backdrop(window, is_dark, mica);
 
                 cx.new(|cx| {
+                    let st_close = Arc::clone(&state_clone);
+                    cx.on_release(move |_, _| {
+                        st_close.lock().editor_win = None;
+                    })
+                    .detach();
                     let (t0, tl0) = {
                         let s = state_clone.lock();
                         let idx = s.editor.selected_index.unwrap_or(0);

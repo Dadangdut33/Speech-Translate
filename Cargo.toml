@@ -63,9 +63,10 @@ symphonia = { version = "0.5", features = ["all"] }
 whisper-rs = { version = "0.16", default-features = false }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray"] }
 
-# IPC, Hotkeys, Dialogs & CLI
+# IPC, Hotkeys, Dialogs, Tray & CLI
 interprocess = { version = "2.4", features = ["tokio"] }
 global-hotkey = "0.11"
+tray-icon = "0.21"
 rfd = "0.18"
 raw-window-handle = "0.6"
 clap = { version = "4.6", features = ["derive"] }
