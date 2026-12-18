@@ -1545,6 +1545,22 @@ pub fn render_overlay_toolbar_settings(
                 OverlayToolbarAction::DividerLine => {
                     r = r.child(div().w(px(1.0)).h(px(18.0)).bg(t.border_control));
                 }
+                OverlayToolbarAction::SourceLanguage => {
+                    r = r.child(
+                        combo_trigger(t, "AUTO", false)
+                            .w(px(84.0))
+                            .h(px(26.0))
+                            .px(px(8.0)),
+                    );
+                }
+                OverlayToolbarAction::TargetLanguage => {
+                    r = r.child(
+                        combo_trigger(t, "EN", false)
+                            .w(px(84.0))
+                            .h(px(26.0))
+                            .px(px(8.0)),
+                    );
+                }
                 _ => {
                     let is_primary = matches!(it.action, OverlayToolbarAction::ModeSwitch);
                     let bg = if !it.bg_color_hex.is_empty() {
@@ -1861,11 +1877,11 @@ pub fn render_overlay_toolbar_settings(
                                 s.overlay_toolbar.push(OverlayToolbarItem {
                                     id: id.clone(),
                                     enabled: true,
-                                    icon: "zap".into(),
-                                    label: format!("Action {n}"),
+                                    icon: "copy".into(),
+                                    label: "Copy Original".into(),
                                     action: OverlayToolbarAction::CopyOriginal,
                                     row: 1,
-                                    show_text: true,
+                                    show_text: false,
                                     expand: false,
                                     bg_color_hex: String::new(),
                                     fg_color_hex: String::new(),

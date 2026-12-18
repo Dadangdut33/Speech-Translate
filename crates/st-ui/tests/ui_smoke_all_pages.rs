@@ -5,8 +5,9 @@
 //! in both Dark and Light themes so layout/text-shaping panics are caught immediately.
 
 use gpui::TestAppContext;
-use st_core::{AsrBackendTab, ThemeMode, TranslatorTab};
+use st_core::{AsrBackendTab, OverlayMode, ThemeMode, TranslatorTab};
 use st_ui::dropdown_window::{DropdownOption, DropdownPopupWindow, DropdownRequest};
+use st_ui::overlay::{OverlayToolbarWindow, SubtitleOverlayWindow};
 use st_ui::state::SettingsSection;
 use st_ui::task_editor_window::{
     CustomTaskEditorWindow, CustomTasksManagerWindow, HotkeyTaskEditorWindow,
@@ -218,6 +219,8 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         CustomTaskEditorWindow::open(Arc::clone(&state), None, app);
         ToolbarItemEditorWindow::open(Arc::clone(&state), first_tb_id, app);
         SubtitleEditorWindow::open(Arc::clone(&state), app);
+        SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Bilingual, app);
+        OverlayToolbarWindow::open(Arc::clone(&state), None, app);
         DropdownPopupWindow::open(
             Arc::clone(&state),
             DropdownRequest {
@@ -237,4 +240,16 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
 
     cx.run_until_parked();
     cx.refresh().expect("render all secondary & modal windows");
+
+    // Verify closing all overlays also cleanly dismisses the detached toolbar & context menu
+    cx.update(|app| {
+        SubtitleOverlayWindow::close_all(&state, app);
+    });
+    cx.run_until_parked();
+    {
+        let s = state.lock();
+        assert!(s.combined_overlay_win.is_none());
+        assert!(s.overlay_toolbar_win.is_none());
+        assert!(s.overlay_ctx_win.is_none());
+    }
 }

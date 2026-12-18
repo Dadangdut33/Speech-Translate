@@ -253,7 +253,7 @@ pub fn render_tools_page(
                                     "Open a subtitle overlay first",
                                 ),
                                 cx.listener(|this, _, _, cx| {
-                                    OverlayToolbarWindow::open(this.state.clone(), cx);
+                                    OverlayToolbarWindow::open(this.state.clone(), None, cx);
                                     cx.notify();
                                 }),
                             )
