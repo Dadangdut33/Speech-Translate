@@ -2,6 +2,7 @@ use crate::app_view::SpeechTranslateApp;
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::{OverlayToolbarWindow, SubtitleOverlayWindow};
+use crate::quick_control_window::QuickControlWindow;
 use crate::state::UiEvent;
 use gpui::*;
 use st_core::OverlayMode;
@@ -24,6 +25,7 @@ pub fn render_tools_page(
         tl_open,
         tb_open,
         ed_open,
+        qc_open,
     ) = {
         let s = app.state.lock();
         (
@@ -37,6 +39,7 @@ pub fn render_tools_page(
             s.translated_overlay_win.is_some(),
             s.any_toolbar_open(),
             s.editor_win.is_some(),
+            s.quick_control_win.is_some(),
         )
     };
 
@@ -478,6 +481,57 @@ pub fn render_tools_page(
                                 }),
                             )
                             .child("Close"),
+                        ),
+                ),
+        )
+        // Quick Control Floating Window Card
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("Quick Control Window"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if qc_open { t.success } else { t.text_muted })
+                                .child(if qc_open { "Open (1 Window)" } else { "Closed" }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_muted)
+                        .child("Compact always-on-top bar with live dB/noise meter and Mic, Speaker, Pause, Monitor, Translate, Overlay, and Clear controls."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            guarded_btn(
+                                t,
+                                "tools-qc-toggle",
+                                qc_open,
+                                ActionGuard::ready("Toggle the floating Quick Control window"),
+                                cx.listener(|this, _, _, cx| {
+                                    QuickControlWindow::toggle(this.state.clone(), cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(if qc_open { "Hide Quick Control" } else { "Open Quick Control" }),
                         ),
                 ),
         ),

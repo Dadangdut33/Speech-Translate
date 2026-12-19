@@ -4,6 +4,7 @@ use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
 use crate::pages;
 use crate::platform::apply_fluent_window_backdrop;
+use crate::quick_control_window::QuickControlWindow;
 use crate::state::{AppState, InfoSeverity, NavPage, OpenDropdown, SettingsSection, UiEvent};
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
@@ -368,6 +369,8 @@ impl SpeechTranslateApp {
                                     match ev {
                                         UiEvent::Refresh => {}
                                         UiEvent::RecordToggle => this.toggle_live_recording(cx),
+                                        UiEvent::RecordPauseToggle => this.toggle_live_pause(cx),
+                                        UiEvent::ToggleMonitor => this.toggle_audio_monitor(cx),
                                         UiEvent::RecordStart => {
                                             if !this.state.lock().is_recording {
                                                 this.toggle_live_recording(cx);
@@ -386,6 +389,7 @@ impl SpeechTranslateApp {
                                         }
                                         // Window & app lifecycle actions run AFTER `weak.update` releases `SpeechTranslateApp`
                                         UiEvent::ToggleOverlay
+                                        | UiEvent::ToggleQuickControl
                                         | UiEvent::OpenSubtitleEditor
                                         | UiEvent::ShowMainWindow
                                         | UiEvent::ToggleMainWindow
@@ -412,6 +416,7 @@ impl SpeechTranslateApp {
                                         s.notice = None;
                                         dirty = true;
                                     }
+                                    s.flush_dirty_save_if_due(220);
                                 }
 
                                 let perf_visible = this.active_page == NavPage::Settings
@@ -421,6 +426,7 @@ impl SpeechTranslateApp {
                                 let active_stream = {
                                     let s = this.state.lock();
                                     s.is_recording
+                                        || s.is_monitoring
                                         || !s.active_downloads.is_empty()
                                         || s.batch_running
                                         || s.updater.downloading
@@ -458,6 +464,9 @@ impl SpeechTranslateApp {
                                                     app,
                                                 );
                                             }
+                                        }
+                                        UiEvent::ToggleQuickControl => {
+                                            QuickControlWindow::toggle(st_ev.clone(), app);
                                         }
                                         UiEvent::OpenSubtitleEditor => {
                                             SubtitleEditorWindow::open(st_ev.clone(), app);
@@ -508,7 +517,13 @@ impl SpeechTranslateApp {
                                                     }
                                                 });
                                             }
-                                            st_ev.lock().quitting = true;
+                                            {
+                                                let mut s = st_ev.lock();
+                                                s.flush_dirty_save();
+                                                s.monitor_handle.take();
+                                                s.is_monitoring = false;
+                                                s.quitting = true;
+                                            }
                                             st_asr::stop_whisper_server();
                                             app.quit();
                                         }
@@ -1622,6 +1637,72 @@ impl SpeechTranslateApp {
         }
     }
 
+    pub fn toggle_live_pause(&mut self, cx: &mut Context<Self>) {
+        let mut s = self.state.lock();
+        if !s.is_recording {
+            return;
+        }
+        let next = !s.is_paused;
+        s.is_paused = next;
+        if let Some(h) = &s.capture_handle {
+            h.set_paused(next);
+        }
+        if next {
+            s.live_stage = Some("Paused — click Resume to continue".into());
+            s.set_notice(InfoSeverity::Info, "Live capture paused.");
+        } else {
+            s.live_stage = Some("Listening...".into());
+            s.set_notice(InfoSeverity::Success, "Live capture resumed.");
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_audio_monitor(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut s = self.state.lock();
+            if s.is_recording {
+                s.set_notice(
+                    InfoSeverity::Info,
+                    "dB meter is already live during active recording.",
+                );
+                cx.notify();
+                return;
+            }
+            if s.is_monitoring {
+                s.monitor_handle.take();
+                s.is_monitoring = false;
+                cx.notify();
+                return;
+            }
+        }
+
+        let (mode, pref_dev, vad_cfg, pp_cfg) = {
+            let s = self.state.lock();
+            let mode = s.config.capture_mode;
+            let dev = match mode {
+                AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
+                AudioCaptureMode::SystemLoopback => s.config.audio.preferred_loopback_device.clone(),
+            };
+            let asr = s.profiles.active_asr();
+            let vad_cfg = asr.preprocessing.to_live_vad_config(s.effective_vad());
+            (mode, dev, vad_cfg, asr.preprocessing.clone())
+        };
+
+        match AudioCaptureHandle::start_monitor(mode, pref_dev.as_deref(), vad_cfg, pp_cfg) {
+            Ok(handle) => {
+                let mut s = self.state.lock();
+                s.monitor_handle = Some(handle);
+                s.is_monitoring = true;
+            }
+            Err(e) => {
+                self.state
+                    .lock()
+                    .set_notice(InfoSeverity::Warning, format!("Meter unavailable: {e}"));
+            }
+        }
+        cx.notify();
+    }
+
     pub fn toggle_live_recording(&mut self, cx: &mut Context<Self>) {
         let already_recording = self.state.lock().is_recording;
         if already_recording {
@@ -1636,6 +1717,7 @@ impl SpeechTranslateApp {
                 s.end_history_session(&sid);
             }
             s.is_recording = false;
+            s.is_paused = false;
             s.live_stage = None;
             s.live_queue_depth = 0;
             s.play_sound("capture_stop");
@@ -1644,7 +1726,7 @@ impl SpeechTranslateApp {
             return;
         }
 
-        let (mode, pref_dev, vad_cfg, rt, asr_label, asr_model_id, asr_model_path, prefer_gpu, cpu_threads, rt_dir, rt_mode, diar_cfg, reset_gen_arc) = {
+        let (mode, pref_dev, vad_cfg, pp_cfg, rt, asr_label, asr_model_id, asr_model_path, prefer_gpu, cpu_threads, rt_dir, rt_mode, diar_cfg, reset_gen_arc) = {
             let s = self.state.lock();
             let mode = s.config.capture_mode;
             if let Some(reason) = s.capture_readiness_reason(mode) {
@@ -1658,11 +1740,11 @@ impl SpeechTranslateApp {
                 AudioCaptureMode::SystemLoopback => s.config.audio.preferred_loopback_device.clone(),
             };
             let asr = s.profiles.active_asr();
-            let mut vad_cfg = s.config.audio.vad.clone();
-            vad_cfg.enabled = s.effective_vad();
+            let mut vad_cfg = asr.preprocessing.to_live_vad_config(s.effective_vad());
             // Keep live mode snappy instead of waiting up to 12s before flushing speech!
             vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.clamp(2, 6);
-            vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(200, 420);
+            vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(180, 1500);
+            let pp_cfg = asr.preprocessing.clone();
             let model_path = s
                 .registry
                 .get(&asr.model_id)
@@ -1673,6 +1755,7 @@ impl SpeechTranslateApp {
                 mode,
                 dev,
                 vad_cfg,
+                pp_cfg,
                 s.tokio_rt.clone(),
                 asr.dropdown_label(),
                 asr.model_id.clone(),
@@ -1689,12 +1772,14 @@ impl SpeechTranslateApp {
         // Ensure isolated ASR worker process is warm and tracked in Performance telemetry
         {
             let mut s = self.state.lock();
+            s.monitor_handle.take();
+            s.is_monitoring = false;
             let _ = s
                 .worker_manager
                 .ensure_worker(WorkerRole::Asr, asr_label, &rt_dir, &asr_model_id);
         }
 
-        match AudioCaptureHandle::start(mode, pref_dev.as_deref(), vad_cfg) {
+        match AudioCaptureHandle::start(mode, pref_dev.as_deref(), vad_cfg, pp_cfg) {
             Ok((handle, mut seg_rx)) => {
                 let dev_name = handle.device_name.clone();
                 let cancel = CancellationToken::new();
@@ -1706,6 +1791,7 @@ impl SpeechTranslateApp {
                     s.capture_handle = Some(handle);
                     s.recording_cancel = Some(cancel.clone());
                     s.is_recording = true;
+                    s.is_paused = false;
                     s.live_queue_depth = 0;
                     s.live_stage = Some(if asr_model_path.is_some() {
                         "Loading Whisper model into GPU/memory...".into()
@@ -2086,9 +2172,12 @@ impl Render for SpeechTranslateApp {
                     }
                 }),
             )
-            // Global drag tracking for Transcribe split-pane resizer and Fluent scrollbars
+            // Global drag tracking for Transcribe split-pane resizer, Fluent sliders, and Fluent scrollbars
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if handle_scrollbar_drag_move(ev, window) {
+                    return;
+                }
+                if handle_slider_drag_move(ev, window, cx) {
                     return;
                 }
                 if this.dragging_split {
@@ -2103,9 +2192,13 @@ impl Render for SpeechTranslateApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     end_scrollbar_drag();
+                    let slider_ended = end_slider_drag();
+                    let flushed = this.state.lock().flush_dirty_save();
                     if this.dragging_split {
                         this.dragging_split = false;
                         this.state.lock().save_all();
+                        cx.notify();
+                    } else if slider_ended || flushed {
                         cx.notify();
                     }
                 }),
@@ -2371,6 +2464,19 @@ impl Render for SpeechTranslateApp {
                                         ActionGuard::ready("Open dedicated Subtitle Editor window"),
                                         |this, _, _, cx| {
                                             SubtitleEditorWindow::open(this.state.clone(), cx);
+                                        },
+                                        cx,
+                                    ))
+                                    .child(self.render_quick_action(
+                                        t,
+                                        "qa-quick-control",
+                                        "gauge",
+                                        "Quick Control",
+                                        false,
+                                        show_rail_labels,
+                                        ActionGuard::ready("Toggle floating Quick Control window with dB meter"),
+                                        |this, _, _, cx| {
+                                            QuickControlWindow::toggle(this.state.clone(), cx);
                                         },
                                         cx,
                                     )),

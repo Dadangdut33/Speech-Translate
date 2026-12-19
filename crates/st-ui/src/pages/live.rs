@@ -5,6 +5,7 @@ use crate::dropdown_window::{
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
+use crate::quick_control_window::QuickControlWindow;
 use crate::state::{NavPage, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -23,6 +24,10 @@ pub fn render_transcribe_page(
 ) -> Div {
     let (
         is_recording,
+        is_paused,
+        is_monitoring,
+        meter_expanded,
+        qc_open,
         live_stage,
         live_queue_depth,
         live_last_inf_ms,
@@ -64,13 +69,29 @@ pub fn render_transcribe_page(
         mic_reason,
         spk_reason,
         metrics,
+        meter_source_name,
     ) = {
         let s = app.state.lock();
-        let m = s
-            .capture_handle
-            .as_ref()
-            .map(|h| h.metrics.lock().clone())
+        let active_h = s.capture_handle.as_ref().or(s.monitor_handle.as_ref());
+        let m = active_h
+            .map(|h| *h.metrics.lock())
             .unwrap_or_default();
+        let meter_src = active_h
+            .map(|h| h.device_name.clone())
+            .unwrap_or_else(|| match s.config.capture_mode {
+                AudioCaptureMode::Microphone => s
+                    .config
+                    .audio
+                    .preferred_mic_device
+                    .clone()
+                    .unwrap_or_else(|| "Default Microphone".into()),
+                AudioCaptureMode::SystemLoopback => s
+                    .config
+                    .audio
+                    .preferred_loopback_device
+                    .clone()
+                    .unwrap_or_else(|| "Default System Output".into()),
+            });
         let (mic_lbl, mic_opts) = s.audio_device_dropdown(AudioCaptureMode::Microphone);
         let (spk_lbl, spk_opts) = s.audio_device_dropdown(AudioCaptureMode::SystemLoopback);
         let tts_voice = s.profiles.active_tts().voice.clone();
@@ -82,6 +103,10 @@ pub fn render_transcribe_page(
             .unwrap_or_else(|| "System Default Output".into());
         (
             s.is_recording,
+            s.is_paused,
+            s.is_monitoring,
+            s.config.audio_meter_expanded,
+            s.quick_control_win.is_some(),
             s.live_stage.clone(),
             s.live_queue_depth,
             s.live_last_inference_ms,
@@ -123,10 +148,20 @@ pub fn render_transcribe_page(
             s.capture_readiness_reason(AudioCaptureMode::Microphone),
             s.capture_readiness_reason(AudioCaptureMode::SystemLoopback),
             m,
+            meter_src,
         )
     };
 
-    let meter_pct = ((metrics.rms_db + 70.0) / 70.0).clamp(0.0, 1.0);
+    let meter_active = is_recording || is_monitoring;
+    let pp_cfg = active_asr.preprocessing.clone();
+    let (meter_status_lbl, meter_status_col) = audio_signal_status(
+        metrics.rms_db,
+        metrics.noise_floor_db,
+        metrics.is_speech,
+        is_paused,
+        meter_active,
+        t,
+    );
 
     let asr_trigger_label = if ready_asr_profiles.is_empty() {
         "No ASR model downloaded — open Settings".to_string()
@@ -444,6 +479,38 @@ pub fn render_transcribe_page(
                     cx.listener(|this, _, _, cx| {
                         this.state.lock().config.capture_mode = AudioCaptureMode::SystemLoopback;
                         this.toggle_live_recording(cx);
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-pause",
+                    if is_paused { "play" } else { "pause" },
+                    is_paused,
+                    ActionGuard::check(
+                        is_recording,
+                        if is_paused {
+                            "Resume live capture (keep current session)"
+                        } else {
+                            "Pause live capture without ending session"
+                        },
+                        "Start Mic or Speaker capture first to pause",
+                    ),
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_live_pause(cx);
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
+                    "tb-quick-control",
+                    "gauge",
+                    qc_open,
+                    ActionGuard::ready(if qc_open {
+                        "Close floating Quick Control window"
+                    } else {
+                        "Open floating Quick Control window with dB meter"
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        QuickControlWindow::toggle(this.state.clone(), cx);
                     }),
                 ))
                 .child(guarded_icon_btn(
@@ -1070,8 +1137,18 @@ pub fn render_transcribe_page(
         .when(is_recording || live_stage.is_some(), |d| {
             let stage_txt = live_stage
                 .clone()
-                .unwrap_or_else(|| if metrics.is_speech { "Speech detected...".into() } else { "Listening...".into() });
-            let dot_col = if stage_txt.contains("Loading")
+                .unwrap_or_else(|| {
+                    if is_paused {
+                        "Paused — click Resume to continue".into()
+                    } else if metrics.is_speech {
+                        "Speech detected...".into()
+                    } else {
+                        "Listening...".into()
+                    }
+                });
+            let dot_col = if is_paused {
+                t.warning
+            } else if stage_txt.contains("Loading")
                 || stage_txt.contains("Transcribing")
                 || stage_txt.contains("Translating")
                 || stage_txt.contains("Speaking")
@@ -1084,77 +1161,48 @@ pub fn render_transcribe_page(
             };
             d.child(
                 div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .bg(t.bg_card)
+                    .border_1()
+                    .border_color(t.border_subtle)
                     .flex()
-                    .flex_col()
-                    .gap(px(4.0))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(5.0))
-                            .bg(t.bg_card)
-                            .border_1()
-                            .border_color(t.border_subtle)
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
+                            .gap(px(7.0))
+                            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(dot_col))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(dot_col))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(t.text_primary)
-                                            .child(stage_txt),
-                                    )
-                                    .when(live_queue_depth > 0, |r| {
-                                        r.child(badge(
-                                            rgba(0xfacc1520),
-                                            t.warning,
-                                            format!("{live_queue_depth} queued"),
-                                        ))
-                                    }),
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(stage_txt),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .text_size(px(10.5))
-                                    .text_color(t.text_muted)
-                                    .when_some(live_last_inf_ms, |r, ms| {
-                                        r.child(format!("Last inference: {ms} ms"))
-                                    })
-                                    .when(is_recording, |r| {
-                                        r.child(format!("{:.0} dB", metrics.rms_db))
-                                    }),
-                            ),
+                            .when(live_queue_depth > 0, |r| {
+                                r.child(badge(
+                                    rgba(0xfacc1520),
+                                    t.warning,
+                                    format!("{live_queue_depth} queued"),
+                                ))
+                            }),
                     )
-                    .when(is_recording, |outer| {
-                        outer.child(
-                            div()
-                                .h(px(4.0))
-                                .w_full()
-                                .rounded(px(999.0))
-                                .bg(t.bg_input)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(meter_pct))
-                                        .bg(if metrics.is_speech {
-                                            t.accent
-                                        } else {
-                                            t.text_muted
-                                        }),
-                                ),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .text_size(px(10.5))
+                            .text_color(t.text_muted)
+                            .when_some(live_last_inf_ms, |r, ms| {
+                                r.child(format!("Last inference: {ms} ms"))
+                            }),
+                    ),
             )
         })
         // Resizable Top / Bottom Split Pane (or full-height ASR-only panel when translation is off)
@@ -1290,6 +1338,174 @@ pub fn render_transcribe_page(
                         ),
                 )
         })
+        // Bottom Collapsible Audio Source dB Meter & Noise Indicator
+        .child(
+            div()
+                .flex_shrink_0()
+                .w_full()
+                .rounded(px(6.0))
+                .bg(t.bg_card)
+                .border_1()
+                .border_color(t.border_subtle)
+                .px(px(10.0))
+                .py(px(if meter_expanded { 7.0 } else { 5.0 }))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .id("live-meter-toggle")
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.audio_meter_expanded = !s.config.audio_meter_expanded;
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                                .child(fluent_icon(
+                                    if meter_expanded { "chevron-down" } else { "chevron-right" },
+                                    12.0,
+                                    t.text_muted,
+                                ))
+                                .child(fluent_icon(
+                                    if capture_mode == AudioCaptureMode::Microphone {
+                                        "mic"
+                                    } else {
+                                        "speaker"
+                                    },
+                                    12.0,
+                                    if meter_active { t.accent } else { t.text_secondary },
+                                ))
+                                .child(
+                                    div()
+                                        .max_w(px(260.0))
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child(meter_source_name),
+                                )
+                                .child(badge(
+                                    Rgba { a: 0.16, ..meter_status_col },
+                                    meter_status_col,
+                                    meter_status_lbl,
+                                ))
+                                .when(!meter_expanded, |r| {
+                                    r.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(90.0))
+                                            .max_w(px(220.0))
+                                            .child(audio_db_meter_canvas(
+                                                t,
+                                                metrics.rms_db,
+                                                metrics.peak_hold_db,
+                                                metrics.noise_floor_db,
+                                                pp_cfg.voice_threshold_db,
+                                                metrics.is_speech,
+                                                is_paused,
+                                                meter_active,
+                                                8.0,
+                                            )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(t.text_muted)
+                                        .child(if meter_active {
+                                            format!(
+                                                "{:.0} dB · Floor {:.0} dB",
+                                                metrics.rms_db, metrics.noise_floor_db
+                                            )
+                                        } else {
+                                            format!("Gate {:.0} dB", pp_cfg.voice_threshold_db)
+                                        }),
+                                )
+                                .child(
+                                    guarded_btn(
+                                        t,
+                                        "live-meter-monitor",
+                                        is_monitoring,
+                                        ActionGuard::check(
+                                            !is_recording,
+                                            if is_monitoring {
+                                                "Stop live dB level monitor"
+                                            } else {
+                                                "Monitor audio dB & noise floor without running ASR"
+                                            },
+                                            "Meter is already live during active capture",
+                                        ),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.toggle_audio_monitor(cx);
+                                        }),
+                                    )
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .child(if is_monitoring { "Stop Meter" } else { "Test Level" }),
+                                ),
+                        ),
+                )
+                .when(meter_expanded, |d| {
+                    d.child(audio_db_meter_canvas(
+                        t,
+                        metrics.rms_db,
+                        metrics.peak_hold_db,
+                        metrics.noise_floor_db,
+                        pp_cfg.voice_threshold_db,
+                        metrics.is_speech,
+                        is_paused,
+                        meter_active,
+                        14.0,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(10.0))
+                            .text_color(t.text_muted)
+                            .child("-70 dB        -60        -40        -20        -10        0 dB")
+                            .child(format!(
+                                "Gate: {:.0} dB  ·  Peak: {}  ·  AGC: {}  ·  NS: {}",
+                                pp_cfg.voice_threshold_db,
+                                if meter_active {
+                                    format!("{:.0} dB", metrics.peak_hold_db)
+                                } else {
+                                    "--".into()
+                                },
+                                if pp_cfg.enabled && pp_cfg.auto_gain_enabled {
+                                    format!("{:+.1} dB", metrics.gain_applied_db)
+                                } else {
+                                    "Off".into()
+                                },
+                                if pp_cfg.enabled && pp_cfg.noise_suppression_enabled {
+                                    format!("{:.0}%", pp_cfg.noise_suppression_strength * 100.0)
+                                } else {
+                                    "Off".into()
+                                },
+                            )),
+                    )
+                }),
+        )
 }
 
 fn runtime_icon_toggle(

@@ -9,6 +9,7 @@ pub mod icons;
 pub mod overlay;
 pub mod pages;
 pub mod platform;
+pub mod quick_control_window;
 pub mod repo_activity_window;
 pub mod state;
 pub mod task_editor_window;

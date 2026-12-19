@@ -301,7 +301,10 @@ pub enum UiEvent {
     RecordStart,
     RecordStop,
     RecordToggle,
+    RecordPauseToggle,
+    ToggleMonitor,
     ToggleOverlay,
+    ToggleQuickControl,
     OpenSubtitleEditor,
     OpenSettingsSection(SettingsSection),
     RunCustomTask(String),
@@ -398,8 +401,12 @@ pub struct AppState {
     pub custom_tasks: Vec<CustomTask>,
     pub audio_devices: Vec<AudioDeviceInfo>,
     pub capture_handle: Option<AudioCaptureHandle>,
+    pub monitor_handle: Option<AudioCaptureHandle>,
     pub recording_cancel: Option<CancellationToken>,
     pub is_recording: bool,
+    pub is_paused: bool,
+    pub is_monitoring: bool,
+    pub dirty_save_at: Option<std::time::Instant>,
     pub live_transcript: Transcript,
     pub live_stage: Option<String>,
     pub live_queue_depth: usize,
@@ -453,6 +460,7 @@ pub struct AppState {
     pub overlay_last_hover_at: Option<std::time::Instant>,
     pub editor_win: Option<AnyWindowHandle>,
     pub history_session_win: Option<AnyWindowHandle>,
+    pub quick_control_win: Option<AnyWindowHandle>,
     pub changelog_win: Option<AnyWindowHandle>,
     pub onboarding_win: Option<AnyWindowHandle>,
     pub dropdown_popup_win: Option<AnyWindowHandle>,
@@ -634,8 +642,12 @@ impl AppState {
             custom_tasks,
             audio_devices,
             capture_handle: None,
+            monitor_handle: None,
             recording_cancel: None,
             is_recording: false,
+            is_paused: false,
+            is_monitoring: false,
+            dirty_save_at: None,
             live_transcript: Transcript::new("Live Session", "auto"),
             live_stage: None,
             live_queue_depth: 0,
@@ -688,6 +700,7 @@ impl AppState {
             overlay_last_hover_at: None,
             editor_win: None,
             history_session_win: None,
+            quick_control_win: None,
             changelog_win: None,
             onboarding_win: None,
             dropdown_popup_win: None,
@@ -1002,6 +1015,47 @@ impl AppState {
             let _ = db.save_hallucination_packs(&self.hallucination_packs);
             let _ = db.save_overlay_toolbar(&self.overlay_toolbar);
             let _ = db.save_custom_tasks(&self.custom_tasks);
+        }
+    }
+
+    /// Marks configuration dirty during smooth slider dragging so disk/SQLite writes
+    /// are coalesced once drag ends or after a short debounce instead of every frame.
+    pub fn mark_save_dirty(&mut self) {
+        self.dirty_save_at = Some(std::time::Instant::now());
+    }
+
+    pub fn flush_dirty_save(&mut self) -> bool {
+        if self.dirty_save_at.take().is_some() {
+            self.save_all();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn flush_dirty_save_if_due(&mut self, min_idle_ms: u64) -> bool {
+        if let Some(ts) = self.dirty_save_at {
+            if ts.elapsed().as_millis() as u64 >= min_idle_ms {
+                self.dirty_save_at = None;
+                self.save_all();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Pushes updated per-profile preprocessing/VAD parameters straight into any live
+    /// capture or monitor stream so threshold & noise removal changes apply instantly.
+    pub fn sync_live_audio_preprocessing(&self) {
+        let asr = self.profiles.active_asr();
+        let mut vad_cfg = asr.preprocessing.to_live_vad_config(self.effective_vad());
+        vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.clamp(2, 6);
+        vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(180, 1500);
+        if let Some(h) = &self.capture_handle {
+            h.update_preprocessing(asr.preprocessing.clone(), vad_cfg.clone());
+        }
+        if let Some(h) = &self.monitor_handle {
+            h.update_preprocessing(asr.preprocessing.clone(), vad_cfg);
         }
     }
 

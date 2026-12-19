@@ -10,6 +10,7 @@ use st_ui::dropdown_window::{DropdownOption, DropdownPopupWindow, DropdownReques
 use st_ui::general_modals::{ChangelogWindow, OnboardingWindow};
 use st_ui::history_window::HistorySessionWindow;
 use st_ui::overlay::{OverlayToolbarWindow, SubtitleOverlayWindow, auto_compact_for_width};
+use st_ui::quick_control_window::QuickControlWindow;
 use st_ui::state::{InfoSeverity, MediaHubTab, SettingsSection};
 use st_ui::task_editor_window::{
     CustomTaskEditorWindow, CustomTasksManagerWindow, HotkeyTaskEditorWindow,
@@ -385,6 +386,7 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         HistorySessionWindow::open(Arc::clone(&state), modal_sid, app);
         ChangelogWindow::open(Arc::clone(&state), app);
         OnboardingWindow::open(Arc::clone(&state), app);
+        QuickControlWindow::open(Arc::clone(&state), app);
         state.lock().config.overlay.subtitle_style_enabled = true;
         SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Bilingual, app);
         OverlayToolbarWindow::open(Arc::clone(&state), None, app);
