@@ -93,3 +93,13 @@ fn base_hallucination_filter_pack_seeds_real_phrases_and_filters_accurately() {
         "Let's review the architecture diagram together.",
     ));
 }
+
+#[test]
+fn old_sound_mapping_gains_batch_cues_without_resetting_customizations() {
+    let mut config = st_core::AppConfig::default();
+    config.sound.actions.retain(|cue| !cue.id.starts_with("batch_"));
+    config.sound.actions[0].custom_path = "custom.wav".into();
+    let restored: st_core::AppConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+    assert_eq!(restored.sound.actions[0].custom_path, "custom.wav");
+    assert_eq!(restored.sound.actions.iter().filter(|cue| cue.id.starts_with("batch_")).count(), 3);
+}

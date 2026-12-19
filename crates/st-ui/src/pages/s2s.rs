@@ -3,7 +3,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::state::{InfoSeverity, SettingsSection};
+use crate::state::SettingsSection;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_audio::AudioDeviceKind;
@@ -20,14 +20,14 @@ pub fn render_s2s_studio(
     let (
         s2s_cfg,
         tts_studio,
-        active_tts,
+
         outputs,
         enable_translate,
         tgt_lang,
         is_recording,
         last_spoken,
         last_status,
-        tts_ready,
+
     ) = {
         let s = app.state.lock();
         let outs: Vec<String> = s
@@ -36,33 +36,28 @@ pub fn render_s2s_studio(
             .filter(|d| d.kind == AudioDeviceKind::Output)
             .map(|d| d.name.clone())
             .collect();
-        let tts = s.profiles.active_tts().clone();
-        let spec_ready = s.registry.get(&tts.model_id).is_some();
         (
             s.config.s2s.clone(),
             s.config.tts_studio.clone(),
-            tts,
+
             outs,
             s.config.enable_translate,
             s.config.target_language.to_uppercase(),
             s.is_recording,
             s.last_s2s_spoken.clone(),
             s.last_s2s_status.clone(),
-            spec_ready,
+
         )
     };
 
-    let phrase_empty = app.s2s_test_input.read(cx).value().trim().is_empty();
-    let speak_guard = ActionGuard::check(
-        !phrase_empty && tts_ready,
-        "Synthesize and play text on the selected output device",
-        if !tts_ready {
-            "Configure a ready TTS profile in Settings -> TTS / S2S first"
-        } else {
-            "Enter some text above before clicking Speak"
-        },
-    );
-
+    let (preview, tts_ready) = super::settings_more::preview_button(app, t, true, cx);
+    let voice = match tts_studio.active_engine.as_str() {
+        "system" => &tts_studio.system_voice,
+        "cloud" => &tts_studio.cloud_voice,
+        "piper" => &tts_studio.piper_voice_model,
+        "edge" => &tts_studio.edge_voice,
+        _ => &tts_studio.default_voice,
+    };
     let dest_label = s2s_cfg
         .output_device
         .clone()
@@ -243,7 +238,7 @@ pub fn render_s2s_studio(
                         .child(flow_step(
                             "3.",
                             "VOICE & OUTPUT",
-                            format!("{} ({}) -> {dest_label}", active_tts.voice, tts_studio.active_engine.to_uppercase()),
+                            format!("{} ({}) -> {dest_label}", voice, tts_studio.active_engine.to_uppercase()),
                             s2s_cfg.enabled,
                         )),
                 )
@@ -435,7 +430,7 @@ pub fn render_s2s_studio(
                                 .text_color(t.text_secondary)
                                 .child(format!(
                                     "Test Voice Output · Profile: {} ({})",
-                                    active_tts.name, active_tts.voice
+                                    tts_studio.active_engine, voice
                                 )),
                         )
                         .child(
@@ -456,70 +451,7 @@ pub fn render_s2s_studio(
                         .gap(px(8.0))
                         .child(div().flex_1().child(app.s2s_test_input.clone()))
                         .child(
-                            guarded_btn(
-                                t,
-                                "s2s-speak-now",
-                                true,
-                                speak_guard,
-                                cx.listener(|this, _, _, cx| {
-                                    let phrase = this.s2s_test_input.read(cx).value().to_string();
-                                    let (spec_opt, api_key, voice, speed, out_dev, rt) = {
-                                        let s = this.state.lock();
-                                        let tts = s.profiles.active_tts();
-                                        let spec = s.registry.get(&tts.model_id).map(|m| m.spec);
-                                        let key = if !tts.api_key.is_empty() {
-                                            Some(tts.api_key.clone())
-                                        } else {
-                                            s.config
-                                                .translator
-                                                .cloud_api_keys
-                                                .get("openai_api_key")
-                                                .cloned()
-                                        };
-                                        (
-                                            spec,
-                                            key,
-                                            Some(tts.voice.clone()),
-                                            s.config.s2s.speed,
-                                            s.config.s2s.output_device.clone(),
-                                            s.tokio_rt.clone(),
-                                        )
-                                    };
-                                    if let Some(spec) = spec_opt {
-                                        let st = this.state.clone();
-                                        {
-                                            let mut s = st.lock();
-                                            s.last_s2s_spoken = Some(phrase.clone());
-                                            s.last_s2s_status = "Synthesizing test phrase...".into();
-                                            s.set_notice(InfoSeverity::Info, "Synthesizing speech...");
-                                        }
-                                        rt.spawn(async move {
-                                            match st_tts::speak_to_device(
-                                                &spec,
-                                                api_key.as_deref(),
-                                                &phrase,
-                                                voice.as_deref(),
-                                                speed,
-                                                out_dev,
-                                            )
-                                            .await
-                                            {
-                                                Ok(_) => {
-                                                    let mut s = st.lock();
-                                                    s.last_s2s_status = "Finished test playback".into();
-                                                    s.set_notice(InfoSeverity::Success, "Finished speaking.");
-                                                }
-                                                Err(e) => {
-                                                    let mut s = st.lock();
-                                                    s.last_s2s_status = format!("TTS error: {e}");
-                                                    s.set_notice(InfoSeverity::Error, format!("TTS error: {e}"));
-                                                }
-                                            }
-                                        });
-                                    }
-                                    cx.notify();
-                                }),
-                            )
+                            preview
                             .child(fluent_icon("speaker", 13.0, t.accent_text))
                             .child("Speak Test"),
                         ),

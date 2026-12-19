@@ -2270,189 +2270,7 @@ pub fn render_tts_studio_settings(
                         .gap(px(8.0))
                         .child(div().flex_1().child(app.s2s_test_input.clone()))
                         .child(
-                            guarded_btn(
-                                t,
-                                "tts-test-voice",
-                                false,
-                                ActionGuard::check(
-                                    !app.s2s_test_input.read(cx).value().trim().is_empty(),
-                                    "Synthesize preview sentence with the active engine",
-                                    "Enter a preview sentence first",
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    let phrase = this.s2s_test_input.read(cx).value().to_string();
-                                    let (spec, api_key, voice, speed, out_dev, rt, eng_label, missing_key_msg) = {
-                                        let s = this.state.lock();
-                                        let eng = s.config.tts_studio.active_engine.clone();
-                                        let (runtime, id, label, raw_voice, key_opt, missing_msg) =
-                                            match eng.as_str() {
-                                                "system" => (
-                                                    st_core::ModelRuntime::OnnxPiperTts,
-                                                    "preview-system-tts",
-                                                    "System OS Speech",
-                                                    s.config.tts_studio.system_voice.clone(),
-                                                    None,
-                                                    None,
-                                                ),
-                                                "piper" => (
-                                                    st_core::ModelRuntime::OnnxPiperTts,
-                                                    "preview-piper-tts",
-                                                    "Piper-TTS (local preview / OS fallback)",
-                                                    s.config.tts_studio.piper_voice_model.clone(),
-                                                    None,
-                                                    None,
-                                                ),
-                                                "edge" => (
-                                                    st_core::ModelRuntime::CloudEdgeTts,
-                                                    "preview-edge-tts",
-                                                    "Edge TTS (preview / OS fallback)",
-                                                    s.config.tts_studio.edge_voice.clone(),
-                                                    None,
-                                                    None,
-                                                ),
-                                                "cloud" => {
-                                                    if s.config.tts_studio.cloud_provider == "elevenlabs" {
-                                                        let k = s
-                                                            .config
-                                                            .translator
-                                                            .cloud_api_keys
-                                                            .get("elevenlabs_api_key")
-                                                            .cloned()
-                                                            .unwrap_or_default();
-                                                        let miss = k.trim().is_empty().then(|| {
-                                                            "Set elevenlabs_api_key first to preview ElevenLabs voices."
-                                                        });
-                                                        (
-                                                            st_core::ModelRuntime::CloudElevenLabs,
-                                                            "preview-elevenlabs-tts",
-                                                            "Cloud TTS (ElevenLabs)",
-                                                            s.config.tts_studio.cloud_voice.clone(),
-                                                            (!k.trim().is_empty()).then_some(k),
-                                                            miss,
-                                                        )
-                                                    } else {
-                                                        let k = s
-                                                            .config
-                                                            .translator
-                                                            .cloud_api_keys
-                                                            .get("openai_api_key")
-                                                            .cloned()
-                                                            .unwrap_or_default();
-                                                        (
-                                                            st_core::ModelRuntime::CloudOpenAi,
-                                                            "preview-openai-tts",
-                                                            "Cloud TTS (OpenAI-compatible)",
-                                                            s.config.tts_studio.cloud_voice.clone(),
-                                                            (!k.trim().is_empty()).then_some(k),
-                                                            None,
-                                                        )
-                                                    }
-                                                }
-                                                _ => (
-                                                    st_core::ModelRuntime::OnnxKokoroTts,
-                                                    "preview-kokoro-tts",
-                                                    "Kokoro-ONNX (preview / OS fallback)",
-                                                    s.config.tts_studio.default_voice.clone(),
-                                                    None,
-                                                    None,
-                                                ),
-                                            };
-                                        // Parse voice ID out of labels like "Rachel (21m00...)" or "af_heart (English US Female)"
-                                        let parsed_voice = if runtime == st_core::ModelRuntime::CloudElevenLabs {
-                                            raw_voice
-                                                .split('(')
-                                                .nth(1)
-                                                .and_then(|x| x.split(')').next())
-                                                .map(|x| x.trim().to_string())
-                                                .unwrap_or(raw_voice)
-                                        } else {
-                                            raw_voice
-                                                .split_whitespace()
-                                                .next()
-                                                .unwrap_or(raw_voice.as_str())
-                                                .to_string()
-                                        };
-                                        let spec = st_core::ModelSpec {
-                                            id: id.into(),
-                                            display_name: label.into(),
-                                            description: String::new(),
-                                            kind: st_core::ModelKind::Tts,
-                                            runtime,
-                                            quantization: st_core::Quantization::Fp16,
-                                            source: st_core::ModelSource::CloudApi {
-                                                base_url: eng,
-                                                remote_model_name: id.into(),
-                                                api_key_setting: String::new(),
-                                            },
-                                            original_url: None,
-                                            sha256: None,
-                                            size_mb: 0,
-                                            vram_mb: 0,
-                                            languages: vec![],
-                                            supports_translate_to_en: false,
-                                            supports_word_timestamps: false,
-                                            supports_streaming: false,
-                                            params: Default::default(),
-                                            is_user_defined: false,
-                                            is_modified: false,
-                                            tags: vec![],
-                                        };
-                                        (
-                                            spec,
-                                            key_opt,
-                                            parsed_voice,
-                                            s.config.tts_studio.speaking_speed,
-                                            s.config.s2s.output_device.clone(),
-                                            s.tokio_rt.clone(),
-                                            label,
-                                            missing_msg,
-                                        )
-                                    };
-                                    if let Some(msg) = missing_key_msg {
-                                        this.state.lock().set_notice(InfoSeverity::Warning, msg);
-                                        cx.notify();
-                                        return;
-                                    }
-                                    {
-                                        let mut s = this.state.lock();
-                                        s.set_notice(
-                                            InfoSeverity::Info,
-                                            format!("Previewing voice with {eng_label}..."),
-                                        );
-                                    }
-                                    let st = this.state.clone();
-                                    rt.spawn(async move {
-                                        match st_tts::speak_to_device(
-                                            &spec,
-                                            api_key.as_deref(),
-                                            &phrase,
-                                            Some(&voice),
-                                            speed,
-                                            out_dev,
-                                        )
-                                        .await
-                                        {
-                                            Ok(()) => {
-                                                let mut s = st.lock();
-                                                s.set_notice(
-                                                    InfoSeverity::Success,
-                                                    format!("Voice preview finished ({eng_label})."),
-                                                );
-                                                s.notify_ui();
-                                            }
-                                            Err(e) => {
-                                                let mut s = st.lock();
-                                                s.set_notice(
-                                                    InfoSeverity::Error,
-                                                    format!("Voice preview failed ({eng_label}): {e}"),
-                                                );
-                                                s.notify_ui();
-                                            }
-                                        }
-                                    });
-                                    cx.notify();
-                                }),
-                            )
+                            preview_button(app,t,false,cx).0
                             .child(fluent_icon("play", 12.0, t.text_primary))
                             .child("Test voice"),
                         ),
@@ -3032,4 +2850,81 @@ pub fn render_translator_tester_card(
                 )
                 .child(app.tl_test_output_input.clone()),
         )
+}
+pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: bool,
+    cx: &mut Context<SpeechTranslateApp>) -> (Stateful<Div>, bool) {
+    let (tts, s2s) = {
+        let s = app.state.lock();
+        (s.config.tts_studio.clone(), s.config.s2s.clone())
+    };
+    let engine = tts.active_engine.as_str();
+    let provider = match engine {
+        "cloud" if tts.cloud_provider == "elevenlabs" => "elevenlabs",
+        "cloud" => "openai",
+        "system" => "system",
+        _ => "unavailable",
+    };
+    let preview_key = app.state.lock().config.translator.cloud_api_keys
+        .get(&format!("{provider}_api_key")).cloned().unwrap_or_default();
+    let preview_guard = match provider {
+        "unavailable" => ActionGuard::disabled("This engine has no synthesis backend in this build"),
+        "openai" | "elevenlabs" if preview_key.trim().is_empty() =>
+            ActionGuard::disabled(format!("Set the {provider} API key first")),
+        "openai" | "elevenlabs" if tts.cloud_voice.trim().is_empty() || tts.cloud_model.trim().is_empty() =>
+            ActionGuard::disabled("Choose a model and voice first"),
+        _ => ActionGuard::check(!app.s2s_test_input.read(cx).value().trim().is_empty(),
+            format!("Preview with {provider}"), "Enter a preview sentence first"),
+    };
+    let preview_voice = if provider == "elevenlabs" {
+        tts.cloud_voice.split_once('(').map(|(_, id)| id.trim_end_matches(')')).unwrap_or(&tts.cloud_voice).to_owned()
+    } else { tts.cloud_voice.clone() };
+    let preview_model = tts.cloud_model.clone();
+    let speed = tts.speaking_speed;
+    let device = s2s.output_device.clone();
+    let ready = preview_guard.enabled;
+    (guarded_btn(
+                                t,
+                                "tts-test-voice",
+                                primary,
+                                preview_guard,
+                                cx.listener(move |this, _, _, cx| {
+                                    let phrase = this.s2s_test_input.read(cx).value().to_string();
+                                    let st = this.state.clone();
+                                    let rt = {
+                                        let mut s = st.lock();
+                                        s.last_s2s_spoken = Some(phrase.clone());
+                                        s.last_s2s_status = format!("Previewing {provider}...");
+                                        s.notify_ui();
+                                        s.tokio_rt.clone()
+                                    };
+                                    let (key, voice, model, out_dev) = (preview_key.clone(), preview_voice.clone(), preview_model.clone(), device.clone());
+                                    let eng_label = provider;
+                                    rt.spawn(async move {
+                                        match st_tts::preview_voice(provider, &key, &phrase, &voice, &model, speed, out_dev)
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                let mut s = st.lock();
+                                                s.last_s2s_status = "Preview finished".into();
+                                                s.set_notice(
+                                                    InfoSeverity::Success,
+                                                    format!("Voice preview finished ({eng_label})."),
+                                                );
+                                                s.notify_ui();
+                                            }
+                                            Err(e) => {
+                                                let mut s = st.lock();
+                                                s.last_s2s_status = "Preview failed".into();
+                                                s.set_notice(
+                                                    InfoSeverity::Error,
+                                                    format!("Voice preview failed ({eng_label}): {e}"),
+                                                );
+                                                s.notify_ui();
+                                            }
+                                        }
+                                    });
+                                    cx.notify();
+                                }),
+                            )
+                            , ready)
 }

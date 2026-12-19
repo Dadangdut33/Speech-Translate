@@ -57,14 +57,14 @@ pub async fn synthesize_with_spec(
             if key.is_empty() {
                 return synthesize_os_native_fallback(trimmed, speed).await;
             }
-            synthesize_openai_pcm(key, trimmed, voice.unwrap_or("alloy"), speed).await
+            synthesize_openai_pcm(key, trimmed, voice.unwrap_or("alloy"), speed, "gpt-4o-mini-tts").await
         }
         ModelRuntime::CloudElevenLabs => {
             let key = api_key.unwrap_or("").trim();
             if key.is_empty() {
                 return Err(TtsError::MissingApiKey("elevenlabs_api_key".into()));
             }
-            synthesize_elevenlabs_pcm(key, trimmed, voice.unwrap_or("21m00Tcm4TlvDq8ikWAM")).await
+            synthesize_elevenlabs_pcm(key, trimmed, voice.unwrap_or("21m00Tcm4TlvDq8ikWAM"), "eleven_multilingual_v2").await
         }
         // Kokoro/Piper/Edge-TTS gracefully use local OS neural/SAPI/espeak fallback until
         // full ONNX phoneme graph or Edge token handshake is active, so S2S always speaks live!
@@ -83,10 +83,11 @@ async fn synthesize_openai_pcm(
     text: &str,
     voice: &str,
     speed: f32,
+    model: &str,
 ) -> Result<SynthesizedAudio, TtsError> {
     let client = reqwest::Client::new();
     let payload = serde_json::json!({
-        "model": "gpt-4o-mini-tts",
+        "model": model,
         "input": text,
         "voice": voice,
         "response_format": "pcm",
@@ -116,6 +117,7 @@ async fn synthesize_elevenlabs_pcm(
     api_key: &str,
     text: &str,
     voice_id: &str,
+    model: &str,
 ) -> Result<SynthesizedAudio, TtsError> {
     let client = reqwest::Client::new();
     let url = format!(
@@ -123,7 +125,7 @@ async fn synthesize_elevenlabs_pcm(
     );
     let payload = serde_json::json!({
         "text": text,
-        "model_id": "eleven_multilingual_v2"
+        "model_id": model
     });
     let resp = client
         .post(&url)
@@ -292,6 +294,23 @@ pub async fn speak_to_device(
     output_device: Option<String>,
 ) -> Result<(), TtsError> {
     let audio = synthesize_with_spec(spec, api_key, text, voice, speed).await?;
+    play_speech(audio, output_device).await
+}
+
+/// Preview requests never substitute a different provider.
+pub async fn preview_voice(engine: &str, key: &str, text: &str, voice: &str, model: &str,
+    speed: f32, device: Option<String>) -> Result<(), TtsError> {
+    let audio = match engine {
+        "system" => synthesize_os_native_fallback(text, speed).await?,
+        "elevenlabs" | "openai" if key.trim().is_empty() => return Err(TtsError::MissingApiKey(engine.into())),
+        "elevenlabs" => synthesize_elevenlabs_pcm(key.trim(), text, voice, model).await?,
+        "openai" => synthesize_openai_pcm(key.trim(), text, voice, speed, model).await?,
+        _ => return Err(TtsError::Synthesis("Voice preview unavailable for this engine".into())),
+    };
+    play_speech(audio, device).await
+}
+
+async fn play_speech(audio: SynthesizedAudio, output_device: Option<String>) -> Result<(), TtsError> {
     if audio.pcm_mono.is_empty() {
         return Ok(());
     }

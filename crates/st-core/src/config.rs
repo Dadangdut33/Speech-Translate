@@ -182,8 +182,18 @@ pub struct SoundFeedbackConfig {
     pub enabled: bool,
     #[serde(default = "default_sound_vol")]
     pub volume: f32,
-    #[serde(default = "default_sound_actions")]
+    #[serde(default = "default_sound_actions", deserialize_with = "read_sound_actions")]
     pub actions: Vec<SoundActionConfig>,
+}
+
+fn read_sound_actions<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<SoundActionConfig>, D::Error> {
+    let mut actions = Vec::<SoundActionConfig>::deserialize(de)?;
+    for action in default_sound_actions() {
+        if !actions.iter().any(|saved| saved.id == action.id) {
+            actions.push(action);
+        }
+    }
+    Ok(actions)
 }
 
 fn default_sound_vol() -> f32 { 0.80 }
