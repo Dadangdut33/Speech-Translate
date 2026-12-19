@@ -515,17 +515,24 @@ impl SubtitleOverlayWindow {
 
 impl Render for SubtitleOverlayWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, overlay_cfg, mode, segments, speakers) = {
+        let (theme_mode, overlay_cfg, mode, segments, partial_text, partial_tl, speakers) = {
             let s = self.state.lock();
             let ap = s.config.overlay.appearance_for(self.slot.style_key());
             let max_lines = ap.max_visible_lines.max(1);
             let total = s.live_transcript.segments.len();
-            let slice = s.live_transcript.segments[total.saturating_sub(max_lines)..].to_vec();
+            let keep = if s.live_partial_text.is_some() && max_lines > 1 {
+                max_lines - 1
+            } else {
+                max_lines
+            };
+            let slice = s.live_transcript.segments[total.saturating_sub(keep)..].to_vec();
             (
                 s.config.theme,
                 ap,
                 s.config.overlay_mode,
                 slice,
+                s.live_partial_text.clone(),
+                s.live_partial_translated.clone(),
                 s.live_transcript.speakers.clone(),
             )
         };
@@ -622,7 +629,7 @@ impl Render for SubtitleOverlayWindow {
                 SubtitleTextAlign::Right => d.items_end(),
             });
 
-        if segments.is_empty() {
+        if segments.is_empty() && partial_text.is_none() {
             let hint_el = div()
                 .text_sm()
                 .text_color(rgba(0xffffffcc))
@@ -709,6 +716,66 @@ impl Render for SubtitleOverlayWindow {
                     }
                 }
                 lines = lines.child(row);
+            }
+            if let Some(p_txt) = partial_text {
+                if !p_txt.trim().is_empty() {
+                    let mut p_row = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .opacity(0.88)
+                        .map(|d| match text_align {
+                            SubtitleTextAlign::Left => d.items_start(),
+                            SubtitleTextAlign::Center => d.items_center(),
+                            SubtitleTextAlign::Right => d.items_end(),
+                        });
+                    if show_orig {
+                        p_row = p_row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(yt_style, |d| {
+                                    d.px(px(12.0))
+                                        .py(px(3.0))
+                                        .rounded(px(pill_rad))
+                                        .bg(pill_bg)
+                                })
+                                .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(t.accent))
+                                .child(
+                                    div()
+                                        .text_size(px(font_sz))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .italic()
+                                        .text_color(tc_color)
+                                        .child(p_txt),
+                                ),
+                        );
+                    }
+                    if show_tl {
+                        if let Some(ptl) = partial_tl {
+                            if !ptl.trim().is_empty() {
+                                p_row = p_row.child(
+                                    div()
+                                        .when(yt_style, |d| {
+                                            d.px(px(12.0))
+                                                .py(px(3.0))
+                                                .rounded(px(pill_rad))
+                                                .bg(pill_bg)
+                                        })
+                                        .child(
+                                            div()
+                                                .text_size(px((font_sz - 1.0).max(12.0)))
+                                                .italic()
+                                                .text_color(tl_color)
+                                                .child(ptl),
+                                        ),
+                                );
+                            }
+                        }
+                    }
+                    lines = lines.child(p_row);
+                }
             }
         }
 

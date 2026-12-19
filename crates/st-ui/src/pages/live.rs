@@ -5,7 +5,6 @@ use crate::dropdown_window::{
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
-use crate::quick_control_window::QuickControlWindow;
 use crate::state::{NavPage, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -27,7 +26,6 @@ pub fn render_transcribe_page(
         is_paused,
         is_monitoring,
         meter_expanded,
-        qc_open,
         live_stage,
         live_queue_depth,
         live_last_inf_ms,
@@ -50,6 +48,11 @@ pub fn render_transcribe_page(
         spk_dev_lbl,
         spk_dev_opts,
         segments,
+        partial_text,
+        partial_tl,
+        max_visible_segs,
+        true_live_on,
+        stream_interval_ms,
         speakers,
         editing_speaker_id,
         enable_translate,
@@ -70,28 +73,68 @@ pub fn render_transcribe_page(
         spk_reason,
         metrics,
         meter_source_name,
+        meter_src_opts,
+        meter_is_loopback,
     ) = {
         let s = app.state.lock();
         let active_h = s.capture_handle.as_ref().or(s.monitor_handle.as_ref());
         let m = active_h
             .map(|h| *h.metrics.lock())
             .unwrap_or_default();
+        let eff_meter_mode = s
+            .meter_source_override
+            .as_ref()
+            .map(|(mode, _)| *mode)
+            .unwrap_or(s.config.capture_mode);
         let meter_src = active_h
             .map(|h| h.device_name.clone())
-            .unwrap_or_else(|| match s.config.capture_mode {
-                AudioCaptureMode::Microphone => s
-                    .config
-                    .audio
-                    .preferred_mic_device
-                    .clone()
-                    .unwrap_or_else(|| "Default Microphone".into()),
-                AudioCaptureMode::SystemLoopback => s
-                    .config
-                    .audio
-                    .preferred_loopback_device
-                    .clone()
-                    .unwrap_or_else(|| "Default System Output".into()),
+            .unwrap_or_else(|| {
+                if let Some((_, ref name)) = s.meter_source_override {
+                    name.clone()
+                } else {
+                    match s.config.capture_mode {
+                        AudioCaptureMode::Microphone => s
+                            .config
+                            .audio
+                            .preferred_mic_device
+                            .clone()
+                            .unwrap_or_else(|| "Follow capture (Mic)".into()),
+                        AudioCaptureMode::SystemLoopback => s
+                            .config
+                            .audio
+                            .preferred_loopback_device
+                            .clone()
+                            .unwrap_or_else(|| "Follow capture (Speaker)".into()),
+                    }
+                }
             });
+        let mut meter_opts = vec![DropdownOption::with_icon(
+            "__follow__",
+            "Follow active capture source",
+            "refresh",
+            s.meter_source_override.is_none(),
+        )];
+        for d in &s.audio_devices {
+            let (dm, icon, tag) = match d.kind {
+                st_audio::AudioDeviceKind::Microphone => (AudioCaptureMode::Microphone, "mic", "Mic"),
+                st_audio::AudioDeviceKind::SystemLoopback => {
+                    (AudioCaptureMode::SystemLoopback, "speaker", "Speaker")
+                }
+                st_audio::AudioDeviceKind::Output => continue,
+            };
+            let key = format!("{tag}::{}", d.name);
+            let selected = s
+                .meter_source_override
+                .as_ref()
+                .map(|(m, n)| *m == dm && n == &d.name)
+                .unwrap_or(false);
+            meter_opts.push(DropdownOption::with_icon(
+                key,
+                format!("[{tag}] {}", d.name),
+                icon,
+                selected,
+            ));
+        }
         let (mic_lbl, mic_opts) = s.audio_device_dropdown(AudioCaptureMode::Microphone);
         let (spk_lbl, spk_opts) = s.audio_device_dropdown(AudioCaptureMode::SystemLoopback);
         let tts_voice = s.profiles.active_tts().voice.clone();
@@ -106,7 +149,6 @@ pub fn render_transcribe_page(
             s.is_paused,
             s.is_monitoring,
             s.config.audio_meter_expanded,
-            s.quick_control_win.is_some(),
             s.live_stage.clone(),
             s.live_queue_depth,
             s.live_last_inference_ms,
@@ -129,6 +171,11 @@ pub fn render_transcribe_page(
             spk_lbl,
             spk_opts,
             s.live_transcript.segments.clone(),
+            s.live_partial_text.clone(),
+            s.live_partial_translated.clone(),
+            s.config.main_max_visible_segments,
+            s.config.true_live_streaming,
+            s.config.streaming_interval_ms,
             s.live_transcript.speakers.clone(),
             s.editing_speaker_id.clone(),
             s.config.enable_translate,
@@ -149,6 +196,8 @@ pub fn render_transcribe_page(
             s.capture_readiness_reason(AudioCaptureMode::SystemLoopback),
             m,
             meter_src,
+            meter_opts,
+            eff_meter_mode == AudioCaptureMode::SystemLoopback,
         )
     };
 
@@ -234,7 +283,7 @@ pub fn render_transcribe_page(
     };
 
     let clear_guard = ActionGuard::check(
-        !segments.is_empty(),
+        !segments.is_empty() || partial_text.is_some(),
         "Clear current live transcript & subtitles",
         "Transcript is already empty",
     );
@@ -249,11 +298,27 @@ pub fn render_transcribe_page(
         },
     );
 
-    // ---- Top & Bottom text panels ----
+    // ---- Top & Bottom text panels (chronological: oldest top -> newest bottom, live prediction at very bottom!) ----
+    let visible_slice: &[st_core::Segment] = if max_visible_segs > 0 {
+        &segments[segments.len().saturating_sub(max_visible_segs)..]
+    } else {
+        &segments[..]
+    };
+    let scroll_sig = (
+        segments.len(),
+        partial_text.as_ref().map(|x| x.len()).unwrap_or(0),
+        partial_tl.as_ref().map(|x| x.len()).unwrap_or(0),
+    );
+    if scroll_sig != app.live_last_scroll_sig {
+        app.live_last_scroll_sig = scroll_sig;
+        app.live_orig_scroll_handle.scroll_to_bottom();
+        app.live_tl_scroll_handle.scroll_to_bottom();
+    }
+
     let mut orig_content = div().flex().flex_col().gap(px(6.0));
     let mut tl_content = div().flex().flex_col().gap(px(6.0));
 
-    if segments.is_empty() {
+    if visible_slice.is_empty() && partial_text.is_none() {
         orig_content = orig_content.child(
             div()
                 .text_xs()
@@ -267,7 +332,7 @@ pub fn render_transcribe_page(
                 .child("Translation result will appear here..."),
         );
     } else {
-        for seg in segments.iter().rev() {
+        for seg in visible_slice.iter() {
             let speaker_meta = seg.speaker_id.as_ref().map(|sid| {
                 let sp = speakers.iter().find(|x| &x.id == sid);
                 let name = sp.map(|x| x.display_name.clone()).unwrap_or_else(|| sid.clone());
@@ -319,11 +384,55 @@ pub fn render_transcribe_page(
                 tl_content = tl_content.child(tl_row);
             }
         }
+        if let Some(ref p_txt) = partial_text {
+            orig_content = orig_content.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.0))
+                    .pl(px(8.0))
+                    .border_l_2()
+                    .border_color(t.accent)
+                    .child(badge(rgba(0x22d3ee22), t.accent, "LIVE"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_sm()
+                            .italic()
+                            .text_color(t.text_secondary)
+                            .child(p_txt.clone()),
+                    ),
+            );
+            if enable_translate {
+                tl_content = tl_content.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.0))
+                        .pl(px(8.0))
+                        .border_l_2()
+                        .border_color(rgba(0x22d3ee66))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_sm()
+                                .italic()
+                                .text_color(t.text_muted)
+                                .child(
+                                    partial_tl
+                                        .clone()
+                                        .unwrap_or_else(|| "Translating when pause detected...".into()),
+                                ),
+                        ),
+                );
+            }
+        }
     }
 
-    // Build contextual Speaker Legend & TTS Summary bar (shown only when Diarization/S2S is ON or speakers exist)
+    // Build speaker chips for the hoverable right-edge Live Controls drawer
     let show_speaker_strip = diarize_on || !speakers.is_empty();
-    let show_ctx_strip = show_speaker_strip || s2s_on;
     let mut speaker_chips = div().flex().items_center().gap(px(6.0)).flex_wrap();
     if show_speaker_strip {
         if speakers.is_empty() {
@@ -447,6 +556,321 @@ pub fn render_transcribe_page(
     let top_weight = split_ratio;
     let bot_weight = (1.0 - split_ratio).max(0.20);
     let dragging_split = app.dragging_split;
+    let drawer_open = app.live_drawer_hovered || app.live_drawer_pinned || editing_speaker_id.is_some();
+    let drawer_pinned = app.live_drawer_pinned;
+
+    let drawer_rail_icon = |icon: &'static str, active: bool, overridden: bool| {
+        div()
+            .relative()
+            .w(px(24.0))
+            .h(px(24.0))
+            .rounded(px(5.0))
+            .bg(if active { rgba(0x22d3ee1e) } else { rgba(0x00000000) })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(fluent_icon(
+                icon,
+                13.0,
+                if active { t.accent } else { t.text_muted },
+            ))
+            .when(active || overridden, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .right(px(2.0))
+                        .w(px(4.5))
+                        .h(px(4.5))
+                        .rounded(px(999.0))
+                        .bg(if overridden { t.warning } else { t.accent }),
+                )
+            })
+    };
+
+    let drawer_toggle_row = |id: &'static str,
+                             icon: &'static str,
+                             label: &'static str,
+                             sub: String,
+                             active: bool,
+                             overridden: bool,
+                             on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
+        div()
+            .id(id)
+            .w_full()
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(5.0))
+            .bg(if active { rgba(0x22d3ee12) } else { t.bg_control })
+            .border_1()
+            .border_color(if overridden {
+                t.warning
+            } else if active {
+                rgba(0x22d3ee55)
+            } else {
+                t.border_subtle
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.bg_control_hover))
+            .on_click(move |ev, win, app| on_click(ev, win, app))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(fluent_icon(icon, 13.0, if active { t.accent } else { t.text_secondary }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.0))
+                                    .text_color(t.text_muted)
+                                    .child(sub),
+                            ),
+                    ),
+            )
+            .child(fluent_switch(t, active))
+    };
+
+    let side_drawer = div()
+        .id("live-features-drawer")
+        .flex_shrink_0()
+        .h_full()
+        .w(px(if drawer_open { 264.0 } else { 36.0 }))
+        .rounded(px(6.0))
+        .bg(t.bg_card)
+        .border_1()
+        .border_color(t.border_subtle)
+        .overflow_hidden()
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if this.live_drawer_hovered != *hovered {
+                this.live_drawer_hovered = *hovered;
+                cx.notify();
+            }
+        }))
+        .child(if !drawer_open {
+            div()
+                .size_full()
+                .py(px(8.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .child(fluent_icon("sliders", 13.0, t.text_secondary))
+                .child(div().w(px(18.0)).h(px(1.0)).bg(t.border_subtle))
+                .child(drawer_rail_icon("zap", true_live_on, false))
+                .child(drawer_rail_icon("waveform", vad_on, vad_overridden))
+                .child(drawer_rail_icon("word-align", align_on, align_overridden))
+                .child(drawer_rail_icon("users", diarize_on, diarize_overridden))
+                .child(drawer_rail_icon("headphones", s2s_on, false))
+                .into_any_element()
+        } else {
+            div()
+                .id("live-drawer-scroll")
+                .size_full()
+                .p(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(fluent_icon("sliders", 13.0, t.accent))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Live Features"),
+                                ),
+                        )
+                        .child(
+                            guarded_icon_btn(
+                                t,
+                                "drawer-pin",
+                                "pin",
+                                drawer_pinned,
+                                ActionGuard::ready(if drawer_pinned {
+                                    "Unpin drawer (collapse on mouse leave)"
+                                } else {
+                                    "Pin Live Features drawer open"
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.live_drawer_pinned = !this.live_drawer_pinned;
+                                    cx.notify();
+                                }),
+                            )
+                            .w(px(22.0))
+                            .h(px(22.0)),
+                        ),
+                )
+                .child(drawer_toggle_row(
+                    "drw-live-stream",
+                    "zap",
+                    "True Live Streaming",
+                    format!("Predicts every {stream_interval_ms} ms while speaking"),
+                    true_live_on,
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.config.true_live_streaming = !s.config.true_live_streaming;
+                        if !s.config.true_live_streaming {
+                            s.live_partial_text = None;
+                            s.live_partial_translated = None;
+                        }
+                        s.sync_live_audio_preprocessing();
+                        s.save_all();
+                        cx.notify();
+                    })),
+                ))
+                .child(drawer_toggle_row(
+                    "drw-vad",
+                    "waveform",
+                    "Silero VAD Chunking",
+                    if vad_overridden {
+                        "Session override active".into()
+                    } else {
+                        "Follows active profile default".into()
+                    },
+                    vad_on,
+                    vad_overridden,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        let next = !s.effective_vad();
+                        let prof_def = s.profiles.active_asr().enable_vad;
+                        s.runtime_asr_overrides.enable_vad =
+                            if next == prof_def { None } else { Some(next) };
+                        s.sync_live_audio_preprocessing();
+                        cx.notify();
+                    })),
+                ))
+                .child(drawer_toggle_row(
+                    "drw-align",
+                    "word-align",
+                    "Word Alignment",
+                    if align_overridden {
+                        "Session override active".into()
+                    } else {
+                        "Word-level timestamps".into()
+                    },
+                    align_on,
+                    align_overridden,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        let next = !s.effective_word_alignment();
+                        let prof_def = s.profiles.active_asr().enable_forced_alignment;
+                        s.runtime_asr_overrides.enable_forced_alignment =
+                            if next == prof_def { None } else { Some(next) };
+                        cx.notify();
+                    })),
+                ))
+                .child(drawer_toggle_row(
+                    "drw-diar",
+                    "users",
+                    "Speaker Diarization",
+                    if diarize_overridden {
+                        "Session override active".into()
+                    } else {
+                        format!("{} speaker(s) tagged", speakers.len())
+                    },
+                    diarize_on,
+                    diarize_overridden,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        let next = !s.effective_diarization();
+                        let prof_def = s.profiles.active_asr().enable_diarization;
+                        s.runtime_asr_overrides.enable_diarization =
+                            if next == prof_def { None } else { Some(next) };
+                        cx.notify();
+                    })),
+                ))
+                .child(drawer_toggle_row(
+                    "drw-s2s",
+                    "headphones",
+                    "TTS / S2S Dubbing",
+                    format!("{s2s_what_text} · {s2s_voice}"),
+                    s2s_on,
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.config.s2s.enabled = !s.config.s2s.enabled;
+                        s.save_all();
+                        cx.notify();
+                    })),
+                ))
+                .when(any_rt_override, |d| {
+                    d.child(
+                        fluent_btn(t, false)
+                            .id("rt-reset-ov")
+                            .h(px(24.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.runtime_asr_overrides.clear();
+                                s.sync_live_audio_preprocessing();
+                                cx.notify();
+                            }))
+                            .child(fluent_icon("undo", 11.0, t.text_secondary))
+                            .child("Reset overrides to profile"),
+                    )
+                })
+                .when(show_speaker_strip, |d| {
+                    d.child(div().my(px(2.0)).h(px(1.0)).bg(t.border_subtle))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_muted)
+                                .child("ACTIVE SPEAKERS"),
+                        )
+                        .child(speaker_chips)
+                })
+                .when(s2s_on, |d| {
+                    d.child(div().my(px(2.0)).h(px(1.0)).bg(t.border_subtle))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(t.text_muted)
+                                .child(format!("Output: {s2s_dest}\nStatus: {s2s_status}")),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("drw-open-s2s")
+                                .h(px(24.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.navigate_to_page(NavPage::SpeechToSpeech, cx);
+                                }))
+                                .child("Configure S2S..."),
+                        )
+                })
+                .into_any_element()
+        });
 
     div()
         .size_full()
@@ -497,20 +921,6 @@ pub fn render_transcribe_page(
                     ),
                     cx.listener(|this, _, _, cx| {
                         this.toggle_live_pause(cx);
-                    }),
-                ))
-                .child(guarded_icon_btn(
-                    t,
-                    "tb-quick-control",
-                    "gauge",
-                    qc_open,
-                    ActionGuard::ready(if qc_open {
-                        "Close floating Quick Control window"
-                    } else {
-                        "Open floating Quick Control window with dB meter"
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        QuickControlWindow::toggle(this.state.clone(), cx);
                     }),
                 ))
                 .child(guarded_icon_btn(
@@ -706,134 +1116,12 @@ pub fn render_transcribe_page(
                     }),
                 )),
         )
-        // Row 2 (left -> right): [Session toggle icons] | [Mic / Speaker devices] | [From / Swap / To languages]
+        // Row 2 (clean left -> right): [Mic / Speaker devices] | [From / Swap / To languages]
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(runtime_icon_toggle(
-                            t,
-                            "rt-vad",
-                            "waveform",
-                            vad_on,
-                            vad_overridden,
-                            if vad_overridden {
-                                format!(
-                                    "Silero VAD Chunking: {} (session override — saved profile default unchanged)",
-                                    if vad_on { "On" } else { "Off" }
-                                )
-                            } else {
-                                format!(
-                                    "Silero VAD Chunking: {} (click to override for this session only)",
-                                    if vad_on { "On" } else { "Off" }
-                                )
-                            },
-                            cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                let next = !s.effective_vad();
-                                let prof_def = s.profiles.active_asr().enable_vad;
-                                s.runtime_asr_overrides.enable_vad =
-                                    if next == prof_def { None } else { Some(next) };
-                                cx.notify();
-                            }),
-                        ))
-                        .child(runtime_icon_toggle(
-                            t,
-                            "rt-align",
-                            "word-align",
-                            align_on,
-                            align_overridden,
-                            if align_overridden {
-                                format!(
-                                    "WhisperX Word Alignment: {} (session override — saved profile default unchanged)",
-                                    if align_on { "On" } else { "Off" }
-                                )
-                            } else {
-                                format!(
-                                    "WhisperX Word Alignment: {} (click to override for this session only)",
-                                    if align_on { "On" } else { "Off" }
-                                )
-                            },
-                            cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                let next = !s.effective_word_alignment();
-                                let prof_def = s.profiles.active_asr().enable_forced_alignment;
-                                s.runtime_asr_overrides.enable_forced_alignment =
-                                    if next == prof_def { None } else { Some(next) };
-                                cx.notify();
-                            }),
-                        ))
-                        .child(runtime_icon_toggle(
-                            t,
-                            "rt-diar",
-                            "users",
-                            diarize_on,
-                            diarize_overridden,
-                            if diarize_overridden {
-                                format!(
-                                    "Speaker Diarization: {} (session override — saved profile default unchanged)",
-                                    if diarize_on { "On" } else { "Off" }
-                                )
-                            } else {
-                                format!(
-                                    "Speaker Diarization: {} (click to override for this session only)",
-                                    if diarize_on { "On" } else { "Off" }
-                                )
-                            },
-                            cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                let next = !s.effective_diarization();
-                                let prof_def = s.profiles.active_asr().enable_diarization;
-                                s.runtime_asr_overrides.enable_diarization =
-                                    if next == prof_def { None } else { Some(next) };
-                                cx.notify();
-                            }),
-                        ))
-                        .child(runtime_icon_toggle(
-                            t,
-                            "tb-toggle-s2s",
-                            "headphones",
-                            s2s_on,
-                            false,
-                            format!(
-                                "Speech-to-Speech TTS Dubbing: {}",
-                                if s2s_on { "On" } else { "Off" }
-                            ),
-                            cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                s.config.s2s.enabled = !s.config.s2s.enabled;
-                                s.save_all();
-                                cx.notify();
-                            }),
-                        ))
-                        .when(any_rt_override, |d| {
-                            d.child(
-                                guarded_icon_btn(
-                                    t,
-                                    "rt-reset-ov",
-                                    "undo",
-                                    false,
-                                    ActionGuard::ready(
-                                        "Reset VAD, Word Alignment, and Diarization back to saved profile defaults",
-                                    ),
-                                    cx.listener(|this, _, _, cx| {
-                                        this.state.lock().runtime_asr_overrides.clear();
-                                        cx.notify();
-                                    }),
-                                )
-                                .w(px(26.0))
-                                .h(px(30.0)),
-                            )
-                        }),
-                )
-                .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).flex_shrink_0().bg(t.border_subtle))
                 .child(
                     div()
                         .flex_1()
@@ -1057,83 +1345,6 @@ pub fn render_transcribe_page(
                         ),
                 ),
         )
-        // Contextual Live Strip (shown ONLY when Speaker Diarization or TTS Dubbing is active!)
-        .when(show_ctx_strip, |d| {
-            d.child(
-                div()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(t.bg_card)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .flex_wrap()
-                    .when(show_speaker_strip, |row| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .min_w(px(220.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child(fluent_icon("users", 12.0, t.accent))
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(t.text_primary)
-                                                .child("Speakers:"),
-                                        ),
-                                )
-                                .child(speaker_chips),
-                        )
-                    })
-                    .when(s2s_on, |row| {
-                        row.child(with_fluent_tooltip(
-                            div()
-                                .id("live-tts-pill")
-                                .flex_shrink_0()
-                                .px(px(9.0))
-                                .py(px(4.0))
-                                .rounded(px(999.0))
-                                .bg(rgba(0x22d3ee1a))
-                                .border_1()
-                                .border_color(rgba(0x22d3ee55))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgba(0x22d3ee2c)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigate_to_page(NavPage::SpeechToSpeech, cx);
-                                }))
-                                .child(fluent_icon("headphones", 12.0, t.accent))
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(t.text_primary)
-                                        .child(format!(
-                                            "TTS ON · Speaks {s2s_what_text} · {s2s_voice} -> {s2s_dest}"
-                                        )),
-                                ),
-                            t,
-                            format!("Status: {s2s_status}. Click to configure what TTS speaks and where audio plays."),
-                            false,
-                        ))
-                    }),
-            )
-        })
         .when(is_recording || live_stage.is_some(), |d| {
             let stage_txt = live_stage
                 .clone()
@@ -1205,139 +1416,137 @@ pub fn render_transcribe_page(
                     ),
             )
         })
-        // Resizable Top / Bottom Split Pane (or full-height ASR-only panel when translation is off)
-        .child(if enable_translate {
+        // Main center row: transcript panes + hoverable right-edge Live Features drawer
+        .child(
             div()
                 .flex_1()
                 .min_h(px(0.0))
                 .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("panel-orig-scroll")
-                        .flex_grow(top_weight)
-                        .flex_basis(px(0.0))
-                        .min_h(px(90.0))
-                        .rounded(px(6.0))
-                        .bg(t.bg_input)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .p(px(12.0))
-                        .overflow_y_scroll()
-                        .child(orig_content),
-                )
-                .child(
-                    with_fluent_tooltip(
-                        div()
-                            .id("transcribe-split-handle")
-                            .h(px(14.0))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::ResizeUpDown)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                                    if ev.click_count >= 2 {
-                                        let mut s = this.state.lock();
-                                        s.config.transcribe_split_ratio = 0.50;
-                                        s.save_all();
-                                        this.dragging_split = false;
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.dragging_split = true;
-                                    this.split_drag_start_y = f32::from(ev.position.y);
-                                    this.split_drag_start_ratio =
-                                        this.state.lock().config.transcribe_split_ratio;
-                                    let win_h = f32::from(window.viewport_size().height);
-                                    this.split_drag_avail_h = (win_h - 170.0).max(200.0);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(if dragging_split { px(56.0) } else { px(38.0) })
-                                    .h(px(4.0))
-                                    .rounded(px(999.0))
-                                    .bg(if dragging_split {
-                                        t.accent
-                                    } else {
-                                        t.border_control
-                                    }),
-                            ),
-                        t,
-                        "Drag to resize panels · Double-click to reset 50/50",
-                        false,
-                    ),
-                )
-                .child(
-                    div()
-                        .id("panel-tl-scroll")
-                        .flex_grow(bot_weight)
-                        .flex_basis(px(0.0))
-                        .min_h(px(90.0))
-                        .rounded(px(6.0))
-                        .bg(t.bg_input)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .p(px(12.0))
-                        .overflow_y_scroll()
-                        .child(tl_content),
-                )
-        } else {
-            div()
-                .flex_1()
-                .min_h(px(0.0))
-                .flex()
-                .flex_col()
                 .gap(px(8.0))
-                .child(
+                .child(if enable_translate {
                     div()
-                        .id("panel-orig-scroll")
                         .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .relative()
+                                .flex_grow(top_weight)
+                                .flex_basis(px(0.0))
+                                .min_h(px(90.0))
+                                .rounded(px(6.0))
+                                .bg(t.bg_input)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id("panel-orig-scroll")
+                                        .track_scroll(&app.live_orig_scroll_handle)
+                                        .size_full()
+                                        .p(px(12.0))
+                                        .pr(px(16.0))
+                                        .overflow_y_scroll()
+                                        .child(orig_content),
+                                )
+                                .child(fluent_v_scrollbar(t, &app.live_orig_scroll_handle)),
+                        )
+                        .child(
+                            with_fluent_tooltip(
+                                div()
+                                    .id("transcribe-split-handle")
+                                    .h(px(14.0))
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::ResizeUpDown)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                            if ev.click_count >= 2 {
+                                                let mut s = this.state.lock();
+                                                s.config.transcribe_split_ratio = 0.50;
+                                                s.save_all();
+                                                this.dragging_split = false;
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.dragging_split = true;
+                                            this.split_drag_start_y = f32::from(ev.position.y);
+                                            this.split_drag_start_ratio =
+                                                this.state.lock().config.transcribe_split_ratio;
+                                            let win_h = f32::from(window.viewport_size().height);
+                                            this.split_drag_avail_h = (win_h - 170.0).max(200.0);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(if dragging_split { px(56.0) } else { px(38.0) })
+                                            .h(px(4.0))
+                                            .rounded(px(999.0))
+                                            .bg(if dragging_split {
+                                                t.accent
+                                            } else {
+                                                t.border_control
+                                            }),
+                                    ),
+                                t,
+                                "Drag to resize panels · Double-click to reset 50/50",
+                                false,
+                            ),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_grow(bot_weight)
+                                .flex_basis(px(0.0))
+                                .min_h(px(90.0))
+                                .rounded(px(6.0))
+                                .bg(t.bg_input)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id("panel-tl-scroll")
+                                        .track_scroll(&app.live_tl_scroll_handle)
+                                        .size_full()
+                                        .p(px(12.0))
+                                        .pr(px(16.0))
+                                        .overflow_y_scroll()
+                                        .child(tl_content),
+                                )
+                                .child(fluent_v_scrollbar(t, &app.live_tl_scroll_handle)),
+                        )
+                } else {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .min_h(px(120.0))
                         .rounded(px(6.0))
                         .bg(t.bg_input)
                         .border_1()
                         .border_color(t.border_subtle)
-                        .p(px(12.0))
-                        .overflow_y_scroll()
-                        .child(orig_content),
-                )
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
-                        .bg(t.bg_card)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                        .overflow_hidden()
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(t.text_muted)
-                                .child("ASR-only mode · Translation is turned off."),
+                                .id("panel-orig-scroll")
+                                .track_scroll(&app.live_orig_scroll_handle)
+                                .size_full()
+                                .p(px(12.0))
+                                .pr(px(16.0))
+                                .overflow_y_scroll()
+                                .child(orig_content),
                         )
-                        .child(
-                            fluent_btn(t, false)
-                                .id("live-re-enable-tl")
-                                .h(px(24.0))
-                                .px(px(9.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.enable_translate = true;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("Enable Translation"),
-                        ),
-                )
-        })
+                        .child(fluent_v_scrollbar(t, &app.live_orig_scroll_handle))
+                })
+                .child(side_drawer),
+        )
         // Bottom Collapsible Audio Source dB Meter & Noise Indicator
         .child(
             div()
@@ -1357,45 +1566,109 @@ pub fn render_transcribe_page(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.0))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .id("live-meter-toggle")
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(7.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.audio_meter_expanded = !s.config.audio_meter_expanded;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_icon(
-                                    if meter_expanded { "chevron-down" } else { "chevron-right" },
-                                    12.0,
-                                    t.text_muted,
-                                ))
-                                .child(fluent_icon(
-                                    if capture_mode == AudioCaptureMode::Microphone {
-                                        "mic"
-                                    } else {
-                                        "speaker"
-                                    },
-                                    12.0,
-                                    if meter_active { t.accent } else { t.text_secondary },
-                                ))
                                 .child(
                                     div()
-                                        .max_w(px(260.0))
-                                        .truncate()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child(meter_source_name),
+                                        .id("live-meter-toggle")
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .px(px(2.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(t.bg_control_hover))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.config.audio_meter_expanded = !s.config.audio_meter_expanded;
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child(fluent_icon(
+                                            if meter_expanded { "chevron-down" } else { "chevron-right" },
+                                            12.0,
+                                            t.text_muted,
+                                        ))
+                                        .child(fluent_icon(
+                                            if meter_is_loopback {
+                                                "speaker"
+                                            } else {
+                                                "mic"
+                                            },
+                                            12.0,
+                                            if meter_active { t.accent } else { t.text_secondary },
+                                        )),
                                 )
+                                .when(is_recording, |r| {
+                                    r.child(
+                                        div()
+                                            .max_w(px(260.0))
+                                            .truncate()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(meter_source_name.clone()),
+                                    )
+                                })
+                                .when(!is_recording, |r| {
+                                    r.child(
+                                        combo_trigger(t, meter_source_name.clone(), false)
+                                            .id("live-meter-src-cb")
+                                            .max_w(px(260.0))
+                                            .h(px(24.0))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                    cx.stop_propagation();
+                                                    let st = this.state.clone();
+                                                    let st_cb = st.clone();
+                                                    let opts = meter_src_opts.clone();
+                                                    DropdownPopupWindow::open(
+                                                        st,
+                                                        DropdownRequest {
+                                                            screen_origin: popup_anchor_below_click(
+                                                                win,
+                                                                ev.position,
+                                                                300.0,
+                                                            ),
+                                                            width: 300.0,
+                                                            max_height: 280.0,
+                                                            searchable: true,
+                                                            options: opts,
+                                                            on_select: Arc::new(move |val| {
+                                                                let mut s = st_cb.lock();
+                                                                if val == "__follow__" {
+                                                                    s.meter_source_override = None;
+                                                                } else if let Some((tag, name)) = val.split_once("::") {
+                                                                    let mode = if tag == "Speaker" {
+                                                                        AudioCaptureMode::SystemLoopback
+                                                                    } else {
+                                                                        AudioCaptureMode::Microphone
+                                                                    };
+                                                                    s.meter_source_override = Some((mode, name.to_string()));
+                                                                }
+                                                                let was_mon = s.is_monitoring && !s.is_recording;
+                                                                if was_mon {
+                                                                    let _ = s.ui_tx.send(crate::state::UiEvent::ToggleMonitor);
+                                                                    let _ = s.ui_tx.send(crate::state::UiEvent::ToggleMonitor);
+                                                                }
+                                                                s.notify_ui();
+                                                            }),
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                    )
+                                })
                                 .child(badge(
                                     Rgba { a: 0.16, ..meter_status_col },
                                     meter_status_col,
@@ -1506,65 +1779,4 @@ pub fn render_transcribe_page(
                     )
                 }),
         )
-}
-
-fn runtime_icon_toggle(
-    t: FluentTheme,
-    id: &'static str,
-    icon_name: &'static str,
-    active: bool,
-    overridden: bool,
-    tooltip: String,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let btn = div()
-        .id(id)
-        .relative()
-        .w(px(30.0))
-        .h(px(30.0))
-        .flex_shrink_0()
-        .rounded(px(5.0))
-        .border_1()
-        .border_color(if overridden {
-            t.accent
-        } else if active {
-            rgba(0x22d3ee77)
-        } else {
-            t.border_control
-        })
-        .bg(if active {
-            rgba(0x22d3ee24)
-        } else {
-            t.bg_control
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |s| {
-            s.bg(if active {
-                rgba(0x22d3ee33)
-            } else {
-                t.bg_control_hover
-            })
-        })
-        .on_click(on_click)
-        .child(fluent_icon(
-            icon_name,
-            14.0,
-            if active { t.accent } else { t.text_secondary },
-        ))
-        .when(overridden, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(3.0))
-                    .right(px(3.0))
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .rounded(px(999.0))
-                    .bg(t.accent),
-            )
-        });
-    with_fluent_tooltip(btn, t, tooltip, false)
 }

@@ -408,6 +408,11 @@ pub struct AppState {
     pub is_monitoring: bool,
     pub dirty_save_at: Option<std::time::Instant>,
     pub live_transcript: Transcript,
+    pub live_partial_text: Option<String>,
+    pub live_partial_translated: Option<String>,
+    pub meter_source_override: Option<(st_core::AudioCaptureMode, String)>,
+    pub auto_pip_shown: bool,
+    pub auto_pip_dismissed_this_hide: bool,
     pub live_stage: Option<String>,
     pub live_queue_depth: usize,
     pub live_last_inference_ms: Option<u64>,
@@ -649,6 +654,11 @@ impl AppState {
             is_monitoring: false,
             dirty_save_at: None,
             live_transcript: Transcript::new("Live Session", "auto"),
+            live_partial_text: None,
+            live_partial_translated: None,
+            meter_source_override: None,
+            auto_pip_shown: false,
+            auto_pip_dismissed_this_hide: false,
             live_stage: None,
             live_queue_depth: 0,
             live_last_inference_ms: None,
@@ -1053,6 +1063,7 @@ impl AppState {
         vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(180, 1500);
         if let Some(h) = &self.capture_handle {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg.clone());
+            h.update_streaming(self.config.true_live_streaming, self.config.streaming_interval_ms);
         }
         if let Some(h) = &self.monitor_handle {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg);
@@ -1725,6 +1736,8 @@ impl AppState {
     pub fn clear_live_subtitles(&mut self) {
         self.live_transcript.segments.clear();
         self.live_transcript.speakers.clear();
+        self.live_partial_text = None;
+        self.live_partial_translated = None;
         self.editing_speaker_id = None;
         self.diarizer_reset_gen.fetch_add(1, Ordering::Relaxed);
         let _ = self.subtitle_broadcast.send(String::new());

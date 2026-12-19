@@ -4101,6 +4101,152 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
+            "gauge",
+            "Auto-show Quick Control (PIP)",
+            "Automatically pop up the floating Quick Control bar with live dB meter when the main window is minimized or closed to tray.",
+            div()
+                .id("gen-auto-pip")
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.auto_pip_quick_control = !s.config.auto_pip_quick_control;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.auto_pip_quick_control)),
+        ))
+        .child(setting_card(
+            t,
+            "waveform",
+            "True live streaming transcription",
+            "Emit rolling predictions while speaking so text appears in real time before silence finishes each utterance.",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    combo_trigger(t, format!("{} ms", cfg.streaming_interval_ms), false)
+                        .id("gen-stream-int-cb")
+                        .w(px(100.0))
+                        .h(px(28.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let cur = this.state.lock().config.streaming_interval_ms;
+                                let opts = [500u32, 850, 1200, 1800]
+                                    .into_iter()
+                                    .map(|ms| {
+                                        DropdownOption::simple(
+                                            ms.to_string(),
+                                            format!("{ms} ms"),
+                                            cur == ms,
+                                        )
+                                    })
+                                    .collect();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 130.0),
+                                        width: 130.0,
+                                        max_height: 200.0,
+                                        searchable: false,
+                                        options: opts,
+                                        on_select: Arc::new(move |val| {
+                                            if let Ok(ms) = val.parse::<u32>() {
+                                                let mut s = st_cb.lock();
+                                                s.config.streaming_interval_ms = ms;
+                                                s.sync_live_audio_preprocessing();
+                                                s.save_all();
+                                            }
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("gen-true-live")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.true_live_streaming = !s.config.true_live_streaming;
+                            if !s.config.true_live_streaming {
+                                s.live_partial_text = None;
+                                s.live_partial_translated = None;
+                            }
+                            s.sync_live_audio_preprocessing();
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(fluent_switch(t, cfg.true_live_streaming)),
+                ),
+        ))
+        .child(setting_card(
+            t,
+            "list",
+            "Max utterances shown in main window",
+            "Limit how many recent transcript rows remain displayed in the main Transcribe view (History still keeps everything).",
+            combo_trigger(
+                t,
+                if cfg.main_max_visible_segments == 0 {
+                    "Unlimited".into()
+                } else {
+                    format!("{} rows", cfg.main_max_visible_segments)
+                },
+                false,
+            )
+            .id("gen-main-max-rows-cb")
+            .w(px(124.0))
+            .h(px(28.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                    cx.stop_propagation();
+                    let cur = this.state.lock().config.main_max_visible_segments;
+                    let opts = [10usize, 20, 30, 50, 100, 200, 0]
+                        .into_iter()
+                        .map(|n| {
+                            DropdownOption::simple(
+                                n.to_string(),
+                                if n == 0 {
+                                    "Unlimited".into()
+                                } else {
+                                    format!("{n} rows")
+                                },
+                                cur == n,
+                            )
+                        })
+                        .collect();
+                    let st = this.state.clone();
+                    let st_cb = st.clone();
+                    DropdownPopupWindow::open(
+                        st,
+                        DropdownRequest {
+                            screen_origin: popup_anchor_below_click(win, ev.position, 140.0),
+                            width: 140.0,
+                            max_height: 240.0,
+                            searchable: false,
+                            options: opts,
+                            on_select: Arc::new(move |val| {
+                                if let Ok(n) = val.parse::<usize>() {
+                                    let mut s = st_cb.lock();
+                                    s.config.main_max_visible_segments = n;
+                                    s.save_all();
+                                }
+                            }),
+                        },
+                        cx,
+                    );
+                }),
+            ),
+        ))
+        .child(setting_card(
+            t,
             "sparkles",
             "Setup & Onboarding",
             "Re-open the guided setup wizard to review speech engines, runtimes, audio devices, and overlay modes.",
@@ -5978,7 +6124,8 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                         cx.stop_propagation();
-                                        let opts = (1usize..=8)
+                                        let opts = [1usize, 2, 3, 4, 5, 6, 8, 12, 20]
+                                            .into_iter()
                                             .map(|n| {
                                                 DropdownOption::simple(
                                                     n.to_string(),
