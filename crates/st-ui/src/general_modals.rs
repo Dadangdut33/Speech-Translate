@@ -20,13 +20,13 @@ struct ReleaseEntry {
 const CHANGELOG_RELEASES: &[ReleaseEntry] = &[
     ReleaseEntry {
         version: "v2.0.0-alpha.1",
-        title: "Rust + GPUI Fluent Rebuild, Managed Runtimes & Subtitle Hub",
+        title: "Rust + GPUI Fluent Rebuild, Managed Runtimes & Hub",
         is_latest: true,
         bullets: &[
             "Rebuilt the desktop interface in Rust and GPUI with Windows 11 Fluent Dark and Light themes, smooth animations, and collapsible navigation",
             "Added persistent warm whisper-server execution so local GPU/CPU live transcription stays loaded in memory without per-utterance cold starts",
             "Added managed external runtime packs (whisper.cpp CPU/CUDA, ONNX Runtime CPU/GPU) with folder configuration, import, verify, uninstall, and terminal setup console",
-            "Added the Subtitle Hub (Library Hub + Batch Process) backed by SQLite, saving project references linked directly to the multi-track Subtitle Editor",
+            "Added Hub for organizing media, choosing batch tasks and output formats per file, and opening projects in the multi-track Subtitle Editor",
             "Added session-grouped nested History with a searchable Detail modal and export to all subtitle formats (SRT, VTT, ASS, LRC, TXT, CSV, TSV, JSON)",
             "Added live Speaker Diarization chips with inline renaming and cluster reset, clearer Speech-to-Speech signal flow, and an ASR-Only toggle button",
             "Added independent Subtitle Overlay settings for Combined, Separate Captured, and Separate Translated modes with auto-compact toolbars, YouTube style shadow removal, and Left/Center/Right text alignment",
@@ -556,8 +556,8 @@ impl Render for OnboardingWindow {
                         .flex_wrap()
                         .child(feature_card(
                             "library",
-                            "Subtitle Hub & Editor",
-                            "Batch-process audio/video files with speaker diarization, save references in Library Hub, and realign cues on a waveform timeline.",
+                            "Hub & Subtitle Editor",
+                            "Drop files into Hub, choose batch tasks, and edit subtitle tracks with or without audio. Queue exports in Deliver.",
                         ))
                         .child(feature_card(
                             "keyboard",

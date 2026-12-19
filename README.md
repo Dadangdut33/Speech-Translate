@@ -19,7 +19,9 @@
   - **Local ONNX (`ort`)**: NVIDIA Parakeet TDT, Canary, Moonshine, FunASR SenseVoice, Streaming Zipformer, Silero VAD, Wav2Vec2/CTC Forced Alignment (`#38`, `#86`), Pyannote/WeSpeaker Diarization (`#72`, `#94`), Offline NLLB/Opus-MT NMT, Kokoro-82M & Piper TTS (`#65`).
   - **Cloud & Remote**: Groq, OpenAI, Deepgram, AssemblyAI, and **Custom OpenAI-Compatible URLs** (Google Colab / self-hosted WhisperX, `#79`).
 - **Expanded Translators**: Google, **DeepL (Free/Pro)** (`#74`, `#86`), **Yandex** (`#74`), LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI / Gemini / Claude / Ollama), and Offline ONNX NMT.
-- **Visual Subtitle Editor**: Interactive waveform timeline, per-cue `±100ms` nudging, batch time-shift, split/merge, CPS reading-speed warnings, speaker reassignment, undo/redo, and atomic export (`.srt`, `.vtt`, `.ass`, **`.lrc`** `#89`, `.txt`, `.csv`, `.tsv`, `.json`).
+- **Hub and Batch Process** let you drop files into either view, edit titles and tags, and choose tasks and output formats per media file. Originals stay in place unless you choose to work from a copy.
+- **Subtitle Editor** supports silent playback, independent subtitle tracks, timing tools and a resizable waveform timeline. Use Ctrl (Cmd on macOS) with `+`, `-` or `0` to zoom in, zoom out or fit. Install `ffprobe` and `ffmpeg` on your PATH to switch audio streams.
+- **Deliver** queues snapshots of the active track in SRT, VTT, ASS, LRC, TXT, CSV, TSV or JSON. Choose JSON or Save to Hub to retain all tracks.
 - **Cross-Platform Audio & OPUS**: Native Windows WASAPI loopback (`#87`), Linux PipeWire/PulseAudio `.monitor`, macOS CoreAudio, strict 512-sample framed VAD (`#96`), and native/FFmpeg `.opus` & video decoding (`#70`).
 - **Hardware Telemetry (`#81`)**: Live status bar pill and Telemetry page showing active GPU/VRAM/Compute utilization and real-time RTF speed.
 - **Global Hotkeys (`#85`), IPC & `stctl` CLI**: Cross-platform global shortcuts (including Clear Subtitles), Named Pipe / Unix Socket JSON-RPC IPC, `stctl` CLI, and built-in **OBS Browser Source** live caption bridge.
