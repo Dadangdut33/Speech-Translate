@@ -309,8 +309,19 @@ pub enum UiEvent {
     OpenSettingsSection(SettingsSection),
     RunCustomTask(String),
     ShowMainWindow,
+    ShowTranscribePage,
     ToggleMainWindow,
     QuitApp,
+}
+
+/// Reusable window-level confirmation dialog state (Delete, Clear All, Duplicate, Reset).
+#[derive(Clone)]
+pub struct PendingConfirm {
+    pub title: String,
+    pub body: String,
+    pub confirm_label: String,
+    pub danger: bool,
+    pub on_confirm: Arc<dyn Fn(&mut AppState) + Send + Sync>,
 }
 
 pub struct EditorState {
@@ -483,6 +494,9 @@ pub struct AppState {
     pub history_page: usize,
     pub audio_dev_page: usize,
     pub hotkeys_page: usize,
+    pub ipc_debug: st_ipc::SharedIpcDebug,
+    pub overlay_preview_yt_override: Option<bool>,
+    pub pending_confirm: Option<PendingConfirm>,
     pub selected_hotkey_id: Option<String>,
     /// Confirmation modal on Global Hotkeys page: `Some((hotkey_id, is_remove))` (`false` = duplicate).
     pub hotkey_confirm_dialog: Option<(String, bool)>,
@@ -727,6 +741,9 @@ impl AppState {
             history_page: 0,
             audio_dev_page: 0,
             hotkeys_page: 0,
+            ipc_debug: st_ipc::new_ipc_debug(),
+            overlay_preview_yt_override: None,
+            pending_confirm: None,
             selected_hotkey_id: None,
             hotkey_confirm_dialog: None,
             recording_hotkey_id: None,
@@ -1011,6 +1028,24 @@ impl AppState {
             severity,
             message: msg,
             created_at: std::time::Instant::now(),
+        });
+        self.notify_ui();
+    }
+
+    pub fn request_confirm(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        confirm_label: impl Into<String>,
+        danger: bool,
+        on_confirm: impl Fn(&mut AppState) + Send + Sync + 'static,
+    ) {
+        self.pending_confirm = Some(PendingConfirm {
+            title: title.into(),
+            body: body.into(),
+            confirm_label: confirm_label.into(),
+            danger,
+            on_confirm: Arc::new(on_confirm),
         });
         self.notify_ui();
     }

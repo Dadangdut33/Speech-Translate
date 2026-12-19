@@ -685,8 +685,29 @@ pub fn fluent_switch(t: FluentTheme, on: bool) -> Div {
         )
 }
 
-/// Exact horizontal provider pivot tab with cyan active underline.
+thread_local! {
+    static CURRENT_TAB_ANIM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Sets the active-indicator progress (0.0 -> 1.0) for all `pivot_tab` controls rendered this frame.
+pub fn set_current_tab_anim_progress(p: f32) {
+    CURRENT_TAB_ANIM.with(|c| c.set(p.clamp(0.0, 1.0)));
+}
+
+/// Exact horizontal provider pivot tab with animated cyan active underline & smooth pill highlight.
 pub fn pivot_tab(t: FluentTheme, label: impl Into<SharedString>, active: bool) -> Div {
+    let p = CURRENT_TAB_ANIM.with(|c| c.get());
+    let bar_w = if active { 8.0 + 28.0 * p } else { 0.0 };
+    let bar_alpha = if active { 0.35 + 0.65 * p } else { 0.0 };
+    let bg_alpha = if active { 0.45 + 0.55 * p } else { 0.0 };
+    let active_bg = Rgba {
+        a: t.bg_control.a * bg_alpha,
+        ..t.bg_control
+    };
+    let bar_col = Rgba {
+        a: t.accent.a * bar_alpha,
+        ..t.accent
+    };
     div()
         .flex_1()
         .h(px(32.0))
@@ -697,7 +718,7 @@ pub fn pivot_tab(t: FluentTheme, label: impl Into<SharedString>, active: bool) -
         .items_center()
         .justify_between()
         .cursor_pointer()
-        .when(active, |d| d.bg(t.bg_control))
+        .when(active, |d| d.bg(active_bg))
         .when(!active, |d| d.hover(move |s| s.bg(rgba(0xffffff08))))
         .child(div().h(px(2.0)))
         .child(
@@ -709,10 +730,10 @@ pub fn pivot_tab(t: FluentTheme, label: impl Into<SharedString>, active: bool) -
         )
         .child(
             div()
-                .w(px(28.0))
+                .w(px(bar_w))
                 .h(px(2.5))
                 .rounded(px(999.0))
-                .bg(if active { t.accent } else { rgba(0x00000000) }),
+                .bg(bar_col),
         )
 }
 

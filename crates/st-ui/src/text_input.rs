@@ -16,16 +16,25 @@ struct PaintLayout {
     scroll_x: f32,
 }
 
+struct MultiLineLayout {
+    bounds: Bounds<Pixels>,
+    lines: Vec<(usize, usize, ShapedLine)>, // (start_char, len_chars, shaped)
+    line_h: f32,
+    scroll_y: f32,
+}
+
 /// Production-grade GPUI `Entity` text input using `window.text_system().shape_line(...)`:
-/// - Pixel-exact caret rendering (no space collapsing or font-metric drift)
-/// - Click anywhere to place caret, click-and-drag to select, double-click word, triple-click all
-/// - Automatic horizontal scroll keeping the caret in view for long URLs & API keys
-/// - Full Undo/Redo history (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`)
-/// - Complete clipboard & editing shortcuts (`Ctrl+A/C/X/V`, `Ctrl+Left/Right`, `Ctrl+Backspace/Delete`, `Shift+Arrows`, `Home`/`End`)
+/// - Supports both single-line inputs and true multiline textareas (zero newlines passed to `shape_line`)
+/// - Pixel-exact caret rendering, click/drag selection across lines, double-click word, triple-click all
+/// - Optional `read_only` mode for selectable/copyable output boxes (e.g. translation test result)
+/// - Full Undo/Redo (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`) & clipboard (`Ctrl+A/C/X/V`)
 pub struct FluentTextInput {
     value: String,
     placeholder: SharedString,
     masked: bool,
+    multiline: bool,
+    read_only: bool,
+    min_height_px: f32,
     theme_mode: ThemeMode,
     focus_handle: FocusHandle,
     /// Character index (0..=self.char_len())
@@ -34,9 +43,11 @@ pub struct FluentTextInput {
     selection_anchor: Option<usize>,
     is_selecting: bool,
     scroll_x: f32,
+    scroll_y: f32,
     undo_stack: Vec<(String, usize)>,
     redo_stack: Vec<(String, usize)>,
     last_layout: Rc<RefCell<Option<PaintLayout>>>,
+    last_ml_layout: Rc<RefCell<Option<MultiLineLayout>>>,
 }
 
 impl EventEmitter<TextInputEvent> for FluentTextInput {}
@@ -60,16 +71,36 @@ impl FluentTextInput {
             value,
             placeholder: placeholder.into(),
             masked,
+            multiline: false,
+            read_only: false,
+            min_height_px: 30.0,
             theme_mode: ThemeMode::Dark,
             focus_handle: cx.focus_handle(),
             cursor: len,
             selection_anchor: None,
             is_selecting: false,
             scroll_x: 0.0,
+            scroll_y: 0.0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_layout: Rc::new(RefCell::new(None)),
+            last_ml_layout: Rc::new(RefCell::new(None)),
         }
+    }
+
+    pub fn new_multiline(
+        initial: impl Into<String>,
+        placeholder: impl Into<SharedString>,
+        height_px: f32,
+        read_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut inp = Self::new(initial, placeholder, false, cx);
+        inp.multiline = true;
+        inp.read_only = read_only;
+        inp.min_height_px = height_px.max(56.0);
+        inp.cursor = 0;
+        inp
     }
 
     pub fn value(&self) -> &str {
@@ -152,6 +183,66 @@ impl FluentTextInput {
         let byte_idx = layout.shaped.closest_index_for_x(rel_x.max(px(0.0)));
         let disp = self.display_string();
         self.display_char_index_for_byte(&disp, byte_idx)
+    }
+
+    fn char_index_for_mouse_pos_ml(&self, pos: Point<Pixels>) -> usize {
+        let borrow = self.last_ml_layout.borrow();
+        let Some(layout) = borrow.as_ref() else {
+            return self.char_len();
+        };
+        if layout.lines.is_empty() {
+            return 0;
+        }
+        let rel_y = (f32::from(pos.y - layout.bounds.origin.y) + layout.scroll_y).max(0.0);
+        let line_idx = ((rel_y / layout.line_h) as usize).min(layout.lines.len() - 1);
+        let (start_char, line_len, ref shaped) = layout.lines[line_idx];
+        let rel_x = (pos.x - layout.bounds.origin.x).max(px(0.0));
+        let byte_idx = shaped.closest_index_for_x(rel_x);
+        let line_str = self
+            .value
+            .chars()
+            .skip(start_char)
+            .take(line_len)
+            .collect::<String>();
+        let clean = Self::sanitize_for_single_line(&line_str);
+        let local_char = self.display_char_index_for_byte(&clean, byte_idx).min(line_len);
+        (start_char + local_char).min(self.char_len())
+    }
+
+    fn line_bounds_for_char(&self, idx: usize) -> (usize, usize) {
+        let chars: Vec<char> = self.value.chars().collect();
+        let cur = idx.min(chars.len());
+        let mut s = cur;
+        while s > 0 && chars[s - 1] != '\n' {
+            s -= 1;
+        }
+        let mut e = cur;
+        while e < chars.len() && chars[e] != '\n' {
+            e += 1;
+        }
+        (s, e)
+    }
+
+    fn move_vertical_ml(&mut self, delta: i32, extend: bool) {
+        let chars: Vec<char> = self.value.chars().collect();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut start = 0usize;
+        for (i, ch) in chars.iter().enumerate() {
+            if *ch == '\n' {
+                ranges.push((start, i));
+                start = i + 1;
+            }
+        }
+        ranges.push((start, chars.len()));
+        let cur_line = ranges
+            .iter()
+            .position(|(s, e)| self.cursor >= *s && self.cursor <= *e)
+            .unwrap_or(0);
+        let col = self.cursor.saturating_sub(ranges[cur_line].0);
+        let next_line = (cur_line as i32 + delta).clamp(0, ranges.len().saturating_sub(1) as i32) as usize;
+        let (ns, ne) = ranges[next_line];
+        let target = (ns + col).min(ne);
+        self.move_cursor(target, extend);
     }
 
     fn selection_range(&self) -> Option<(usize, usize)> {
@@ -275,6 +366,9 @@ impl FluentTextInput {
                 }
                 "x" => {
                     cx.stop_propagation();
+                    if self.read_only {
+                        return;
+                    }
                     let cut_txt = self.selected_text().or_else(|| {
                         (!self.value.is_empty()).then(|| self.value.clone())
                     });
@@ -294,9 +388,16 @@ impl FluentTextInput {
                 }
                 "v" => {
                     cx.stop_propagation();
+                    if self.read_only {
+                        return;
+                    }
                     if let Some(item) = cx.read_from_clipboard() {
                         if let Some(txt) = item.text() {
-                            let clean = txt.replace(['\r', '\n'], " ");
+                            let clean = if self.multiline {
+                                txt.replace("\r\n", "\n").replace('\r', "\n")
+                            } else {
+                                txt.replace(['\r', '\n'], " ")
+                            };
                             self.insert_str(&clean);
                             cx.emit(TextInputEvent::Changed(self.value.clone()));
                             cx.notify();
@@ -306,6 +407,9 @@ impl FluentTextInput {
                 }
                 "z" if !shift => {
                     cx.stop_propagation();
+                    if self.read_only {
+                        return;
+                    }
                     if let Some((prev_val, prev_cur)) = self.undo_stack.pop() {
                         self.redo_stack.push((self.value.clone(), self.cursor));
                         self.value = prev_val;
@@ -318,6 +422,9 @@ impl FluentTextInput {
                 }
                 "y" | "z" => {
                     cx.stop_propagation();
+                    if self.read_only {
+                        return;
+                    }
                     if let Some((next_val, next_cur)) = self.redo_stack.pop() {
                         self.undo_stack.push((self.value.clone(), self.cursor));
                         self.value = next_val;
@@ -414,17 +521,39 @@ impl FluentTextInput {
             }
             "home" => {
                 cx.stop_propagation();
-                self.move_cursor(0, shift);
+                let target = if self.multiline {
+                    self.line_bounds_for_char(self.cursor).0
+                } else {
+                    0
+                };
+                self.move_cursor(target, shift);
                 cx.notify();
             }
             "end" => {
                 cx.stop_propagation();
-                let end = self.char_len();
-                self.move_cursor(end, shift);
+                let target = if self.multiline {
+                    self.line_bounds_for_char(self.cursor).1
+                } else {
+                    self.char_len()
+                };
+                self.move_cursor(target, shift);
+                cx.notify();
+            }
+            "up" if self.multiline => {
+                cx.stop_propagation();
+                self.move_vertical_ml(-1, shift);
+                cx.notify();
+            }
+            "down" if self.multiline => {
+                cx.stop_propagation();
+                self.move_vertical_ml(1, shift);
                 cx.notify();
             }
             "backspace" => {
                 cx.stop_propagation();
+                if self.read_only {
+                    return;
+                }
                 if self.selection_range().is_some() {
                     self.push_undo();
                     self.delete_selection_no_undo();
@@ -442,6 +571,9 @@ impl FluentTextInput {
             }
             "delete" => {
                 cx.stop_propagation();
+                if self.read_only {
+                    return;
+                }
                 if self.selection_range().is_some() {
                     self.push_undo();
                     self.delete_selection_no_undo();
@@ -458,10 +590,19 @@ impl FluentTextInput {
             }
             "enter" => {
                 cx.stop_propagation();
-                cx.emit(TextInputEvent::Submit(self.value.clone()));
+                if self.multiline && !self.read_only {
+                    self.insert_str("\n");
+                    cx.emit(TextInputEvent::Changed(self.value.clone()));
+                    cx.notify();
+                } else {
+                    cx.emit(TextInputEvent::Submit(self.value.clone()));
+                }
             }
             "space" => {
                 cx.stop_propagation();
+                if self.read_only {
+                    return;
+                }
                 self.insert_str(" ");
                 cx.emit(TextInputEvent::Changed(self.value.clone()));
                 cx.notify();
@@ -470,7 +611,7 @@ impl FluentTextInput {
                 // Allow parent modal/dropdown/focus navigation to handle Escape and Tab
             }
             _ => {
-                if !ctrl && !alt {
+                if !ctrl && !alt && !self.read_only {
                     if let Some(ch) = &ev.keystroke.key_char {
                         if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
                             cx.stop_propagation();
@@ -507,7 +648,227 @@ impl Render for FluentTextInput {
         let accent = t.accent;
         let font = window.text_style().font();
 
-        // Pixel-exact GPU text + selection + caret painter
+        if self.multiline {
+            let line_h_f = 18.0_f32;
+            let raw_lines: Vec<String> = if is_empty {
+                placeholder_text
+                    .split('\n')
+                    .map(|l| FluentTextInput::sanitize_for_single_line(l))
+                    .collect()
+            } else {
+                self.value
+                    .split('\n')
+                    .map(|l| FluentTextInput::sanitize_for_single_line(l))
+                    .collect()
+            };
+            let mut offsets: Vec<(usize, usize)> = Vec::with_capacity(raw_lines.len());
+            let mut acc = 0usize;
+            for line in &raw_lines {
+                let len = line.chars().count();
+                offsets.push((acc, len));
+                acc += len + 1;
+            }
+            let ml_store = self.last_ml_layout.clone();
+            let mut cur_scroll_y = self.scroll_y;
+            let caret_char = cursor_char;
+            let ml_canvas = canvas(
+                move |bounds, window, _cx| {
+                    let mut shaped_lines = Vec::with_capacity(raw_lines.len());
+                    let mut caret_line_idx = 0usize;
+                    for (i, (line_str, (sc, len))) in raw_lines.iter().zip(offsets.iter()).enumerate() {
+                        if !is_empty && caret_char >= *sc && caret_char <= sc + len {
+                            caret_line_idx = i;
+                        }
+                        let run = TextRun {
+                            len: line_str.len(),
+                            font: font.clone(),
+                            color: text_col.into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(
+                            line_str.clone().into(),
+                            px(12.0),
+                            &[run],
+                            None,
+                        );
+                        shaped_lines.push((*sc, *len, shaped));
+                    }
+                    let vh = f32::from(bounds.size.height).max(line_h_f);
+                    let content_h = shaped_lines.len() as f32 * line_h_f;
+                    let max_sy = (content_h - vh).max(0.0);
+                    let caret_y = caret_line_idx as f32 * line_h_f;
+                    if !is_empty {
+                        if caret_y - cur_scroll_y > vh - line_h_f {
+                            cur_scroll_y = (caret_y - vh + line_h_f).clamp(0.0, max_sy);
+                        } else if caret_y - cur_scroll_y < 0.0 {
+                            cur_scroll_y = caret_y.clamp(0.0, max_sy);
+                        }
+                    } else {
+                        cur_scroll_y = 0.0;
+                    }
+                    cur_scroll_y = cur_scroll_y.clamp(0.0, max_sy);
+                    (bounds, shaped_lines, cur_scroll_y)
+                },
+                move |bounds, (b, shaped_lines, sy), window, cx| {
+                    let line_h = px(line_h_f);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        for (i, (sc, len, shaped)) in shaped_lines.iter().enumerate() {
+                            let y = b.origin.y + px(i as f32 * line_h_f - sy);
+                            if f32::from(y + line_h) < f32::from(b.origin.y)
+                                || f32::from(y) > f32::from(b.origin.y + b.size.height)
+                            {
+                                continue;
+                            }
+                            if !is_empty {
+                                if let Some((sa, sb)) = sel_chars {
+                                    let ls = *sc;
+                                    let le = sc + len;
+                                    if sb > ls && sa < le {
+                                        let ca = sa.max(ls) - ls;
+                                        let cb = sb.min(le) - ls;
+                                        let line_text = shaped.text.as_ref();
+                                        let ba = line_text
+                                            .char_indices()
+                                            .nth(ca)
+                                            .map(|(bi, _)| bi)
+                                            .unwrap_or(line_text.len());
+                                        let bb = line_text
+                                            .char_indices()
+                                            .nth(cb)
+                                            .map(|(bi, _)| bi)
+                                            .unwrap_or(line_text.len());
+                                        let x1 = f32::from(shaped.x_for_index(ba));
+                                        let x2 = f32::from(shaped.x_for_index(bb));
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                point(b.origin.x + px(x1), y + px(1.0)),
+                                                size(px((x2 - x1).max(3.0)), px(16.0)),
+                                            ),
+                                            rgba(0x22d3ee4d),
+                                        ));
+                                    }
+                                }
+                            }
+                            let _ = shaped.paint(
+                                point(b.origin.x, y),
+                                line_h,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                            if focused && (is_empty && i == 0 || (!is_empty && caret_char >= *sc && caret_char <= sc + len)) {
+                                let cx_px = if is_empty {
+                                    0.0
+                                } else {
+                                    let local_c = caret_char - sc;
+                                    let line_text = shaped.text.as_ref();
+                                    let cb = line_text
+                                        .char_indices()
+                                        .nth(local_c)
+                                        .map(|(bi, _)| bi)
+                                        .unwrap_or(line_text.len());
+                                    f32::from(shaped.x_for_index(cb))
+                                };
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(b.origin.x + px(cx_px), y + px(2.0)),
+                                        size(px(1.5), px(14.0)),
+                                    ),
+                                    accent,
+                                ));
+                            }
+                        }
+                    });
+                    *ml_store.borrow_mut() = Some(MultiLineLayout {
+                        bounds: b,
+                        lines: shaped_lines,
+                        line_h: line_h_f,
+                        scroll_y: sy,
+                    });
+                },
+            )
+            .size_full();
+
+            if let Some(prev) = self.last_ml_layout.borrow().as_ref() {
+                self.scroll_y = prev.scroll_y;
+            }
+
+            return div()
+                .id(SharedString::from(format!("input-ml-{:?}", self.focus_handle)))
+                .track_focus(&self.focus_handle)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus_handle, cx);
+                        let idx = this.char_index_for_mouse_pos_ml(ev.position);
+                        if ev.click_count >= 3 {
+                            this.selection_anchor = Some(0);
+                            this.cursor = this.char_len();
+                            this.is_selecting = false;
+                        } else if ev.click_count == 2 {
+                            this.select_word_at(idx);
+                            this.is_selecting = false;
+                        } else {
+                            this.move_cursor(idx, ev.modifiers.shift);
+                            this.is_selecting = true;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                    if this.is_selecting && ev.pressed_button == Some(MouseButton::Left) {
+                        let idx = this.char_index_for_mouse_pos_ml(ev.position);
+                        if this.selection_anchor.is_none() {
+                            this.selection_anchor = Some(this.cursor);
+                        }
+                        if this.cursor != idx {
+                            this.cursor = idx;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _ev: &MouseUpEvent, _window, _cx| {
+                        this.is_selecting = false;
+                    }),
+                )
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
+                    let dy = match ev.delta {
+                        ScrollDelta::Lines(l) => -l.y * 22.0,
+                        ScrollDelta::Pixels(p) => -f32::from(p.y),
+                    };
+                    if dy.abs() > 0.1 {
+                        let max_sy = this
+                            .last_ml_layout
+                            .borrow()
+                            .as_ref()
+                            .map(|l| (l.lines.len() as f32 * l.line_h - f32::from(l.bounds.size.height)).max(0.0))
+                            .unwrap_or(0.0);
+                        this.scroll_y = (this.scroll_y + dy).clamp(0.0, max_sy);
+                        cx.notify();
+                    }
+                }))
+                .on_key_down(cx.listener(Self::handle_key_down))
+                .w_full()
+                .min_w(px(0.0))
+                .h(px(self.min_height_px))
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(5.0))
+                .bg(t.bg_input)
+                .border_1()
+                .border_color(if focused { t.accent } else { t.border_control })
+                .overflow_hidden()
+                .cursor_text()
+                .child(ml_canvas);
+        }
+
+        // Pixel-exact GPU text + selection + caret painter (single-line)
         let text_canvas = canvas(
             move |bounds, window, _cx| {
                 let text_to_shape = if is_empty {

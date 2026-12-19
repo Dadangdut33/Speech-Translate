@@ -523,9 +523,13 @@ impl Render for QuickControlWindow {
                                 "qc-main",
                                 "layout",
                                 false,
-                                ActionGuard::ready("Show main window"),
+                                ActionGuard::ready("Open Transcribe page in main window"),
                                 cx.listener(|this, _, _, _| {
-                                    let _ = this.state.lock().ui_tx.send(UiEvent::ShowMainWindow);
+                                    let _ = this
+                                        .state
+                                        .lock()
+                                        .ui_tx
+                                        .send(UiEvent::ShowTranscribePage);
                                 }),
                             )),
                     ),

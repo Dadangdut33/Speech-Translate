@@ -80,6 +80,7 @@ pub struct UiAnimator {
     pub page_enter: Tween,
     pub settings_enter: Tween,
     pub popup_enter: Tween,
+    pub tab_enter: Tween,
 }
 
 impl Default for UiAnimator {
@@ -91,6 +92,7 @@ impl Default for UiAnimator {
             page_enter: Tween::settled(1.0),
             settings_enter: Tween::settled(1.0),
             popup_enter: Tween::settled(1.0),
+            tab_enter: Tween::settled(1.0),
         }
     }
 }
@@ -103,6 +105,7 @@ impl UiAnimator {
             || self.page_enter.is_running()
             || self.settings_enter.is_running()
             || self.popup_enter.is_running()
+            || self.tab_enter.is_running()
     }
 
     pub fn set_main_rail_collapsed(&mut self, collapsed: bool, cfg: &AnimationConfig) {
@@ -161,5 +164,14 @@ impl UiAnimator {
             0.0
         };
         self.popup_enter.restart(0.0, 1.0, dur);
+    }
+
+    pub fn trigger_tab_switch(&mut self, cfg: &AnimationConfig) {
+        let dur = if cfg.nav_indicator_slide || cfg.page_transitions {
+            cfg.duration_ms(190.0)
+        } else {
+            0.0
+        };
+        self.tab_enter.restart(0.0, 1.0, dur);
     }
 }

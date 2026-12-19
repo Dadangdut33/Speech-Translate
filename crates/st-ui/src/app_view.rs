@@ -19,7 +19,9 @@ use st_core::{
     resolve_language_key,
 };
 use st_hotkeys::{HotkeyAction, HotkeyService};
-use st_ipc::{IpcCommand, IpcResponse, start_ipc_server, start_obs_caption_bridge};
+use st_ipc::{
+    IpcCommand, IpcResponse, start_ipc_server_with_debug, start_obs_caption_bridge_with_debug,
+};
 use st_models::WorkerRole;
 use st_translate::{build_client, fetch_dynamic_languages, translate_texts};
 use std::sync::Arc;
@@ -68,6 +70,7 @@ pub struct SpeechTranslateApp {
     pub task_cmd_input: Entity<FluentTextInput>,
     pub dropdown_search_input: Entity<FluentTextInput>,
     pub tl_test_input: Entity<FluentTextInput>,
+    pub tl_test_output_input: Entity<FluentTextInput>,
     pub key_override_search_input: Entity<FluentTextInput>,
     pub key_override_value_input: Entity<FluentTextInput>,
     pub proxy_col_name_input: Entity<FluentTextInput>,
@@ -90,6 +93,7 @@ pub struct SpeechTranslateApp {
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
     pub runtime_log_scroll_handle: ScrollHandle,
+    pub ipc_log_scroll_handle: ScrollHandle,
     pub hub_scroll_handle: ScrollHandle,
     pub history_scroll_handle: ScrollHandle,
     pub live_orig_scroll_handle: ScrollHandle,
@@ -200,9 +204,10 @@ impl SpeechTranslateApp {
             )
         });
         let tl_prof_prompt_input = cx.new(|cx| {
-            FluentTextInput::new(
+            FluentTextInput::new_multiline(
                 init_tl.system_template.clone(),
                 "Translate from {{source_language}} to {{target_language}}...",
+                104.0,
                 false,
                 cx,
             )
@@ -241,6 +246,15 @@ impl SpeechTranslateApp {
         let tl_test_input = cx.new(|cx| {
             FluentTextInput::new("Hello, how are you today?", "Type text to test translation...", false, cx)
         });
+        let tl_test_output_input = cx.new(|cx| {
+            FluentTextInput::new_multiline(
+                "",
+                "Translation test output will appear here...",
+                82.0,
+                true,
+                cx,
+            )
+        });
         let key_override_search_input = cx.new(|cx| {
             FluentTextInput::new("", "Search language code, name, or override...", false, cx)
         });
@@ -251,13 +265,31 @@ impl SpeechTranslateApp {
             FluentTextInput::new(init_prx.name.clone(), "Collection name...", false, cx)
         });
         let proxy_http_input = cx.new(|cx| {
-            FluentTextInput::new(init_prx.http_proxies.clone(), "http://127.0.0.1:7890", false, cx)
+            FluentTextInput::new_multiline(
+                init_prx.http_proxies.clone(),
+                "http://127.0.0.1:7890\nhttp://user:pass@proxy:8080",
+                76.0,
+                false,
+                cx,
+            )
         });
         let proxy_https_input = cx.new(|cx| {
-            FluentTextInput::new(init_prx.https_proxies.clone(), "http://127.0.0.1:7890", false, cx)
+            FluentTextInput::new_multiline(
+                init_prx.https_proxies.clone(),
+                "https://127.0.0.1:8443\nhttp://127.0.0.1:7890",
+                76.0,
+                false,
+                cx,
+            )
         });
         let proxy_no_proxy_input = cx.new(|cx| {
-            FluentTextInput::new(init_prx.no_proxy.clone(), "localhost, 127.0.0.1, ::1", false, cx)
+            FluentTextInput::new_multiline(
+                init_prx.no_proxy.clone(),
+                "localhost\n127.0.0.1\n::1",
+                68.0,
+                false,
+                cx,
+            )
         });
         let custom_model_url_input = cx.new(|cx| {
             FluentTextInput::new("", "HuggingFace repo/URL, GitHub URL, or direct .bin/.onnx link...", false, cx)
@@ -309,14 +341,16 @@ impl SpeechTranslateApp {
         };
 
         if start_services {
-            // Cross-platform IPC server & optional OBS caption bridge
+            // Cross-platform IPC server & optional OBS caption bridge (with live diagnostics!)
             let state_ipc = Arc::clone(&state);
+            let ipc_debug = state.lock().ipc_debug.clone();
             let ipc_cancel = CancellationToken::new();
             if ipc_cfg.enabled {
                 let sock = ipc_cfg.socket_name.clone();
                 let cancel_clone = ipc_cancel.clone();
+                let dbg_ipc = ipc_debug.clone();
                 rt.spawn(async move {
-                    if let Ok(mut rx) = start_ipc_server(&sock, cancel_clone).await {
+                    if let Ok(mut rx) = start_ipc_server_with_debug(&sock, cancel_clone, Some(dbg_ipc)).await {
                         while let Some(call) = rx.recv().await {
                             let resp = handle_ipc_command(&state_ipc, call.command);
                             let _ = call.reply_tx.send(resp);
@@ -327,8 +361,9 @@ impl SpeechTranslateApp {
             if ipc_cfg.enable_obs_http_bridge {
                 let port = ipc_cfg.obs_bridge_port;
                 let cancel_obs = ipc_cancel.clone();
+                let dbg_obs = ipc_debug.clone();
                 rt.spawn(async move {
-                    let _ = start_obs_caption_bridge(port, sub_rx, cancel_obs).await;
+                    let _ = start_obs_caption_bridge_with_debug(port, sub_rx, cancel_obs, Some(dbg_obs)).await;
                 });
             }
 
@@ -392,6 +427,10 @@ impl SpeechTranslateApp {
                                         UiEvent::RunCustomTask(task_id) => {
                                             this.run_custom_task(&task_id, cx);
                                         }
+                                        UiEvent::ShowTranscribePage => {
+                                            this.navigate_to_page(NavPage::Transcribe, cx);
+                                            deferred_app_events.push(UiEvent::ShowMainWindow);
+                                        }
                                         // Window & app lifecycle actions run AFTER `weak.update` releases `SpeechTranslateApp`
                                         UiEvent::ToggleOverlay
                                         | UiEvent::ToggleQuickControl
@@ -427,6 +466,9 @@ impl SpeechTranslateApp {
                                 let perf_visible = this.active_page == NavPage::Settings
                                     && this.state.lock().settings_section == SettingsSection::Performance
                                     && tick_count % 12 == 0;
+                                let ipc_visible = this.active_page == NavPage::Settings
+                                    && this.state.lock().settings_section == SettingsSection::IpcBridge
+                                    && tick_count % 10 == 0;
 
                                 let active_stream = {
                                     let s = this.state.lock();
@@ -436,6 +478,7 @@ impl SpeechTranslateApp {
                                         || s.batch_running
                                         || s.updater.downloading
                                         || perf_visible
+                                        || ipc_visible
                                 };
                                 if dirty || active_stream {
                                     cx.notify();
@@ -624,6 +667,7 @@ impl SpeechTranslateApp {
             task_cmd_input,
             dropdown_search_input,
             tl_test_input,
+            tl_test_output_input,
             key_override_search_input,
             key_override_value_input,
             proxy_col_name_input,
@@ -646,6 +690,7 @@ impl SpeechTranslateApp {
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
             runtime_log_scroll_handle: ScrollHandle::new(),
+            ipc_log_scroll_handle: ScrollHandle::new(),
             hub_scroll_handle: ScrollHandle::new(),
             history_scroll_handle: ScrollHandle::new(),
             live_orig_scroll_handle: ScrollHandle::new(),
@@ -1652,6 +1697,9 @@ impl SpeechTranslateApp {
                 let mode = self.state.lock().config.overlay_mode;
                 SubtitleOverlayWindow::open(self.state.clone(), mode, cx);
             }
+            HotkeyAction::ToggleQuickControl => {
+                QuickControlWindow::toggle(self.state.clone(), cx);
+            }
             HotkeyAction::ToggleClickThrough => {
                 let mut s = self.state.lock();
                 let next = !s.config.overlay.click_through;
@@ -2059,58 +2107,6 @@ impl SpeechTranslateApp {
             btn
         }
     }
-
-    fn render_quick_action(
-        &self,
-        t: FluentTheme,
-        id: &'static str,
-        icon_name: &str,
-        label: &str,
-        active: bool,
-        show_label: bool,
-        guard: ActionGuard,
-        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let enabled = guard.enabled;
-        let tip = guard.tooltip;
-        let btn = div()
-            .id(id)
-            .h(px(34.0))
-            .px(if !show_label { px(0.0) } else { px(10.0) })
-            .rounded(px(5.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(show_label, |d| d.justify_start().gap(px(10.0)))
-            .when(!enabled, |d| d.opacity(0.42).cursor_default())
-            .when(enabled && active, |d| d.bg(rgba(0x22d3ee22)).cursor_pointer())
-            .when(enabled && !active, |d| {
-                d.cursor_pointer().hover(move |s| s.bg(rgba(0xffffff0a)))
-            })
-            .when(enabled, |d| d.on_click(cx.listener(on_click)))
-            .child(fluent_icon(
-                icon_name,
-                15.0,
-                if !enabled {
-                    t.text_muted
-                } else if active {
-                    t.accent
-                } else {
-                    t.text_secondary
-                },
-            ))
-            .when(show_label, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .whitespace_nowrap()
-                        .text_color(if active { t.accent } else { t.text_secondary })
-                        .child(label.to_string()),
-                )
-            });
-        with_fluent_tooltip(btn, t, tip, !enabled)
-    }
 }
 
 impl Render for SpeechTranslateApp {
@@ -2119,14 +2115,13 @@ impl Render for SpeechTranslateApp {
             theme_mode,
             mica,
             notice,
+            pending_confirm,
+            tl_test_out,
             pill_text,
             is_recording,
-            capture_mode,
             active_asr_label,
             deepl_status,
             anim_cfg,
-            mic_reason,
-            spk_reason,
         ) = {
             let mut s = self.state.lock();
             if s.notice.as_ref().map(|n| n.is_expired()).unwrap_or(false) {
@@ -2136,16 +2131,20 @@ impl Render for SpeechTranslateApp {
                 s.config.theme,
                 s.config.enable_mica_backdrop,
                 s.notice.clone(),
+                s.pending_confirm.clone(),
+                s.tl_test_output.clone(),
                 s.telemetry_snapshot.status_pill_text(),
                 s.is_recording,
-                s.config.capture_mode,
                 s.profiles.active_asr().dropdown_label(),
                 s.deepl_quota_status.clone(),
                 s.config.animations.clone(),
-                s.capture_readiness_reason(AudioCaptureMode::Microphone),
-                s.capture_readiness_reason(AudioCaptureMode::SystemLoopback),
             )
         };
+        set_current_tab_anim_progress(self.animator.tab_enter.value());
+        if self.tl_test_output_input.read(cx).value() != tl_test_out {
+            self.tl_test_output_input
+                .update(cx, |inp, cx| inp.set_value(tl_test_out, cx));
+        }
 
         // Track main window bounds for Tools Window Manager page
         {
@@ -2206,6 +2205,7 @@ impl Render for SpeechTranslateApp {
             &self.task_cmd_input,
             &self.dropdown_search_input,
             &self.tl_test_input,
+            &self.tl_test_output_input,
             &self.key_override_search_input,
             &self.key_override_value_input,
             &self.proxy_col_name_input,
@@ -2242,23 +2242,8 @@ impl Render for SpeechTranslateApp {
         let is_settings = self.active_page == NavPage::Settings;
         let show_top_pill = self.active_page.top_slot_index().is_some();
 
-        let mic_guard = if is_recording && capture_mode == AudioCaptureMode::Microphone {
-            ActionGuard::ready("Stop Mic Capture")
-        } else if let Some(r) = mic_reason {
-            ActionGuard::disabled(r)
-        } else {
-            ActionGuard::ready("Record Microphone")
-        };
-
-        let spk_guard = if is_recording && capture_mode == AudioCaptureMode::SystemLoopback {
-            ActionGuard::ready("Stop Speaker Capture")
-        } else if let Some(r) = spk_reason {
-            ActionGuard::disabled(r)
-        } else {
-            ActionGuard::ready("Record System Audio")
-        };
-
         div()
+            .relative()
             .size_full()
             .bg(t.bg_window)
             .text_color(t.text_primary)
@@ -2339,10 +2324,12 @@ impl Render for SpeechTranslateApp {
                     let mut s = this.state.lock();
                     let changed = s.open_dropdown.is_some()
                         || s.editing_toolbar_item_id.is_some()
-                        || s.hotkey_confirm_dialog.is_some();
+                        || s.hotkey_confirm_dialog.is_some()
+                        || s.pending_confirm.is_some();
                     s.open_dropdown = None;
                     s.editing_toolbar_item_id = None;
                     s.hotkey_confirm_dialog = None;
+                    s.pending_confirm = None;
                     if changed {
                         cx.notify();
                     }
@@ -2490,99 +2477,7 @@ impl Render for SpeechTranslateApp {
                                                         .bg(t.accent),
                                                 )
                                             }),
-                                    )
-                                    .child(div().my(px(6.0)).h(px(1.0)).bg(t.border_subtle))
-                                    .when(show_rail_labels, |d| {
-                                        d.child(section_label(t, "Capture actions"))
-                                    })
-                                    .child(self.render_quick_action(
-                                        t,
-                                        "qa-rec-mic",
-                                        "mic",
-                                        if is_recording
-                                            && capture_mode == AudioCaptureMode::Microphone
-                                        {
-                                            "Stop Mic Capture"
-                                        } else {
-                                            "Record Microphone"
-                                        },
-                                        is_recording
-                                            && capture_mode == AudioCaptureMode::Microphone,
-                                        show_rail_labels,
-                                        mic_guard,
-                                        |this, _, _, cx| {
-                                            this.state.lock().config.capture_mode =
-                                                AudioCaptureMode::Microphone;
-                                            this.toggle_live_recording(cx);
-                                        },
-                                        cx,
-                                    ))
-                                    .child(self.render_quick_action(
-                                        t,
-                                        "qa-rec-spk",
-                                        "speaker",
-                                        if is_recording
-                                            && capture_mode == AudioCaptureMode::SystemLoopback
-                                        {
-                                            "Stop Speaker Capture"
-                                        } else {
-                                            "Record System Audio"
-                                        },
-                                        is_recording
-                                            && capture_mode == AudioCaptureMode::SystemLoopback,
-                                        show_rail_labels,
-                                        spk_guard,
-                                        |this, _, _, cx| {
-                                            this.state.lock().config.capture_mode =
-                                                AudioCaptureMode::SystemLoopback;
-                                            this.toggle_live_recording(cx);
-                                        },
-                                        cx,
-                                    ))
-                                    .child(self.render_quick_action(
-                                        t,
-                                        "qa-overlay",
-                                        "overlay",
-                                        "Subtitle Overlay",
-                                        false,
-                                        show_rail_labels,
-                                        ActionGuard::ready("Open floating Subtitle Overlay"),
-                                        |this, _, _, cx| {
-                                            let mode = this.state.lock().config.overlay_mode;
-                                            SubtitleOverlayWindow::open(
-                                                this.state.clone(),
-                                                mode,
-                                                cx,
-                                            );
-                                        },
-                                        cx,
-                                    ))
-                                    .child(self.render_quick_action(
-                                        t,
-                                        "qa-editor-win",
-                                        "editor",
-                                        "Subtitle Editor Window",
-                                        false,
-                                        show_rail_labels,
-                                        ActionGuard::ready("Open dedicated Subtitle Editor window"),
-                                        |this, _, _, cx| {
-                                            SubtitleEditorWindow::open(this.state.clone(), cx);
-                                        },
-                                        cx,
-                                    ))
-                                    .child(self.render_quick_action(
-                                        t,
-                                        "qa-quick-control",
-                                        "gauge",
-                                        "Quick Control",
-                                        false,
-                                        show_rail_labels,
-                                        ActionGuard::ready("Toggle floating Quick Control window with dB meter"),
-                                        |this, _, _, cx| {
-                                            QuickControlWindow::toggle(this.state.clone(), cx);
-                                        },
-                                        cx,
-                                    )),
+                                    ),
                             )
                             // Bottom-pinned About & Settings
                             .child(
@@ -2764,6 +2659,110 @@ impl Render for SpeechTranslateApp {
                             .child(active_asr_label),
                     ),
             )
+            // Global window-level confirmation dialog overlay (Delete, Clear All, Duplicate, Reset)
+            .when_some(pending_confirm, |d, pc| {
+                let on_ok = pc.on_confirm.clone();
+                let danger = pc.danger;
+                d.child(
+                    div()
+                        .id("global-confirm-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000088))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.state.lock().pending_confirm = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .id("global-confirm-card")
+                                .w(px(420.0))
+                                .max_w(px(480.0))
+                                .p(px(20.0))
+                                .rounded(px(10.0))
+                                .bg(t.bg_popup)
+                                .border_1()
+                                .border_color(if danger { t.danger } else { t.border_control })
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(9.0))
+                                        .child(fluent_icon(
+                                            if danger { "trash" } else { "help" },
+                                            16.0,
+                                            if danger { t.danger } else { t.accent },
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(t.text_primary)
+                                                .child(pc.title),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .line_height(px(17.0))
+                                        .text_color(t.text_secondary)
+                                        .child(pc.body),
+                                )
+                                .child(
+                                    div()
+                                        .pt(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(8.0))
+                                        .child(
+                                            fluent_btn(t, false)
+                                                .id("global-confirm-cancel")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.state.lock().pending_confirm = None;
+                                                    cx.notify();
+                                                }))
+                                                .child("Cancel"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("global-confirm-ok")
+                                                .h(px(30.0))
+                                                .px(px(14.0))
+                                                .rounded(px(5.0))
+                                                .bg(if danger { t.danger } else { t.accent })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if danger { rgb(0xffffff) } else { t.accent_text })
+                                                .hover(move |s| s.opacity(0.9))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut s = this.state.lock();
+                                                    s.pending_confirm = None;
+                                                    on_ok(&mut s);
+                                                    cx.notify();
+                                                }))
+                                                .child(pc.confirm_label),
+                                        ),
+                                ),
+                        ),
+                )
+            })
     }
 }
 
