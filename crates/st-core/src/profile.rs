@@ -45,6 +45,177 @@ impl AsrBackendTab {
     }
 }
 
+/// Per-ASR-profile audio preprocessing & voice gating settings.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VoicePreprocessingPreset {
+    Balanced,
+    NoisyRoom,
+    QuietStudio,
+    MediaLoopback,
+    Raw,
+}
+
+impl VoicePreprocessingPreset {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Balanced,
+            Self::NoisyRoom,
+            Self::QuietStudio,
+            Self::MediaLoopback,
+            Self::Raw,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Balanced => "Balanced",
+            Self::NoisyRoom => "Noisy Room",
+            Self::QuietStudio => "Quiet Studio",
+            Self::MediaLoopback => "Media / Calls",
+            Self::Raw => "Raw (Off)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VoicePreprocessingConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub noise_suppression_enabled: bool,
+    #[serde(default = "default_ns_strength")]
+    pub noise_suppression_strength: f32,
+    #[serde(default = "default_true")]
+    pub high_pass_enabled: bool,
+    #[serde(default = "default_hp_hz")]
+    pub high_pass_hz: f32,
+    #[serde(default = "default_voice_thresh_db")]
+    pub voice_threshold_db: f32,
+    #[serde(default = "default_vad_prob")]
+    pub vad_threshold: f32,
+    #[serde(default = "default_true")]
+    pub auto_gain_enabled: bool,
+    #[serde(default)]
+    pub input_gain_db: f32,
+    #[serde(default = "default_target_rms_db")]
+    pub target_rms_db: f32,
+    #[serde(default = "default_min_speech_ms")]
+    pub min_speech_ms: u32,
+    #[serde(default = "default_min_silence_ms")]
+    pub min_silence_ms: u32,
+    #[serde(default = "default_max_seg_secs")]
+    pub max_segment_secs: u32,
+}
+
+fn default_ns_strength() -> f32 { 0.45 }
+fn default_hp_hz() -> f32 { 85.0 }
+fn default_voice_thresh_db() -> f32 { -42.0 }
+fn default_vad_prob() -> f32 { 0.55 }
+fn default_target_rms_db() -> f32 { -20.0 }
+fn default_min_speech_ms() -> u32 { 250 }
+fn default_min_silence_ms() -> u32 { 380 }
+fn default_max_seg_secs() -> u32 { 6 }
+
+impl Default for VoicePreprocessingConfig {
+    fn default() -> Self {
+        Self::from_preset(VoicePreprocessingPreset::Balanced)
+    }
+}
+
+impl VoicePreprocessingConfig {
+    pub fn from_preset(preset: VoicePreprocessingPreset) -> Self {
+        match preset {
+            VoicePreprocessingPreset::Balanced => Self {
+                enabled: true,
+                noise_suppression_enabled: true,
+                noise_suppression_strength: 0.45,
+                high_pass_enabled: true,
+                high_pass_hz: 85.0,
+                voice_threshold_db: -42.0,
+                vad_threshold: 0.55,
+                auto_gain_enabled: true,
+                input_gain_db: 0.0,
+                target_rms_db: -20.0,
+                min_speech_ms: 250,
+                min_silence_ms: 380,
+                max_segment_secs: 6,
+            },
+            VoicePreprocessingPreset::NoisyRoom => Self {
+                enabled: true,
+                noise_suppression_enabled: true,
+                noise_suppression_strength: 0.80,
+                high_pass_enabled: true,
+                high_pass_hz: 120.0,
+                voice_threshold_db: -34.0,
+                vad_threshold: 0.65,
+                auto_gain_enabled: true,
+                input_gain_db: 2.0,
+                target_rms_db: -18.0,
+                min_speech_ms: 280,
+                min_silence_ms: 400,
+                max_segment_secs: 5,
+            },
+            VoicePreprocessingPreset::QuietStudio => Self {
+                enabled: true,
+                noise_suppression_enabled: false,
+                noise_suppression_strength: 0.20,
+                high_pass_enabled: true,
+                high_pass_hz: 70.0,
+                voice_threshold_db: -48.0,
+                vad_threshold: 0.45,
+                auto_gain_enabled: true,
+                input_gain_db: 0.0,
+                target_rms_db: -20.0,
+                min_speech_ms: 220,
+                min_silence_ms: 360,
+                max_segment_secs: 6,
+            },
+            VoicePreprocessingPreset::MediaLoopback => Self {
+                enabled: true,
+                noise_suppression_enabled: true,
+                noise_suppression_strength: 0.25,
+                high_pass_enabled: true,
+                high_pass_hz: 60.0,
+                voice_threshold_db: -45.0,
+                vad_threshold: 0.50,
+                auto_gain_enabled: true,
+                input_gain_db: 0.0,
+                target_rms_db: -19.0,
+                min_speech_ms: 240,
+                min_silence_ms: 340,
+                max_segment_secs: 5,
+            },
+            VoicePreprocessingPreset::Raw => Self {
+                enabled: false,
+                noise_suppression_enabled: false,
+                noise_suppression_strength: 0.0,
+                high_pass_enabled: false,
+                high_pass_hz: 80.0,
+                voice_threshold_db: -46.0,
+                vad_threshold: 0.50,
+                auto_gain_enabled: false,
+                input_gain_db: 0.0,
+                target_rms_db: -20.0,
+                min_speech_ms: 250,
+                min_silence_ms: 400,
+                max_segment_secs: 6,
+            },
+        }
+    }
+
+    pub fn to_live_vad_config(&self, enabled: bool) -> crate::config::VadConfig {
+        crate::config::VadConfig {
+            enabled,
+            threshold: self.vad_threshold.clamp(0.15, 0.95),
+            min_speech_ms: self.min_speech_ms.clamp(80, 1500),
+            min_silence_ms: self.min_silence_ms.clamp(150, 1500),
+            max_segment_secs: self.max_segment_secs.clamp(2, 30),
+            energy_gate_db: self.voice_threshold_db.clamp(-70.0, -10.0),
+        }
+    }
+}
+
 /// A user-configurable ASR engine profile — each entry appears directly in the main window's
 /// ASR Engine ComboBox (e.g. `[whisper.cpp · GPU] Large-v3-Turbo (Q5_0)`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -71,6 +242,8 @@ pub struct AsrEngineProfile {
     pub enable_forced_alignment: bool,
     #[serde(default)]
     pub enable_diarization: bool,
+    #[serde(default)]
+    pub preprocessing: VoicePreprocessingConfig,
     /// Multi-select list of Hallucination Filter Pack IDs applied to this ASR profile.
     #[serde(default = "default_hallucination_pack_ids")]
     pub hallucination_pack_ids: Vec<String>,
@@ -223,6 +396,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: default_hallucination_pack_ids(),
                 verified: false,
             },
@@ -238,6 +412,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: true,
                 enable_diarization: false,
+                preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: default_hallucination_pack_ids(),
                 verified: false,
             },
@@ -253,6 +428,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: default_hallucination_pack_ids(),
                 verified: false,
             },
@@ -268,6 +444,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: vec!["base-filter".into()],
                 verified: false,
             },
@@ -283,6 +460,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: vec!["base-filter".into()],
                 verified: false,
             },
@@ -298,6 +476,7 @@ impl Default for ProfileStore {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: default_hallucination_pack_ids(),
                 verified: false,
             },

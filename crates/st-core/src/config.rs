@@ -1706,6 +1706,10 @@ pub struct AppConfig {
     pub notify_on_minimize_to_tray: bool,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_true_cfg")]
+    pub audio_meter_expanded: bool,
+    #[serde(default = "default_true_cfg")]
+    pub quick_control_always_on_top: bool,
 }
 
 impl Default for AppConfig {
@@ -1772,6 +1776,8 @@ impl Default for AppConfig {
             system_integration: SystemIntegrationConfig::default(),
             notify_on_minimize_to_tray: false,
             onboarding_completed: false,
+            audio_meter_expanded: true,
+            quick_control_always_on_top: true,
         }
     }
 }

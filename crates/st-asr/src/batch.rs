@@ -93,10 +93,15 @@ pub async fn process_media_file(
         }
     };
 
-    send_prog("VAD silence-boundary chunking...", 0, 1);
-    let mut vad_cfg = config.audio.vad.clone();
+    send_prog("Preprocessing & VAD silence-boundary chunking...", 0, 1);
+    let mut processed_pcm = decoded_audio.pcm_16khz.clone();
+    if asr_profile.preprocessing.enabled {
+        let mut dsp = st_audio::VoicePreprocessor::new(asr_profile.preprocessing.clone(), 16_000);
+        dsp.process_buffer(&mut processed_pcm);
+    }
+    let mut vad_cfg = asr_profile.preprocessing.to_live_vad_config(asr_profile.enable_vad);
     vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.max(25);
-    let chunks = segment_decoded_audio(&decoded_audio.pcm_16khz, vad_cfg);
+    let chunks = segment_decoded_audio(&processed_pcm, vad_cfg);
     let total_chunks = chunks.len().max(1);
 
     let title = path

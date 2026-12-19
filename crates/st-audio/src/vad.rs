@@ -38,6 +38,10 @@ impl SpeechSegmenter {
         }
     }
 
+    pub fn update_config(&mut self, cfg: VadConfig) {
+        self.cfg = cfg;
+    }
+
     /// Push mono 16kHz f32 samples; returns `(latest_metrics, completed_segments)`.
     pub fn push_samples(
         &mut self,
