@@ -6258,6 +6258,7 @@ name = "st-app"
 version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui",
  "gpui_platform",
  "parking_lot",

@@ -1,10 +1,14 @@
 use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::fluent::*;
 use crate::history_window::HistorySessionWindow;
-use crate::state::HistoryRecord;
+use crate::state::{HistoryRecord, InfoSeverity};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use st_core::HistorySession;
+use st_core::{ExportFormat, ExportOptions, HistorySession, Segment, Transcript, export_transcript_to_file};
+use std::sync::Arc;
 
 fn fmt_ts_short(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
@@ -263,6 +267,90 @@ pub fn render_history_page(
                                     .child(preview),
                             ),
                     )
+                    .child({
+                        let sess_exp = sess.clone();
+                        let entries_exp = entries.clone();
+                        combo_trigger_with_leading(
+                            t,
+                            Some(fluent_icon("export", 12.0, t.text_primary).into_any_element()),
+                            "Export",
+                            false,
+                        )
+                        .id(SharedString::from(format!("hist-exp-fmt-{sid}")))
+                        .w(px(94.0))
+                        .h(px(28.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let opts: Vec<DropdownOption> = ExportFormat::all()
+                                    .iter()
+                                    .map(|f| {
+                                        DropdownOption::simple(
+                                            f.extension(),
+                                            format!("Export .{}", f.extension().to_uppercase()),
+                                            false,
+                                        )
+                                    })
+                                    .collect();
+                                let sess_c = sess_exp.clone();
+                                let entries_c = entries_exp.clone();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 175.0),
+                                        width: 175.0,
+                                        max_height: 290.0,
+                                        searchable: false,
+                                        options: opts,
+                                        on_select: Arc::new(move |ext| {
+                                            let Some(fmt) = ExportFormat::all()
+                                                .iter()
+                                                .copied()
+                                                .find(|f| f.extension() == ext)
+                                            else {
+                                                return;
+                                            };
+                                            let mut tr = Transcript::new(
+                                                sess_c.title.clone(),
+                                                sess_c.from_lang.to_lowercase(),
+                                            );
+                                            let mut cur = 0u64;
+                                            for r in &entries_c {
+                                                let dur = ((r.query.chars().count() as u64) * 75).clamp(1800, 6000);
+                                                let mut seg = Segment::new(cur, cur + dur, r.query.clone());
+                                                if !r.result.trim().is_empty() {
+                                                    seg.translated_text = Some(r.result.clone());
+                                                }
+                                                if !r.speaker_label.is_empty() {
+                                                    tr.ensure_speaker(&r.speaker_label);
+                                                    seg.speaker_id = Some(r.speaker_label.clone());
+                                                }
+                                                tr.segments.push(seg);
+                                                cur += dur + 250;
+                                            }
+                                            let mut s = st_cb.lock();
+                                            let dir = s.paths.exports_dir.clone();
+                                            let stem = sess_c.title.replace([' ', ':', '/', '\\', '|', '*', '?', '"', '<', '>'], "_");
+                                            let eopts = ExportOptions {
+                                                use_translated: false,
+                                                bilingual: !sess_c.to_lang.is_empty(),
+                                                include_speaker_labels: sess_c.diarized,
+                                                max_chars_per_cue: None,
+                                            };
+                                            match export_transcript_to_file(&tr, &dir, &stem, fmt, &eopts) {
+                                                Ok(p) => s.set_notice(InfoSeverity::Success, format!("Exported .{} -> {}", fmt.extension().to_uppercase(), p.display())),
+                                                Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),
+                                            }
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        )
+                    })
                     .child(
                         fluent_btn(t, false)
                             .id(SharedString::from(format!("hist-det-{sid}")))

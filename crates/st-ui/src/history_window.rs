@@ -1,3 +1,6 @@
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::platform::apply_fluent_window_backdrop;
@@ -21,6 +24,12 @@ pub struct HistorySessionWindow {
 
 impl HistorySessionWindow {
     pub fn open(state: Arc<Mutex<AppState>>, session_id: String, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, session_id, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, session_id: String, cx: &mut App) {
         if let Some(prev) = state.lock().history_session_win.take() {
             let _ = prev.update(cx, |_, win, _| win.remove_window());
         }
@@ -465,43 +474,87 @@ impl Render for HistorySessionWindow {
                             .items_center()
                             .gap(px(6.0))
                             .child(
-                                fluent_btn(t, false)
-                                    .id("hsw-export-srt")
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        let mut tr = Transcript::new(
-                                            sess_exp.title.clone(),
-                                            sess_exp.from_lang.to_lowercase(),
+                                combo_trigger_with_leading(
+                                    t,
+                                    Some(fluent_icon("export", 12.0, t.text_primary).into_any_element()),
+                                    "Export...",
+                                    false,
+                                )
+                                .id("hsw-export-all")
+                                .w(px(114.0))
+                                .h(px(30.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let opts: Vec<DropdownOption> = ExportFormat::all()
+                                            .iter()
+                                            .map(|f| {
+                                                DropdownOption::simple(
+                                                    f.extension(),
+                                                    format!("Export as .{}", f.extension().to_uppercase()),
+                                                    false,
+                                                )
+                                            })
+                                            .collect();
+                                        let sess_c = sess_exp.clone();
+                                        let entries_c = entries_exp.clone();
+                                        let title_c = sess_title.clone();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 185.0),
+                                                width: 185.0,
+                                                max_height: 290.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |ext| {
+                                                    let Some(fmt) = ExportFormat::all()
+                                                        .iter()
+                                                        .copied()
+                                                        .find(|f| f.extension() == ext)
+                                                    else {
+                                                        return;
+                                                    };
+                                                    let mut tr = Transcript::new(
+                                                        sess_c.title.clone(),
+                                                        sess_c.from_lang.to_lowercase(),
+                                                    );
+                                                    let mut cur = 0u64;
+                                                    for r in &entries_c {
+                                                        let dur = ((r.query.chars().count() as u64) * 75).clamp(1800, 6000);
+                                                        let mut seg = Segment::new(cur, cur + dur, r.query.clone());
+                                                        if !r.result.trim().is_empty() {
+                                                            seg.translated_text = Some(r.result.clone());
+                                                        }
+                                                        if !r.speaker_label.is_empty() {
+                                                            tr.ensure_speaker(&r.speaker_label);
+                                                            seg.speaker_id = Some(r.speaker_label.clone());
+                                                        }
+                                                        tr.segments.push(seg);
+                                                        cur += dur + 250;
+                                                    }
+                                                    let mut s = st_cb.lock();
+                                                    let dir = s.paths.exports_dir.clone();
+                                                    let stem = title_c.replace([' ', ':', '/', '\\', '|', '*', '?', '"', '<', '>'], "_");
+                                                    let eopts = ExportOptions {
+                                                        use_translated: false,
+                                                        bilingual: !sess_c.to_lang.is_empty(),
+                                                        include_speaker_labels: sess_c.diarized,
+                                                        max_chars_per_cue: None,
+                                                    };
+                                                    match export_transcript_to_file(&tr, &dir, &stem, fmt, &eopts) {
+                                                        Ok(p) => s.set_notice(InfoSeverity::Success, format!("Exported .{} -> {}", fmt.extension().to_uppercase(), p.display())),
+                                                        Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),
+                                                    }
+                                                }),
+                                            },
+                                            cx,
                                         );
-                                        let mut cur = 0u64;
-                                        for r in &entries_exp {
-                                            let dur = ((r.query.chars().count() as u64) * 75).clamp(1800, 6000);
-                                            let mut seg = Segment::new(cur, cur + dur, r.query.clone());
-                                            if !r.result.trim().is_empty() {
-                                                seg.translated_text = Some(r.result.clone());
-                                            }
-                                            if !r.speaker_label.is_empty() {
-                                                tr.ensure_speaker(&r.speaker_label);
-                                                seg.speaker_id = Some(r.speaker_label.clone());
-                                            }
-                                            tr.segments.push(seg);
-                                            cur += dur + 250;
-                                        }
-                                        let mut s = this.state.lock();
-                                        let dir = s.paths.exports_dir.clone();
-                                        let stem = sess_title.replace([' ', ':', '/', '\\'], "_");
-                                        let opts = ExportOptions {
-                                            use_translated: false,
-                                            bilingual: !sess_exp.to_lang.is_empty(),
-                                            include_speaker_labels: sess_exp.diarized,
-                                            max_chars_per_cue: None,
-                                        };
-                                        match export_transcript_to_file(&tr, &dir, &stem, ExportFormat::Srt, &opts) {
-                                            Ok(p) => s.set_notice(InfoSeverity::Success, format!("Exported SRT -> {}", p.display())),
-                                            Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),
-                                        }
-                                    }))
-                                    .child(fluent_icon("export", 12.0, t.text_primary))
-                                    .child("Export SRT"),
+                                    }),
+                                ),
                             )
                             .child(
                                 fluent_btn(t, true)

@@ -84,6 +84,7 @@ pub struct SpeechTranslateApp {
     pub hub_search_input: Entity<FluentTextInput>,
     pub history_search_input: Entity<FluentTextInput>,
     pub speaker_rename_input: Entity<FluentTextInput>,
+    pub tp_newline_repl_input: Entity<FluentTextInput>,
     pub settings_scroll_handle: ScrollHandle,
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
@@ -284,6 +285,15 @@ impl SpeechTranslateApp {
         });
         let speaker_rename_input = cx.new(|cx| {
             FluentTextInput::new("", "Speaker name (e.g. Alice)...", false, cx)
+        });
+        let init_nl_repl = state
+            .lock()
+            .config
+            .text_processing
+            .newline_replacement
+            .clone();
+        let tp_newline_repl_input = cx.new(|cx| {
+            FluentTextInput::new(init_nl_repl, "Replacement (e.g. single space)", false, cx)
         });
 
         let hotkeys = if start_services {
@@ -499,6 +509,7 @@ impl SpeechTranslateApp {
                                                 });
                                             }
                                             st_ev.lock().quitting = true;
+                                            st_asr::stop_whisper_server();
                                             app.quit();
                                         }
                                         _ => {}
@@ -564,6 +575,7 @@ impl SpeechTranslateApp {
             hub_search_input,
             history_search_input,
             speaker_rename_input,
+            tp_newline_repl_input,
             settings_scroll_handle: ScrollHandle::new(),
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
@@ -1624,13 +1636,15 @@ impl SpeechTranslateApp {
                 s.end_history_session(&sid);
             }
             s.is_recording = false;
+            s.live_stage = None;
+            s.live_queue_depth = 0;
             s.play_sound("capture_stop");
             s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
             cx.notify();
             return;
         }
 
-        let (mode, pref_dev, vad_cfg, rt, asr_label, asr_model_id, rt_dir, diar_cfg, reset_gen_arc) = {
+        let (mode, pref_dev, vad_cfg, rt, asr_label, asr_model_id, asr_model_path, prefer_gpu, cpu_threads, rt_dir, rt_mode, diar_cfg, reset_gen_arc) = {
             let s = self.state.lock();
             let mode = s.config.capture_mode;
             if let Some(reason) = s.capture_readiness_reason(mode) {
@@ -1646,6 +1660,15 @@ impl SpeechTranslateApp {
             let asr = s.profiles.active_asr();
             let mut vad_cfg = s.config.audio.vad.clone();
             vad_cfg.enabled = s.effective_vad();
+            // Keep live mode snappy instead of waiting up to 12s before flushing speech!
+            vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.clamp(2, 6);
+            vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(200, 420);
+            let model_path = s
+                .registry
+                .get(&asr.model_id)
+                .filter(|m| m.spec.runtime == st_core::ModelRuntime::WhisperCpp)
+                .and_then(|m| s.registry.primary_file_for(&m.spec));
+            let prefer_gpu = !matches!(asr.params.device, st_core::ComputeDevice::Cpu);
             (
                 mode,
                 dev,
@@ -1653,7 +1676,11 @@ impl SpeechTranslateApp {
                 s.tokio_rt.clone(),
                 asr.dropdown_label(),
                 asr.model_id.clone(),
+                model_path,
+                prefer_gpu,
+                asr.params.cpu_threads,
                 s.paths.runtimes_dir.clone(),
+                s.config.runtime_resolution_mode,
                 s.config.diarization.clone(),
                 s.diarizer_reset_gen.clone(),
             )
@@ -1674,9 +1701,17 @@ impl SpeechTranslateApp {
                 let init_reset_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
                 {
                     let mut s = self.state.lock();
+                    // Automatically clear current live boxes on every new live task start
+                    s.clear_live_subtitles();
                     s.capture_handle = Some(handle);
                     s.recording_cancel = Some(cancel.clone());
                     s.is_recording = true;
+                    s.live_queue_depth = 0;
+                    s.live_stage = Some(if asr_model_path.is_some() {
+                        "Loading Whisper model into GPU/memory...".into()
+                    } else {
+                        "Listening...".into()
+                    });
                     let kind = match mode {
                         AudioCaptureMode::Microphone => "live_mic",
                         AudioCaptureMode::SystemLoopback => "live_speaker",
@@ -1700,6 +1735,39 @@ impl SpeechTranslateApp {
                     );
                 }
 
+                // Pre-warm persistent whisper-server immediately so utterances transcribe in ~100-250ms
+                let st_warm = Arc::clone(&self.state);
+                if let Some(mpath) = asr_model_path {
+                    let rt_dir_w = rt_dir.clone();
+                    rt.spawn(async move {
+                        match st_asr::warm_whisper_server(
+                            &mpath,
+                            &rt_dir_w,
+                            rt_mode,
+                            prefer_gpu,
+                            cpu_threads,
+                        )
+                        .await
+                        {
+                            Ok(dev) => {
+                                let mut s = st_warm.lock();
+                                if s.is_recording {
+                                    s.live_stage = Some(format!("Listening · Model warm ({dev})"));
+                                    s.notify_ui();
+                                }
+                            }
+                            Err(e) => {
+                                let mut s = st_warm.lock();
+                                if s.is_recording {
+                                    s.live_stage = Some("Listening (CLI fallback)".into());
+                                    s.push_log("WARN", "st_asr::whisper", format!("Warm server unavailable: {e}"));
+                                    s.notify_ui();
+                                }
+                            }
+                        }
+                    });
+                }
+
                 let state_worker = Arc::clone(&self.state);
                 rt.spawn(async move {
                     let mut diarizer = OnlineSpeakerClusterer::new(
@@ -1720,6 +1788,12 @@ impl SpeechTranslateApp {
                                 process_live_segment(&state_worker, &mut diarizer, captured).await;
                             }
                         }
+                    }
+                    let mut s = state_worker.lock();
+                    if !s.is_recording {
+                        s.live_stage = None;
+                        s.live_queue_depth = 0;
+                        s.notify_ui();
                     }
                 });
             }
@@ -1960,6 +2034,7 @@ impl Render for SpeechTranslateApp {
             &self.hub_search_input,
             &self.history_search_input,
             &self.speaker_rename_input,
+            &self.tp_newline_repl_input,
         ] {
             input.update(cx, |inp, _| inp.set_theme_mode(theme_mode));
         }
@@ -2550,10 +2625,14 @@ async fn process_live_segment(
         hal_packs,
         use_filter,
         use_dedupe,
+        text_proc_cfg,
         rt_dir,
         rt_mode,
     ) = {
-        let s = state.lock();
+        let mut s = state.lock();
+        s.live_queue_depth += 1;
+        s.live_stage = Some("Transcribing speech...".into());
+        s.notify_ui();
         let mut asr_prof = s.profiles.active_asr().clone();
         // Apply session-only runtime overrides (never modifies saved profile!)
         asr_prof.enable_vad = s.effective_vad();
@@ -2637,6 +2716,7 @@ async fn process_live_segment(
             s.hallucination_packs.clone(),
             s.config.enable_hallucination_filter,
             s.config.enable_repetition_removal,
+            s.config.text_processing.clone(),
             s.paths.runtimes_dir.clone(),
             s.config.runtime_resolution_mode,
         )
@@ -2663,6 +2743,10 @@ async fn process_live_segment(
     {
         Ok(out) => {
             let mut segments = out.segments;
+            for seg in &mut segments {
+                seg.text = st_core::apply_text_processing(&seg.text, &text_proc_cfg);
+            }
+            segments.retain(|seg| !seg.text.is_empty());
             if use_filter {
                 let lang = out.detected_language.as_deref().unwrap_or(&source_lang);
                 segments.retain(|seg| {
@@ -2678,10 +2762,22 @@ async fn process_live_segment(
                 segments = remove_repetitions(segments, 1);
             }
             if segments.is_empty() {
+                let mut s = state.lock();
+                s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
+                s.live_last_inference_ms = Some(out.inference_ms);
+                if s.is_recording {
+                    s.live_stage = Some("Listening...".into());
+                }
+                s.notify_ui();
                 return;
             }
 
             if enable_translate && tl_profile.kind != TranslatorKind::WhisperNativeToEnglish {
+                {
+                    let mut s = state.lock();
+                    s.live_stage = Some(format!("Translating -> {}...", target_lang.to_uppercase()));
+                    s.notify_ui();
+                }
                 let texts: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
                 let prompt = if tl_profile.system_template.is_empty() {
                     None
@@ -2707,6 +2803,13 @@ async fn process_live_segment(
             let mut speak_batch = Vec::new();
             {
                 let mut s = state.lock();
+                s.live_last_inference_ms = Some(out.inference_ms);
+                s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
+                s.live_stage = if s.is_recording {
+                    Some(format!("Listening · Last chunk {} ms", out.inference_ms))
+                } else {
+                    None
+                };
                 s.telemetry.record_inference(
                     spec.display_name.clone(),
                     out.accelerator,
@@ -2815,9 +2918,12 @@ async fn process_live_segment(
             }
         }
         Err(e) => {
-            state
-                .lock()
-                .set_notice(InfoSeverity::Warning, format!("ASR: {e}"));
+            let mut s = state.lock();
+            s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
+            if s.is_recording {
+                s.live_stage = Some("Listening (last chunk failed)".into());
+            }
+            s.set_notice(InfoSeverity::Warning, format!("ASR: {e}"));
         }
     }
 }

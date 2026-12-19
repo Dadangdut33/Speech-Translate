@@ -23,6 +23,9 @@ pub fn render_transcribe_page(
 ) -> Div {
     let (
         is_recording,
+        live_stage,
+        live_queue_depth,
+        live_last_inf_ms,
         capture_mode,
         active_asr,
         ready_asr_profiles,
@@ -79,6 +82,9 @@ pub fn render_transcribe_page(
             .unwrap_or_else(|| "System Default Output".into());
         (
             s.is_recording,
+            s.live_stage.clone(),
+            s.live_queue_depth,
+            s.live_last_inference_ms,
             s.config.capture_mode,
             s.profiles.active_asr().clone(),
             s.ready_asr_profiles(),
@@ -474,6 +480,32 @@ pub fn render_transcribe_page(
                 ))
                 .child(guarded_icon_btn(
                     t,
+                    "tb-toggle-translate",
+                    "translate",
+                    enable_translate,
+                    ActionGuard::ready(if enable_translate {
+                        "Translate Mode: ON — click to switch to ASR-only transcription"
+                    } else {
+                        "ASR-Only Mode (Translation OFF) — click to enable translation"
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.config.enable_translate = !s.config.enable_translate;
+                        let on = s.config.enable_translate;
+                        s.save_all();
+                        s.set_notice(
+                            crate::state::InfoSeverity::Info,
+                            if on {
+                                "Translation enabled (Transcribe + Translate)."
+                            } else {
+                                "Translation disabled — running in ASR-only mode."
+                            },
+                        );
+                        cx.notify();
+                    }),
+                ))
+                .child(guarded_icon_btn(
+                    t,
                     "tb-settings",
                     "settings",
                     false,
@@ -537,77 +569,6 @@ pub fn render_transcribe_page(
                                 ),
                         ),
                 )
-                .child(with_fluent_tooltip(
-                    div()
-                        .id("tb-toggle-translate")
-                        .flex_shrink_0()
-                        .h(px(32.0))
-                        .px(px(10.0))
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(if enable_translate {
-                            t.accent
-                        } else {
-                            t.border_control
-                        })
-                        .bg(if enable_translate {
-                            rgba(0x22d3ee22)
-                        } else {
-                            t.bg_control
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.bg_control_hover))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.enable_translate = !s.config.enable_translate;
-                            let on = s.config.enable_translate;
-                            s.save_all();
-                            s.set_notice(
-                                crate::state::InfoSeverity::Info,
-                                if on {
-                                    "Translation enabled (Transcribe + Translate)."
-                                } else {
-                                    "Translation disabled — running in ASR-only mode."
-                                },
-                            );
-                            cx.notify();
-                        }))
-                        .child(fluent_icon(
-                            "translate",
-                            13.0,
-                            if enable_translate {
-                                t.accent
-                            } else {
-                                t.text_muted
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if enable_translate {
-                                    t.accent
-                                } else {
-                                    t.text_secondary
-                                })
-                                .whitespace_nowrap()
-                                .child(if enable_translate {
-                                    "Translate"
-                                } else {
-                                    "ASR Only"
-                                }),
-                        ),
-                    t,
-                    if enable_translate {
-                        "Translation is ON — click to switch to ASR-only transcription"
-                    } else {
-                        "ASR-only mode (Translation is OFF) — click to enable translation"
-                    },
-                    false,
-                ))
                 .child(
                     div()
                         .flex_1()
@@ -1106,24 +1067,94 @@ pub fn render_transcribe_page(
                     }),
             )
         })
-        .when(is_recording, |d| {
+        .when(is_recording || live_stage.is_some(), |d| {
+            let stage_txt = live_stage
+                .clone()
+                .unwrap_or_else(|| if metrics.is_speech { "Speech detected...".into() } else { "Listening...".into() });
+            let dot_col = if stage_txt.contains("Loading")
+                || stage_txt.contains("Transcribing")
+                || stage_txt.contains("Translating")
+                || stage_txt.contains("Speaking")
+            {
+                t.accent
+            } else if metrics.is_speech {
+                t.success
+            } else {
+                t.text_muted
+            };
             d.child(
                 div()
-                    .h(px(4.0))
-                    .w_full()
-                    .rounded(px(999.0))
-                    .bg(t.bg_input)
-                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
                     .child(
                         div()
-                            .h_full()
-                            .w(relative(meter_pct))
-                            .bg(if metrics.is_speech {
-                                t.accent
-                            } else {
-                                t.text_muted
-                            }),
-                    ),
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(t.bg_card)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(dot_col))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(t.text_primary)
+                                            .child(stage_txt),
+                                    )
+                                    .when(live_queue_depth > 0, |r| {
+                                        r.child(badge(
+                                            rgba(0xfacc1520),
+                                            t.warning,
+                                            format!("{live_queue_depth} queued"),
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .text_size(px(10.5))
+                                    .text_color(t.text_muted)
+                                    .when_some(live_last_inf_ms, |r, ms| {
+                                        r.child(format!("Last inference: {ms} ms"))
+                                    })
+                                    .when(is_recording, |r| {
+                                        r.child(format!("{:.0} dB", metrics.rms_db))
+                                    }),
+                            ),
+                    )
+                    .when(is_recording, |outer| {
+                        outer.child(
+                            div()
+                                .h(px(4.0))
+                                .w_full()
+                                .rounded(px(999.0))
+                                .bg(t.bg_input)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(meter_pct))
+                                        .bg(if metrics.is_speech {
+                                            t.accent
+                                        } else {
+                                            t.text_muted
+                                        }),
+                                ),
+                        )
+                    }),
             )
         })
         // Resizable Top / Bottom Split Pane (or full-height ASR-only panel when translation is off)

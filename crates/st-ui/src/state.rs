@@ -401,6 +401,9 @@ pub struct AppState {
     pub recording_cancel: Option<CancellationToken>,
     pub is_recording: bool,
     pub live_transcript: Transcript,
+    pub live_stage: Option<String>,
+    pub live_queue_depth: usize,
+    pub live_last_inference_ms: Option<u64>,
     pub diarizer_reset_gen: Arc<AtomicU64>,
     pub editing_speaker_id: Option<String>,
     pub last_s2s_spoken: Option<String>,
@@ -450,6 +453,8 @@ pub struct AppState {
     pub overlay_last_hover_at: Option<std::time::Instant>,
     pub editor_win: Option<AnyWindowHandle>,
     pub history_session_win: Option<AnyWindowHandle>,
+    pub changelog_win: Option<AnyWindowHandle>,
+    pub onboarding_win: Option<AnyWindowHandle>,
     pub dropdown_popup_win: Option<AnyWindowHandle>,
     pub task_editor_win: Option<AnyWindowHandle>,
     pub toolbar_editor_win: Option<AnyWindowHandle>,
@@ -632,6 +637,9 @@ impl AppState {
             recording_cancel: None,
             is_recording: false,
             live_transcript: Transcript::new("Live Session", "auto"),
+            live_stage: None,
+            live_queue_depth: 0,
+            live_last_inference_ms: None,
             diarizer_reset_gen: Arc::new(AtomicU64::new(0)),
             editing_speaker_id: None,
             last_s2s_spoken: None,
@@ -680,6 +688,8 @@ impl AppState {
             overlay_last_hover_at: None,
             editor_win: None,
             history_session_win: None,
+            changelog_win: None,
+            onboarding_win: None,
             dropdown_popup_win: None,
             task_editor_win: None,
             toolbar_editor_win: None,
@@ -1660,6 +1670,9 @@ impl AppState {
 
     pub fn clear_live_subtitles(&mut self) {
         self.live_transcript.segments.clear();
+        self.live_transcript.speakers.clear();
+        self.editing_speaker_id = None;
+        self.diarizer_reset_gen.fetch_add(1, Ordering::Relaxed);
         let _ = self.subtitle_broadcast.send(String::new());
         self.push_log("INFO", "st_ui::overlay", "Cleared live subtitles");
         self.notify_ui();

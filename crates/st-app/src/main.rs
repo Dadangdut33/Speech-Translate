@@ -5,13 +5,66 @@ use std::time::Duration;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+fn prune_old_logs(logs_dir: &std::path::Path, retention_days: u32) {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(Duration::from_secs(retention_days.max(1) as u64 * 86_400));
+    let Some(cutoff) = cutoff else { return };
+    if let Ok(entries) = std::fs::read_dir(logs_dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) == Some("log") {
+                if let Ok(meta) = p.metadata() {
+                    if let Ok(modified) = meta.modified() {
+                        if modified < cutoff {
+                            let _ = std::fs::remove_file(&p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,st_core=debug,st_audio=debug,st_asr=debug".into()),
+    let boot = st_core::AppPaths::resolve(None, None);
+    let startup_cfg = st_core::AppConfig::load_or_create(&boot.config_file());
+    let logs_dir = startup_cfg.paths().logs_dir;
+    let level_str = startup_cfg.logging.log_level.to_lowercase();
+    let filter_spec = if startup_cfg.logging.suppress_third_party {
+        format!(
+            "warn,speech_translate={level_str},st_core={level_str},st_audio={level_str},st_asr={level_str},st_models={level_str},st_translate={level_str},st_tts={level_str},st_ui={level_str}"
         )
-        .init();
+    } else {
+        level_str
+    };
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(filter_spec));
+
+    if startup_cfg.logging.write_to_disk {
+        let _ = std::fs::create_dir_all(&logs_dir);
+        prune_old_logs(&logs_dir, startup_cfg.logging.rotation_days);
+        let log_file_path = logs_dir.join(format!(
+            "speech-translate-{}.log",
+            chrono::Local::now().format("%Y-%m-%d")
+        ));
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file_path)
+        {
+            tracing_subscriber::fmt()
+                .with_env_filter(env_filter)
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .init();
+        } else {
+            tracing_subscriber::fmt().with_env_filter(env_filter).init();
+        }
+    } else {
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    }
+
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
 
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -20,10 +73,7 @@ fn main() -> anyhow::Result<()> {
 
     // Fast single-instance check BEFORE heavy init (audio/GPU/SQLite):
     // if an instance is already listening on our IPC socket, ask it to show/focus its Main Window and exit immediately!
-    let boot = st_core::AppPaths::resolve(None, None);
-    let sock_name = st_core::AppConfig::load_or_create(&boot.config_file())
-        .ipc
-        .socket_name;
+    let sock_name = startup_cfg.ipc.socket_name.clone();
     let already_running = tokio_rt.block_on(async {
         match tokio::time::timeout(
             Duration::from_millis(800),
@@ -93,8 +143,8 @@ fn main() -> anyhow::Result<()> {
                             title: Some("Speech Translate v2.0.0".into()),
                             ..Default::default()
                         }),
-                        show: true,
-                        focus: true,
+                        show: !start_minimized,
+                        focus: !start_minimized,
                         ..Default::default()
                     },
                     move |window, cx| {
@@ -128,9 +178,19 @@ fn main() -> anyhow::Result<()> {
                                 (s.config.close_to_tray, s.quitting)
                             };
                             if close_to_tray && !quitting {
+                                {
+                                    let mut s = st_close.lock();
+                                    if s.config.notify_on_minimize_to_tray {
+                                        s.set_notice(
+                                            st_ui::state::InfoSeverity::Info,
+                                            "Speech Translate is still running in the system tray.",
+                                        );
+                                    }
+                                }
                                 st_ui::platform::hide_window_to_tray(win);
                                 false
                             } else {
+                                st_asr::stop_whisper_server();
                                 true
                             }
                         });
@@ -139,7 +199,15 @@ fn main() -> anyhow::Result<()> {
                     },
                 );
                 match res.await {
-                    Ok(_) => tracing::info!("Main window opened successfully."),
+                    Ok(_) => {
+                        tracing::info!("Main window opened successfully.");
+                        if !start_minimized && !state.lock().config.onboarding_completed {
+                            let st_ob = state.clone();
+                            let _ = cx.update(|app| {
+                                st_ui::general_modals::OnboardingWindow::open(st_ob, app);
+                            });
+                        }
+                    }
                     Err(e) => tracing::error!("Failed to open main window: {e:?}"),
                 }
             })

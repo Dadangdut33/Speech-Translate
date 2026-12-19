@@ -3680,6 +3680,45 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
+            "info",
+            "Notify when minimized to tray",
+            "Show a notification when closing the window keeps Speech Translate running in the background.",
+            div()
+                .id("gen-notify-tray")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.notify_on_minimize_to_tray = !s.config.notify_on_minimize_to_tray;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.notify_on_minimize_to_tray)),
+        ))
+        .child(setting_card(
+            t,
+            "sparkles",
+            "Setup & Onboarding",
+            "Re-open the guided setup wizard to review speech engines, runtimes, audio devices, and overlay modes.",
+            fluent_btn(t, false)
+                .id("gen-redo-onboard")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    crate::general_modals::OnboardingWindow::open(this.state.clone(), cx);
+                }))
+                .child("Redo onboarding..."),
+        ))
+        .child(setting_card(
+            t,
+            "terminal",
+            "Release Notes & Changelog",
+            "Browse Speech Translate version history, new features, and fixes in a timeline viewer.",
+            fluent_btn(t, false)
+                .id("gen-view-changelog")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    crate::general_modals::ChangelogWindow::open(this.state.clone(), cx);
+                }))
+                .child("View Changelog..."),
+        ))
+        .child(setting_card(
+            t,
             "download",
             "Check for updates on launch",
             "Automatically check GitHub Releases for newer Speech Translate versions when the app starts.",
@@ -3692,6 +3731,406 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.check_updates_on_start)),
+        ))
+        // ---- Text Processing (Speech & Subtitle Cleanup) ----
+        .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Text Processing"))
+        .child(setting_card(
+            t,
+            "swap",
+            "Enable newline replacement",
+            "Flatten multi-line speech segments before translation and display.",
+            div()
+                .id("gen-tp-nl")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.text_processing.enable_newline_replacement =
+                        !s.config.text_processing.enable_newline_replacement;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.text_processing.enable_newline_replacement)),
+        ))
+        .child(setting_card(
+            t,
+            "edit",
+            "Replace newlines with",
+            "Character or text inserted wherever a line break is removed (default: single space).",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().w(px(140.0)).child(app.tp_newline_repl_input.clone()))
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-tp-nl-save")
+                        .h(px(28.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let val = this.tp_newline_repl_input.read(cx).value().to_string();
+                            let mut s = this.state.lock();
+                            s.config.text_processing.newline_replacement = val;
+                            s.save_all();
+                            s.set_notice(InfoSeverity::Success, "Saved newline replacement.");
+                            cx.notify();
+                        }))
+                        .child("Apply"),
+                ),
+        ))
+        .child(setting_card(
+            t,
+            "sliders",
+            "Collapse repeated whitespace & normalize punctuation",
+            "Trim extra spaces, strip space before punctuation (.,!?), and clean transcript spacing.",
+            div()
+                .id("gen-tp-norm")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    let next = !s.config.text_processing.collapse_whitespace;
+                    s.config.text_processing.collapse_whitespace = next;
+                    s.config.text_processing.normalize_punctuation = next;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.text_processing.collapse_whitespace)),
+        ))
+        .child(setting_card(
+            t,
+            "shield",
+            "Strip non-speech bracket tags",
+            "Remove tags like [Music], (laughter), (applause), and musical note symbols before translation.",
+            div()
+                .id("gen-tp-tags")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.text_processing.strip_bracket_tags =
+                        !s.config.text_processing.strip_bracket_tags;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.text_processing.strip_bracket_tags)),
+        ))
+        .child(setting_card(
+            t,
+            "word-align",
+            "Auto-capitalize sentence start",
+            "Capitalize the first character of every transcribed utterance before translation and export.",
+            div()
+                .id("gen-tp-cap")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.text_processing.auto_capitalize =
+                        !s.config.text_processing.auto_capitalize;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.text_processing.auto_capitalize)),
+        ))
+        // ---- Logging ----
+        .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Logging"))
+        .child(setting_card(
+            t,
+            "terminal",
+            "Write log file to disk",
+            "Store daily runtime logs on disk so bugs and audio/runtime errors can be inspected later (applies on restart).",
+            div()
+                .id("gen-log-disk")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.logging.write_to_disk = !s.config.logging.write_to_disk;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.logging.write_to_disk)),
+        ))
+        .child(setting_card(
+            t,
+            "folder",
+            "Log directory",
+            format!("Current: {}", paths.logs_dir.display()),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-log-browse")
+                        .h(px(28.0))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            let st = this.state.clone();
+                            std::thread::spawn(move || {
+                                if let Some(dir) = rfd::FileDialog::new()
+                                    .set_title("Choose Log Directory")
+                                    .pick_folder()
+                                {
+                                    let mut s = st.lock();
+                                    s.set_dir_override("logs", Some(dir));
+                                    s.notify_ui();
+                                }
+                            });
+                        }))
+                        .child("Browse..."),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-log-open")
+                        .h(px(28.0))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            let d = this.state.lock().paths.logs_dir.clone();
+                            let _ = open::that(d);
+                        }))
+                        .child("Open"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-log-reset")
+                        .h(px(28.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.lock().set_dir_override("logs", None);
+                            cx.notify();
+                        }))
+                        .child("Reset"),
+                ),
+        ))
+        .child(setting_card(
+            t,
+            "shield",
+            "Suppress third-party loggers",
+            "Reduce verbose log output from external libraries and HTTP dependencies.",
+            div()
+                .id("gen-log-suppress")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.logging.suppress_third_party = !s.config.logging.suppress_third_party;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.logging.suppress_third_party)),
+        ))
+        .child(setting_card(
+            t,
+            "sliders",
+            "Log level",
+            "Choose how verbose the application log should be (takes effect on next launch).",
+            combo_trigger(t, cfg.logging.log_level.clone(), false)
+                .id("gen-log-level-cb")
+                .w(px(120.0))
+                .h(px(28.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                        cx.stop_propagation();
+                        let cur = this.state.lock().config.logging.log_level.clone();
+                        let opts = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"]
+                            .into_iter()
+                            .map(|l| DropdownOption::simple(l, l, cur.eq_ignore_ascii_case(l)))
+                            .collect();
+                        let st = this.state.clone();
+                        let st_cb = st.clone();
+                        DropdownPopupWindow::open(
+                            st,
+                            DropdownRequest {
+                                screen_origin: popup_anchor_below_click(win, ev.position, 140.0),
+                                width: 140.0,
+                                max_height: 200.0,
+                                searchable: false,
+                                options: opts,
+                                on_select: Arc::new(move |val| {
+                                    let mut s = st_cb.lock();
+                                    s.config.logging.log_level = val;
+                                    s.save_all();
+                                }),
+                            },
+                            cx,
+                        );
+                    }),
+                ),
+        ))
+        .child(setting_card(
+            t,
+            "history",
+            "Log rotation days",
+            "Automatically delete log files older than this many days on launch.",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-log-rot-dn")
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.logging.rotation_days =
+                                s.config.logging.rotation_days.saturating_sub(1).max(1);
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child("-"),
+                )
+                .child(
+                    div()
+                        .w(px(46.0))
+                        .text_center()
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .child(format!("{} d", cfg.logging.rotation_days)),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-log-rot-up")
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.logging.rotation_days =
+                                (s.config.logging.rotation_days + 1).min(90);
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child("+"),
+                ),
+        ))
+        // ---- Administrator Mode ----
+        .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Administrator mode"))
+        .child({
+            let is_admin = crate::platform::is_running_as_admin();
+            setting_card(
+                t,
+                "shield",
+                "Running as administrator",
+                if is_admin {
+                    "Elevated session active — global shortcuts also work over elevated apps."
+                } else {
+                    "Administrator mode can help global shortcuts work while an elevated Windows app has focus."
+                },
+                guarded_btn(
+                    t,
+                    "gen-admin-restart",
+                    false,
+                    ActionGuard::check(
+                        cfg!(target_os = "windows") && !is_admin,
+                        "Relaunch Speech Translate with Administrator privileges",
+                        if !cfg!(target_os = "windows") {
+                            "Administrator relaunch is only applicable on Windows"
+                        } else {
+                            "Already running as Administrator"
+                        },
+                    ),
+                    cx.listener(|this, _, _, _| {
+                        match crate::platform::restart_as_admin() {
+                            Ok(_) => {
+                                let _ = this.state.lock().ui_tx.send(crate::state::UiEvent::QuitApp);
+                            }
+                            Err(e) => {
+                                this.state.lock().set_notice(InfoSeverity::Warning, e);
+                            }
+                        }
+                    }),
+                )
+                .child(if is_admin {
+                    "Elevated"
+                } else {
+                    "Restart as administrator"
+                }),
+            )
+        })
+        .child(setting_card(
+            t,
+            "lock",
+            "Always request administrator mode",
+            "Prompt for elevation when launching Speech Translate (Windows only).",
+            div()
+                .id("gen-admin-always")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.admin.always_request_admin = !s.config.admin.always_request_admin;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.admin.always_request_admin)),
+        ))
+        .child(setting_card(
+            t,
+            "help",
+            "Warn when an elevated app is active",
+            "Show a notification when Windows UIPI may block global shortcuts.",
+            div()
+                .id("gen-admin-warn")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.admin.warn_elevated_app = !s.config.admin.warn_elevated_app;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.admin.warn_elevated_app)),
+        ))
+        // ---- System Integration ----
+        .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("System Integration"))
+        .child(setting_card(
+            t,
+            "zap",
+            "Run at system startup",
+            "Automatically launch Speech Translate when you log into your computer.",
+            div()
+                .id("gen-sys-startup")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let (next, bg) = {
+                        let mut s = this.state.lock();
+                        s.config.system_integration.run_at_startup =
+                            !s.config.system_integration.run_at_startup;
+                        s.save_all();
+                        (
+                            s.config.system_integration.run_at_startup,
+                            s.config.system_integration.start_in_background,
+                        )
+                    };
+                    if let Err(e) = crate::platform::apply_system_startup(next, bg) {
+                        this.state.lock().set_notice(InfoSeverity::Warning, e);
+                    }
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.system_integration.run_at_startup)),
+        ))
+        .child(setting_card(
+            t,
+            "download",
+            "Start in background on system startup",
+            "When Run at system startup is enabled, launch silently in the system tray at login (--minimized).",
+            div()
+                .id("gen-sys-bg")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let (run, bg) = {
+                        let mut s = this.state.lock();
+                        s.config.system_integration.start_in_background =
+                            !s.config.system_integration.start_in_background;
+                        s.save_all();
+                        (
+                            s.config.system_integration.run_at_startup,
+                            s.config.system_integration.start_in_background,
+                        )
+                    };
+                    if run {
+                        let _ = crate::platform::apply_system_startup(true, bg);
+                    }
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.system_integration.start_in_background)),
+        ))
+        .child(setting_card(
+            t,
+            "shield",
+            "Run as administrator at system startup",
+            "Launch elevated at Windows sign-in when global shortcuts must target elevated windows.",
+            div()
+                .id("gen-sys-admin-start")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.system_integration.run_admin_at_startup =
+                        !s.config.system_integration.run_admin_at_startup;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.system_integration.run_admin_at_startup)),
         ))
 }
 
@@ -4935,8 +5374,10 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .flex_col()
                         .justify_center()
                         .gap(px(4.0))
-                        .when(ov.subtitle_style_enabled && ov.subtitle_center_align, |d| {
-                            d.items_center()
+                        .map(|d| match ov.subtitle_text_align {
+                            st_core::SubtitleTextAlign::Left => d.items_start(),
+                            st_core::SubtitleTextAlign::Center => d.items_center(),
+                            st_core::SubtitleTextAlign::Right => d.items_end(),
                         })
                         .when(show_orig_prev, |d| {
                             d.child(
@@ -5490,18 +5931,33 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .flex()
                         .items_center()
                         .gap(px(18.0))
+                        .flex_wrap()
                         .child(
                             div()
-                                .id("ov-yt-center-cb")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.overlay.update_appearance(style_key, |a| {
-                                        a.subtitle_center_align = !a.subtitle_center_align;
-                                    });
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, ov.subtitle_center_align, "Center-align captions")),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_xs().text_color(t.text_secondary).child("Text alignment:"))
+                                .children([
+                                    st_core::SubtitleTextAlign::Left,
+                                    st_core::SubtitleTextAlign::Center,
+                                    st_core::SubtitleTextAlign::Right,
+                                ].into_iter().map(|al| {
+                                    fluent_btn(t, ov.subtitle_text_align == al)
+                                        .id(SharedString::from(format!("ov-align-{al:?}")))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.config.overlay.update_appearance(style_key, |a| {
+                                                a.subtitle_text_align = al;
+                                                a.subtitle_center_align = al == st_core::SubtitleTextAlign::Center;
+                                            });
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child(al.label())
+                                })),
                         )
                         .child(
                             div()
@@ -5517,7 +5973,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                 .child(fluent_checkbox(
                                     t,
                                     ov.subtitle_hide_border_idle,
-                                    "Hide outer window border when idle",
+                                    "Hide outer window border & shadow when idle",
                                 )),
                         ),
                 ),
