@@ -223,25 +223,39 @@ pub fn set_overlay_frameless_shadow(window: &Window, disable_shadow_and_border: 
 }
 
 /// Returns true if the current process is running with Administrator / root privileges.
+/// Uses the native Win32 process token API and caches the result for the lifetime of the process
+/// so Settings renders take microseconds instead of spawning a subprocess.
 pub fn is_running_as_admin() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("net")
-            .arg("session")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    static CACHED_IS_ADMIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED_IS_ADMIN.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+            use windows_sys::Win32::Security::{
+                GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+            };
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+            let mut ret_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                &mut elevation as *mut _ as *mut _,
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            );
+            let _ = CloseHandle(token);
+            ok != 0 && elevation.TokenIsElevated != 0
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    })
 }
 
 /// Relaunches the current executable requesting Administrator elevation (Windows UAC `runas`).

@@ -382,7 +382,7 @@ pub fn render_s2s_studio(
                             cx.listener(|this, v: &f32, _, cx| {
                                 let mut s = this.state.lock();
                                 s.config.s2s.speed = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
-                                s.save_all();
+                                s.mark_save_dirty();
                                 cx.notify();
                             }),
                         ))

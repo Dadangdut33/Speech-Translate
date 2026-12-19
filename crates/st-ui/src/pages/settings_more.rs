@@ -257,7 +257,7 @@ pub fn render_sound_settings(
                             cx.listener(|this, v: &f32, _, cx| {
                                 let mut s = this.state.lock();
                                 s.config.sound.volume = (*v * 100.0).round() / 100.0;
-                                s.save_all();
+                                s.mark_save_dirty();
                                 cx.notify();
                             }),
                         ))
@@ -1284,7 +1284,7 @@ pub fn render_tts_studio_settings(
                                         let r = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
                                         s.config.tts_studio.system_rate = r;
                                         s.config.s2s.speed = r;
-                                        s.save_all();
+                                        s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
@@ -1304,7 +1304,7 @@ pub fn render_tts_studio_settings(
                                         let mut s = this.state.lock();
                                         s.config.tts_studio.system_pitch =
                                             ((0.5 + *v * 1.0) * 20.0).round() / 20.0;
-                                        s.save_all();
+                                        s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
@@ -1445,7 +1445,7 @@ pub fn render_tts_studio_settings(
                                         let mut s = this.state.lock();
                                         s.config.tts_studio.piper_length_scale =
                                             ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
-                                        s.save_all();
+                                        s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
@@ -1465,7 +1465,7 @@ pub fn render_tts_studio_settings(
                                         let mut s = this.state.lock();
                                         s.config.tts_studio.piper_noise_scale =
                                             (*v * 100.0).round() / 100.0;
-                                        s.save_all();
+                                        s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
@@ -1558,7 +1558,7 @@ pub fn render_tts_studio_settings(
                                         let mut s = this.state.lock();
                                         s.config.tts_studio.edge_rate_pct =
                                             (-50.0 + *v * 150.0).round() as i32;
-                                        s.save_all();
+                                        s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
@@ -1578,7 +1578,7 @@ pub fn render_tts_studio_settings(
                                         let mut s = this.state.lock();
                                         s.config.tts_studio.edge_pitch_hz =
                                             (-50.0 + *v * 100.0).round() as i32;
-                                        s.save_all();
+                                        s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
@@ -1766,7 +1766,7 @@ pub fn render_tts_studio_settings(
                                 cx.listener(|this, v: &f32, _, cx| {
                                     let mut s = this.state.lock();
                                     s.config.tts_studio.cloud_stability = (*v * 100.0).round() / 100.0;
-                                    s.save_all();
+                                    s.mark_save_dirty();
                                     cx.notify();
                                 }),
                             ))
@@ -1785,7 +1785,7 @@ pub fn render_tts_studio_settings(
                                 cx.listener(|this, v: &f32, _, cx| {
                                     let mut s = this.state.lock();
                                     s.config.tts_studio.cloud_similarity = (*v * 100.0).round() / 100.0;
-                                    s.save_all();
+                                    s.mark_save_dirty();
                                     cx.notify();
                                 }),
                             ))
@@ -1807,7 +1807,7 @@ pub fn render_tts_studio_settings(
                                 let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
                                 s.config.tts_studio.speaking_speed = spd;
                                 s.config.s2s.speed = spd;
-                                s.save_all();
+                                s.mark_save_dirty();
                                 cx.notify();
                             }),
                         ))
@@ -2125,7 +2125,7 @@ pub fn render_tts_studio_settings(
                                         let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
                                         s.config.tts_studio.speaking_speed = spd;
                                         s.config.s2s.speed = spd;
-                                        s.save_all();
+                                        s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
