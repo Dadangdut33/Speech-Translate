@@ -945,39 +945,144 @@ pub fn settings_page_header(
         .child(div().flex_shrink_0().child(actions))
 }
 
+#[derive(Clone)]
+struct ActiveScrollDrag {
+    handle: ScrollHandle,
+    vertical: bool,
+    grab_offset: f32,
+}
+
+thread_local! {
+    static ACTIVE_SCROLL_DRAG: std::cell::RefCell<Option<ActiveScrollDrag>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn apply_v_scroll_at(h: &ScrollHandle, ev_y: f32, grab_offset: Option<f32>) {
+    let max_y = f32::from(h.max_offset().y);
+    if max_y <= 1.0 {
+        return;
+    }
+    let b = h.bounds();
+    let view_h = f32::from(b.size.height).max(1.0);
+    let track_h = (view_h - 16.0).max(20.0);
+    let frac = (view_h / (view_h + max_y)).clamp(0.08, 1.0);
+    let thumb_h = (track_h * frac).clamp(24.0, track_h);
+    let usable = (track_h - thumb_h).max(1.0);
+    let top_y = f32::from(b.origin.y) + 4.0;
+    let target_thumb_y = if let Some(grab) = grab_offset {
+        (ev_y - top_y - grab).clamp(0.0, usable)
+    } else {
+        (ev_y - top_y - thumb_h * 0.5).clamp(0.0, usable)
+    };
+    let next_y = (target_thumb_y / usable) * max_y;
+    let cur = h.offset();
+    h.set_offset(point(cur.x, px(-next_y)));
+}
+
+fn apply_h_scroll_at(h: &ScrollHandle, ev_x: f32, grab_offset: Option<f32>) {
+    let max_x = f32::from(h.max_offset().x);
+    if max_x <= 1.0 {
+        return;
+    }
+    let b = h.bounds();
+    let view_w = f32::from(b.size.width).max(1.0);
+    let track_w = (view_w - 16.0).max(20.0);
+    let frac = (view_w / (view_w + max_x)).clamp(0.08, 1.0);
+    let thumb_w = (track_w * frac).clamp(28.0, track_w);
+    let usable = (track_w - thumb_w).max(1.0);
+    let left_x = f32::from(b.origin.x) + 4.0;
+    let target_thumb_x = if let Some(grab) = grab_offset {
+        (ev_x - left_x - grab).clamp(0.0, usable)
+    } else {
+        (ev_x - left_x - thumb_w * 0.5).clamp(0.0, usable)
+    };
+    let next_x = (target_thumb_x / usable) * max_x;
+    let cur = h.offset();
+    h.set_offset(point(px(-next_x), cur.y));
+}
+
+/// Called from the root window's `on_mouse_move` so dragging any Fluent scrollbar stays smooth
+/// even when the cursor drifts outside the narrow scrollbar track.
+pub fn handle_scrollbar_drag_move(ev: &MouseMoveEvent, window: &mut Window) -> bool {
+    let active = ACTIVE_SCROLL_DRAG.with(|c| c.borrow().clone());
+    let Some(drag) = active else {
+        return false;
+    };
+    if ev.pressed_button != Some(MouseButton::Left) {
+        ACTIVE_SCROLL_DRAG.with(|c| *c.borrow_mut() = None);
+        return false;
+    }
+    if drag.vertical {
+        apply_v_scroll_at(&drag.handle, f32::from(ev.position.y), Some(drag.grab_offset));
+    } else {
+        apply_h_scroll_at(&drag.handle, f32::from(ev.position.x), Some(drag.grab_offset));
+    }
+    window.refresh();
+    true
+}
+
+/// Ends any active Fluent scrollbar thumb drag on mouse release.
+pub fn end_scrollbar_drag() -> bool {
+    ACTIVE_SCROLL_DRAG.with(|c| c.borrow_mut().take().is_some())
+}
+
 /// Visible Fluent vertical scrollbar overlay paired with a GPUI `ScrollHandle`.
-/// Auto-hides when content fits vertically and supports click-to-jump scrolling.
+/// Auto-hides when content fits vertically and supports both click-to-jump and thumb dragging.
 pub fn fluent_v_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
     let h_paint = handle.clone();
-    let h_click = handle.clone();
+    let h_down = handle.clone();
     let thumb_col = if t.is_dark {
-        rgba(0xffffff48)
+        rgba(0xffffff64)
     } else {
-        rgba(0x0000003c)
+        rgba(0x00000050)
     };
     let track_col = if t.is_dark {
-        rgba(0xffffff0c)
+        rgba(0xffffff14)
     } else {
-        rgba(0x0000000c)
+        rgba(0x00000014)
     };
 
     div()
         .absolute()
         .top(px(4.0))
         .bottom(px(12.0))
-        .right(px(2.0))
-        .w(px(8.0))
-        .on_mouse_down(MouseButton::Left, move |ev, _window, cx| {
-            let max_y = f32::from(h_click.max_offset().y);
+        .right(px(1.0))
+        .w(px(12.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let max_y = f32::from(h_down.max_offset().y);
             if max_y <= 1.0 {
                 return;
             }
             cx.stop_propagation();
-            let b = h_click.bounds();
-            let rel_y = (f32::from(ev.position.y - b.origin.y) / f32::from(b.size.height).max(1.0))
-                .clamp(0.0, 1.0);
-            let cur = h_click.offset();
-            h_click.set_offset(point(cur.x, px(-(rel_y * max_y))));
+            let b = h_down.bounds();
+            let view_h = f32::from(b.size.height).max(1.0);
+            let track_h = (view_h - 16.0).max(20.0);
+            let frac = (view_h / (view_h + max_y)).clamp(0.08, 1.0);
+            let thumb_h = (track_h * frac).clamp(24.0, track_h);
+            let cur_y = (-f32::from(h_down.offset().y)).clamp(0.0, max_y);
+            let usable = (track_h - thumb_h).max(1.0);
+            let top_y = f32::from(b.origin.y) + 4.0;
+            let thumb_top = top_y + (cur_y / max_y) * usable;
+            let my = f32::from(ev.position.y);
+
+            let grab = if my >= thumb_top && my <= thumb_top + thumb_h {
+                my - thumb_top
+            } else {
+                apply_v_scroll_at(&h_down, my, None);
+                thumb_h * 0.5
+            };
+            ACTIVE_SCROLL_DRAG.with(|c| {
+                *c.borrow_mut() = Some(ActiveScrollDrag {
+                    handle: h_down.clone(),
+                    vertical: true,
+                    grab_offset: grab,
+                });
+            });
+            window.refresh();
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, _| {
+            end_scrollbar_drag();
         })
         .child(
             canvas(
@@ -996,7 +1101,7 @@ pub fn fluent_v_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
 
                     window.paint_quad(PaintQuad {
                         bounds: Bounds::new(
-                            point(bounds.origin.x + px(1.0), bounds.origin.y),
+                            point(bounds.origin.x + px(3.0), bounds.origin.y),
                             size(px(6.0), bounds.size.height),
                         ),
                         corner_radii: Corners::all(px(3.0)),
@@ -1007,7 +1112,7 @@ pub fn fluent_v_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
                     });
                     window.paint_quad(PaintQuad {
                         bounds: Bounds::new(
-                            point(bounds.origin.x + px(1.0), bounds.origin.y + px(thumb_y)),
+                            point(bounds.origin.x + px(3.0), bounds.origin.y + px(thumb_y)),
                             size(px(6.0), px(thumb_h)),
                         ),
                         corner_radii: Corners::all(px(3.0)),
@@ -1023,38 +1128,62 @@ pub fn fluent_v_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
 }
 
 /// Visible Fluent horizontal scrollbar overlay paired with a GPUI `ScrollHandle`.
-/// Auto-hides when content fits horizontally and supports click-to-jump scrolling.
+/// Auto-hides when content fits horizontally and supports both click-to-jump and thumb dragging.
 pub fn fluent_h_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
     let h_paint = handle.clone();
-    let h_click = handle.clone();
+    let h_down = handle.clone();
     let thumb_col = if t.is_dark {
-        rgba(0xffffff48)
+        rgba(0xffffff64)
     } else {
-        rgba(0x0000003c)
+        rgba(0x00000050)
     };
     let track_col = if t.is_dark {
-        rgba(0xffffff0c)
+        rgba(0xffffff14)
     } else {
-        rgba(0x0000000c)
+        rgba(0x00000014)
     };
 
     div()
         .absolute()
         .left(px(4.0))
         .right(px(12.0))
-        .bottom(px(2.0))
-        .h(px(8.0))
-        .on_mouse_down(MouseButton::Left, move |ev, _window, cx| {
-            let max_x = f32::from(h_click.max_offset().x);
+        .bottom(px(1.0))
+        .h(px(12.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let max_x = f32::from(h_down.max_offset().x);
             if max_x <= 1.0 {
                 return;
             }
             cx.stop_propagation();
-            let b = h_click.bounds();
-            let rel_x = (f32::from(ev.position.x - b.origin.x) / f32::from(b.size.width).max(1.0))
-                .clamp(0.0, 1.0);
-            let cur = h_click.offset();
-            h_click.set_offset(point(px(-(rel_x * max_x)), cur.y));
+            let b = h_down.bounds();
+            let view_w = f32::from(b.size.width).max(1.0);
+            let track_w = (view_w - 16.0).max(20.0);
+            let frac = (view_w / (view_w + max_x)).clamp(0.08, 1.0);
+            let thumb_w = (track_w * frac).clamp(28.0, track_w);
+            let cur_x = (-f32::from(h_down.offset().x)).clamp(0.0, max_x);
+            let usable = (track_w - thumb_w).max(1.0);
+            let left_x = f32::from(b.origin.x) + 4.0;
+            let thumb_left = left_x + (cur_x / max_x) * usable;
+            let mx = f32::from(ev.position.x);
+
+            let grab = if mx >= thumb_left && mx <= thumb_left + thumb_w {
+                mx - thumb_left
+            } else {
+                apply_h_scroll_at(&h_down, mx, None);
+                thumb_w * 0.5
+            };
+            ACTIVE_SCROLL_DRAG.with(|c| {
+                *c.borrow_mut() = Some(ActiveScrollDrag {
+                    handle: h_down.clone(),
+                    vertical: false,
+                    grab_offset: grab,
+                });
+            });
+            window.refresh();
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, _| {
+            end_scrollbar_drag();
         })
         .child(
             canvas(
@@ -1073,7 +1202,7 @@ pub fn fluent_h_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
 
                     window.paint_quad(PaintQuad {
                         bounds: Bounds::new(
-                            point(bounds.origin.x, bounds.origin.y + px(1.0)),
+                            point(bounds.origin.x, bounds.origin.y + px(3.0)),
                             size(bounds.size.width, px(6.0)),
                         ),
                         corner_radii: Corners::all(px(3.0)),
@@ -1084,7 +1213,7 @@ pub fn fluent_h_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
                     });
                     window.paint_quad(PaintQuad {
                         bounds: Bounds::new(
-                            point(bounds.origin.x + px(thumb_x), bounds.origin.y + px(1.0)),
+                            point(bounds.origin.x + px(thumb_x), bounds.origin.y + px(3.0)),
                             size(px(thumb_w), px(6.0)),
                         ),
                         corner_radii: Corners::all(px(3.0)),

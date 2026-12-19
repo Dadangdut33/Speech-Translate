@@ -85,6 +85,7 @@ pub struct SpeechTranslateApp {
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
     pub runtime_log_scroll_handle: ScrollHandle,
+    pub runtime_log_last_len: usize,
 }
 
 impl SpeechTranslateApp {
@@ -550,6 +551,7 @@ impl SpeechTranslateApp {
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
             runtime_log_scroll_handle: ScrollHandle::new(),
+            runtime_log_last_len: 0,
         };
         if start_services && check_upd_on_start {
             app.check_for_updates(false);
@@ -1949,8 +1951,11 @@ impl Render for SpeechTranslateApp {
                     }
                 }),
             )
-            // Global drag tracking for Transcribe split-pane resizer
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            // Global drag tracking for Transcribe split-pane resizer and Fluent scrollbars
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if handle_scrollbar_drag_move(ev, window) {
+                    return;
+                }
                 if this.dragging_split {
                     let dy = f32::from(ev.position.y) - this.split_drag_start_y;
                     let delta = dy / this.split_drag_avail_h.max(150.0);
@@ -1962,6 +1967,7 @@ impl Render for SpeechTranslateApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    end_scrollbar_drag();
                     if this.dragging_split {
                         this.dragging_split = false;
                         this.state.lock().save_all();
