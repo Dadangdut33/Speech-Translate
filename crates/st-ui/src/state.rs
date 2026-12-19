@@ -203,8 +203,27 @@ impl MediaHubSort {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
+pub struct BatchOptions {
+    pub translate: bool,
+    pub diarize: bool,
+    pub vad: bool,
+    pub align: bool,
+    pub formats: Vec<st_core::ExportFormat>,
+    pub language: String,
+}
+
+impl BatchOptions {
+    pub fn from_state(s: &AppState) -> Self {
+        Self { translate: s.config.enable_translate, diarize: s.effective_diarization(),
+            vad: s.effective_vad(), align: s.effective_word_alignment(),
+            formats: s.config.export_formats.clone(), language: s.config.source_language.clone() }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct BatchQueueItem {
+    pub options: BatchOptions,
     pub path: String,
     pub status: String,
     pub segments_count: usize,
@@ -446,6 +465,7 @@ pub struct AppState {
     pub media_hub_grid: bool,
     pub media_hub_page: usize,
     pub active_editor_project_id: Option<String>,
+    pub imports: std::collections::VecDeque<(PathBuf, bool)>,
     pub batch_queue: Vec<BatchQueueItem>,
     pub batch_running: bool,
     pub batch_cancel: Option<CancellationToken>,
@@ -695,6 +715,7 @@ impl AppState {
             media_hub_grid: true,
             media_hub_page: 0,
             active_editor_project_id: None,
+            imports: Default::default(),
             batch_queue: Vec::new(),
             batch_running: false,
             batch_cancel: None,
@@ -1382,8 +1403,23 @@ impl AppState {
         asr_engine: String,
         translator: Option<String>,
     ) -> MediaProject {
+        self.save_batch_result(None,title,media_path,exported_paths,transcript,duration_ms,diarized,asr_engine,translator)
+    }
+
+    pub fn save_batch_result(
+        &mut self,
+        existing: Option<MediaProject>,
+        title: String,
+        media_path: Option<String>,
+        exported_paths: Vec<String>,
+        transcript: &Transcript,
+        duration_ms: u64,
+        diarized: bool,
+        asr_engine: String,
+        translator: Option<String>,
+    ) -> MediaProject {
         let uid = Transcript::new("", "").id;
-        let id = format!("proj-{}", uid.simple());
+        let id = existing.as_ref().map(|p|p.id.clone()).unwrap_or_else(||format!("proj-{}", uid.simple()));
         let proj_dir = self.paths.exports_dir.join("projects");
         let _ = std::fs::create_dir_all(&proj_dir);
         let json_path = proj_dir.join(format!("{id}.json"));
@@ -1392,7 +1428,7 @@ impl AppState {
             .and_then(|raw| std::fs::write(&json_path, raw).ok())
             .map(|_| json_path.display().to_string());
         let now = chrono::Utc::now().to_rfc3339();
-        let proj = MediaProject {
+        let mut proj = MediaProject {
             id,
             title,
             media_path,
@@ -1414,6 +1450,15 @@ impl AppState {
             updated_at: now,
             last_opened_at: None,
         };
+        if let Some(old)=existing{
+            proj.title=old.title;
+            proj.tags=old.tags;
+            proj.favorite=old.favorite;
+            proj.status=old.status;
+            proj.notes=old.notes;
+            proj.created_at=old.created_at;
+            proj.last_opened_at=old.last_opened_at;
+        }
         self.save_media_project(proj.clone());
         proj
     }

@@ -5,7 +5,7 @@ use crate::dropdown_window::{
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::state::{
-    AppState, BatchQueueItem, InfoSeverity, MediaHubFilter, MediaHubSort, MediaHubTab,
+    AppState, BatchOptions, BatchQueueItem, InfoSeverity, MediaHubFilter, MediaHubSort, MediaHubTab,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -29,11 +29,11 @@ fn fmt_duration_mmss(ms: u64) -> String {
     }
 }
 
-/// Screen Translate-inspired **Subtitle Hub** connecting Batch Process with the Subtitle Editor:
-/// - `Library Hub`: persistent SQLite-backed media & subtitle project library with filter sidebar,
+/// Screen Translate-inspired **Hub** connecting Batch Process with the Subtitle Editor:
+/// - `Hub`: persistent SQLite-backed media & subtitle project library with filter sidebar,
 ///   search, sort, grid/list layout, status tracking, missing-file indicator, and 1-click Editor launch.
 /// - `Batch Process`: VAD/diarization/translate-aware batch queue that saves finished outputs directly
-///   into the Library Hub and History sessions.
+///   into the Hub and History sessions.
 pub fn render_batch_files(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -54,9 +54,17 @@ pub fn render_batch_files(
             .flex_1()
             .h(px(34.0))
             .rounded(px(6.0))
-            .bg(if active { t.bg_control } else { rgba(0x00000000) })
+            .bg(if active {
+                t.bg_control
+            } else {
+                rgba(0x00000000)
+            })
             .border_1()
-            .border_color(if active { t.border_control } else { rgba(0x00000000) })
+            .border_color(if active {
+                t.border_control
+            } else {
+                rgba(0x00000000)
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -100,6 +108,14 @@ pub fn render_batch_files(
     };
 
     div()
+        .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
+            let batch = active_tab == MediaHubTab::BatchProcess;
+            this.state
+                .lock()
+                .imports
+                .extend(files.0.iter().cloned().map(|path| (path, batch)));
+            cx.notify();
+        }))
         .size_full()
         .flex()
         .flex_col()
@@ -121,13 +137,13 @@ pub fn render_batch_files(
                                 .text_lg()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(t.text_primary)
-                                .child("Subtitle Hub"),
+                                .child("Hub"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child("Organize completed batch outputs and imported media projects, track review status, or open the Subtitle Editor."),
+                                .child("Drop media or subtitles here to review and import."),
                         ),
                 )
                 .child(
@@ -152,11 +168,11 @@ pub fn render_batch_files(
                                     import_project_dialog(this.state.clone());
                                 }))
                                 .child(fluent_icon("plus", 13.0, t.accent_text))
-                                .child("Import Media / Sub..."),
+                                .child("Import files..."),
                         ),
                 ),
         )
-        // Segmented full-width tab switcher: Library Hub | Batch Process
+        // Segmented full-width tab switcher: Hub | Batch Process
         .child(
             div()
                 .p(px(3.0))
@@ -170,7 +186,7 @@ pub fn render_batch_files(
                 .child(tab_btn(
                     MediaHubTab::LibraryHub,
                     "library",
-                    format!("Library Hub ({proj_count})"),
+                    format!("Hub ({proj_count})"),
                     cx,
                 ))
                 .child(tab_btn(
@@ -220,10 +236,7 @@ fn render_library_hub(
         .filter(|p| p.status == MediaProjectStatus::Archived)
         .count();
     let total_diar = projects.iter().filter(|p| p.diarized).count();
-    let total_tl = projects
-        .iter()
-        .filter(|p| p.target_lang.is_some())
-        .count();
+    let total_tl = projects.iter().filter(|p| p.target_lang.is_some()).count();
 
     let mut all_tags: BTreeSet<String> = BTreeSet::new();
     for p in &projects {
@@ -296,7 +309,11 @@ fn render_library_hub(
             .h(px(30.0))
             .px(px(10.0))
             .rounded(px(5.0))
-            .bg(if active { t.bg_control } else { rgba(0x00000000) })
+            .bg(if active {
+                t.bg_control
+            } else {
+                rgba(0x00000000)
+            })
             .flex()
             .items_center()
             .justify_between()
@@ -362,7 +379,7 @@ fn render_library_hub(
     let mut sidebar = div()
         .w(px(210.0))
         .flex_shrink_0()
-        .h_full()
+        .min_h_full()
         .p(px(10.0))
         .rounded(px(8.0))
         .bg(t.bg_card)
@@ -372,19 +389,82 @@ fn render_library_hub(
         .flex_col()
         .gap(px(2.0))
         .child(section_label(t, "LIBRARY"))
-        .child(nav_row("hub-f-all".into(), "library", "All Projects", total_all, MediaHubFilter::All, cx))
-        .child(nav_row("hub-f-fav".into(), "star", "Favorites", total_fav, MediaHubFilter::Favorites, cx))
-        .child(nav_row("hub-f-miss".into(), "help", "Missing Files", total_missing, MediaHubFilter::Missing, cx))
+        .child(nav_row(
+            "hub-f-all".into(),
+            "library",
+            "All Projects",
+            total_all,
+            MediaHubFilter::All,
+            cx,
+        ))
+        .child(nav_row(
+            "hub-f-fav".into(),
+            "star",
+            "Favorites",
+            total_fav,
+            MediaHubFilter::Favorites,
+            cx,
+        ))
+        .child(nav_row(
+            "hub-f-miss".into(),
+            "help",
+            "Missing Files",
+            total_missing,
+            MediaHubFilter::Missing,
+            cx,
+        ))
         .child(div().my(px(4.0)).h(px(1.0)).bg(t.border_subtle))
         .child(section_label(t, "REVIEW STATUS"))
-        .child(nav_row("hub-f-unrev".into(), "info", "Unreviewed", total_unrev, MediaHubFilter::Status(MediaProjectStatus::Unreviewed), cx))
-        .child(nav_row("hub-f-prog".into(), "edit", "In Progress", total_inprog, MediaHubFilter::Status(MediaProjectStatus::InProgress), cx))
-        .child(nav_row("hub-f-done".into(), "check", "Completed", total_done, MediaHubFilter::Status(MediaProjectStatus::Completed), cx))
-        .child(nav_row("hub-f-arch".into(), "folder", "Archived", total_arch, MediaHubFilter::Status(MediaProjectStatus::Archived), cx))
+        .child(nav_row(
+            "hub-f-unrev".into(),
+            "info",
+            "Unreviewed",
+            total_unrev,
+            MediaHubFilter::Status(MediaProjectStatus::Unreviewed),
+            cx,
+        ))
+        .child(nav_row(
+            "hub-f-prog".into(),
+            "edit",
+            "In Progress",
+            total_inprog,
+            MediaHubFilter::Status(MediaProjectStatus::InProgress),
+            cx,
+        ))
+        .child(nav_row(
+            "hub-f-done".into(),
+            "check",
+            "Completed",
+            total_done,
+            MediaHubFilter::Status(MediaProjectStatus::Completed),
+            cx,
+        ))
+        .child(nav_row(
+            "hub-f-arch".into(),
+            "folder",
+            "Archived",
+            total_arch,
+            MediaHubFilter::Status(MediaProjectStatus::Archived),
+            cx,
+        ))
         .child(div().my(px(4.0)).h(px(1.0)).bg(t.border_subtle))
         .child(section_label(t, "FEATURES"))
-        .child(nav_row("hub-f-diar".into(), "users", "Diarized", total_diar, MediaHubFilter::Diarized, cx))
-        .child(nav_row("hub-f-tl".into(), "translate", "Translated", total_tl, MediaHubFilter::Translated, cx));
+        .child(nav_row(
+            "hub-f-diar".into(),
+            "users",
+            "Diarized",
+            total_diar,
+            MediaHubFilter::Diarized,
+            cx,
+        ))
+        .child(nav_row(
+            "hub-f-tl".into(),
+            "translate",
+            "Translated",
+            total_tl,
+            MediaHubFilter::Translated,
+            cx,
+        ));
 
     if !all_tags.is_empty() {
         sidebar = sidebar
@@ -399,7 +479,11 @@ fn render_library_hub(
                     .h(px(26.0))
                     .px(px(10.0))
                     .rounded(px(4.0))
-                    .bg(if active { t.bg_control } else { rgba(0x00000000) })
+                    .bg(if active {
+                        t.bg_control
+                    } else {
+                        rgba(0x00000000)
+                    })
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -411,13 +495,23 @@ fn render_library_hub(
                         s.media_hub_page = 0;
                         cx.notify();
                     }))
-                    .child(div().text_xs().text_color(if active { t.accent } else { t.text_secondary }).child(format!("# {tg}"))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if active { t.accent } else { t.text_secondary })
+                            .child(format!("# {tg}")),
+                    ),
             );
         }
     }
 
     // Build project cards (Grid or List)
-    let mut cards_wrap = div().flex().flex_col().gap(px(8.0)).pr(px(12.0));
+    let mut cards_wrap = div()
+        .flex()
+        .when(is_grid, |d| d.flex_wrap())
+        .when(!is_grid, |d| d.flex_col())
+        .gap(px(8.0))
+        .pr(px(12.0));
     if filtered.is_empty() {
         cards_wrap = cards_wrap.child(
             div()
@@ -471,287 +565,13 @@ fn render_library_hub(
                                     import_project_dialog(this.state.clone());
                                 }))
                                 .child(fluent_icon("plus", 13.0, t.text_primary))
-                                .child("Import Media / Sub..."),
+                                .child("Import files..."),
                         ),
                 ),
         );
     } else {
         for p in &filtered[start..end] {
-            let pid_open = p.id.clone();
-            let pid_fav = p.id.clone();
-            let pid_stat = p.id.clone();
-            let pid_del = p.id.clone();
-            let ext_badge = p.file_ext_badge();
-            let missing = p.has_missing_files();
-            let lang_label = match &p.target_lang {
-                Some(tl) if !tl.trim().is_empty() => {
-                    format!("{} -> {}", p.source_lang.to_uppercase(), tl.to_uppercase())
-                }
-                _ => format!("{} · ASR Only", p.source_lang.to_uppercase()),
-            };
-            let exports_target = p
-                .exported_paths
-                .first()
-                .and_then(|ep| PathBuf::from(ep).parent().map(|d| d.to_path_buf()))
-                .or_else(|| {
-                    p.subtitle_json_path
-                        .as_deref()
-                        .and_then(|jp| PathBuf::from(jp).parent().map(|d| d.to_path_buf()))
-                });
-            let (stat_bg, stat_fg) = match p.status {
-                MediaProjectStatus::Unreviewed => (t.bg_control, t.text_secondary),
-                MediaProjectStatus::InProgress => (rgba(0x22d3ee1f), t.accent),
-                MediaProjectStatus::Completed => (t.success_bg, t.success),
-                MediaProjectStatus::Archived => (t.bg_input, t.text_muted),
-            };
-            let sub_path = p
-                .media_path
-                .clone()
-                .or_else(|| p.subtitle_json_path.clone())
-                .unwrap_or_else(|| "Transcript only".into());
-
-            cards_wrap = cards_wrap.child(
-                div()
-                    .p(px(if is_grid { 12.0 } else { 9.0 }))
-                    .rounded(px(8.0))
-                    .bg(t.bg_card)
-                    .border_1()
-                    .border_color(if missing { t.warning } else { t.border_subtle })
-                    .flex()
-                    .items_center()
-                    .gap(px(14.0))
-                    // Left media tile (inspired by Screen Translate book cover card)
-                    .when(is_grid, |d| {
-                        d.child(
-                            div()
-                                .w(px(72.0))
-                                .h(px(84.0))
-                                .flex_shrink_0()
-                                .rounded(px(6.0))
-                                .bg(t.bg_input)
-                                .border_1()
-                                .border_color(t.border_control)
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_between()
-                                .p(px(6.0))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .px(px(5.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .bg(rgba(0x22d3ee20))
-                                        .text_center()
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(t.accent)
-                                        .child(ext_badge.clone()),
-                                )
-                                .child(fluent_icon("waveform", 22.0, t.text_secondary))
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(t.text_muted)
-                                        .child(fmt_duration_mmss(p.duration_ms)),
-                                ),
-                        )
-                    })
-                    .when(!is_grid, |d| {
-                        d.child(
-                            div()
-                                .w(px(52.0))
-                                .flex_shrink_0()
-                                .px(px(6.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(rgba(0x22d3ee1c))
-                                .text_center()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.accent)
-                                .child(ext_badge),
-                        )
-                    })
-                    // Main metadata & actions column
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(p.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("hub-fav-{}", p.id)))
-                                            .flex_shrink_0()
-                                            .w(px(26.0))
-                                            .h(px(26.0))
-                                            .rounded(px(4.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(t.bg_control_hover))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.state.lock();
-                                                if let Some(mut proj) = s
-                                                    .media_projects
-                                                    .iter()
-                                                    .find(|x| x.id == pid_fav)
-                                                    .cloned()
-                                                {
-                                                    proj.favorite = !proj.favorite;
-                                                    s.save_media_project(proj);
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child(fluent_icon(
-                                                "star",
-                                                14.0,
-                                                if p.favorite { t.warning } else { t.text_muted },
-                                            )),
-                                    ),
-                            )
-                            .when(is_grid, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(t.text_muted)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .child(sub_path),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .child(badge(stat_bg, stat_fg, p.status.label()))
-                                    .child(badge(rgba(0x22d3ee16), t.accent, lang_label))
-                                    .child(badge(t.bg_input, t.text_secondary, format!("{} cues", p.cue_count)))
-                                    .when(p.diarized, |d| {
-                                        d.child(badge(
-                                            t.success_bg,
-                                            t.success,
-                                            format!("{} spk", p.speaker_count.max(1)),
-                                        ))
-                                    })
-                                    .when(missing, |d| {
-                                        d.child(badge(rgba(0xfacc1522), t.warning, "Missing File"))
-                                    })
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(t.text_muted)
-                                            .child(p.asr_engine.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .pt(px(2.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        fluent_btn(t, true)
-                                            .id(SharedString::from(format!("hub-open-{}", p.id)))
-                                            .h(px(27.0))
-                                            .px(px(11.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let ok = this
-                                                    .state
-                                                    .lock()
-                                                    .open_media_project_in_editor(&pid_open);
-                                                if ok {
-                                                    AppState::load_project_media_in_background(
-                                                        this.state.clone(),
-                                                        pid_open.clone(),
-                                                    );
-                                                    SubtitleEditorWindow::open(
-                                                        this.state.clone(),
-                                                        cx,
-                                                    );
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child(fluent_icon("editor", 12.0, t.accent_text))
-                                            .child("Open in Editor"),
-                                    )
-                                    .child(
-                                        fluent_btn(t, false)
-                                            .id(SharedString::from(format!("hub-stat-{}", p.id)))
-                                            .h(px(27.0))
-                                            .px(px(9.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.state.lock();
-                                                if let Some(mut proj) = s
-                                                    .media_projects
-                                                    .iter()
-                                                    .find(|x| x.id == pid_stat)
-                                                    .cloned()
-                                                {
-                                                    proj.status = proj.status.next();
-                                                    proj.updated_at = chrono::Utc::now().to_rfc3339();
-                                                    s.save_media_project(proj);
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child(format!("Status: {}", p.status.label())),
-                                    )
-                                    .when_some(exports_target, |d, dir| {
-                                        d.child(
-                                            fluent_btn(t, false)
-                                                .id(SharedString::from(format!("hub-dir-{}", p.id)))
-                                                .h(px(27.0))
-                                                .px(px(9.0))
-                                                .on_click(move |_, _, _| {
-                                                    let _ = open::that(&dir);
-                                                })
-                                                .child(fluent_icon("folder", 12.0, t.text_primary))
-                                                .child("Exports"),
-                                        )
-                                    })
-                                    .child(
-                                        guarded_icon_btn(
-                                            t,
-                                            SharedString::from(format!("hub-del-{}", p.id)),
-                                            "trash",
-                                            false,
-                                            ActionGuard::ready("Remove project reference from Library Hub (original media file stays untouched)"),
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.state
-                                                    .lock()
-                                                    .delete_media_project(&pid_del, false);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .w(px(27.0))
-                                        .h(px(27.0)),
-                                    ),
-                            ),
-                    ),
-            );
+            cards_wrap = cards_wrap.child(project_card(p, is_grid, t, cx));
         }
     }
 
@@ -770,7 +590,22 @@ fn render_library_hub(
         .size_full()
         .flex()
         .gap(px(12.0))
-        .child(sidebar)
+        .child(
+            div()
+                .relative()
+                .w(px(212.0))
+                .flex_shrink_0()
+                .h_full()
+                .child(
+                    div()
+                        .id("filter-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&app.filter_scroll)
+                        .child(sidebar),
+                )
+                .child(fluent_v_scrollbar(t, &app.filter_scroll)),
+        )
         .child(
             div()
                 .flex_1()
@@ -785,7 +620,12 @@ fn render_library_hub(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().flex_1().min_w(px(180.0)).child(app.hub_search_input.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .child(app.hub_search_input.clone()),
+                        )
                         .child(
                             combo_trigger(t, cur_sort.label(), false)
                                 .id("hub-sort-cb")
@@ -800,7 +640,11 @@ fn render_library_hub(
                                         DropdownPopupWindow::open(
                                             st,
                                             DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 190.0),
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    190.0,
+                                                ),
                                                 width: 190.0,
                                                 max_height: 220.0,
                                                 searchable: false,
@@ -879,567 +723,32 @@ fn render_library_hub(
         )
 }
 
-fn render_batch_queue_tab(
-    app: &mut SpeechTranslateApp,
-    t: FluentTheme,
-    cx: &mut Context<SpeechTranslateApp>,
-) -> Div {
-    let (
-        queue,
-        batch_running,
-        formats,
-        asr_label,
-        tl_label,
-        exports_dir,
-        asr_reason,
-        enable_translate,
-        vad_on,
-        align_on,
-        diarize_on,
-        diar_cfg,
-    ) = {
-        let s = app.state.lock();
-        (
-            s.batch_queue.clone(),
-            s.batch_running,
-            s.config.export_formats.clone(),
-            s.profiles.active_asr().dropdown_label(),
-            s.active_translator_display(),
-            s.paths.exports_dir.display().to_string(),
-            s.asr_readiness_reason(),
-            s.config.enable_translate,
-            s.effective_vad(),
-            s.effective_word_alignment(),
-            s.effective_diarization(),
-            s.config.diarization.clone(),
-        )
-    };
-
-    let run_guard = if queue.is_empty() {
-        ActionGuard::disabled("Import at least one audio or video file before running batch transcription")
-    } else if let Some(reason) = asr_reason {
-        ActionGuard::disabled(reason)
-    } else {
-        ActionGuard::ready("Transcribe queued files, export subtitles, and save references to Library Hub")
-    };
-
-    let mut fmt_row = div().flex().items_center().gap(px(14.0)).flex_wrap();
-    for fmt in ExportFormat::all() {
-        let checked = formats.contains(fmt);
-        let fmt_val = *fmt;
-        fmt_row = fmt_row.child(
-            div()
-                .id(SharedString::from(format!("b-fmt-{}", fmt.extension())))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    if let Some(pos) = s.config.export_formats.iter().position(|f| *f == fmt_val) {
-                        if s.config.export_formats.len() > 1 {
-                            s.config.export_formats.remove(pos);
-                        }
-                    } else {
-                        s.config.export_formats.push(fmt_val);
-                    }
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(fluent_checkbox(t, checked, format!(".{}", fmt.extension()))),
-        );
-    }
-
-    let max_spk_opts: Vec<DropdownOption> = [2usize, 3, 4, 6, 8, 12]
-        .into_iter()
-        .map(|n| {
-            DropdownOption::simple(
-                n.to_string(),
-                format!("Up to {n} speakers"),
-                diar_cfg.max_speakers == n,
-            )
-        })
-        .collect();
-
-    let mut rows = div().flex().flex_col();
-    if queue.is_empty() {
-        rows = rows.child(
-            div()
-                .p(px(18.0))
-                .text_xs()
-                .text_color(t.text_muted)
-                .child("No audio or video files queued. Supports .opus, .mp3, .wav, .flac, .ogg, .m4a, .mp4, .mkv, and .webm. Finished jobs are automatically added to Library Hub."),
-        );
-    } else {
-        for (idx, item) in queue.iter().enumerate() {
-            let has_result = item.transcript.is_some();
-            let saved_in_hub = item.project_id.is_some();
-            rows = rows.child(
-                div()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(t.text_primary)
-                            .child(item.path.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .when(saved_in_hub, |d| {
-                                d.child(badge(t.success_bg, t.success, "Saved to Hub"))
-                            })
-                            .child(badge(rgba(0x22d3ee1f), t.accent, item.status.clone()))
-                            .when(has_result, |d| {
-                                d.child(
-                                    fluent_btn(t, false)
-                                        .id(SharedString::from(format!("b-edit-{idx}")))
-                                        .h(px(26.0))
-                                        .px(px(8.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.lock().load_batch_item_into_editor(idx);
-                                            SubtitleEditorWindow::open(this.state.clone(), cx);
-                                        }))
-                                        .child(fluent_icon("editor", 12.0, t.accent))
-                                        .child("Edit Subtitles"),
-                                )
-                            })
-                            .when(!batch_running, |d| {
-                                d.child(
-                                    guarded_icon_btn(
-                                        t,
-                                        SharedString::from(format!("b-rm-{idx}")),
-                                        "trash",
-                                        false,
-                                        ActionGuard::ready("Remove file from batch queue"),
-                                        cx.listener(move |this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            if idx < s.batch_queue.len() {
-                                                s.batch_queue.remove(idx);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .w(px(26.0))
-                                    .h(px(26.0)),
-                                )
-                            }),
-                    ),
-            );
-        }
-    }
-
-    let pipeline_summary = if enable_translate {
-        format!("Pipeline: {asr_label}  ->  {tl_label}")
-    } else {
-        format!("Pipeline: {asr_label}  (ASR Only · Translation Off)")
-    };
-
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        // Action toolbar row
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(div().text_xs().text_color(t.text_muted).child(pipeline_summary))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            guarded_btn(
-                                t,
-                                "b-add-files",
-                                false,
-                                ActionGuard::ready("Select one or more audio or video files to transcribe"),
-                                cx.listener(|this, _, _, _| {
-                                    let st = this.state.clone();
-                                    std::thread::spawn(move || {
-                                        if let Some(files) = rfd::FileDialog::new()
-                                            .set_title("Import Audio / Video Files")
-                                            .add_filter(
-                                                "Audio & Video",
-                                                &[
-                                                    "opus", "mp3", "wav", "flac", "ogg", "m4a",
-                                                    "aac", "wma", "mp4", "mkv", "webm", "avi",
-                                                    "mov",
-                                                ],
-                                            )
-                                            .pick_files()
-                                        {
-                                            let mut s = st.lock();
-                                            for f in files {
-                                                s.batch_queue.push(BatchQueueItem {
-                                                    path: f.display().to_string(),
-                                                    status: "Queued".into(),
-                                                    segments_count: 0,
-                                                    transcript: None,
-                                                    waveform_peaks: Vec::new(),
-                                                    pcm_16khz: None,
-                                                    sample_rate: 16_000,
-                                                    duration_ms: 0,
-                                                    project_id: None,
-                                                });
-                                            }
-                                            let qlen = s.batch_queue.len();
-                                            s.set_notice(
-                                                InfoSeverity::Info,
-                                                format!("Queued {qlen} file(s)"),
-                                            );
-                                            s.notify_ui();
-                                        }
-                                    });
-                                }),
-                            )
-                            .child(fluent_icon("plus", 13.0, t.text_primary))
-                            .child("Add Files..."),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "b-open-dir",
-                                false,
-                                ActionGuard::ready("Open the exports directory in your file manager"),
-                                cx.listener(|this, _, _, _| {
-                                    let dir = this.state.lock().paths.exports_dir.clone();
-                                    let _ = open::that(dir);
-                                }),
-                            )
-                            .child(fluent_icon("folder", 13.0, t.text_primary))
-                            .child("Exports"),
-                        )
-                        .when(!batch_running, |d| {
-                            d.child(
-                                guarded_btn(
-                                    t,
-                                    "b-run",
-                                    true,
-                                    run_guard,
-                                    cx.listener(|this, _, _, cx| {
-                                        start_batch(this);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(fluent_icon("play", 13.0, t.accent_text))
-                                .child("Run Batch"),
-                            )
-                        })
-                        .when(batch_running, |d| {
-                            d.child(
-                                div()
-                                    .id("b-cancel")
-                                    .h(px(30.0))
-                                    .px(px(14.0))
-                                    .rounded(px(5.0))
-                                    .bg(t.danger)
-                                    .text_color(rgb(0xffffff))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        if let Some(tok) = s.batch_cancel.take() {
-                                            tok.cancel();
-                                        }
-                                        s.batch_running = false;
-                                        cx.notify();
-                                    }))
-                                    .child("Cancel"),
-                            )
-                        }),
-                ),
-        )
-        // Batch Pipeline Options (Translate, Speaker Diarization, Max Speakers, VAD, Word Alignment)
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_secondary)
-                        .child("Pipeline Options (Translation & Speaker Diarization)"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(16.0))
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .id("b-opt-tl")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.enable_translate = !s.config.enable_translate;
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, enable_translate, "Translate subtitles")),
-                        )
-                        .child(
-                            div()
-                                .id("b-opt-diar")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = !s.effective_diarization();
-                                    let prof_def = s.profiles.active_asr().enable_diarization;
-                                    s.runtime_asr_overrides.enable_diarization =
-                                        if next == prof_def { None } else { Some(next) };
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, diarize_on, "Speaker Diarization")),
-                        )
-                        .when(diarize_on, |d| {
-                            d.child(
-                                combo_trigger(
-                                    t,
-                                    format!("Up to {} speakers", diar_cfg.max_speakers),
-                                    false,
-                                )
-                                .id("b-max-spk-cb")
-                                .w(px(154.0))
-                                .h(px(26.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(
-                                                    win,
-                                                    ev.position,
-                                                    175.0,
-                                                ),
-                                                width: 175.0,
-                                                max_height: 220.0,
-                                                searchable: false,
-                                                options: max_spk_opts.clone(),
-                                                on_select: Arc::new(move |val| {
-                                                    if let Ok(n) = val.parse::<usize>() {
-                                                        let mut s = st_cb.lock();
-                                                        s.config.diarization.max_speakers = n;
-                                                        s.save_all();
-                                                    }
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .id("b-opt-spk-lbl")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.diarization.include_labels_in_export =
-                                            !s.config.diarization.include_labels_in_export;
-                                        s.save_all();
-                                        cx.notify();
-                                    }))
-                                    .child(fluent_checkbox(
-                                        t,
-                                        diar_cfg.include_labels_in_export,
-                                        "Include speaker labels in exports",
-                                    )),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("b-opt-vad")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = !s.effective_vad();
-                                    let prof_def = s.profiles.active_asr().enable_vad;
-                                    s.runtime_asr_overrides.enable_vad =
-                                        if next == prof_def { None } else { Some(next) };
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, vad_on, "VAD Chunking")),
-                        )
-                        .child(
-                            div()
-                                .id("b-opt-align")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = !s.effective_word_alignment();
-                                    let prof_def = s.profiles.active_asr().enable_forced_alignment;
-                                    s.runtime_asr_overrides.enable_forced_alignment =
-                                        if next == prof_def { None } else { Some(next) };
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, align_on, "Word Alignment")),
-                        ),
-                ),
-        )
-        // Output Formats
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_secondary)
-                        .child("Output Formats (Atomic Export + Saved Library Hub Reference)"),
-                )
-                .child(fmt_row)
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child(format!("Export folder: {exports_dir}")),
-                ),
-        )
-        // Queue Table
-        .child(
-            group_box(t)
-                .flex_1()
-                .p(px(0.0))
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .bg(t.bg_control)
-                        .border_b_1()
-                        .border_color(t.border_subtle)
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_secondary)
-                        .child(format!("File Queue ({})", queue.len())),
-                )
-                .child(div().id("batch-queue-scroll").flex_1().overflow_y_scroll().child(rows)),
-        )
-}
-
-fn import_project_dialog(state: Arc<Mutex<AppState>>) {
-    std::thread::spawn(move || {
-        let Some(media_file) = rfd::FileDialog::new()
-            .set_title("Import Media or Subtitle File into Subtitle Hub")
-            .add_filter(
-                "Media & Subtitles",
-                &[
-                    "mp4", "mkv", "webm", "avi", "mov", "opus", "mp3", "wav", "flac", "ogg", "m4a",
-                    "srt", "vtt", "json",
-                ],
-            )
-            .pick_file()
-        else {
-            return;
-        };
-
-        let ext = media_file
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let title = media_file
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Imported Project".into());
-
-        if matches!(ext.as_str(), "srt" | "vtt" | "json") {
-            let Ok(raw) = std::fs::read_to_string(&media_file) else {
-                state
-                    .lock()
-                    .set_notice(InfoSeverity::Error, "Failed to read subtitle file.");
-                return;
-            };
-            let tr = match ext.as_str() {
-                "json" => Transcript::from_json_compat(&raw).ok(),
-                "vtt" => Some(import_vtt(&raw, title.clone())),
-                _ => Some(import_srt(&raw, title.clone())),
-            };
-            if let Some(tr) = tr {
-                let dur = tr.segments.iter().map(|x| x.end_ms).max().unwrap_or(0);
-                let mut s = state.lock();
-                s.create_and_save_media_project_from_transcript(
-                    title,
-                    None,
-                    vec![media_file.display().to_string()],
-                    &tr,
-                    dur,
-                    !tr.speakers.is_empty(),
-                    "Imported".into(),
-                    tr.translator_id.clone(),
-                );
-                s.media_hub_tab = MediaHubTab::LibraryHub;
-                s.set_notice(InfoSeverity::Success, "Imported subtitle project into Library Hub.");
-            }
-        } else {
-            // Queue into Batch Process or create project stub referencing media file
-            let dec_dur = st_audio::decode_file_to_16khz_mono(&media_file)
-                .map(|d| d.duration_ms)
-                .unwrap_or(0);
-            let tr = Transcript::new(title.clone(), "auto");
-            let mut s = state.lock();
-            s.create_and_save_media_project_from_transcript(
-                title,
-                Some(media_file.display().to_string()),
-                Vec::new(),
-                &tr,
-                dec_dur,
-                false,
-                "Pending Batch".into(),
-                None,
-            );
-            s.media_hub_tab = MediaHubTab::LibraryHub;
-            s.set_notice(
-                InfoSeverity::Success,
-                "Added media project reference to Library Hub — run Batch Process or open in Subtitle Editor to add subtitles.",
-            );
-        }
-    });
-}
-
 fn start_batch(app: &SpeechTranslateApp) {
     let (paths_list, asr_p, tl_p, config, registry, filter, rt, cancel) = {
         let mut s = app.state.lock();
+        if s.batch_running {
+            return;
+        }
         if s.batch_queue.is_empty() {
-            s.set_notice(InfoSeverity::Warning, "Import at least one audio or video file first.");
+            s.set_notice(
+                InfoSeverity::Warning,
+                "Import at least one audio or video file first.",
+            );
             return;
         }
         let cancel = CancellationToken::new();
         s.batch_running = true;
         s.batch_cancel = Some(cancel.clone());
         s.play_sound("batch_start");
-        let list: Vec<String> = s.batch_queue.iter().map(|i| i.path.clone()).collect();
-        let mut asr_p = s.profiles.active_asr().clone();
-        asr_p.enable_vad = s.effective_vad();
-        asr_p.enable_forced_alignment = s.effective_word_alignment();
-        asr_p.enable_diarization = s.effective_diarization();
-        asr_p.params.word_timestamps = asr_p.enable_forced_alignment;
-        let mut cfg = s.config.clone();
-        cfg.audio.vad.enabled = asr_p.enable_vad;
+        let list: Vec<_> = s
+            .batch_queue
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.transcript.is_none())
+            .map(|(idx, i)| (idx, i.path.clone(), i.options.clone(), i.project_id.clone()))
+            .collect();
+        let asr_p = s.profiles.active_asr().clone();
+        let cfg = s.config.clone();
         let (_kind, tl_p) = s.resolve_translator_by_id(&s.profiles.active_translator_profile_id);
         (
             list,
@@ -1455,25 +764,26 @@ fn start_batch(app: &SpeechTranslateApp) {
 
     let state = app.state.clone();
     rt.spawn(async move {
-        for (idx, file_path) in paths_list.into_iter().enumerate() {
+        let mut failed = false;
+        for (idx, file_path, opts, pid) in paths_list {
+            let mut config = config.clone();
+            let mut asr_p = asr_p.clone();
+            config.source_language = opts.language;
+            config.enable_translate = opts.translate;
+            config.export_formats = opts.formats;
+            config.audio.vad.enabled = opts.vad;
+            asr_p.enable_vad = opts.vad;
+            asr_p.enable_forced_alignment = opts.align;
+            asr_p.params.word_timestamps = opts.align;
+            asr_p.enable_diarization = opts.diarize;
             if cancel.is_cancelled() {
                 break;
             }
             let (prog_tx, mut prog_rx) =
                 tokio::sync::mpsc::unbounded_channel::<st_asr::BatchProgress>();
-            let st_prog = state.clone();
-            tokio::spawn(async move {
-                while let Some(p) = prog_rx.recv().await {
-                    let mut s = st_prog.lock();
-                    if let Some(item) = s.batch_queue.get_mut(idx) {
-                        item.status = format!("{} ({}/{})", p.stage, p.chunk_index, p.total_chunks);
-                    }
-                    s.notify_ui();
-                }
-            });
-
-            match process_media_file(
-                &PathBuf::from(&file_path),
+            let path = PathBuf::from(&file_path);
+            let job = process_media_file(
+                &path,
                 &asr_p,
                 &tl_p,
                 &config,
@@ -1481,10 +791,28 @@ fn start_batch(app: &SpeechTranslateApp) {
                 &filter,
                 cancel.clone(),
                 Some(prog_tx),
-            )
-            .await
-            {
-                Ok(res) => {
+            );
+            tokio::pin!(job);
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    _=cancel.cancelled()=>break None,
+                    result=&mut job=>break Some(result),
+                    Some(p)=prog_rx.recv()=>{
+                        let mut s=state.lock();
+                        if let Some(item)=s.batch_queue.get_mut(idx){
+                            item.status=format!("{} ({}/{})",p.stage,p.chunk_index,p.total_chunks);
+                        }
+                        s.notify_ui();
+                    }
+                }
+            };
+            let Some(result) = result else {
+                state.lock().batch_queue[idx].status = "Cancelled".into();
+                break;
+            };
+            match result {
+                Ok(mut res) => {
                     let mut s = state.lock();
                     let cue_count = res.transcript.segments.len();
                     let fname = PathBuf::from(&file_path)
@@ -1496,7 +824,20 @@ fn start_batch(app: &SpeechTranslateApp) {
                         .iter()
                         .map(|p| p.display().to_string())
                         .collect();
-                    let proj = s.create_and_save_media_project_from_transcript(
+                    // Only populate an empty project. Reprocessing preserves edited versions.
+                    let existing = s
+                        .media_projects
+                        .iter()
+                        .find(|p| Some(&p.id) == pid.as_ref())
+                        .cloned();
+                    if let Some(p) = &existing {
+                        res.transcript.title = p.title.clone();
+                    }
+                    let pending = existing.filter(|p| {
+                        p.cue_count == 0 && s.active_editor_project_id.as_ref() != Some(&p.id)
+                    });
+                    let proj = s.save_batch_result(
+                        pending,
                         fname.clone(),
                         Some(file_path.clone()),
                         exp_strs,
@@ -1504,9 +845,7 @@ fn start_batch(app: &SpeechTranslateApp) {
                         res.decoded_audio.duration_ms,
                         asr_p.enable_diarization,
                         asr_p.dropdown_label(),
-                        config
-                            .enable_translate
-                            .then(|| tl_p.dropdown_label()),
+                        config.enable_translate.then(|| tl_p.dropdown_label()),
                     );
 
                     // Save a grouped History session for this batch run
@@ -1555,11 +894,10 @@ fn start_batch(app: &SpeechTranslateApp) {
                         item.duration_ms = res.decoded_audio.duration_ms;
                         item.project_id = Some(proj.id.clone());
                     }
-                    s.load_batch_item_into_editor(idx);
-                    s.play_sound("batch_complete");
+
                     s.set_notice(
                         InfoSeverity::Success,
-                        format!("Saved '{fname}' ({cue_count} cues) to Library Hub & History."),
+                        format!("Saved '{fname}' ({cue_count} cues) to Hub & History."),
                     );
                 }
                 Err(e) => {
@@ -1567,14 +905,993 @@ fn start_batch(app: &SpeechTranslateApp) {
                     if let Some(item) = s.batch_queue.get_mut(idx) {
                         item.status = format!("Error: {e}");
                     }
+                    failed = true;
                     s.play_sound("batch_error");
                     s.set_notice(InfoSeverity::Error, format!("Batch error: {e}"));
                 }
             }
         }
         let mut s = state.lock();
+        if cancel.is_cancelled() {
+            s.set_notice(
+                InfoSeverity::Info,
+                "Batch cancelled. Run the queue to resume pending files.",
+            );
+        } else if !failed {
+            s.play_sound("batch_complete");
+        }
         s.batch_running = false;
         s.batch_cancel = None;
         s.notify_ui();
     });
+}
+
+use crate::text_input::FluentTextInput;
+
+pub(crate) struct Review {
+    path: PathBuf,
+    title: Entity<FluentTextInput>,
+    tags: Entity<FluentTextInput>,
+    language: Entity<FluentTextInput>,
+    queue: bool,
+    copy: bool,
+    options: BatchOptions,
+    editing: Option<usize>,
+}
+
+fn import_project_dialog(state: Arc<Mutex<AppState>>) {
+    let batch = state.lock().media_hub_tab == MediaHubTab::BatchProcess;
+    std::thread::spawn(move || {
+        if let Some(paths) = rfd::FileDialog::new()
+            .add_filter(
+                "Media and subtitles",
+                &[
+                    "mp4", "mkv", "webm", "avi", "mov", "opus", "mp3", "wav", "flac", "ogg", "m4a",
+                    "srt", "vtt", "json",
+                ],
+            )
+            .pick_files()
+        {
+            let mut s = state.lock();
+            s.imports.extend(paths.into_iter().map(|p| (p, batch)));
+            s.notify_ui();
+        }
+    });
+}
+
+fn file_title(path: &std::path::Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn make_review(
+    app: &SpeechTranslateApp,
+    path: PathBuf,
+    queue: bool,
+    editing: Option<usize>,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Review {
+    let (options, title, tags) = {
+        let s = app.state.lock();
+        let item = editing.and_then(|i| s.batch_queue.get(i));
+        let project = item.and_then(|job| {
+            s.media_projects
+                .iter()
+                .find(|p| Some(&p.id) == job.project_id.as_ref())
+        });
+        (
+            item.map(|j| j.options.clone())
+                .unwrap_or_else(|| BatchOptions::from_state(&s)),
+            project
+                .map(|p| p.title.clone())
+                .unwrap_or_else(|| file_title(&path)),
+            project.map(|p| p.tags.join(", ")).unwrap_or_default(),
+        )
+    };
+    Review {
+        path,
+        queue,
+        editing,
+        copy: false,
+        title: cx.new(|cx| FluentTextInput::new(title, "Project title", false, cx)),
+        tags: cx.new(|cx| FluentTextInput::new(tags, "Separate tags with commas", false, cx)),
+        language: cx
+            .new(|cx| FluentTextInput::new(options.language.clone(), "auto, en, id...", false, cx)),
+        options,
+    }
+}
+
+pub(crate) fn review_modal(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Option<Stateful<Div>> {
+    if app.review.is_none() {
+        let (path, queue) = app.state.lock().imports.pop_front()?;
+        app.review = Some(make_review(app, path, queue, None, cx));
+    }
+    let r = app.review.as_ref()?;
+    let (theme, remaining) = {
+        let s = app.state.lock();
+        (s.config.theme, s.imports.len())
+    };
+    for input in [&r.title, &r.tags, &r.language] {
+        input.update(cx, |i, _| i.set_theme_mode(theme));
+    }
+    let ext = r
+        .path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let sub = matches!(ext.as_str(), "srt" | "vtt" | "json");
+    let edit = r.editing.is_some();
+    let mut tasks = div().flex().flex_wrap().gap(px(14.0));
+    let opts = &r.options;
+    for (id, checked, label) in [
+        (0, r.queue, "Transcribe"),
+        (1, opts.translate, "Translate"),
+        (2, opts.diarize, "Identify speakers"),
+        (3, opts.vad, "Voice detection"),
+        (4, opts.align, "Word timing"),
+        (5, r.copy, "Copy into Hub storage"),
+    ] {
+        if (edit && (id == 0 || id == 5)) || (sub && id != 5) || (!r.queue && id != 0 && id != 5) {
+            continue;
+        }
+        tasks = tasks.child(
+            div()
+                .id(("task", id as usize))
+                .cursor_pointer()
+                .child(fluent_checkbox(t, checked, label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) = this.review.as_mut() {
+                        let flag = match id {
+                            0 => &mut r.queue,
+                            1 => &mut r.options.translate,
+                            2 => &mut r.options.diarize,
+                            3 => &mut r.options.vad,
+                            4 => &mut r.options.align,
+                            _ => &mut r.copy,
+                        };
+                        *flag = !*flag;
+                    }
+                    cx.notify();
+                })),
+        );
+    }
+    let mut formats = div().flex().flex_wrap().gap(px(12.0));
+    for &fmt in ExportFormat::all() {
+        formats = formats.child(
+            div()
+                .id(SharedString::from(format!("out-{}", fmt.extension())))
+                .cursor_pointer()
+                .child(fluent_checkbox(
+                    t,
+                    opts.formats.contains(&fmt),
+                    fmt.extension().to_uppercase(),
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) = this.review.as_mut() {
+                        let list = &mut r.options.formats;
+                        if list.contains(&fmt) {
+                            list.retain(|f| *f != fmt);
+                        } else {
+                            list.push(fmt);
+                        }
+                    }
+                    cx.notify();
+                })),
+        );
+    }
+    Some(
+        div()
+            .id("review-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(680.0))
+                    .max_w_full()
+                    .p(px(22.0))
+                    .rounded(px(10.0))
+                    .bg(t.bg_popup)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .text_xs()
+                    .text_color(t.text_primary)
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if edit {
+                                "Edit batch job"
+                            } else {
+                                "Import file"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .p(px(12.0))
+                            .rounded(px(6.0))
+                            .bg(t.bg_card)
+                            .child(fluent_icon(
+                                if sub { "editor" } else { "waveform" },
+                                28.0,
+                                t.accent,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .child(r.path.display().to_string()),
+                            )
+                            .child(ext.to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child("Title")
+                                    .child(r.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(145.0))
+                                    .child("Source language")
+                                    .child(r.language.clone()),
+                            ),
+                    )
+                    .child(div().child("Tags").child(r.tags.clone()))
+                    .child(section_label(
+                        t,
+                        if sub {
+                            "STORAGE"
+                        } else {
+                            "BATCH TASKS AND STORAGE"
+                        },
+                    ))
+                    .child(tasks)
+                    .when(!sub && r.queue, |d| {
+                        d.child(section_label(t, "OUTPUT FORMATS")).child(formats)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().flex_1().text_color(t.text_secondary).child(if edit {
+                                "Changes apply to this job.".into()
+                            } else if r.copy {
+                                "Keep the original and work from a copy.".into()
+                            } else {
+                                format!("Link original in place. {remaining} more to review.")
+                            }))
+                            .when(remaining > 0, |d| {
+                                d.child(
+                                    fluent_btn(t, false)
+                                        .id("cancel-all")
+                                        .child("Cancel all")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.review = None;
+                                            this.state.lock().imports.clear();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("cancel-import")
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.review = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                fluent_btn(t, true)
+                                    .id("apply-import")
+                                    .child(if edit {
+                                        "Save"
+                                    } else if !sub && r.queue {
+                                        "Import and queue"
+                                    } else {
+                                        "Import"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let Some(mut r) = this.review.take() else {
+                                            return;
+                                        };
+                                        let title = r.title.read(cx).value().trim().to_string();
+                                        let tags = r
+                                            .tags
+                                            .read(cx)
+                                            .value()
+                                            .split(',')
+                                            .map(str::trim)
+                                            .filter(|v| !v.is_empty())
+                                            .map(str::to_owned)
+                                            .collect::<Vec<_>>();
+                                        r.options.language =
+                                            r.language.read(cx).value().trim().to_lowercase();
+                                        if r.options.language.is_empty() {
+                                            r.options.language = "auto".into();
+                                        }
+                                        let path = r.path;
+                                        let title = if title.is_empty() {
+                                            file_title(&path)
+                                        } else {
+                                            title
+                                        };
+                                        let st = this.state.clone();
+                                        if let Some(idx) = r.editing {
+                                            let mut s = st.lock();
+                                            if let Some(item) = s.batch_queue.get_mut(idx) {
+                                                item.options = r.options;
+                                                let id = item.project_id.clone();
+                                                if let Some(mut p) = s
+                                                    .media_projects
+                                                    .iter()
+                                                    .find(|p| Some(&p.id) == id.as_ref())
+                                                    .cloned()
+                                                {
+                                                    p.title = title;
+                                                    p.tags = tags;
+                                                    p.source_lang =
+                                                        s.batch_queue[idx].options.language.clone();
+                                                    s.save_media_project(p);
+                                                }
+                                            }
+                                        } else {
+                                            let (queue, copy, options) =
+                                                (r.queue, r.copy, r.options);
+                                            std::thread::spawn(move || {
+                                                if let Err(err) = import_file(
+                                                    &st, path, title, tags, queue, copy, options,
+                                                ) {
+                                                    st.lock().set_notice(
+                                                        InfoSeverity::Error,
+                                                        format!("Import failed: {err}"),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            ),
+    )
+}
+
+fn import_file(
+    state: &Arc<Mutex<AppState>>,
+    mut path: PathBuf,
+    title: String,
+    tags: Vec<String>,
+    queue: bool,
+    copy: bool,
+    options: BatchOptions,
+) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("Choose a file, not a directory.".into());
+    }
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let sub = matches!(ext.as_str(), "srt" | "vtt" | "json");
+    let mut tr = if sub {
+        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        match ext.as_str() {
+            "json" => Transcript::from_json_compat(&raw).map_err(|e| e.to_string())?,
+            "vtt" => import_vtt(&raw, title.clone()),
+            _ => import_srt(&raw, title.clone()),
+        }
+    } else {
+        if !matches!(
+            ext.as_str(),
+            "mp4"
+                | "mkv"
+                | "webm"
+                | "avi"
+                | "mov"
+                | "opus"
+                | "mp3"
+                | "wav"
+                | "flac"
+                | "ogg"
+                | "m4a"
+                | "aac"
+                | "wma"
+        ) {
+            return Err("Unsupported file type".into());
+        }
+        Transcript::new(&title, &options.language)
+    };
+    tr.title = title.clone();
+    if copy {
+        let dir = state
+            .lock()
+            .paths
+            .exports_dir
+            .join("projects")
+            .join(Transcript::default().id.to_string());
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let dest = dir.join(path.file_name().ok_or("Missing filename")?);
+        std::fs::copy(&path, &dest).map_err(|e| e.to_string())?;
+        path = dest;
+    }
+    let mut s = state.lock();
+    let source = path.display().to_string();
+    let dur = tr.segments.iter().map(|x| x.end_ms).max().unwrap_or(0);
+    let mut p = s.create_and_save_media_project_from_transcript(
+        title,
+        (!sub).then(|| source.clone()),
+        if sub { vec![source.clone()] } else { vec![] },
+        &tr,
+        dur,
+        !tr.speakers.is_empty(),
+        "Imported".into(),
+        tr.translator_id.clone(),
+    );
+    p.tags = tags;
+    if !sub && queue {
+        enqueue(&mut s, source, p.id.clone(), options);
+    }
+    s.save_media_project(p);
+    s.media_hub_page = 0;
+    s.set_notice(
+        InfoSeverity::Success,
+        if queue && !sub {
+            "Added to Hub and Batch Process."
+        } else {
+            "Added to Hub."
+        },
+    );
+    Ok(())
+}
+
+fn enqueue(s: &mut AppState, path: String, id: String, options: BatchOptions) {
+    s.batch_queue.push(BatchQueueItem {
+        path,
+        options,
+        project_id: Some(id),
+        status: "Queued".into(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn queue_linked(s: &mut AppState, path: PathBuf) {
+    let title = file_title(&path);
+    let options = BatchOptions::from_state(s);
+    let tr = Transcript::new(&title, &options.language);
+    let source = path.display().to_string();
+    let p = s.create_and_save_media_project_from_transcript(
+        title,
+        Some(source.clone()),
+        vec![],
+        &tr,
+        0,
+        false,
+        "Imported".into(),
+        None,
+    );
+    enqueue(s, source, p.id, options);
+}
+
+fn open_project(st: Arc<Mutex<AppState>>, id: String, cx: &mut App) {
+    if !st.lock().open_media_project_in_editor(&id) {
+        return;
+    }
+    AppState::load_project_media_in_background(st.clone(), id);
+    SubtitleEditorWindow::open(st, cx);
+}
+
+fn project_menu(
+    st: Arc<Mutex<AppState>>,
+    p: MediaProject,
+    pos: Point<Pixels>,
+    win: &Window,
+    cx: &mut App,
+) {
+    let mut options = vec![DropdownOption::simple("edit", "Open in editor", false)];
+    if p.media_path.is_some() {
+        options.push(DropdownOption::simple(
+            "batch",
+            "Add to Batch Process",
+            false,
+        ));
+    }
+    options.push(DropdownOption::simple(
+        "folder",
+        "Show file in folder",
+        false,
+    ));
+    for status in MediaProjectStatus::all() {
+        options.push(DropdownOption::simple(
+            status.label(),
+            format!("Mark as {}", status.label()),
+            *status == p.status,
+        ));
+    }
+    options.push(DropdownOption::simple("remove", "Remove from Hub", false));
+    DropdownPopupWindow::open(
+        st.clone(),
+        DropdownRequest {
+            screen_origin: popup_anchor_below_click(win, pos, 220.0),
+            width: 220.0,
+            max_height: 360.0,
+            searchable: false,
+            options,
+            on_select: Arc::new(move |v| {
+                let mut s = st.lock();
+                let Some(mut p) = s.media_projects.iter().find(|x| x.id == p.id).cloned() else {
+                    return;
+                };
+                match v.as_str() {
+                    "edit" => {
+                        if s.open_media_project_in_editor(&p.id) {
+                            let _ = s.ui_tx.send(crate::state::UiEvent::OpenSubtitleEditor);
+                            drop(s);
+                            AppState::load_project_media_in_background(st.clone(), p.id);
+                            return;
+                        }
+                    }
+                    "folder" => {
+                        if let Some(path) = p
+                            .media_path
+                            .or_else(|| p.exported_paths.first().cloned())
+                            .or(p.subtitle_json_path)
+                        {
+                            std::thread::spawn(move || {
+                                if let Some(dir) = std::path::Path::new(&path).parent() {
+                                    let _ = open::that(dir);
+                                }
+                            });
+                        }
+                    }
+                    "batch" => {
+                        if let Some(path) = p.media_path {
+                            let mut opts = BatchOptions::from_state(&s);
+                            opts.language = p.source_lang;
+                            enqueue(&mut s, path, p.id, opts);
+                            s.media_hub_tab = MediaHubTab::BatchProcess;
+                        }
+                    }
+                    "remove" => s.request_confirm(
+                        "Remove from Hub?",
+                        format!("Remove {} from Hub? Files on disk will be kept.", p.title),
+                        "Remove",
+                        true,
+                        move |s| s.delete_media_project(&p.id, false),
+                    ),
+                    _ => {
+                        if let Some(status) =
+                            MediaProjectStatus::all().iter().find(|x| x.label() == v)
+                        {
+                            p.status = *status;
+                            s.save_media_project(p);
+                        }
+                    }
+                }
+                s.notify_ui();
+            }),
+        },
+        cx,
+    );
+}
+
+fn project_card(
+    p: &MediaProject,
+    grid: bool,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Stateful<Div> {
+    let menu = p.clone();
+    let more = p.clone();
+    let id = p.id.clone();
+    let fav = id.clone();
+    let missing = p.has_missing_files();
+    let detail = format!(
+        "{}   ·   {} cues   ·   {}",
+        p.source_lang.to_uppercase(),
+        p.cue_count,
+        fmt_duration_mmss(p.duration_ms)
+    );
+    div()
+        .id(SharedString::from(format!("project-{id}")))
+        .rounded(px(7.0))
+        .bg(t.bg_card)
+        .border_1()
+        .border_color(t.border_subtle)
+        .p(px(10.0))
+        .flex()
+        .gap(px(10.0))
+        .text_xs()
+        .when(grid, |d| d.w(px(218.0)).flex_col())
+        .when(!grid, |d| d.w_full().items_center())
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                project_menu(this.state.clone(), menu.clone(), e.position, w, cx)
+            }),
+        )
+        .child(
+            div()
+                .rounded(px(5.0))
+                .bg(t.bg_input)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .when(grid, |d| d.h(px(98.0)))
+                .when(!grid, |d| d.w(px(58.0)).h(px(52.0)))
+                .child(fluent_icon(
+                    if p.media_path.is_some() {
+                        "waveform"
+                    } else {
+                        "editor"
+                    },
+                    if grid { 38.0 } else { 18.0 },
+                    t.accent,
+                ))
+                .child(div().text_color(t.text_secondary).child(p.file_ext_badge())),
+        )
+        .child(
+            div()
+                .min_w(px(0.0))
+                .when(!grid, |d| d.flex_1())
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(p.title.clone()),
+                )
+                .child(div().truncate().text_color(t.text_secondary).child(detail))
+                .when(!p.tags.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .text_color(t.text_muted)
+                            .child(p.tags.join(" · ")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_color(if missing {
+                    t.warning
+                } else if p.status == MediaProjectStatus::Completed {
+                    t.success
+                } else {
+                    t.text_secondary
+                })
+                .child(if missing {
+                    "Missing file"
+                } else {
+                    p.status.label()
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    fluent_btn(t, grid)
+                        .id(SharedString::from(format!("edit-{id}")))
+                        .child("Edit")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            open_project(this.state.clone(), id.clone(), cx)
+                        })),
+                )
+                .child(guarded_icon_btn(
+                    t,
+                    SharedString::from(format!("fav-{fav}")),
+                    "star",
+                    p.favorite,
+                    ActionGuard::ready("Toggle favorite"),
+                    cx.listener(move |this, _, _, cx| {
+                        {
+                            let mut s = this.state.lock();
+                            if let Some(mut p) =
+                                s.media_projects.iter().find(|p| p.id == fav).cloned()
+                            {
+                                p.favorite = !p.favorite;
+                                s.save_media_project(p);
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    fluent_btn(t, false)
+                        .id(SharedString::from(format!("more-{}", p.id)))
+                        .child("•••")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                                project_menu(this.state.clone(), more.clone(), e.position, w, cx)
+                            }),
+                        ),
+                ),
+        )
+}
+
+fn render_batch_queue_tab(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    const PAGE: usize = 12;
+    let (rows, running, reason, total, profile, ready, dir) = {
+        let s = app.state.lock();
+        let total = s.batch_queue.len();
+        app.queue_page = app.queue_page.min(total.saturating_sub(1) / PAGE);
+        let rows = s
+            .batch_queue
+            .iter()
+            .enumerate()
+            .skip(app.queue_page * PAGE)
+            .take(PAGE)
+            .map(|(idx, j)| {
+                let title = s
+                    .media_projects
+                    .iter()
+                    .find(|p| Some(&p.id) == j.project_id.as_ref())
+                    .map(|p| p.title.clone())
+                    .unwrap_or_else(|| file_title(std::path::Path::new(&j.path)));
+                (
+                    idx,
+                    title,
+                    j.options.clone(),
+                    j.status.clone(),
+                    j.project_id.clone(),
+                    j.transcript.is_some(),
+                )
+            })
+            .collect::<Vec<_>>();
+        (
+            rows,
+            s.batch_running,
+            s.asr_readiness_reason(),
+            total,
+            format!(
+                "{}   ·   {} → {}",
+                s.profiles.active_asr().dropdown_label(),
+                s.active_translator_display(),
+                s.config.target_language
+            ),
+            s.batch_queue.iter().any(|j| j.transcript.is_none()),
+            s.paths.exports_dir.clone(),
+        )
+    };
+    let mut list = div().flex().flex_col().gap(px(8.0)).pr(px(12.0));
+    if total == 0 {
+        list=list.child(div().p(px(30.0)).text_color(t.text_secondary).child("Drop audio or video here. Choose tasks and formats for each file before you run the queue."));
+    }
+    for (idx, title, o, status, pid, done) in rows {
+        let mut tasks = vec!["Transcribe"];
+        if o.translate {
+            tasks.push("Translate");
+        }
+        if o.diarize {
+            tasks.push("Speakers");
+        }
+        if o.vad {
+            tasks.push("VAD");
+        }
+        if o.align {
+            tasks.push("Word timing");
+        }
+        let outputs = o
+            .formats
+            .iter()
+            .map(|f| f.extension().to_uppercase())
+            .collect::<Vec<_>>()
+            .join("  ");
+        list = list.child(
+            div()
+                .flex()
+                .items_center()
+                .p(px(12.0))
+                .gap(px(10.0))
+                .bg(t.bg_card)
+                .rounded(px(7.0))
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .child(fluent_icon("waveform", 22.0, t.accent))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(div().text_color(t.text_secondary).child(format!(
+                            "{}   ·   {}",
+                            o.language,
+                            tasks.join(" + ")
+                        )))
+                        .child(div().text_color(t.accent).child(if outputs.is_empty() {
+                            "Hub only".into()
+                        } else {
+                            outputs
+                        })),
+                )
+                .child(
+                    div()
+                        .max_w(px(210.0))
+                        .text_color(if done {
+                            t.success
+                        } else if status.starts_with("Error") {
+                            t.danger
+                        } else {
+                            t.text_secondary
+                        })
+                        .child(status),
+                )
+                .when(done, |d| {
+                    d.child(
+                        fluent_btn(t, false)
+                            .id(("result", idx))
+                            .child("Open")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(id) = pid.clone() {
+                                    open_project(this.state.clone(), id, cx);
+                                }
+                            })),
+                    )
+                })
+                .when(!running, |d| {
+                    d.when(!done, |d| {
+                        d.child(
+                            fluent_btn(t, false)
+                                .id(("options", idx))
+                                .child("Options")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let path =
+                                        PathBuf::from(&this.state.lock().batch_queue[idx].path);
+                                    this.review =
+                                        Some(make_review(this, path, true, Some(idx), cx));
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(guarded_icon_btn(
+                        t,
+                        ("dequeue", idx),
+                        "trash",
+                        false,
+                        ActionGuard::ready("Remove from queue, keep in Hub"),
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.lock().batch_queue.remove(idx);
+                            cx.notify();
+                        }),
+                    ))
+                }),
+        );
+    }
+    let guard = if !ready {
+        ActionGuard::disabled("Add a media file first")
+    } else if let Some(msg) = reason {
+        ActionGuard::disabled(msg)
+    } else {
+        ActionGuard::ready("Process pending files")
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .text_xs()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().flex_1().min_w(px(0.0)).truncate().child(profile))
+                .child(
+                    fluent_btn(t, false)
+                        .id("outputs")
+                        .child("Output folder")
+                        .on_click(move |_, _, _| {
+                            let dir = dir.clone();
+                            std::thread::spawn(move || {
+                                let _ = open::that(dir);
+                            });
+                        }),
+                )
+                .when(!running, |d| {
+                    d.child(
+                        guarded_btn(
+                            t,
+                            "run",
+                            true,
+                            guard,
+                            cx.listener(|this, _, _, _| start_batch(this)),
+                        )
+                        .child("Run queue"),
+                    )
+                })
+                .when(running, |d| {
+                    d.child(
+                        fluent_btn(t, false)
+                            .id("cancel-batch")
+                            .child("Cancel batch")
+                            .on_click(cx.listener(|this, _, _, _| {
+                                if let Some(token) = &this.state.lock().batch_cancel {
+                                    token.cancel();
+                                }
+                            })),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(
+                    div()
+                        .id("batch-list")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&app.queue_scroll)
+                        .child(list),
+                )
+                .child(fluent_v_scrollbar(t, &app.queue_scroll)),
+        )
+        .child(fluent_pagination_bar(
+            t,
+            "queue",
+            app.queue_page,
+            PAGE,
+            total,
+            cx.listener(|a, _, _, cx| {
+                a.queue_page = 0;
+                cx.notify();
+            }),
+            cx.listener(|a, _, _, cx| {
+                a.queue_page = a.queue_page.saturating_sub(1);
+                cx.notify();
+            }),
+            cx.listener(|a, _, _, cx| {
+                a.queue_page += 1;
+                cx.notify();
+            }),
+            cx.listener(move |a, _, _, cx| {
+                a.queue_page = total.saturating_sub(1) / PAGE;
+                cx.notify();
+            }),
+        ))
 }

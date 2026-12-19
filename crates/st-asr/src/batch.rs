@@ -180,7 +180,7 @@ pub async fn process_media_file(
         let effective_tl_cfg = config_with_translator_profile(&config.translator, translator_profile);
         let prompt = (!translator_profile.system_template.trim().is_empty())
             .then_some(translator_profile.system_template.as_str());
-        if let Ok(translated) = translate_texts(
+        let translated = translate_texts(
             &translator_profile.kind,
             &effective_tl_cfg,
             &texts,
@@ -188,7 +188,7 @@ pub async fn process_media_file(
             &config.target_language,
             prompt,
         )
-        .await
+        .await.map_err(|e|AsrError::Inference(e.to_string()))?;
         {
             for (seg, tl) in transcript.segments.iter_mut().zip(translated.into_iter()) {
                 seg.translated_text = Some(tl);
@@ -207,9 +207,10 @@ pub async fn process_media_file(
     };
     let mut exported_paths = Vec::new();
     for fmt in &config.export_formats {
-        if let Ok(p) = export_transcript_to_file(&transcript, &export_dir, &title, *fmt, &opts) {
-            exported_paths.push(p);
-        }
+        if cancel.is_cancelled(){return Err(AsrError::Inference("Cancelled".into()));}
+        let p=export_transcript_to_file(&transcript, &export_dir, &title, *fmt, &opts)
+            .map_err(|e| AsrError::Inference(format!("Export failed: {e}")))?;
+        exported_paths.push(p);
     }
 
     send_prog("Done", total_chunks, total_chunks);

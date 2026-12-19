@@ -85,6 +85,10 @@ pub struct SpeechTranslateApp {
     pub hal_tag_input: Entity<FluentTextInput>,
     pub hal_rule_search_input: Entity<FluentTextInput>,
     pub model_lang_search_input: Entity<FluentTextInput>,
+    pub(crate) review: Option<pages::batch::Review>,
+    pub(crate) queue_page: usize,
+    pub(crate) queue_scroll: ScrollHandle,
+    pub(crate) filter_scroll: ScrollHandle,
     pub hub_search_input: Entity<FluentTextInput>,
     pub history_search_input: Entity<FluentTextInput>,
     pub speaker_rename_input: Entity<FluentTextInput>,
@@ -682,6 +686,10 @@ impl SpeechTranslateApp {
             hal_tag_input,
             hal_rule_search_input,
             model_lang_search_input,
+            review: None,
+            queue_page: 0,
+            queue_scroll: ScrollHandle::new(),
+            filter_scroll: ScrollHandle::new(),
             hub_search_input,
             history_search_input,
             speaker_rename_input,
@@ -2239,6 +2247,7 @@ impl Render for SpeechTranslateApp {
             NavPage::Settings => pages::settings::render_settings_page(self, t, cx),
         };
 
+        let review = pages::batch::review_modal(self, t, cx);
         let is_settings = self.active_page == NavPage::Settings;
         let show_top_pill = self.active_page.top_slot_index().is_some();
 
@@ -2322,7 +2331,7 @@ impl Render for SpeechTranslateApp {
                 }
                 if ev.keystroke.key.eq_ignore_ascii_case("escape") {
                     let mut s = this.state.lock();
-                    let changed = s.open_dropdown.is_some()
+                    let changed = this.review.take().is_some() || s.open_dropdown.is_some()
                         || s.editing_toolbar_item_id.is_some()
                         || s.hotkey_confirm_dialog.is_some()
                         || s.pending_confirm.is_some();
@@ -2673,6 +2682,7 @@ impl Render for SpeechTranslateApp {
                             .child(active_asr_label),
                     ),
             )
+            .when_some(review, |d, modal| d.child(modal))
             // Global window-level confirmation dialog overlay (Delete, Clear All, Duplicate, Reset)
             .when_some(pending_confirm, |d, pc| {
                 let on_ok = pc.on_confirm.clone();
@@ -3372,18 +3382,8 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
         }
         IpcCommand::OpenFiles { paths } => {
             let mut s = state.lock();
-            for p in &paths {
-                s.batch_queue.push(crate::state::BatchQueueItem {
-                    path: p.clone(),
-                    status: "Queued".into(),
-                    segments_count: 0,
-                    transcript: None,
-                    waveform_peaks: Vec::new(),
-                    pcm_16khz: None,
-                    sample_rate: 16_000,
-                    duration_ms: 0,
-                    project_id: None,
-                });
+            for path in &paths {
+                pages::batch::queue_linked(&mut s, std::path::PathBuf::from(path));
             }
             s.notify_ui();
             IpcResponse::ok(format!("Queued {} file(s)", paths.len()), None)
