@@ -384,22 +384,17 @@ impl SubtitleEditorWindow {
         redo: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (streams, index, message, tracks) = {
+        let (streams, index, message, title) = {
             let s = self.state.lock();
             let ed = &s.editor;
             (
                 ed.streams.clone(),
                 ed.audio_index,
                 ed.message.clone(),
-                ed.transcript
-                    .other_tracks
-                    .iter()
-                    .map(|x| x.name.clone())
-                    .collect::<Vec<_>>(),
+                ed.transcript.title.clone(),
             )
         };
-        let has_tracks = !tracks.is_empty();
-        let mut bar = div()
+        let bar = div()
             .flex()
             .flex_col()
             .flex_shrink_0()
@@ -429,23 +424,110 @@ impl SubtitleEditorWindow {
                             cx.notify();
                         }),
                     ))
-                    .children(
-                        [
-                            (Panel::Edit, "Edit"),
-                            (Panel::Tracks, "Tracks"),
-                            (Panel::Tools, "Tools"),
-                            (Panel::Deliver, "Deliver"),
-                        ]
-                        .into_iter()
-                        .map(|(panel, label)| {
-                            pivot_tab(t, label, self.panel == panel).id(label).on_click(
-                                cx.listener(move |a, _, _, cx| {
-                                    a.panel = panel;
-                                    cx.notify();
-                                }),
-                            )
-                        }),
+                    .child(
+                        div()
+                            .text_sm()
+                            .max_w(px(200.0))
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
                     )
+                    .when(self.panel != Panel::Deliver, |row| {
+                        row.child(
+                            fluent_btn(t, false)
+                                .id("media")
+                                .child("Attach media...")
+                                .on_click(cx.listener(|a, _, _, _| {
+                                    let st = a.state.clone();
+                                    std::thread::spawn(move || {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter(
+                                                "Media",
+                                                &[
+                                                    "mp4", "mkv", "webm", "mov", "avi", "mp3",
+                                                    "wav", "flac", "m4a", "ogg", "opus",
+                                                ],
+                                            )
+                                            .pick_file()
+                                        {
+                                            AppState::attach_audio(st, path, 0);
+                                        }
+                                    });
+                                })),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("add-sub")
+                                .child("Import track...")
+                                .on_click(cx.listener(|a, _, _, _| a.import_subtitles(false))),
+                        )
+                        .when(streams.len() > 1, |d| {
+                            d.child(
+                                combo_trigger(
+                                    t,
+                                    streams.get(index).cloned().unwrap_or_default(),
+                                    false,
+                                )
+                                .id("audio-stream")
+                                .w(px(210.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                                        let st = a.state.clone();
+                                        DropdownPopupWindow::open(
+                                            st.clone(),
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    w, e.position, 280.0,
+                                                ),
+                                                width: 280.0,
+                                                max_height: 260.0,
+                                                searchable: false,
+                                                options: streams
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(i, n)| {
+                                                        DropdownOption::simple(
+                                                            i.to_string(),
+                                                            n,
+                                                            i == index,
+                                                        )
+                                                    })
+                                                    .collect(),
+                                                on_select: Arc::new(move |v| {
+                                                    let path = st
+                                                        .lock()
+                                                        .editor
+                                                        .transcript
+                                                        .media_path
+                                                        .clone();
+                                                    if let (Some(path), Ok(i)) = (path, v.parse()) {
+                                                        AppState::attach_audio(
+                                                            st.clone(),
+                                                            path.into(),
+                                                            i,
+                                                        );
+                                                    }
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                            )
+                        })
+                    })
+                    .when(self.panel == Panel::Deliver, |d| {
+                        d.child(
+                            fluent_btn(t, false)
+                                .id("back-edit")
+                                .child("Back to editor")
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.panel = Panel::Edit;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -480,241 +562,283 @@ impl SubtitleEditorWindow {
                         }),
                     ))
                     .child(
-                        fluent_btn(t, true)
+                        fluent_btn(t, false)
                             .id("save-hub")
                             .child("Save to Hub")
                             .on_click(cx.listener(|a, _, _, _| a.save())),
-                    ),
+                    )
+                    .when(self.panel != Panel::Deliver, |d| {
+                        d.child(
+                            fluent_btn(t, true)
+                                .id("deliver")
+                                .child(fluent_icon("export", 14.0, t.accent_text))
+                                .child("Deliver")
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.panel = Panel::Deliver;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             );
+
+        bar
+    }
+
+    pub(super) fn workspace_tabs(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .p(px(6.0))
+            .gap(px(6.0))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(t.border_subtle)
+            .children(
+                [
+                    (Panel::Edit, "Cues"),
+                    (Panel::Tracks, "Tracks"),
+                    (Panel::Tools, "Timing tools"),
+                ]
+                .into_iter()
+                .map(|(panel, label)| {
+                    pivot_tab(t, label, self.panel == panel)
+                        .id(label)
+                        .on_click(cx.listener(move |a, _, w, cx| {
+                            a.panel = panel;
+                            w.focus(&a.focus, cx);
+                            cx.notify();
+                        }))
+                }),
+            )
+    }
+
+    pub(super) fn workspace_panel(
+        &self,
+        t: FluentTheme,
+        tr: &Transcript,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let has_tracks = !tr.other_tracks.is_empty();
         let row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
             .text_xs();
-        bar = match self.panel {
-            Panel::Edit => bar.child(
-                row.child(
+        let content = div()
+            .p(px(14.0))
+            .pr(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .text_xs();
+        let body = if self.panel == Panel::Tracks {
+            let controls = row
+                .child(div().w(px(158.0)).child(self.track_input.clone()))
+                .child(
                     fluent_btn(t, false)
-                        .id("media")
-                        .child("Attach media...")
-                        .on_click(cx.listener(|a, _, _, _| {
-                            let st = a.state.clone();
-                            std::thread::spawn(move || {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .add_filter(
-                                        "Media",
-                                        &[
-                                            "mp4", "mkv", "webm", "mov", "avi", "mp3", "wav",
-                                            "flac", "m4a", "ogg", "opus",
-                                        ],
-                                    )
-                                    .pick_file()
-                                {
-                                    AppState::attach_audio(st, path, 0);
-                                }
-                            });
+                        .id("rename-track")
+                        .child("Rename")
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            let name = a.track_input.read(cx).value().trim().to_owned();
+                            if !name.is_empty() {
+                                let mut s = a.state.lock();
+                                s.editor.push_undo();
+                                s.editor.transcript.track_name = name;
+                                s.editor.changed();
+                            }
+                            cx.notify();
                         })),
                 )
-                .child(
-                    fluent_btn(t, false)
-                        .id("add-sub")
-                        .child("Import track...")
-                        .on_click(cx.listener(|a, _, _, _| a.import_subtitles(false))),
-                )
-                .when(streams.len() > 1, |d| {
-                    d.child(
-                        combo_trigger(t, streams.get(index).cloned().unwrap_or_default(), false)
-                            .id("audio-stream")
-                            .w(px(210.0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |a, e: &MouseDownEvent, w, cx| {
-                                    let st = a.state.clone();
-                                    DropdownPopupWindow::open(
-                                        st.clone(),
-                                        DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(
-                                                w, e.position, 280.0,
-                                            ),
-                                            width: 280.0,
-                                            max_height: 260.0,
-                                            searchable: false,
-                                            options: streams
-                                                .iter()
-                                                .enumerate()
-                                                .map(|(i, n)| {
-                                                    DropdownOption::simple(
-                                                        i.to_string(),
-                                                        n,
-                                                        i == index,
-                                                    )
-                                                })
-                                                .collect(),
-                                            on_select: Arc::new(move |v| {
-                                                let path =
-                                                    st.lock().editor.transcript.media_path.clone();
-                                                if let (Some(path), Ok(i)) = (path, v.parse()) {
-                                                    AppState::attach_audio(
-                                                        st.clone(),
-                                                        path.into(),
-                                                        i,
-                                                    );
-                                                }
-                                            }),
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    )
-                })
-                .child(
-                    div()
-                        .text_color(t.text_muted)
-                        .child("Right-click a cue for actions   ·   Ctrl/Cmd +, −, 0 to zoom"),
-                ),
-            ),
-            Panel::Tracks => bar.child(
-                row.child(div().w(px(158.0)).child(self.track_input.clone()))
-                    .child(
+                .children([(false, "New track"), (true, "Duplicate")].into_iter().map(
+                    |(copy, label)| {
                         fluent_btn(t, false)
-                            .id("rename-track")
-                            .child("Rename")
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                let name = a.track_input.read(cx).value().trim().to_owned();
-                                if !name.is_empty() {
+                            .id(label)
+                            .child(label)
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                {
                                     let mut s = a.state.lock();
-                                    s.editor.push_undo();
-                                    s.editor.transcript.track_name = name;
-                                    s.editor.changed();
+                                    let ed = &mut s.editor;
+                                    ed.push_undo();
+                                    let tr = &mut ed.transcript;
+                                    let segs = if copy { tr.segments.clone() } else { vec![] };
+                                    tr.add_track(
+                                        format!("Track {}", tr.other_tracks.len() + 2),
+                                        segs,
+                                    );
+                                    ed.selected_index = (!tr.segments.is_empty()).then_some(0);
+                                    ed.changed();
                                 }
+                                a.refresh_inputs(cx);
+                                cx.notify();
+                            }))
+                    },
+                ))
+                .when(has_tracks, |d| {
+                    d.child(
+                        fluent_btn(t, false)
+                            .id("remove-track")
+                            .child("Remove track")
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                {
+                                    let mut s = a.state.lock();
+                                    let ed = &mut s.editor;
+                                    ed.push_undo();
+                                    ed.transcript.activate_track(0);
+                                    ed.transcript.other_tracks.remove(0);
+                                    ed.selected_index = None;
+                                    ed.changed();
+                                }
+                                a.refresh_inputs(cx);
                                 cx.notify();
                             })),
                     )
-                    .children([(false, "New track"), (true, "Duplicate")].into_iter().map(
-                        |(copy, label)| {
-                            fluent_btn(t, false)
-                                .id(label)
-                                .child(label)
-                                .on_click(cx.listener(move |a, _, _, cx| {
-                                    {
-                                        let mut s = a.state.lock();
-                                        let ed = &mut s.editor;
-                                        ed.push_undo();
-                                        let tr = &mut ed.transcript;
-                                        let segs = if copy { tr.segments.clone() } else { vec![] };
-                                        tr.add_track(
-                                            format!("Track {}", tr.other_tracks.len() + 2),
-                                            segs,
-                                        );
-                                        ed.selected_index = (!tr.segments.is_empty()).then_some(0);
-                                        ed.changed();
-                                    }
-                                    a.refresh_inputs(cx);
-                                    cx.notify();
-                                }))
-                        },
-                    ))
-                    .when(has_tracks, |d| {
-                        d.child(
-                            combo_trigger(t, "Switch track", false)
-                                .id("tracks")
-                                .w(px(156.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |a, e: &MouseDownEvent, w, cx| {
-                                        let st = a.state.clone();
-                                        DropdownPopupWindow::open(
-                                            st.clone(),
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(
-                                                    w, e.position, 220.0,
-                                                ),
-                                                width: 220.0,
-                                                max_height: 280.0,
-                                                searchable: true,
-                                                options: tracks
-                                                    .iter()
-                                                    .enumerate()
-                                                    .map(|(i, n)| {
-                                                        DropdownOption::simple(
-                                                            i.to_string(),
-                                                            n,
-                                                            false,
-                                                        )
-                                                    })
-                                                    .collect(),
-                                                on_select: Arc::new(move |v| {
-                                                    if let Ok(i) = v.parse() {
-                                                        let mut s = st.lock();
-                                                        let ed = &mut s.editor;
-                                                        ed.transcript.activate_track(i);
-                                                        ed.selected_index =
-                                                            (!ed.transcript.segments.is_empty())
-                                                                .then_some(0);
-                                                        ed.changed();
-                                                    }
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                        )
-                    })
-                    .when(has_tracks, |d| {
-                        d.child(
-                            fluent_btn(t, false)
-                                .id("remove-track")
-                                .child("Remove track")
-                                .on_click(cx.listener(|a, _, _, cx| {
-                                    {
-                                        let mut s = a.state.lock();
-                                        let ed = &mut s.editor;
-                                        ed.push_undo();
-                                        ed.transcript.activate_track(0);
-                                        ed.transcript.other_tracks.remove(0);
-                                        ed.selected_index = None;
-                                        ed.changed();
-                                    }
-                                    a.refresh_inputs(cx);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            ),
-            Panel::Tools => bar.child(
-                row.child("Offset (ms)")
-                    .child(div().w(px(84.0)).child(self.shift_input.clone()))
-                    .children(
-                        [
-                            ("earlier", "Earlier"),
-                            ("later", "Later"),
-                            ("align", "Align selection to playhead"),
-                            ("split", "Split"),
-                            ("merge", "Merge next"),
-                            ("sort", "Sort by time"),
-                            ("overlap", "Trim overlaps"),
-                        ]
-                        .into_iter()
-                        .map(|(action, label)| {
-                            fluent_btn(t, false)
-                                .id(action)
-                                .child(label)
-                                .on_click(cx.listener(move |a, _, _, cx| {
-                                    let offset =
-                                        a.shift_input.read(cx).value().trim().parse::<u32>().ok();
-                                    apply(&mut a.state.lock().editor, action, offset);
-                                    a.refresh_inputs(cx);
-                                    cx.notify();
-                                }))
+                });
+            content.child(section_label(t,"ACTIVE TRACK"))
+                .child(controls)
+                .child(section_label(t,"SUBTITLE TRACKS"))
+                .children(std::iter::once((&tr.track_name,&tr.segments)).chain(tr.other_tracks.iter().map(|x|(&x.name,&x.segments))).enumerate()
+                .map(|(index,(name,segments))|{
+                    let end=segments.iter().map(|s|s.end_ms).max().unwrap_or(0);
+                    div().id(("select-track",index)).rounded(px(6.0)).bg(if index==0{t.bg_control}else{t.bg_input})
+                        .flex().items_center().gap(px(12.0)).p(px(12.0)).cursor_pointer().hover(move|d|d.bg(t.bg_control_hover))
+                        .child(fluent_icon(if index==0{"check"}else{"editor"},16.0,if index==0{t.accent}else{t.text_secondary}))
+                        .child(div().flex_1().min_w(px(0.0)).truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                        .child(div().text_color(t.text_secondary).child(format!("{} cues    ·    {}",segments.len(),fmt_srt_ts(end))))
+                        .child(div().text_color(t.accent).child(if index==0{"Active"}else{"Activate"}))
+                        .on_click(cx.listener(move|a,_,_,cx|{if index>0{a.activate(index-1,cx);}}))
+                }))
+                .child(div().text_color(t.text_secondary).child("Each track has independent cue timings. Save to Hub or export JSON to keep all tracks."))
+        } else {
+            let (selected, pos) = {
+                let s = self.state.lock();
+                (s.editor.selected_index, s.editor.playhead_ms)
+            };
+            let current = selected.and_then(|i| tr.segments.get(i));
+            let overlaps = tr
+                .segments
+                .windows(2)
+                .filter(|p| p[0].end_ms > p[1].start_ms)
+                .count();
+            let button =
+                |id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>| {
+                    guarded_btn(
+                        t,
+                        id,
+                        false,
+                        ActionGuard::check(enabled, label, "Select a suitable cue first"),
+                        cx.listener(move |a, _, w, cx| {
+                            let offset = a.shift_input.read(cx).value().trim().parse::<u32>().ok();
+                            apply(&mut a.state.lock().editor, id, offset);
+                            a.refresh_inputs(cx);
+                            w.focus(&a.focus, cx);
+                            cx.notify();
                         }),
-                    ),
-            ),
-            Panel::Deliver => bar,
+                    )
+                    .child(label)
+                };
+            content
+                .child(section_label(t, "SELECTED CUE"))
+                .child(
+                    group_box(t)
+                        .bg(t.bg_input)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div().truncate().font_weight(FontWeight::SEMIBOLD).child(
+                                current
+                                    .map(|s| s.text.clone())
+                                    .unwrap_or_else(|| "Select a block in the timeline".into()),
+                            ),
+                        )
+                        .when_some(current, |d, s| {
+                            d.child(div().text_color(t.accent).child(format!(
+                                "{}   →   {}      {:.2} s",
+                                fmt_srt_ts(s.start_ms),
+                                fmt_srt_ts(s.end_ms),
+                                s.duration_ms() as f32 / 1000.0
+                            )))
+                        })
+                        .child(
+                            row.child(button(
+                                "in",
+                                "Set in   I",
+                                current.is_some_and(|s| pos.saturating_add(100) <= s.end_ms),
+                                cx,
+                            ))
+                            .child(button(
+                                "out",
+                                "Set out   O",
+                                current.is_some_and(|s| pos >= s.start_ms.saturating_add(100)),
+                                cx,
+                            ))
+                            .child(button("align", "Move to playhead", current.is_some(), cx))
+                            .child(button(
+                                "split",
+                                if current.is_some_and(|s| s.start_ms < pos && pos < s.end_ms) {
+                                    "Split at playhead"
+                                } else {
+                                    "Split in half"
+                                },
+                                current.is_some(),
+                                cx,
+                            ))
+                            .child(button(
+                                "merge",
+                                "Merge next",
+                                selected.is_some_and(|i| i + 1 < tr.segments.len()),
+                                cx,
+                            )),
+                        ),
+                )
+                .child(section_label(
+                    t,
+                    format!("ENTIRE TRACK   ·   {}", tr.track_name),
+                ))
+                .child(
+                    group_box(t)
+                        .bg(t.bg_input)
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child("Offset")
+                                .child(div().w(px(92.0)).child(self.shift_input.clone()))
+                                .child("ms")
+                                .child(button("earlier", "Earlier", !tr.segments.is_empty(), cx))
+                                .child(button("later", "Later", !tr.segments.is_empty(), cx)),
+                        )
+                        .child(div().h(px(1.0)).bg(t.border_subtle))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(format!("{overlaps} overlapping pairs"))
+                                .child(button("sort", "Sort by time", tr.segments.len() > 1, cx))
+                                .child(button("overlap", "Trim overlaps", overlaps > 0, cx)),
+                        ),
+                )
         };
-        bar
+        div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(
+                div()
+                    .id("editor-panel")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.panel_scroll)
+                    .child(body),
+            )
+            .child(fluent_v_scrollbar(t, &self.panel_scroll))
     }
 
     pub(super) fn timeline_menu(&mut self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
@@ -991,7 +1115,7 @@ impl SubtitleEditorWindow {
     }
 }
 
-fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
+pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
     let index = ed
         .selected_index
         .filter(|&i| i < ed.transcript.segments.len());
@@ -1012,6 +1136,20 @@ fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
             ed.changed();
             return;
         }
+        "in" | "out"
+            if !index.is_some_and(|i| {
+                let seg = &ed.transcript.segments[i];
+                if action == "in" {
+                    pos.saturating_add(100) <= seg.end_ms
+                } else {
+                    pos >= seg.start_ms.saturating_add(100)
+                }
+            }) =>
+        {
+            ed.message = "Select a cue and allow at least 100 ms between in and out.".into();
+            ed.changed();
+            return;
+        }
         "align" | "delete" | "split" | "merge" | "duplicate" if index.is_none() => {
             ed.message = "Select a cue first.".into();
             ed.changed();
@@ -1024,6 +1162,8 @@ fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
     let tr = &mut ed.transcript;
     let i = index.unwrap_or(0);
     match action {
+        "in" => tr.segments[i].start_ms = pos,
+        "out" => tr.segments[i].end_ms = pos,
         "earlier" | "later" => {
             let delta = i64::from(offset.unwrap_or_default());
             let start = tr.segments.iter().map(|s| s.start_ms).min().unwrap_or(0);
@@ -1167,6 +1307,54 @@ mod tests {
                 cx.refresh().unwrap();
             }
         }
+        let window = st.lock().editor_win.unwrap();
+        handle
+            .update(cx, |a, w, cx| {
+                a.panel = Panel::Edit;
+                w.focus(&a.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        {
+            let mut s = st.lock();
+            s.editor.selected_index = Some(0);
+            s.editor.playhead_ms = 800;
+        }
+        cx.simulate_keystrokes(window, "o");
+        assert_eq!(st.lock().editor.transcript.segments[0].end_ms, 800);
+        st.lock().editor.playhead_ms = 450;
+        cx.simulate_keystrokes(window, "o");
+        assert_eq!(st.lock().editor.transcript.segments[0].end_ms, 450);
+        cx.simulate_keystrokes(window, "space");
+        assert!(st.lock().editor.clock.is_some());
+        cx.simulate_keystrokes(window, "space right");
+        assert!(st.lock().editor.clock.is_none());
+        assert!(st.lock().editor.playhead_ms >= 100);
+        cx.simulate_keystrokes(window, "s");
+        assert_eq!(st.lock().editor.playhead_ms, 0);
+        let position = handle
+            .update(cx, |a, _, _| a.timeline_scroll.bounds().center())
+            .unwrap();
+        window
+            .update(cx, |_, w, cx| {
+                use gpui::InputEvent;
+                let event = gpui::ScrollEvent {
+                    position,
+                    modifiers: gpui::Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+                    ..Default::default()
+                };
+                w.dispatch_event(event.to_platform_input(), cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        assert!(st.lock().editor.timeline_zoom > 1.0);
+        cx.simulate_keystrokes(window, "ctrl-0");
+        assert_eq!(st.lock().editor.timeline_zoom, 1.);
         let delivery = Delivery::default();
         delivery.queue.lock().jobs.push(Job {
             transcript: st.lock().editor.transcript.clone(),
