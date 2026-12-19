@@ -429,119 +429,134 @@ pub fn render_transcribe_page(
                     }),
                 )),
         )
-        // Row 2: From / To Languages + Swap + Mic / Speaker Device Selectors (all on one clean row!)
+        // Row 2 (left -> right): [Session toggle icons] | [Mic / Speaker devices] | [From / Swap / To languages]
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(div().flex_shrink_0().text_xs().text_color(t.text_secondary).child(format!("From ({src_count}):")))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(108.0))
-                        .child(
-                            combo_trigger_with_flag(
-                                t,
-                                if show_flags { Some(src_lang.as_str()) } else { None },
-                                src_disp,
-                                false,
-                            )
-                            .id("cb-src-lang")
-                            .h(px(30.0))
-                            .w_full()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                    cx.stop_propagation();
-                                    let st = this.state.clone();
-                                    let st_cb = st.clone();
-                                    DropdownPopupWindow::open(
-                                        st,
-                                        DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(
-                                                win,
-                                                ev.position,
-                                                250.0,
-                                            ),
-                                            width: 250.0,
-                                            max_height: 340.0,
-                                            searchable: true,
-                                            options: src_opts.clone(),
-                                            on_select: Arc::new(move |code| {
-                                                let mut s = st_cb.lock();
-                                                s.config.source_language = code;
-                                                s.save_all();
-                                            }),
-                                        },
-                                        cx,
-                                    );
-                                }),
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(runtime_icon_toggle(
+                            t,
+                            "rt-vad",
+                            "waveform",
+                            vad_on,
+                            vad_overridden,
+                            if vad_overridden {
+                                format!(
+                                    "Silero VAD Chunking: {} (session override — saved profile default unchanged)",
+                                    if vad_on { "On" } else { "Off" }
+                                )
+                            } else {
+                                format!(
+                                    "Silero VAD Chunking: {} (click to override for this session only)",
+                                    if vad_on { "On" } else { "Off" }
+                                )
+                            },
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                let next = !s.effective_vad();
+                                let prof_def = s.profiles.active_asr().enable_vad;
+                                s.runtime_asr_overrides.enable_vad =
+                                    if next == prof_def { None } else { Some(next) };
+                                cx.notify();
+                            }),
+                        ))
+                        .child(runtime_icon_toggle(
+                            t,
+                            "rt-align",
+                            "word-align",
+                            align_on,
+                            align_overridden,
+                            if align_overridden {
+                                format!(
+                                    "WhisperX Word Alignment: {} (session override — saved profile default unchanged)",
+                                    if align_on { "On" } else { "Off" }
+                                )
+                            } else {
+                                format!(
+                                    "WhisperX Word Alignment: {} (click to override for this session only)",
+                                    if align_on { "On" } else { "Off" }
+                                )
+                            },
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                let next = !s.effective_word_alignment();
+                                let prof_def = s.profiles.active_asr().enable_forced_alignment;
+                                s.runtime_asr_overrides.enable_forced_alignment =
+                                    if next == prof_def { None } else { Some(next) };
+                                cx.notify();
+                            }),
+                        ))
+                        .child(runtime_icon_toggle(
+                            t,
+                            "rt-diar",
+                            "users",
+                            diarize_on,
+                            diarize_overridden,
+                            if diarize_overridden {
+                                format!(
+                                    "Speaker Diarization: {} (session override — saved profile default unchanged)",
+                                    if diarize_on { "On" } else { "Off" }
+                                )
+                            } else {
+                                format!(
+                                    "Speaker Diarization: {} (click to override for this session only)",
+                                    if diarize_on { "On" } else { "Off" }
+                                )
+                            },
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                let next = !s.effective_diarization();
+                                let prof_def = s.profiles.active_asr().enable_diarization;
+                                s.runtime_asr_overrides.enable_diarization =
+                                    if next == prof_def { None } else { Some(next) };
+                                cx.notify();
+                            }),
+                        ))
+                        .child(runtime_icon_toggle(
+                            t,
+                            "tb-toggle-s2s",
+                            "headphones",
+                            s2s_on,
+                            false,
+                            format!(
+                                "Speech-to-Speech TTS Dubbing: {}",
+                                if s2s_on { "On" } else { "Off" }
                             ),
-                        ),
-                )
-                .child(guarded_icon_btn(
-                    t,
-                    "tb-lang-swap",
-                    "swap",
-                    false,
-                    swap_guard,
-                    cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        if s.config.source_language != "auto" {
-                            let cfg = &mut s.config;
-                            std::mem::swap(&mut cfg.source_language, &mut cfg.target_language);
-                            s.save_all();
-                        }
-                        cx.notify();
-                    }),
-                ))
-                .child(div().flex_shrink_0().text_xs().text_color(t.text_secondary).child(format!("To ({tgt_count}):")))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(108.0))
-                        .child(
-                            combo_trigger_with_flag(
-                                t,
-                                if show_flags { Some(tgt_lang.as_str()) } else { None },
-                                tgt_disp,
-                                false,
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.s2s.enabled = !s.config.s2s.enabled;
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
+                        .when(any_rt_override, |d| {
+                            d.child(
+                                guarded_icon_btn(
+                                    t,
+                                    "rt-reset-ov",
+                                    "undo",
+                                    false,
+                                    ActionGuard::ready(
+                                        "Reset VAD, Word Alignment, and Diarization back to saved profile defaults",
+                                    ),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.state.lock().runtime_asr_overrides.clear();
+                                        cx.notify();
+                                    }),
+                                )
+                                .w(px(26.0))
+                                .h(px(30.0)),
                             )
-                            .id("cb-tgt-lang")
-                            .h(px(30.0))
-                            .w_full()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                    cx.stop_propagation();
-                                    let st = this.state.clone();
-                                    let st_cb = st.clone();
-                                    DropdownPopupWindow::open(
-                                        st,
-                                        DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(
-                                                win,
-                                                ev.position,
-                                                250.0,
-                                            ),
-                                            width: 250.0,
-                                            max_height: 340.0,
-                                            searchable: true,
-                                            options: tgt_opts.clone(),
-                                            on_select: Arc::new(move |code| {
-                                                let mut s = st_cb.lock();
-                                                s.config.target_language = code;
-                                                s.save_all();
-                                            }),
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        ),
+                        }),
                 )
-                .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(t.border_subtle))
+                .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).flex_shrink_0().bg(t.border_subtle))
                 .child(
                     div()
                         .flex_1()
@@ -653,100 +668,114 @@ pub fn render_transcribe_page(
                                 }),
                             ),
                         ),
-                ),
-        )
-        // Compact Session-Only Runtime Override Strip (does NOT modify saved profile defaults)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+                )
+                .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).flex_shrink_0().bg(t.border_subtle))
+                .child(div().flex_shrink_0().text_xs().text_color(t.text_secondary).child(format!("From ({src_count}):")))
                 .child(
                     div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child("Session:"),
+                        .flex_1()
+                        .min_w(px(108.0))
+                        .child(
+                            combo_trigger_with_flag(
+                                t,
+                                if show_flags { Some(src_lang.as_str()) } else { None },
+                                src_disp,
+                                false,
+                            )
+                            .id("cb-src-lang")
+                            .h(px(30.0))
+                            .w_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                250.0,
+                                            ),
+                                            width: 250.0,
+                                            max_height: 340.0,
+                                            searchable: true,
+                                            options: src_opts.clone(),
+                                            on_select: Arc::new(move |code| {
+                                                let mut s = st_cb.lock();
+                                                s.config.source_language = code;
+                                                s.save_all();
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
                 )
-                .child(runtime_toggle_pill(
+                .child(guarded_icon_btn(
                     t,
-                    "rt-vad",
-                    "VAD",
-                    vad_on,
-                    vad_overridden,
-                    "Silero VAD Chunking (session override only — saved profile default unchanged)",
-                    cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        let next = !s.effective_vad();
-                        let prof_def = s.profiles.active_asr().enable_vad;
-                        s.runtime_asr_overrides.enable_vad = if next == prof_def { None } else { Some(next) };
-                        cx.notify();
-                    }),
-                ))
-                .child(runtime_toggle_pill(
-                    t,
-                    "rt-align",
-                    "Word Align",
-                    align_on,
-                    align_overridden,
-                    "WhisperX Word Alignment (session override only — saved profile default unchanged)",
-                    cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        let next = !s.effective_word_alignment();
-                        let prof_def = s.profiles.active_asr().enable_forced_alignment;
-                        s.runtime_asr_overrides.enable_forced_alignment =
-                            if next == prof_def { None } else { Some(next) };
-                        cx.notify();
-                    }),
-                ))
-                .child(runtime_toggle_pill(
-                    t,
-                    "rt-diar",
-                    "Diarize",
-                    diarize_on,
-                    diarize_overridden,
-                    "Speaker Diarization (session override only — saved profile default unchanged)",
-                    cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        let next = !s.effective_diarization();
-                        let prof_def = s.profiles.active_asr().enable_diarization;
-                        s.runtime_asr_overrides.enable_diarization =
-                            if next == prof_def { None } else { Some(next) };
-                        cx.notify();
-                    }),
-                ))
-                .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(t.border_subtle))
-                .child(runtime_toggle_pill(
-                    t,
-                    "tb-toggle-s2s",
-                    "S2S Dubbing",
-                    s2s_on,
+                    "tb-lang-swap",
+                    "swap",
                     false,
-                    "Speech-to-Speech TTS dubbing for live translated subtitles",
+                    swap_guard,
                     cx.listener(|this, _, _, cx| {
                         let mut s = this.state.lock();
-                        s.config.s2s.enabled = !s.config.s2s.enabled;
-                        s.save_all();
+                        if s.config.source_language != "auto" {
+                            let cfg = &mut s.config;
+                            std::mem::swap(&mut cfg.source_language, &mut cfg.target_language);
+                            s.save_all();
+                        }
                         cx.notify();
                     }),
                 ))
-                .when(any_rt_override, |d| {
-                    d.child(
-                        div()
-                            .id("rt-reset-ov")
-                            .px(px(7.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .text_size(px(10.5))
-                            .text_color(t.accent)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(t.bg_control_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.lock().runtime_asr_overrides.clear();
-                                cx.notify();
-                            }))
-                            .child("Reset to profile"),
-                    )
-                }),
+                .child(div().flex_shrink_0().text_xs().text_color(t.text_secondary).child(format!("To ({tgt_count}):")))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(108.0))
+                        .child(
+                            combo_trigger_with_flag(
+                                t,
+                                if show_flags { Some(tgt_lang.as_str()) } else { None },
+                                tgt_disp,
+                                false,
+                            )
+                            .id("cb-tgt-lang")
+                            .h(px(30.0))
+                            .w_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                250.0,
+                                            ),
+                                            width: 250.0,
+                                            max_height: 340.0,
+                                            searchable: true,
+                                            options: tgt_opts.clone(),
+                                            on_select: Arc::new(move |code| {
+                                                let mut s = st_cb.lock();
+                                                s.config.target_language = code;
+                                                s.save_all();
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                ),
         )
         .when(is_recording, |d| {
             d.child(
@@ -852,68 +881,63 @@ pub fn render_transcribe_page(
         )
 }
 
-fn runtime_toggle_pill(
+fn runtime_icon_toggle(
     t: FluentTheme,
     id: &'static str,
-    label: &'static str,
+    icon_name: &'static str,
     active: bool,
     overridden: bool,
-    tooltip: &'static str,
+    tooltip: String,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let pill = div()
+    let btn = div()
         .id(id)
-        .h(px(24.0))
-        .px(px(9.0))
-        .rounded(px(999.0))
+        .relative()
+        .w(px(30.0))
+        .h(px(30.0))
+        .flex_shrink_0()
+        .rounded(px(5.0))
         .border_1()
         .border_color(if overridden {
             t.accent
         } else if active {
-            rgba(0x22d3ee66)
+            rgba(0x22d3ee77)
         } else {
             t.border_control
         })
         .bg(if active {
-            rgba(0x22d3ee1f)
+            rgba(0x22d3ee24)
         } else {
             t.bg_control
         })
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(t.bg_control_hover))
+        .hover(move |s| {
+            s.bg(if active {
+                rgba(0x22d3ee33)
+            } else {
+                t.bg_control_hover
+            })
+        })
         .on_click(on_click)
-        .child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded(px(999.0))
-                .bg(if active { t.accent } else { t.text_muted }),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(if active || overridden {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active {
-                    t.text_primary
-                } else {
-                    t.text_secondary
-                })
-                .child(label),
-        )
+        .child(fluent_icon(
+            icon_name,
+            14.0,
+            if active { t.accent } else { t.text_secondary },
+        ))
         .when(overridden, |d| {
             d.child(
                 div()
-                    .text_size(px(9.5))
-                    .text_color(t.accent)
-                    .child("•"),
+                    .absolute()
+                    .top(px(3.0))
+                    .right(px(3.0))
+                    .w(px(5.0))
+                    .h(px(5.0))
+                    .rounded(px(999.0))
+                    .bg(t.accent),
             )
         });
-    with_fluent_tooltip(pill, t, tooltip, false)
+    with_fluent_tooltip(btn, t, tooltip, false)
 }
