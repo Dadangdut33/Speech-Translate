@@ -38,12 +38,69 @@ pub fn decode_file_to_16khz_mono(path: &Path) -> Result<DecodedAudio, DecodeErro
         .unwrap_or_default();
 
     // `.opus` and video containers go cleanly through ffmpeg if available, else try symphonia first.
-    let pcm_16khz = if ext == "opus" || matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov" | "wma") {
-        decode_via_ffmpeg(path).or_else(|_| decode_via_symphonia(path))?
+    let pcm_16khz = if ext == "opus"
+        || matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov" | "wma")
+    {
+        decode_via_ffmpeg(path, None).or_else(|_| decode_via_symphonia(path))?
     } else {
-        decode_via_symphonia(path).or_else(|_| decode_via_ffmpeg(path))?
+        decode_via_symphonia(path).or_else(|_| decode_via_ffmpeg(path, None))?
     };
 
+    decoded(pcm_16khz)
+}
+
+pub fn audio_streams(path: &Path) -> Vec<String> {
+    let mut cmd = Command::new("ffprobe");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index,codec_name:stream_tags=language,title",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+    else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| {
+            line.split(',')
+                .next()
+                .is_some_and(|v| v.parse::<usize>().is_ok())
+        })
+        .enumerate()
+        .map(|(i, line)| {
+            format!(
+                "A{} · {}",
+                i + 1,
+                line.split(',').skip(1).collect::<Vec<_>>().join(" · ")
+            )
+        })
+        .collect()
+}
+
+pub fn decode_audio_stream(path: &Path, index: usize) -> Result<DecodedAudio, DecodeError> {
+    decoded(decode_via_ffmpeg(path, Some(index))?)
+}
+
+fn decoded(pcm_16khz: Vec<f32>) -> Result<DecodedAudio, DecodeError> {
+    if pcm_16khz.is_empty() {
+        return Err(DecodeError::Failed("Empty audio stream".into()));
+    }
     let duration_ms = (pcm_16khz.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
     let peaks = compute_waveform_peaks(&pcm_16khz, 400);
     Ok(DecodedAudio {
@@ -63,7 +120,12 @@ fn decode_via_symphonia(path: &Path) -> Result<Vec<f32>, DecodeError> {
     }
 
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| DecodeError::Failed(e.to_string()))?;
 
     let mut format = probed.format;
@@ -82,7 +144,9 @@ fn decode_via_symphonia(path: &Path) -> Result<Vec<f32>, DecodeError> {
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
-            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                break;
+            }
             Err(SymphoniaError::ResetRequired) => break,
             Err(_) => break,
         };
@@ -106,7 +170,7 @@ fn decode_via_symphonia(path: &Path) -> Result<Vec<f32>, DecodeError> {
     Ok(linear_resample(&mono, in_sr, TARGET_SAMPLE_RATE))
 }
 
-fn decode_via_ffmpeg(path: &Path) -> Result<Vec<f32>, DecodeError> {
+fn decode_via_ffmpeg(path: &Path, index: Option<usize>) -> Result<Vec<f32>, DecodeError> {
     let mut cmd = Command::new("ffmpeg");
     #[cfg(target_os = "windows")]
     {
@@ -114,20 +178,12 @@ fn decode_via_ffmpeg(path: &Path) -> Result<Vec<f32>, DecodeError> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    cmd.args(["-v", "error", "-i"]).arg(path);
+    if let Some(i) = index {
+        cmd.arg("-map").arg(format!("0:a:{i}"));
+    }
     let output = cmd
-        .args([
-            "-v",
-            "error",
-            "-i",
-            &path.to_string_lossy(),
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-f",
-            "f32le",
-            "pipe:1",
-        ])
+        .args(["-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
         .output()
         .map_err(|e| DecodeError::Failed(format!("ffmpeg exec failed: {e}")))?;
 
@@ -165,4 +221,52 @@ pub fn compute_waveform_peaks(samples: &[f32], num_bins: usize) -> Vec<f32> {
         peaks.push(peak.clamp(0.0, 1.0));
     }
     peaks
+}
+
+#[test]
+fn select_second_audio_stream() {
+    if ["ffmpeg", "ffprobe"]
+        .iter()
+        .any(|cmd| Command::new(cmd).arg("-version").output().is_err())
+    {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!(
+        "st-streams-{}-{}.mkv",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=16000:cl=mono:d=0.3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=600:duration=0.3",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let streams = audio_streams(&path);
+    let silent = decode_audio_stream(&path, 0).unwrap();
+    let tone = decode_audio_stream(&path, 1).unwrap();
+    let _ = std::fs::remove_file(path);
+    assert_eq!(streams.len(), 2);
+    assert!(silent.pcm_16khz.iter().all(|v| v.abs() < 0.001));
+    assert!(tone.pcm_16khz.iter().any(|v| v.abs() > 0.05));
 }

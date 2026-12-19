@@ -7,7 +7,7 @@ pub mod sounds;
 pub mod vad;
 
 pub use capture::{AudioCaptureHandle, AudioCaptureMetrics, CaptureError, CapturedSegment};
-pub use decode::{DecodedAudio, DecodeError, compute_waveform_peaks, decode_file_to_16khz_mono};
+pub use decode::{audio_streams, decode_audio_stream, DecodedAudio, DecodeError, compute_waveform_peaks, decode_file_to_16khz_mono};
 pub use devices::{AudioDeviceInfo, AudioDeviceKind, list_audio_devices};
 pub use playback::AudioPlayer;
 pub use preprocess::{PreprocessFrameMetrics, VoicePreprocessor};
