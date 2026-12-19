@@ -888,10 +888,6 @@ fn start_batch(app: &SpeechTranslateApp) {
                         item.status = format!("Done ({cue_count} cues)");
                         item.segments_count = cue_count;
                         item.transcript = Some(res.transcript.clone());
-                        item.waveform_peaks = res.decoded_audio.peaks.clone();
-                        item.pcm_16khz = Some(Arc::new(res.decoded_audio.pcm_16khz.clone()));
-                        item.sample_rate = res.decoded_audio.sample_rate;
-                        item.duration_ms = res.decoded_audio.duration_ms;
                         item.project_id = Some(proj.id.clone());
                     }
 
@@ -937,6 +933,7 @@ pub(crate) struct Review {
     copy: bool,
     options: BatchOptions,
     editing: Option<usize>,
+    project: Option<String>,
 }
 
 fn import_project_dialog(state: Arc<Mutex<AppState>>) {
@@ -994,6 +991,7 @@ fn make_review(
         path,
         queue,
         editing,
+        project: None,
         copy: false,
         title: cx.new(|cx| FluentTextInput::new(title, "Project title", false, cx)),
         tags: cx.new(|cx| FluentTextInput::new(tags, "Separate tags with commas", false, cx)),
@@ -1009,8 +1007,32 @@ pub(crate) fn review_modal(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Option<Stateful<Div>> {
     if app.review.is_none() {
-        let (path, queue) = app.state.lock().imports.pop_front()?;
-        app.review = Some(make_review(app, path, queue, None, cx));
+        let project = {
+            let mut s = app.state.lock();
+            s.edit_hub_project
+                .take()
+                .and_then(|id| s.media_projects.iter().find(|p| p.id == id).cloned())
+        };
+        if let Some(p) = project {
+            let path = p
+                .media_path
+                .or_else(|| p.exported_paths.first().cloned())
+                .or(p.subtitle_json_path)
+                .unwrap_or_default();
+            let mut review = make_review(app, path.into(), false, None, cx);
+            review.project = Some(p.id);
+            review.title.update(cx, |i, cx| i.set_value(p.title, cx));
+            review
+                .tags
+                .update(cx, |i, cx| i.set_value(p.tags.join(", "), cx));
+            review
+                .language
+                .update(cx, |i, cx| i.set_value(p.source_lang, cx));
+            app.review = Some(review);
+        } else {
+            let (path, queue) = app.state.lock().imports.pop_front()?;
+            app.review = Some(make_review(app, path, queue, None, cx));
+        }
     }
     let r = app.review.as_ref()?;
     let (theme, remaining) = {
@@ -1027,7 +1049,8 @@ pub(crate) fn review_modal(
         .to_string_lossy()
         .to_lowercase();
     let sub = matches!(ext.as_str(), "srt" | "vtt" | "json");
-    let edit = r.editing.is_some();
+    let metadata = r.project.is_some();
+    let edit = r.editing.is_some() || metadata;
     let mut tasks = div().flex().flex_wrap().gap(px(14.0));
     let opts = &r.options;
     for (id, checked, label) in [
@@ -1113,7 +1136,9 @@ pub(crate) fn review_modal(
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if edit {
+                            .child(if metadata {
+                                "Edit project details"
+                            } else if edit {
                                 "Edit batch job"
                             } else {
                                 "Import file"
@@ -1160,15 +1185,17 @@ pub(crate) fn review_modal(
                             ),
                     )
                     .child(div().child("Tags").child(r.tags.clone()))
-                    .child(section_label(
-                        t,
-                        if sub {
-                            "STORAGE"
-                        } else {
-                            "BATCH TASKS AND STORAGE"
-                        },
-                    ))
-                    .child(tasks)
+                    .when(!metadata, |d| {
+                        d.child(section_label(
+                            t,
+                            if sub {
+                                "STORAGE"
+                            } else {
+                                "BATCH TASKS AND STORAGE"
+                            },
+                        ))
+                        .child(tasks)
+                    })
                     .when(!sub && r.queue, |d| {
                         d.child(section_label(t, "OUTPUT FORMATS")).child(formats)
                     })
@@ -1177,13 +1204,22 @@ pub(crate) fn review_modal(
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().flex_1().text_color(t.text_secondary).child(if edit {
-                                "Changes apply to this job.".into()
-                            } else if r.copy {
-                                "Keep the original and work from a copy.".into()
-                            } else {
-                                format!("Link original in place. {remaining} more to review.")
-                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_color(t.text_secondary)
+                                    .child(if metadata {
+                                        "Update this Hub project.".into()
+                                    } else if edit {
+                                        "Changes apply to this job.".into()
+                                    } else if r.copy {
+                                        "Keep the original and work from a copy.".into()
+                                    } else {
+                                        format!(
+                                            "Link original in place. {remaining} more to review."
+                                        )
+                                    }),
+                            )
                             .when(remaining > 0, |d| {
                                 d.child(
                                     fluent_btn(t, false)
@@ -1241,7 +1277,21 @@ pub(crate) fn review_modal(
                                             title
                                         };
                                         let st = this.state.clone();
-                                        if let Some(idx) = r.editing {
+                                        if let Some(id) = r.project {
+                                            let mut s = st.lock();
+                                            if let Some(mut p) = s
+                                                .media_projects
+                                                .iter()
+                                                .find(|p| p.id == id)
+                                                .cloned()
+                                            {
+                                                p.title = title;
+                                                p.tags = tags;
+                                                p.source_lang = r.options.language;
+                                                p.updated_at = chrono::Utc::now().to_rfc3339();
+                                                s.save_media_project(p);
+                                            }
+                                        } else if let Some(idx) = r.editing {
                                             let mut s = st.lock();
                                             if let Some(item) = s.batch_queue.get_mut(idx) {
                                                 item.options = r.options;
@@ -1328,6 +1378,9 @@ fn import_file(
         Transcript::new(&title, &options.language)
     };
     tr.title = title.clone();
+    if options.language != "auto" {
+        tr.source_language = options.language.clone();
+    }
     if copy {
         let dir = state
             .lock()
@@ -1342,7 +1395,7 @@ fn import_file(
     }
     let mut s = state.lock();
     let source = path.display().to_string();
-    let dur = tr.segments.iter().map(|x| x.end_ms).max().unwrap_or(0);
+    let dur = tr.timeline_end();
     let mut p = s.create_and_save_media_project_from_transcript(
         title,
         (!sub).then(|| source.clone()),
@@ -1353,12 +1406,19 @@ fn import_file(
         "Imported".into(),
         tr.translator_id.clone(),
     );
+    if p.subtitle_json_path.is_none() {
+        s.delete_media_project(&p.id, false);
+        return Err("Could not write the project file.".into());
+    }
     p.tags = tags;
     if !sub && queue {
         enqueue(&mut s, source, p.id.clone(), options);
     }
     s.save_media_project(p);
     s.media_hub_page = 0;
+    if queue && !sub {
+        s.media_hub_tab = MediaHubTab::BatchProcess;
+    }
     s.set_notice(
         InfoSeverity::Success,
         if queue && !sub {
@@ -1414,6 +1474,11 @@ fn project_menu(
     cx: &mut App,
 ) {
     let mut options = vec![DropdownOption::simple("edit", "Open in editor", false)];
+    options.push(DropdownOption::simple(
+        "details",
+        "Edit details and tags...",
+        false,
+    ));
     if p.media_path.is_some() {
         options.push(DropdownOption::simple(
             "batch",
@@ -1448,6 +1513,7 @@ fn project_menu(
                     return;
                 };
                 match v.as_str() {
+                    "details" => s.edit_hub_project = Some(p.id),
                     "edit" => {
                         if s.open_media_project_in_editor(&p.id) {
                             let _ = s.ui_tx.send(crate::state::UiEvent::OpenSubtitleEditor);
@@ -1894,4 +1960,53 @@ fn render_batch_queue_tab(
                 cx.notify();
             }),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppState, BatchOptions, ExportFormat, import_file};
+
+    #[test]
+    fn reviewed_batch_import_links_one_project_and_keeps_its_options() {
+        let dir = std::env::temp_dir().join(format!("st-review-{}", uuid::Uuid::new_v4()));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let st = AppState::init_in_dir(rt.handle().clone(), Some(dir.clone()));
+        let path = dir.join("sample.mkv");
+        std::fs::write(&path, b"reference only").unwrap();
+        let options = BatchOptions {
+            language: "id".into(),
+            translate: true,
+            formats: vec![ExportFormat::Vtt],
+            ..Default::default()
+        };
+        import_file(
+            &st,
+            path.clone(),
+            "Custom title".into(),
+            vec!["demo".into()],
+            true,
+            true,
+            options,
+        )
+        .unwrap();
+        {
+            let s = st.lock();
+            let item = &s.batch_queue[0];
+            assert_eq!(s.media_projects.len(), 1);
+            assert_eq!(item.project_id.as_ref(), Some(&s.media_projects[0].id));
+            assert_eq!(item.options.formats, vec![ExportFormat::Vtt]);
+            assert!(item.options.translate);
+            assert_eq!(s.media_projects[0].tags, ["demo"]);
+            assert_ne!(std::path::Path::new(&item.path), path);
+            assert_eq!(
+                std::fs::read(&item.path).unwrap(),
+                std::fs::read(path).unwrap()
+            );
+        }
+        drop(st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

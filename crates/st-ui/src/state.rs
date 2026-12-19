@@ -228,10 +228,6 @@ pub struct BatchQueueItem {
     pub status: String,
     pub segments_count: usize,
     pub transcript: Option<Transcript>,
-    pub waveform_peaks: Vec<f32>,
-    pub pcm_16khz: Option<Arc<Vec<f32>>>,
-    pub sample_rate: u32,
-    pub duration_ms: u64,
     pub project_id: Option<String>,
 }
 
@@ -515,6 +511,7 @@ pub struct AppState {
     pub media_hub_grid: bool,
     pub media_hub_page: usize,
     pub active_editor_project_id: Option<String>,
+    pub edit_hub_project: Option<String>,
     pub imports: std::collections::VecDeque<(PathBuf, bool)>,
     pub batch_queue: Vec<BatchQueueItem>,
     pub batch_running: bool,
@@ -765,6 +762,7 @@ impl AppState {
             media_hub_grid: true,
             media_hub_page: 0,
             active_editor_project_id: None,
+            edit_hub_project: None,
             imports: Default::default(),
             batch_queue: Vec::new(),
             batch_running: false,
@@ -1553,7 +1551,7 @@ impl AppState {
                     .and_then(|i| i.transcript.clone())
             });
 
-        let Some(transcript) = loaded_tr else {
+        let Some(mut transcript) = loaded_tr else {
             self.set_notice(
                 InfoSeverity::Warning,
                 "Saved subtitle file for this project is missing or unreadable.",
@@ -1561,6 +1559,8 @@ impl AppState {
             return false;
         };
 
+        transcript.title=proj.title.clone();
+        transcript.source_language=proj.source_lang.clone();
         let max_end=transcript.timeline_end();
         self.editor=EditorState{home:false, revision:self.editor.revision.wrapping_add(1),..Default::default()};
         self.editor.transcript = transcript;
@@ -1794,51 +1794,6 @@ impl AppState {
         self.runtime_asr_overrides
             .enable_diarization
             .unwrap_or_else(|| self.profiles.active_asr().enable_diarization)
-    }
-
-    /// Load a completed batch item (audio PCM, waveform peaks, transcript, duration) directly into Subtitle Editor.
-    pub fn load_batch_item_into_editor(&mut self, index: usize) -> bool {
-        let Some(item) = self.batch_queue.get(index).cloned() else {
-            return false;
-        };
-        let Some(transcript) = item.transcript else {
-            return false;
-        };
-        let out_dev = self.config.audio.preferred_output_device.clone();
-        if let Some(pcm) = item.pcm_16khz {
-            let _ = self
-                .editor
-                .player
-                .load_pcm(&pcm, item.sample_rate.max(8000), out_dev.as_deref());
-            self.editor.audio_loaded = true;
-        } else {
-            self.editor.audio_loaded = false;
-        }
-        let max_end = transcript
-            .segments
-            .iter()
-            .map(|s| s.end_ms)
-            .max()
-            .unwrap_or(0);
-        self.editor.push_undo();
-        self.editor.waveform_peaks = item.waveform_peaks;
-        self.editor.duration_ms = item.duration_ms.max(max_end + 1000).max(1000);
-        self.editor.media_filename = PathBuf::from(&item.path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string());
-        self.editor.selected_index = if transcript.segments.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
-        self.editor.playhead_ms = transcript
-            .segments
-            .first()
-            .map(|s| s.start_ms)
-            .unwrap_or(0);
-        self.editor.transcript = transcript;
-        self.active_editor_project_id = item.project_id;
-        true
     }
 
     pub fn clear_live_subtitles(&mut self) {
