@@ -9,12 +9,13 @@ pub mod subtitle;
 pub mod transcript;
 
 pub use config::{
-    AnimationConfig, AnimationPreset, AppConfig, AppPaths, AudioCaptureMode, AudioConfig,
-    BootstrapConfig, DiarizationConfig, FUNDING_YML, IpcConfig, LlmProviderConfig,
-    NmtOfflineSettings, OverlayAppearance, OverlayConfig, OverlayMode, OverlayStyleKey,
-    PerformancePolicy, ProxyCollection, ProxySettings, RuntimeResolutionMode, S2sConfig,
-    S2sSpeakSource, ShortcutConfig, SoundActionConfig, SoundFeedbackConfig, ThemeMode,
-    TranslatorConfig, TranslatorKind, TtsStudioSettings, VadConfig, WebTranslatorsParams,
+    AdminConfig, AnimationConfig, AnimationPreset, AppConfig, AppPaths, AudioCaptureMode,
+    AudioConfig, BootstrapConfig, DiarizationConfig, FUNDING_YML, IpcConfig, LlmProviderConfig,
+    LoggingConfig, NmtOfflineSettings, OverlayAppearance, OverlayConfig, OverlayMode,
+    OverlayStyleKey, PerformancePolicy, ProxyCollection, ProxySettings, RuntimeResolutionMode,
+    S2sConfig, S2sSpeakSource, ShortcutConfig, SoundActionConfig, SoundFeedbackConfig,
+    SubtitleTextAlign, SystemIntegrationConfig, TextProcessingConfig, ThemeMode, TranslatorConfig,
+    TranslatorKind, TtsStudioSettings, VadConfig, WebTranslatorsParams, apply_text_processing,
     default_sound_actions,
 };
 pub use custom_tasks::{

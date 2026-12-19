@@ -14,7 +14,8 @@ pub use registry::{
 pub use runtimes::{
     GitHubAsset, GitHubRelease, RUNTIME_MARKER_FILE, RuntimeInstallEvent, RuntimeInstallProgress,
     RuntimeMarker, RuntimePackId, RuntimePackInfo, RuntimePackState, dir_total_size_bytes,
-    find_managed_onnx_dylib, find_managed_whisper_cli, import_runtime_folder,
+    find_managed_onnx_dylib, find_managed_whisper_cli, find_managed_whisper_server,
+    import_runtime_folder,
     inspect_runtime_packs, inspect_runtime_packs_full, inspect_runtime_packs_with_mode,
     install_runtime_pack, pack_dir, pick_latest_release_with_asset,
     select_release_asset_for_platform, uninstall_runtime_pack, verify_runtime_pack,

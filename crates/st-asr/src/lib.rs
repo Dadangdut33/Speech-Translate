@@ -7,6 +7,7 @@ pub mod whisper_cpp;
 pub use batch::{
     BatchFileResult, BatchProgress, config_with_translator_profile, process_media_file,
 };
+pub use whisper_cpp::{stop_whisper_server, warm_whisper_server};
 
 pub const WHISPER_CPP_ENABLED: bool = cfg!(feature = "whisper-cpp");
 pub const ONNX_ENABLED: bool = cfg!(feature = "onnx-runtime");

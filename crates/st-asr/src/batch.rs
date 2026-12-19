@@ -143,6 +143,11 @@ pub async fn process_media_file(
         };
 
         for mut seg in out.segments {
+            let cleaned = st_core::apply_text_processing(&seg.text, &config.text_processing);
+            if cleaned.is_empty() {
+                continue;
+            }
+            seg.text = cleaned;
             if let Some(ref sid) = sp_id {
                 seg.speaker_id = Some(sid.clone());
             }

@@ -721,6 +721,186 @@ fn default_sub_font_scale() -> f32 {
     1.15
 }
 
+/// Horizontal text alignment for subtitle lines in floating overlay windows.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleTextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl SubtitleTextAlign {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Center => "Center",
+            Self::Right => "Right",
+        }
+    }
+}
+
+/// Speech/subtitle text post-processing applied before translation and display.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TextProcessingConfig {
+    #[serde(default = "default_true_cfg")]
+    pub enable_newline_replacement: bool,
+    #[serde(default = "default_single_space")]
+    pub newline_replacement: String,
+    #[serde(default = "default_true_cfg")]
+    pub collapse_whitespace: bool,
+    #[serde(default = "default_true_cfg")]
+    pub strip_bracket_tags: bool,
+    #[serde(default)]
+    pub auto_capitalize: bool,
+    #[serde(default = "default_true_cfg")]
+    pub normalize_punctuation: bool,
+}
+
+fn default_single_space() -> String {
+    " ".into()
+}
+
+impl Default for TextProcessingConfig {
+    fn default() -> Self {
+        Self {
+            enable_newline_replacement: true,
+            newline_replacement: " ".into(),
+            collapse_whitespace: true,
+            strip_bracket_tags: true,
+            auto_capitalize: false,
+            normalize_punctuation: true,
+        }
+    }
+}
+
+/// Applies configured speech/subtitle cleanup transformations cleanly.
+pub fn apply_text_processing(raw: &str, cfg: &TextProcessingConfig) -> String {
+    let mut s = raw.to_string();
+    if cfg.strip_bracket_tags {
+        let mut out = String::with_capacity(s.len());
+        let mut depth_sq = 0usize;
+        let mut depth_paren = 0usize;
+        for ch in s.chars() {
+            match ch {
+                '[' => depth_sq += 1,
+                ']' if depth_sq > 0 => depth_sq -= 1,
+                '(' if ch == '(' && depth_sq == 0 => {
+                    // Only strip parenthetical stage notes like (music) or (laughter) below
+                    depth_paren += 1;
+                    out.push(ch);
+                }
+                ')' if depth_paren > 0 => {
+                    depth_paren -= 1;
+                    out.push(ch);
+                }
+                '♪' | '♫' | '♬' | '♩' => {}
+                _ if depth_sq == 0 => out.push(ch),
+                _ => {}
+            }
+        }
+        // Remove common parenthetical sound cues while keeping real parenthetical speech
+        for cue in [
+            "(music)", "(Music)", "(MUSIC)", "(laughter)", "(Laughter)",
+            "(applause)", "(Applause)", "(silence)", "(Silence)", "(sigh)", "(Sigh)",
+            "(blank_audio)", "(BLANK_AUDIO)",
+        ] {
+            out = out.replace(cue, "");
+        }
+        s = out;
+    }
+    if cfg.enable_newline_replacement {
+        s = s.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\n', &cfg.newline_replacement);
+    }
+    if cfg.collapse_whitespace {
+        let mut collapsed = String::with_capacity(s.len());
+        let mut prev_space = false;
+        for ch in s.chars() {
+            if ch == ' ' || ch == '\t' {
+                if !prev_space {
+                    collapsed.push(' ');
+                }
+                prev_space = true;
+            } else {
+                collapsed.push(ch);
+                prev_space = false;
+            }
+        }
+        s = collapsed;
+    }
+    if cfg.normalize_punctuation {
+        for pat in [" .", " ,", " !", " ?", " ;", " :"] {
+            let clean = pat.trim_start();
+            while s.contains(pat) {
+                s = s.replace(pat, clean);
+            }
+        }
+    }
+    s = s.trim().to_string();
+    if cfg.auto_capitalize {
+        let mut chars = s.chars();
+        if let Some(first) = chars.next() {
+            let up: String = first.to_uppercase().collect();
+            s = format!("{up}{}", chars.as_str());
+        }
+    }
+    s
+}
+
+/// Application file logging & rotation settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoggingConfig {
+    #[serde(default = "default_true_cfg")]
+    pub write_to_disk: bool,
+    #[serde(default = "default_true_cfg")]
+    pub suppress_third_party: bool,
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+    #[serde(default = "default_rotation_days")]
+    pub rotation_days: u32,
+}
+
+fn default_log_level() -> String {
+    "INFO".into()
+}
+fn default_rotation_days() -> u32 {
+    5
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            write_to_disk: true,
+            suppress_third_party: true,
+            log_level: default_log_level(),
+            rotation_days: default_rotation_days(),
+        }
+    }
+}
+
+/// Windows elevation / hotkey compatibility preferences.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AdminConfig {
+    #[serde(default)]
+    pub always_request_admin: bool,
+    #[serde(default)]
+    pub warn_elevated_app: bool,
+}
+
+/// OS login autostart & background launch preferences.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct SystemIntegrationConfig {
+    #[serde(default)]
+    pub run_at_startup: bool,
+    #[serde(default)]
+    pub start_in_background: bool,
+    #[serde(default)]
+    pub run_admin_at_startup: bool,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayStyleKey {
@@ -776,6 +956,8 @@ pub struct OverlayAppearance {
     pub subtitle_pill_radius: f32,
     #[serde(default = "default_true_cfg")]
     pub subtitle_center_align: bool,
+    #[serde(default)]
+    pub subtitle_text_align: SubtitleTextAlign,
     #[serde(default = "default_sub_font_scale")]
     pub subtitle_font_scale: f32,
     #[serde(default = "default_true_cfg")]
@@ -809,6 +991,7 @@ impl OverlayAppearance {
             subtitle_pill_opacity: default_sub_pill_opacity(),
             subtitle_pill_radius: default_sub_pill_radius(),
             subtitle_center_align: true,
+            subtitle_text_align: SubtitleTextAlign::Center,
             subtitle_font_scale: default_sub_font_scale(),
             subtitle_hide_border_idle: true,
             font_family: "Segoe UI".into(),
@@ -881,6 +1064,8 @@ pub struct OverlayConfig {
     pub subtitle_pill_radius: f32,
     #[serde(default = "default_true_cfg")]
     pub subtitle_center_align: bool,
+    #[serde(default)]
+    pub subtitle_text_align: SubtitleTextAlign,
     #[serde(default = "default_sub_font_scale")]
     pub subtitle_font_scale: f32,
     #[serde(default = "default_true_cfg")]
@@ -920,6 +1105,7 @@ impl OverlayConfig {
             subtitle_pill_opacity: self.subtitle_pill_opacity,
             subtitle_pill_radius: self.subtitle_pill_radius,
             subtitle_center_align: self.subtitle_center_align,
+            subtitle_text_align: self.subtitle_text_align,
             subtitle_font_scale: self.subtitle_font_scale,
             subtitle_hide_border_idle: self.subtitle_hide_border_idle,
             font_family: self.font_family.clone(),
@@ -949,7 +1135,8 @@ impl OverlayConfig {
         self.subtitle_pill_bg_hex = a.subtitle_pill_bg_hex;
         self.subtitle_pill_opacity = a.subtitle_pill_opacity;
         self.subtitle_pill_radius = a.subtitle_pill_radius;
-        self.subtitle_center_align = a.subtitle_center_align;
+        self.subtitle_center_align = a.subtitle_text_align == SubtitleTextAlign::Center;
+        self.subtitle_text_align = a.subtitle_text_align;
         self.subtitle_font_scale = a.subtitle_font_scale;
         self.subtitle_hide_border_idle = a.subtitle_hide_border_idle;
         self.font_family = a.font_family;
@@ -1034,6 +1221,7 @@ impl Default for OverlayConfig {
             subtitle_pill_opacity: c.subtitle_pill_opacity,
             subtitle_pill_radius: c.subtitle_pill_radius,
             subtitle_center_align: c.subtitle_center_align,
+            subtitle_text_align: c.subtitle_text_align,
             subtitle_font_scale: c.subtitle_font_scale,
             subtitle_hide_border_idle: c.subtitle_hide_border_idle,
             font_family: c.font_family,
@@ -1506,6 +1694,18 @@ pub struct AppConfig {
     pub s2s: S2sConfig,
     #[serde(default)]
     pub diarization: DiarizationConfig,
+    #[serde(default)]
+    pub text_processing: TextProcessingConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    #[serde(default)]
+    pub admin: AdminConfig,
+    #[serde(default)]
+    pub system_integration: SystemIntegrationConfig,
+    #[serde(default)]
+    pub notify_on_minimize_to_tray: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppConfig {
@@ -1566,6 +1766,12 @@ impl Default for AppConfig {
             ipc: IpcConfig::default(),
             s2s: S2sConfig::default(),
             diarization: DiarizationConfig::default(),
+            text_processing: TextProcessingConfig::default(),
+            logging: LoggingConfig::default(),
+            admin: AdminConfig::default(),
+            system_integration: SystemIntegrationConfig::default(),
+            notify_on_minimize_to_tray: false,
+            onboarding_completed: false,
         }
     }
 }
@@ -1604,5 +1810,20 @@ impl AppConfig {
             Some(&self.cache_dir),
             Some(&self.logs_dir),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_processing_cleans_tags_newlines_whitespace_and_punctuation() {
+        let cfg = TextProcessingConfig {
+            auto_capitalize: true,
+            ..Default::default()
+        };
+        let cleaned = apply_text_processing("  [Music]  hello\n  world ,  how are you ? (laughter) ", &cfg);
+        assert_eq!(cleaned, "Hello world, how are you?");
     }
 }

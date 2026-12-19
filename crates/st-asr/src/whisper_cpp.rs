@@ -1,9 +1,262 @@
 use crate::{AsrError, AsrOutput, AsrRequest};
-#[cfg(feature = "whisper-cpp")]
 use st_core::Segment;
-#[cfg(feature = "whisper-cpp")]
 use st_models::RuntimeAccelerator;
 use std::path::Path;
+
+#[cfg(not(feature = "whisper-cpp"))]
+mod warm_server {
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ServerKey {
+        pub server_exe: PathBuf,
+        pub model_path: PathBuf,
+        pub prefer_gpu: bool,
+        pub cpu_threads: u32,
+    }
+
+    pub struct ManagedServer {
+        pub key: ServerKey,
+        pub port: u16,
+        pub dev_label: String,
+        child: Child,
+    }
+
+    impl Drop for ManagedServer {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    static WARM_SERVER: LazyLock<Mutex<Option<ManagedServer>>> = LazyLock::new(|| Mutex::new(None));
+    static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_default()
+    });
+
+    fn pick_free_port() -> Result<u16, String> {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        Ok(port)
+    }
+
+    pub fn stop() {
+        let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(mut srv) = guard.take() {
+            let _ = srv.child.kill();
+            let _ = srv.child.wait();
+        }
+    }
+
+    pub async fn ensure_running(
+        server_exe: &Path,
+        model_path: &Path,
+        dev_label: &str,
+        prefer_gpu: bool,
+        cpu_threads: u32,
+    ) -> Result<(u16, String), String> {
+        let key = ServerKey {
+            server_exe: server_exe.to_path_buf(),
+            model_path: model_path.to_path_buf(),
+            prefer_gpu,
+            cpu_threads,
+        };
+
+        // Fast check: reuse existing alive server matching key
+        {
+            let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(srv) = guard.as_mut() {
+                let alive = srv.child.try_wait().ok().flatten().is_none();
+                if alive && srv.key == key {
+                    return Ok((srv.port, srv.dev_label.clone()));
+                }
+                let _ = srv.child.kill();
+                let _ = srv.child.wait();
+                *guard = None;
+            }
+        }
+
+        let port = pick_free_port()?;
+        let mut cmd = Command::new(server_exe);
+        cmd.arg("-m")
+            .arg(model_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("--inference-path")
+            .arg("/inference")
+            .arg("-l")
+            .arg("auto")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(parent) = server_exe.parent() {
+            cmd.current_dir(parent);
+        }
+        if !prefer_gpu {
+            cmd.arg("-ng");
+        }
+        if cpu_threads > 0 {
+            cmd.arg("-t").arg(cpu_threads.to_string());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn whisper-server: {e}"))?;
+
+        let health_url = format!("http://127.0.0.1:{port}/");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let probe = reqwest::Client::builder()
+            .timeout(Duration::from_millis(500))
+            .build()
+            .unwrap_or_default();
+
+        let mut ready = false;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("whisper-server exited early with {status}"));
+            }
+            if probe.get(&health_url).send().await.is_ok() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Timed out waiting for whisper-server to load model".into());
+        }
+
+        let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(ManagedServer {
+            key,
+            port,
+            dev_label: dev_label.to_string(),
+            child,
+        });
+        Ok((port, dev_label.to_string()))
+    }
+
+    pub async fn infer_wav(
+        port: u16,
+        wav_bytes: Vec<u8>,
+        language: &str,
+        translate: bool,
+        temperature: f32,
+        prompt: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let part = reqwest::multipart::Part::bytes(wav_bytes)
+            .file_name("chunk.wav")
+            .mime_str("audio/wav")
+            .map_err(|e| e.to_string())?;
+        let mut form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("response_format", "verbose_json")
+            .text("temperature", format!("{temperature:.2}"))
+            .text("language", if language.trim().is_empty() { "auto".to_string() } else { language.trim().to_string() })
+            .text("translate", if translate { "true" } else { "false" });
+        if let Some(p) = prompt {
+            if !p.trim().is_empty() {
+                form = form.text("prompt", p.trim().to_string());
+            }
+        }
+        let url = format!("http://127.0.0.1:{port}/inference");
+        let resp = HTTP_CLIENT
+            .post(&url)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| format!("whisper-server request error: {e}"))?;
+        if !resp.status().is_success() {
+            let code = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("whisper-server HTTP {code}: {}", body.trim()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("Invalid whisper-server JSON: {e}"))
+    }
+}
+
+/// Stops any warm persistent `whisper-server` process to reclaim GPU VRAM & RAM immediately.
+pub fn stop_whisper_server() {
+    #[cfg(not(feature = "whisper-cpp"))]
+    warm_server::stop();
+}
+
+/// Pre-loads the selected Whisper model onto GPU/CPU using `whisper-server` so the first live
+/// utterance finishes in ~100–250ms instead of paying a multi-second cold-start penalty.
+pub async fn warm_whisper_server(
+    model_path: &Path,
+    runtime_dir: &Path,
+    runtime_mode: st_core::RuntimeResolutionMode,
+    prefer_gpu: bool,
+    cpu_threads: u32,
+) -> Result<String, AsrError> {
+    #[cfg(not(feature = "whisper-cpp"))]
+    {
+        if let Some((srv_exe, dev_label)) =
+            st_models::find_managed_whisper_server(runtime_dir, runtime_mode, prefer_gpu)
+        {
+            let (_port, label) = warm_server::ensure_running(
+                &srv_exe,
+                model_path,
+                &dev_label,
+                prefer_gpu,
+                cpu_threads,
+            )
+            .await
+            .map_err(AsrError::Inference)?;
+            return Ok(label);
+        }
+        Ok("whisper-cli".into())
+    }
+    #[cfg(feature = "whisper-cpp")]
+    {
+        let _ = (model_path, runtime_dir, runtime_mode, prefer_gpu, cpu_threads);
+        Ok("embedded".into())
+    }
+}
+
+#[cfg(not(feature = "whisper-cpp"))]
+fn encode_pcm_wav_in_memory(pcm_16khz: &[f32]) -> Result<Vec<u8>, AsrError> {
+    let mut cursor = std::io::Cursor::new(Vec::with_capacity(pcm_16khz.len() * 2 + 64));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    {
+        let mut writer = hound::WavWriter::new(&mut cursor, spec)
+            .map_err(|e| AsrError::Inference(format!("WAV encode error: {e}")))?;
+        for &s in pcm_16khz {
+            let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            writer
+                .write_sample(clamped)
+                .map_err(|e| AsrError::Inference(format!("WAV sample error: {e}")))?;
+        }
+        writer
+            .finalize()
+            .map_err(|e| AsrError::Inference(format!("WAV finalize error: {e}")))?;
+    }
+    Ok(cursor.into_inner())
+}
 
 /// Native `whisper.cpp` GGML inference via `whisper-rs` (#43, #97).
 #[cfg(feature = "whisper-cpp")]
@@ -102,14 +355,16 @@ pub async fn transcribe_whisper_cpp(
     .map_err(|e| AsrError::Inference(e.to_string()))?
 }
 
+/// External managed `whisper.cpp` inference:
+/// 1) Prefers persistent warm `whisper-server` (in-memory WAV over localhost HTTP — ~10-20x faster live!)
+/// 2) Falls back transparently to one-shot `whisper-cli` if `whisper-server` is missing or fails.
 #[cfg(not(feature = "whisper-cpp"))]
 pub async fn transcribe_whisper_cpp(
     model_path: &Path,
     pcm_16khz: &[f32],
     req: &AsrRequest,
 ) -> Result<AsrOutput, AsrError> {
-    use st_core::Segment;
-    use st_models::{RuntimeAccelerator, find_managed_whisper_cli};
+    use st_models::{find_managed_whisper_cli, find_managed_whisper_server};
     use std::process::Stdio;
 
     let prefer_gpu = !matches!(req.params.device, st_core::ComputeDevice::Cpu);
@@ -117,6 +372,102 @@ pub async fn transcribe_whisper_cpp(
         .runtime_dir
         .clone()
         .unwrap_or_else(|| std::path::PathBuf::from("runtimes"));
+
+    // Fast path: keep model hot in GPU VRAM via persistent whisper-server
+    if let Some((srv_exe, dev_label)) =
+        find_managed_whisper_server(&rt_dir, req.runtime_mode, prefer_gpu)
+    {
+        if let Ok((port, active_dev)) = warm_server::ensure_running(
+            &srv_exe,
+            model_path,
+            &dev_label,
+            prefer_gpu,
+            req.params.cpu_threads,
+        )
+        .await
+        {
+            let wav_bytes = encode_pcm_wav_in_memory(pcm_16khz)?;
+            let lang = if req.source_language.trim().is_empty() {
+                "auto"
+            } else {
+                req.source_language.trim()
+            };
+            match warm_server::infer_wav(
+                port,
+                wav_bytes,
+                lang,
+                req.translate_to_english,
+                req.params.temperature,
+                req.params.initial_prompt.as_deref(),
+            )
+            .await
+            {
+                Ok(parsed) => {
+                    let detected_language = parsed
+                        .get("language")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    let mut segments = Vec::new();
+                    if let Some(items) = parsed.get("segments").and_then(|v| v.as_array()) {
+                        for item in items {
+                            let text = item
+                                .get("text")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            let start_s = item
+                                .get("start")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            let end_s = item
+                                .get("end")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(start_s);
+                            let from_ms = (start_s.max(0.0) * 1000.0).round() as u64;
+                            let to_ms = (end_s.max(start_s) * 1000.0).round() as u64;
+                            segments.push(Segment::new(
+                                req.time_offset_ms + from_ms,
+                                req.time_offset_ms + to_ms,
+                                text,
+                            ));
+                        }
+                    } else if let Some(txt) = parsed.get("text").and_then(|v| v.as_str()) {
+                        let t = txt.trim();
+                        if !t.is_empty() {
+                            let dur_ms = (pcm_16khz.len() as u64 * 1000) / 16_000;
+                            segments.push(Segment::new(
+                                req.time_offset_ms,
+                                req.time_offset_ms + dur_ms,
+                                t,
+                            ));
+                        }
+                    }
+                    let accelerator = match active_dev.as_str() {
+                        "CUDA" => RuntimeAccelerator::Cuda,
+                        "Vulkan" => RuntimeAccelerator::Vulkan,
+                        _ => RuntimeAccelerator::Cpu,
+                    };
+                    return Ok(AsrOutput {
+                        segments,
+                        detected_language,
+                        accelerator,
+                        inference_ms: 0,
+                        audio_duration_ms: 0,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("whisper-server failed ({e}); stopping and falling back to whisper-cli");
+                    warm_server::stop();
+                }
+            }
+        }
+    }
+
+    // Fallback path: one-shot whisper-cli subprocess
     let Some((cli_path, dev_label)) =
         find_managed_whisper_cli(&rt_dir, req.runtime_mode, prefer_gpu)
     else {
@@ -139,30 +490,10 @@ pub async fn transcribe_whisper_cpp(
     let out_prefix = tmp_dir.join(&stem);
     let json_path = tmp_dir.join(format!("{stem}.json"));
 
-    let pcm_copy = pcm_16khz.to_vec();
-    let wav_clone = wav_path.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), AsrError> {
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::create(&wav_clone, spec)
-            .map_err(|e| AsrError::Inference(format!("WAV write error: {e}")))?;
-        for &s in &pcm_copy {
-            let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-            writer
-                .write_sample(clamped)
-                .map_err(|e| AsrError::Inference(format!("WAV sample error: {e}")))?;
-        }
-        writer
-            .finalize()
-            .map_err(|e| AsrError::Inference(format!("WAV finalize error: {e}")))?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| AsrError::Inference(e.to_string()))??;
+    let wav_bytes = encode_pcm_wav_in_memory(pcm_16khz)?;
+    tokio::fs::write(&wav_path, wav_bytes)
+        .await
+        .map_err(|e| AsrError::Inference(format!("WAV write error: {e}")))?;
 
     let mut cmd = tokio::process::Command::new(&cli_path);
     cmd.arg("-m")

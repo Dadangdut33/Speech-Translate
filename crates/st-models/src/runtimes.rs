@@ -651,6 +651,39 @@ pub fn find_managed_whisper_cli(
     None
 }
 
+/// Locates `whisper-server` right beside the resolved `whisper-cli` executable (or on PATH).
+/// Keeping `whisper-server` warm eliminates multi-second model/CUDA cold-start delays per utterance.
+pub fn find_managed_whisper_server(
+    runtimes_dir: &Path,
+    mode: RuntimeResolutionMode,
+    prefer_gpu: bool,
+) -> Option<(PathBuf, String)> {
+    let exe_name = if cfg!(target_os = "windows") {
+        "whisper-server.exe"
+    } else {
+        "whisper-server"
+    };
+    if let Some((cli_path, dev_label)) = find_managed_whisper_cli(runtimes_dir, mode, prefer_gpu) {
+        if let Some(parent) = cli_path.parent() {
+            let sibling = parent.join(exe_name);
+            if sibling.is_file() {
+                return Some((sibling, dev_label));
+            }
+        }
+    }
+    if matches!(mode, RuntimeResolutionMode::Auto | RuntimeResolutionMode::System) {
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(exe_name);
+                if candidate.is_file() {
+                    return Some((candidate, "System".into()));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Locates the best installed `onnxruntime` dynamic library respecting `mode` and GPU preference.
 pub fn find_managed_onnx_dylib(
     runtimes_dir: &Path,
