@@ -915,7 +915,7 @@ impl SpeechTranslateApp {
         });
     }
 
-    /// Queries HuggingFace or GitHub API to auto-fill Display Name, weight filenames, and Docs URL.
+    /// Queries HuggingFace or GitHub API to auto-fill Display Name, exact weight filename(s), Docs/Original URL, and Notes.
     pub fn fetch_custom_model_metadata(&self, cx: &mut Context<Self>) {
         let raw = self.custom_model_url_input.read(cx).value().trim().to_string();
         if raw.is_empty() {
@@ -941,91 +941,140 @@ impl SpeechTranslateApp {
                         .build()
                         .map_err(|e| e.to_string())?;
 
-                    if raw.contains("github.com/") {
-                        let slug = raw
-                            .split("github.com/")
-                            .nth(1)
-                            .unwrap_or("")
-                            .trim_matches('/')
-                            .split('/')
-                            .take(2)
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        let api = format!("https://api.github.com/repos/{slug}");
-                        let json: serde_json::Value = client
-                            .get(&api)
-                            .send()
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .json()
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let disp = json
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&slug)
-                            .to_string();
-                        let desc = json
-                            .get("description")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("GitHub repository model")
-                            .to_string();
-                        let docs = json
-                            .get("html_url")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&raw)
-                            .to_string();
-                        Ok((disp, "model.bin".into(), docs, desc))
-                    } else {
-                        let repo = if raw.contains("huggingface.co/") {
-                            raw.split("huggingface.co/")
-                                .nth(1)
-                                .unwrap_or(&raw)
-                                .trim_matches('/')
-                                .split('/')
-                                .take(2)
-                                .collect::<Vec<_>>()
-                                .join("/")
-                        } else {
-                            raw.clone()
-                        };
-                        let api = format!("https://huggingface.co/api/models/{repo}");
-                        let json: serde_json::Value = client
-                            .get(&api)
-                            .send()
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .json()
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let files: Vec<String> = json
-                            .get("siblings")
-                            .and_then(|v| v.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|f| f.get("rfilename").and_then(|x| x.as_str()))
-                                    .filter(|n| {
-                                        n.ends_with(".bin")
-                                            || n.ends_with(".gguf")
-                                            || n.ends_with(".onnx")
-                                    })
-                                    .take(4)
-                                    .map(|s| s.to_string())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let disp = repo.rsplit('/').next().unwrap_or(&repo).to_string();
-                        let file_str = if files.is_empty() {
-                            "model.bin".into()
-                        } else {
-                            files.join(", ")
-                        };
-                        let docs = format!("https://huggingface.co/{repo}");
-                        let note = format!(
-                            "Fetched from HuggingFace ({} weight file(s) found)",
-                            files.len().max(1)
-                        );
-                        Ok((disp, file_str, docs, note))
+                    match st_models::parse_model_source_url(&raw) {
+                        st_models::ParsedModelUrl::HuggingFaceFile {
+                            repo_id,
+                            revision,
+                            file,
+                            original_url,
+                        } => {
+                            let disp = st_models::humanize_model_filename(&file);
+                            let api = format!(
+                                "https://huggingface.co/api/models/{repo_id}?blobs=true&revision={revision}"
+                            );
+                            let mut size_note = String::new();
+                            if let Ok(resp) = client.get(&api).send().await {
+                                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                                    if let Some(bytes) = json
+                                        .get("siblings")
+                                        .and_then(|v| v.as_array())
+                                        .and_then(|arr| {
+                                            arr.iter().find(|s| {
+                                                s.get("rfilename").and_then(|x| x.as_str())
+                                                    == Some(file.as_str())
+                                            })
+                                        })
+                                        .and_then(|s| s.get("size").and_then(|x| x.as_u64()))
+                                    {
+                                        let mb = bytes as f64 / (1024.0 * 1024.0);
+                                        size_note = format!(" ({mb:.1} MB)");
+                                    }
+                                }
+                            }
+                            let note = format!(
+                                "Exact HuggingFace file from {repo_id}@{revision}{size_note}"
+                            );
+                            Ok((disp, file, original_url, note))
+                        }
+                        st_models::ParsedModelUrl::HuggingFaceRepo {
+                            repo_id,
+                            original_url,
+                        } => {
+                            let api = format!("https://huggingface.co/api/models/{repo_id}");
+                            let json: serde_json::Value = client
+                                .get(&api)
+                                .send()
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .json()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let all_weights: Vec<String> = json
+                                .get("siblings")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|f| f.get("rfilename").and_then(|x| x.as_str()))
+                                        .filter(|n| {
+                                            let nl = n.to_lowercase();
+                                            !nl.contains("for-tests")
+                                                && (nl.ends_with(".bin")
+                                                    || nl.ends_with(".gguf")
+                                                    || nl.ends_with(".onnx"))
+                                        })
+                                        .map(|s| s.to_string())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let disp = repo_id.rsplit('/').next().unwrap_or(&repo_id).to_string();
+                            let (file_str, note) = if all_weights.is_empty() {
+                                (
+                                    "model.bin".into(),
+                                    format!("HuggingFace repo {repo_id} (specify weight filename manually)"),
+                                )
+                            } else if all_weights.len() == 1 {
+                                (
+                                    all_weights[0].clone(),
+                                    format!("Fetched 1 weight file from {repo_id}"),
+                                )
+                            } else {
+                                let preview: Vec<String> = all_weights.iter().take(6).cloned().collect();
+                                (
+                                    all_weights[0].clone(),
+                                    format!(
+                                        "Repo has {} weight files (tip: paste exact /blob/main/<file> URL). Examples: {}",
+                                        all_weights.len(),
+                                        preview.join(", ")
+                                    ),
+                                )
+                            };
+                            Ok((disp, file_str, original_url, note))
+                        }
+                        st_models::ParsedModelUrl::GitHubFile {
+                            repo_slug,
+                            filename,
+                            original_url,
+                            ..
+                        } => {
+                            let disp = st_models::humanize_model_filename(&filename);
+                            let note = format!("Exact GitHub file from {repo_slug}");
+                            Ok((disp, filename, original_url, note))
+                        }
+                        st_models::ParsedModelUrl::GitHubRepo {
+                            repo_slug,
+                            original_url,
+                        } => {
+                            let api = format!("https://api.github.com/repos/{repo_slug}");
+                            let json: serde_json::Value = client
+                                .get(&api)
+                                .send()
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .json()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let disp = json
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&repo_slug)
+                                .to_string();
+                            let desc = json
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("GitHub repository model")
+                                .to_string();
+                            let docs = json
+                                .get("html_url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&original_url)
+                                .to_string();
+                            Ok((disp, "model.bin".into(), docs, desc))
+                        }
+                        st_models::ParsedModelUrl::DirectFile { url, filename } => {
+                            let disp = st_models::humanize_model_filename(&filename);
+                            let note = "Direct weight download URL".to_string();
+                            Ok((disp, filename, url, note))
+                        }
                     }
                 })
                 .await
@@ -1562,10 +1611,12 @@ impl SpeechTranslateApp {
                 AudioCaptureMode::SystemLoopback => s.config.audio.preferred_loopback_device.clone(),
             };
             let asr = s.profiles.active_asr();
+            let mut vad_cfg = s.config.audio.vad.clone();
+            vad_cfg.enabled = s.effective_vad();
             (
                 mode,
                 dev,
-                s.config.audio.vad.clone(),
+                vad_cfg,
                 s.tokio_rt.clone(),
                 asr.dropdown_label(),
                 asr.model_id.clone(),
@@ -2417,7 +2468,12 @@ async fn process_live_segment(
         use_dedupe,
     ) = {
         let s = state.lock();
-        let asr_prof = s.profiles.active_asr().clone();
+        let mut asr_prof = s.profiles.active_asr().clone();
+        // Apply session-only runtime overrides (never modifies saved profile!)
+        asr_prof.enable_vad = s.effective_vad();
+        asr_prof.enable_forced_alignment = s.effective_word_alignment();
+        asr_prof.enable_diarization = s.effective_diarization();
+        asr_prof.params.word_timestamps = asr_prof.enable_forced_alignment;
         let active_tl_id = s.profiles.active_translator_profile_id.clone();
         let (tl_kind_resolved, mut tl_prof) = s.resolve_translator_by_id(&active_tl_id);
         tl_prof.kind = tl_kind_resolved;
@@ -2717,6 +2773,11 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
                     path: p.clone(),
                     status: "Queued".into(),
                     segments_count: 0,
+                    transcript: None,
+                    waveform_peaks: Vec::new(),
+                    pcm_16khz: None,
+                    sample_rate: 16_000,
+                    duration_ms: 0,
                 });
             }
             s.notify_ui();

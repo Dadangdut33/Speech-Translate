@@ -5,7 +5,7 @@ use st_audio::{AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devi
 use st_core::{
     AppConfig, AppDatabase, AppPaths, AsrBackendTab, CustomTask, HallucinationFilter,
     HallucinationFilterPack, HistoryEntry, LanguageCache, OverlayToolbarItem, ProfileStore,
-    Segment, Transcript, TranslatorTab,
+    Transcript, TranslatorTab,
 };
 use st_models::{
     DownloadProgress, HardwareTelemetry, ModelRegistry, PerformanceSnapshot, RuntimePackInfo,
@@ -116,11 +116,39 @@ impl BannerNotice {
     }
 }
 
+/// Runtime-only session overrides for per-profile ASR pipeline toggles.
+/// Stored strictly in memory (never written to SQLite, `config.json`, or `profiles.json`).
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeAsrOverrides {
+    pub enable_vad: Option<bool>,
+    pub enable_forced_alignment: Option<bool>,
+    pub enable_diarization: Option<bool>,
+}
+
+impl RuntimeAsrOverrides {
+    pub fn has_any(&self) -> bool {
+        self.enable_vad.is_some()
+            || self.enable_forced_alignment.is_some()
+            || self.enable_diarization.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.enable_vad = None;
+        self.enable_forced_alignment = None;
+        self.enable_diarization = None;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BatchQueueItem {
     pub path: String,
     pub status: String,
     pub segments_count: usize,
+    pub transcript: Option<Transcript>,
+    pub waveform_peaks: Vec<f32>,
+    pub pcm_16khz: Option<Arc<Vec<f32>>>,
+    pub sample_rate: u32,
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -227,49 +255,13 @@ pub struct EditorState {
 
 impl Default for EditorState {
     fn default() -> Self {
-        let mut demo = Transcript::new("Untitled Subtitle Project", "en");
-        demo.target_language = Some("ja".into());
-        demo.ensure_speaker("SPEAKER_00");
-        demo.ensure_speaker("SPEAKER_01");
-        let mut s1 = Segment::new(
-            500,
-            3400,
-            "Import an audio or video file and pair it with any subtitle or batch output.",
-        );
-        s1.speaker_id = Some("SPEAKER_00".into());
-        s1.translated_text =
-            Some("音声または動画ファイルをインポートし、字幕やバッチ結果と同期できます。".into());
-        let mut s2 = Segment::new(
-            3800,
-            7200,
-            "Click anywhere on the waveform timeline to seek, split, merge, or nudge timings.",
-        );
-        s2.speaker_id = Some("SPEAKER_01".into());
-        s2.translated_text =
-            Some("波形タイムラインをクリックしてシーク、分割、結合、タイミング微調整が可能です。".into());
-        let mut s3 = Segment::new(
-            7600,
-            11400,
-            "Export cleanly to SRT, VTT, ASS, LRC, or JSON.",
-        );
-        s3.speaker_id = Some("SPEAKER_00".into());
-        s3.translated_text = Some("SRT・VTT・ASS・LRC・JSON形式でエクスポートできます。".into());
-        demo.segments = vec![s1, s2, s3];
-
-        let peaks: Vec<f32> = (0..240)
-            .map(|i| {
-                let x = i as f32 * 0.19;
-                ((x.sin().abs() * 0.65) + ((x * 2.9).cos().abs() * 0.28)).clamp(0.06, 0.96)
-            })
-            .collect();
-
         Self {
-            transcript: demo,
+            transcript: Transcript::new("Untitled Subtitle Project", "auto"),
             media_filename: None,
-            waveform_peaks: peaks,
-            duration_ms: 12_500,
-            playhead_ms: 500,
-            selected_index: Some(0),
+            waveform_peaks: Vec::new(),
+            duration_ms: 0,
+            playhead_ms: 0,
+            selected_index: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             player: AudioPlayer::new(),
@@ -410,7 +402,10 @@ pub struct AppState {
     pub editing_toolbar_modal_tab: u8,
     pub selected_custom_task_id: Option<String>,
     pub custom_model_modal_open: bool,
+    pub editing_custom_model_id: Option<String>,
     pub custom_model_fetch_status: String,
+    /// Session-only runtime overrides for VAD / Word Alignment / Diarization (never persisted).
+    pub runtime_asr_overrides: RuntimeAsrOverrides,
     pub support_dialog_open: bool,
     pub updater: UpdaterState,
     pub open_dropdown: Option<OpenDropdown>,
@@ -596,7 +591,9 @@ impl AppState {
             editing_toolbar_modal_tab: 0,
             selected_custom_task_id: sel_task,
             custom_model_modal_open: false,
+            editing_custom_model_id: None,
             custom_model_fetch_status: String::new(),
+            runtime_asr_overrides: RuntimeAsrOverrides::default(),
             support_dialog_open: false,
             updater: UpdaterState::default(),
             open_dropdown: None,
@@ -931,6 +928,104 @@ impl AppState {
             format!("Base data directory switched to {}", new_paths.base_dir.display()),
         );
         Ok(())
+    }
+
+    /// Update or reset (`None` -> `"auto"`) an individual managed feature directory under Storage settings.
+    pub fn set_dir_override(&mut self, slot: &str, dir: Option<PathBuf>) {
+        let val = dir
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "auto".into());
+        match slot {
+            "models" => self.config.models_dir = val,
+            "exports" => self.config.exports_dir = val,
+            "runtimes" => self.config.runtimes_dir = val,
+            "hallucinations" => self.config.hallucinations_dir = val,
+            "cache" => self.config.cache_dir = val,
+            "logs" => self.config.logs_dir = val,
+            _ => return,
+        }
+        self.paths = AppPaths::resolve_from_base_with_overrides(
+            self.paths.base_dir.clone(),
+            Some(&self.config.models_dir),
+            Some(&self.config.exports_dir),
+            Some(&self.config.runtimes_dir),
+            Some(&self.config.hallucinations_dir),
+            Some(&self.config.cache_dir),
+            Some(&self.config.logs_dir),
+        );
+        let _ = self.paths.ensure_dirs();
+        if slot == "models" {
+            self.registry.set_models_dir(self.paths.models_dir.clone());
+        }
+        if slot == "runtimes" {
+            self.runtime_packs = inspect_runtime_packs(&self.paths.runtimes_dir);
+        }
+        self.save_all();
+    }
+
+    /// Effective Silero VAD Chunking setting (runtime override wins over saved profile default).
+    pub fn effective_vad(&self) -> bool {
+        self.runtime_asr_overrides
+            .enable_vad
+            .unwrap_or_else(|| self.profiles.active_asr().enable_vad)
+    }
+
+    /// Effective Word Alignment setting (runtime override wins over saved profile default).
+    pub fn effective_word_alignment(&self) -> bool {
+        self.runtime_asr_overrides
+            .enable_forced_alignment
+            .unwrap_or_else(|| self.profiles.active_asr().enable_forced_alignment)
+    }
+
+    /// Effective Speaker Diarization setting (runtime override wins over saved profile default).
+    pub fn effective_diarization(&self) -> bool {
+        self.runtime_asr_overrides
+            .enable_diarization
+            .unwrap_or_else(|| self.profiles.active_asr().enable_diarization)
+    }
+
+    /// Load a completed batch item (audio PCM, waveform peaks, transcript, duration) directly into Subtitle Editor.
+    pub fn load_batch_item_into_editor(&mut self, index: usize) -> bool {
+        let Some(item) = self.batch_queue.get(index).cloned() else {
+            return false;
+        };
+        let Some(transcript) = item.transcript else {
+            return false;
+        };
+        let out_dev = self.config.audio.preferred_output_device.clone();
+        if let Some(pcm) = item.pcm_16khz {
+            let _ = self
+                .editor
+                .player
+                .load_pcm(&pcm, item.sample_rate.max(8000), out_dev.as_deref());
+            self.editor.audio_loaded = true;
+        } else {
+            self.editor.audio_loaded = false;
+        }
+        let max_end = transcript
+            .segments
+            .iter()
+            .map(|s| s.end_ms)
+            .max()
+            .unwrap_or(0);
+        self.editor.push_undo();
+        self.editor.waveform_peaks = item.waveform_peaks;
+        self.editor.duration_ms = item.duration_ms.max(max_end + 1000).max(1000);
+        self.editor.media_filename = PathBuf::from(&item.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string());
+        self.editor.selected_index = if transcript.segments.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        self.editor.playhead_ms = transcript
+            .segments
+            .first()
+            .map(|s| s.start_ms)
+            .unwrap_or(0);
+        self.editor.transcript = transcript;
+        true
     }
 
     pub fn clear_live_subtitles(&mut self) {
