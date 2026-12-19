@@ -226,8 +226,21 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             app.navigate_to_page(NavPage::BatchFiles, cx);
         });
         vcx.refresh().expect("render Subtitle Hub Library Hub");
+        app_view.update(vcx,|app,cx|{
+            let mut s=app.state.lock();
+            s.media_hub_grid=!s.media_hub_grid;
+            s.imports.push_back((tmp.0.join("sample.mkv"),true));
+            drop(s);
+            cx.notify();
+        });
+        vcx.refresh().expect("alternate layout and batch import review");
+        vcx.simulate_keystrokes("escape");
         app_view.update(vcx, |app, cx| {
             let mut s = app.state.lock();
+            s.batch_queue=vec![st_ui::state::BatchQueueItem {
+                path:"sample.mkv".into(), options:st_ui::state::BatchOptions::from_state(&s),
+                status:"Queued".into(),..Default::default()
+            }];
             s.media_hub_tab = MediaHubTab::BatchProcess;
             s.runtime_asr_overrides.enable_diarization = Some(true);
             cx.notify();
