@@ -1364,7 +1364,8 @@ pub(crate) fn review_modal(
                             .flex_shrink_1()
                             .child(
                                 div()
-                                    .id("review-content").max_h_full()
+                                    .id("review-content")
+                                    .max_h_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&r.scroll)
                                     .child(body),
@@ -1633,22 +1634,22 @@ fn project_menu(
     win: &Window,
     cx: &mut App,
 ) {
-    let mut options = vec![DropdownOption::simple("edit", "Open in editor", false)];
-    options.push(DropdownOption::simple(
-        "details",
-        "Edit details and tags...",
-        false,
-    ));
+    let mut options = vec![
+        DropdownOption::with_icon("edit", "Open in editor", "editor", false),
+        DropdownOption::with_icon("details", "Edit details and tags...", "edit", false),
+    ];
     if p.media_path.is_some() {
-        options.push(DropdownOption::simple(
+        options.push(DropdownOption::with_icon(
             "batch",
             "Add to Batch Process",
+            "batch",
             false,
         ));
     }
-    options.push(DropdownOption::simple(
+    options.push(DropdownOption::with_icon(
         "folder",
         "Show file in folder",
+        "folder",
         false,
     ));
     for status in MediaProjectStatus::all() {
@@ -1658,12 +1659,17 @@ fn project_menu(
             *status == p.status,
         ));
     }
-    options.push(DropdownOption::simple("remove", "Remove from Hub", false));
+    options.push(DropdownOption::with_icon(
+        "remove",
+        "Remove from Hub",
+        "trash",
+        false,
+    ));
     DropdownPopupWindow::open(
         st.clone(),
         DropdownRequest {
             screen_origin: crate::dropdown_window::popup_at_pointer(win, pos),
-            width: 220.0,
+            width: 248.0,
             max_height: 360.0,
             searchable: false,
             options,
@@ -2165,9 +2171,9 @@ mod tests {
 
     #[test]
     fn tags_preserve_phrases_and_ignore_duplicates() {
-        let mut tags=vec!["News".to_string()];
-        super::add_tags(&mut tags,"news, #Morning  show; interview，INTERVIEW, ,");
-        assert_eq!(tags,["News","Morning show","interview"]);
+        let mut tags = vec!["News".to_string()];
+        super::add_tags(&mut tags, "news, #Morning  show; interview，INTERVIEW, ,");
+        assert_eq!(tags, ["News", "Morning show", "interview"]);
     }
 
     #[test]
@@ -2205,8 +2211,8 @@ mod tests {
             assert_eq!(item.project_id.as_ref(), Some(&s.media_projects[0].id));
             assert_eq!(item.options.formats, vec![ExportFormat::Vtt]);
             assert!(item.options.translate);
-            assert_eq!(item.options.target,"ja");
-            assert_eq!(item.options.output,Some(dir.join("captions")));
+            assert_eq!(item.options.target, "ja");
+            assert_eq!(item.options.output, Some(dir.join("captions")));
             assert_eq!(s.media_projects[0].tags, ["demo"]);
             assert_ne!(std::path::Path::new(&item.path), path);
             assert_eq!(

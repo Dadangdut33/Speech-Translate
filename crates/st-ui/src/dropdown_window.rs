@@ -377,7 +377,9 @@ impl DropdownPopupWindow {
         );
         let raw_h = if anchor.is_some_and(|a| a.trig_width_logical==0.0) {
             // Rows are 16px high with 6px vertical padding, separated by 2px.
-            (req.options.len() as f32 * 30.0 + 10.0).min(req.max_height)
+            // Win32 popup bounds include the lower non-client frame.
+            let frame=if cfg!(target_os="windows"){10.0}else{0.0};
+            (req.options.len() as f32 * 30.0 + 10.0 + frame).min(req.max_height)
         } else { compute_ideal_popup_height(
             &req.options,
             width,
@@ -637,6 +639,7 @@ impl Render for DropdownPopupWindow {
                             let mut s = this.state.lock();
                             s.dropdown_popup_win = None;
                             s.notify_ui();
+                            drop(s);
                             crate::platform::hide_window_to_tray(win);
                             win.remove_window();
                         }))
