@@ -198,6 +198,9 @@ pub fn default_sound_actions() -> Vec<SoundActionConfig> {
         SoundActionConfig { id: "export_saved".into(), label: "Export / Save Subtitles".into(), enabled: true, sound_id: "crystal_ping".into(), custom_path: String::new() },
         SoundActionConfig { id: "window_toggle".into(), label: "Window & Live Mode Toggle".into(), enabled: true, sound_id: "crisp_pop".into(), custom_path: String::new() },
         SoundActionConfig { id: "custom_task_complete".into(), label: "Custom Task Complete".into(), enabled: true, sound_id: "crystal_ping".into(), custom_path: String::new() },
+        SoundActionConfig { id: "batch_start".into(), label: "Batch Process Started".into(), enabled: true, sound_id: "crisp_pop".into(), custom_path: String::new() },
+        SoundActionConfig { id: "batch_complete".into(), label: "Batch Process Complete".into(), enabled: true, sound_id: "success_chord".into(), custom_path: String::new() },
+        SoundActionConfig { id: "batch_error".into(), label: "Batch Process Error".into(), enabled: true, sound_id: "gentle_error".into(), custom_path: String::new() },
         SoundActionConfig { id: "error_alert".into(), label: "Errors & Alerts".into(), enabled: true, sound_id: "gentle_error".into(), custom_path: String::new() },
     ]
 }
@@ -1253,6 +1256,8 @@ pub struct ShortcutConfig {
     pub enabled: bool,
     pub toggle_record: String,
     pub toggle_overlay: String,
+    #[serde(default = "default_hk_qc")]
+    pub toggle_quick_control: String,
     pub toggle_click_through: String,
     pub clear_subtitles: String,
     pub switch_input_mode: String,
@@ -1267,6 +1272,10 @@ fn default_hotkey_entries() -> Vec<crate::custom_tasks::HotkeyTaskEntry> {
     crate::custom_tasks::HotkeyTaskEntry::default_entries()
 }
 
+fn default_hk_qc() -> String {
+    "Alt+Shift+Q".into()
+}
+
 fn default_true_sc() -> bool {
     true
 }
@@ -1274,9 +1283,10 @@ fn default_true_sc() -> bool {
 impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             toggle_record: "Alt+Shift+R".into(),
             toggle_overlay: "Alt+Shift+O".into(),
+            toggle_quick_control: default_hk_qc(),
             toggle_click_through: "Alt+Shift+S".into(),
             clear_subtitles: "Alt+Shift+X".into(),
             switch_input_mode: "Alt+Shift+M".into(),

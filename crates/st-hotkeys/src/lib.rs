@@ -16,6 +16,7 @@ pub enum HotkeyError {
 pub enum HotkeyAction {
     ToggleRecord,
     ToggleOverlay,
+    ToggleQuickControl,
     ToggleClickThrough,
     ClearSubtitles,
     SwitchInputMode,
@@ -55,6 +56,7 @@ impl HotkeyService {
         let pairs = [
             (&cfg.toggle_record, HotkeyAction::ToggleRecord),
             (&cfg.toggle_overlay, HotkeyAction::ToggleOverlay),
+            (&cfg.toggle_quick_control, HotkeyAction::ToggleQuickControl),
             (&cfg.toggle_click_through, HotkeyAction::ToggleClickThrough),
             (&cfg.clear_subtitles, HotkeyAction::ClearSubtitles),
             (&cfg.switch_input_mode, HotkeyAction::SwitchInputMode),

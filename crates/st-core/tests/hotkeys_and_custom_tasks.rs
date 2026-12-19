@@ -25,7 +25,8 @@ impl Drop for TempDir {
 fn hotkey_defaults_and_custom_task_resolution_work() {
     let entries = HotkeyTaskEntry::default_entries();
     assert!(entries.len() >= 6);
-    assert!(entries.iter().filter(|e| e.enabled).count() >= 4);
+    assert!(entries.iter().all(|e| !e.enabled));
+    assert!(!st_core::ShortcutConfig::default().enabled);
 
     // Default auto IPC name vs custom override
     let mut e = entries[0].clone();
@@ -38,6 +39,7 @@ fn hotkey_defaults_and_custom_task_resolution_work() {
     // Built-in vs user custom task metadata resolution
     let builtins = builtin_hotkey_tasks();
     assert!(builtins.iter().any(|(id, _, _)| *id == "toggle_mic"));
+    assert!(builtins.iter().any(|(id, _, _)| *id == "toggle_quick_control"));
 
     let custom = CustomTask {
         id: "my-flow".into(),
