@@ -48,6 +48,12 @@ pub struct RepoActivityWindow {
 
 impl RepoActivityWindow {
     pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, cx: &mut App) {
         // Single-instance: focus existing window if already open
         if let Some(existing) = state.lock().repo_activity_win {
             let ok = existing.update(cx, |_, win, _| crate::platform::focus_window_async(win));

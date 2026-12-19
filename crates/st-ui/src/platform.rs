@@ -109,7 +109,28 @@ pub fn apply_window_app_icon(window: &Window) {
 }
 
 /// Apply Windows 11 native Fluent dark titlebar, Mica backdrop, and the Speech Translate window icon.
+/// Cached per `(WindowId, is_dark, enable_mica)` so `SendMessageW(WM_SETICON)` and DWM calls NEVER fire on every render frame.
 pub fn apply_fluent_window_backdrop(window: &Window, is_dark: bool, enable_mica: bool) {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static APPLIED_BACKDROP: RefCell<HashMap<gpui::WindowId, (bool, bool)>> =
+            RefCell::new(HashMap::new());
+    }
+    let wid = window.window_handle().window_id();
+    let changed = APPLIED_BACKDROP.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.get(&wid) == Some(&(is_dark, enable_mica)) {
+            false
+        } else {
+            map.insert(wid, (is_dark, enable_mica));
+            true
+        }
+    });
+    if !changed {
+        return;
+    }
+
     apply_window_app_icon(window);
     #[cfg(target_os = "windows")]
     {
@@ -139,6 +160,173 @@ pub fn apply_fluent_window_backdrop(window: &Window, is_dark: bool, enable_mica:
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (window, is_dark, enable_mica);
+    }
+}
+
+/// Disables or restores Windows DWM drop shadow, rounded frame, and outer border color for frameless
+/// floating caption overlays (used by YouTube Subtitle Style so text pills float cleanly with zero box/shadow).
+pub fn set_overlay_frameless_shadow(window: &Window, disable_shadow_and_border: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GCL_STYLE, GetClassLongPtrW, SetClassLongPtrW,
+        };
+        let Some(hwnd) = win32_hwnd(window) else {
+            return;
+        };
+        // DWMWA_NCRENDERING_POLICY = 2 (DWMNCRP_DISABLED = 1, DWMNCRP_ENABLED = 2)
+        let nc_policy: i32 = if disable_shadow_and_border { 1 } else { 2 };
+        // DWMWA_WINDOW_CORNER_PREFERENCE = 33 (DWMWCP_DONOTROUND = 1, DWMWCP_ROUND = 2)
+        let corner_pref: i32 = if disable_shadow_and_border { 1 } else { 2 };
+        // DWMWA_BORDER_COLOR = 34 (DWMWA_COLOR_NONE = 0xFFFFFFFE, DWMWA_COLOR_DEFAULT = 0xFFFFFFFF)
+        let border_col: u32 = if disable_shadow_and_border {
+            0xFFFF_FFFE
+        } else {
+            0xFFFF_FFFF
+        };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                2,
+                &nc_policy as *const _ as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                33,
+                &corner_pref as *const _ as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                34,
+                &border_col as *const _ as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            const CS_DROPSHADOW: usize = 0x0002_0000;
+            let cls_style = GetClassLongPtrW(hwnd, GCL_STYLE);
+            let next_style = if disable_shadow_and_border {
+                cls_style & !CS_DROPSHADOW
+            } else {
+                cls_style
+            };
+            if next_style != cls_style {
+                SetClassLongPtrW(hwnd, GCL_STYLE, next_style as isize);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, disable_shadow_and_border);
+    }
+}
+
+/// Returns true if the current process is running with Administrator / root privileges.
+pub fn is_running_as_admin() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("net")
+            .arg("session")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Relaunches the current executable requesting Administrator elevation (Windows UAC `runas`).
+pub fn restart_as_admin() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe_escaped = exe.display().to_string().replace('\'', "''");
+        let ps = format!("Start-Process -FilePath '{exe_escaped}' -Verb RunAs");
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Failed to trigger elevation: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Elevation prompt was cancelled or failed.".into())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Administrator relaunch is only applicable on Windows.".into())
+    }
+}
+
+/// Registers or removes Speech Translate from OS login autostart.
+pub fn apply_system_startup(enabled: bool, start_in_background: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let val = if start_in_background {
+                format!("\"{}\" --minimized", exe.display())
+            } else {
+                format!("\"{}\"", exe.display())
+            };
+            let out = std::process::Command::new("reg")
+                .args(["add", key, "/v", "SpeechTranslate", "/t", "REG_SZ", "/d", &val, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", key, "/v", "SpeechTranslate", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            Ok(())
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+        let dir = std::path::PathBuf::from(home).join(".config/autostart");
+        let desktop = dir.join("speech-translate.desktop");
+        if enabled {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let exec_line = if start_in_background {
+                format!("{} --minimized", exe.display())
+            } else {
+                exe.display().to_string()
+            };
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=Speech Translate\nExec={exec_line}\nX-GNOME-Autostart-enabled=true\n"
+            );
+            std::fs::write(&desktop, content).map_err(|e| e.to_string())?;
+        } else if desktop.exists() {
+            let _ = std::fs::remove_file(&desktop);
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (exe, enabled, start_in_background);
+        Err("Configure login items in System Settings on macOS.".into())
     }
 }
 

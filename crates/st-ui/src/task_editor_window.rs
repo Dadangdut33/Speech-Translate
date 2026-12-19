@@ -83,6 +83,12 @@ pub struct HotkeyTaskEditorWindow {
 
 impl HotkeyTaskEditorWindow {
     pub fn open(state: Arc<Mutex<AppState>>, editing_id: Option<String>, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, editing_id, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, editing_id: Option<String>, cx: &mut App) {
         if let Some(existing) = state.lock().hotkey_editor_win.take() {
             let _ = existing.update(cx, |_, win, _| win.remove_window());
         }
@@ -1099,6 +1105,12 @@ pub struct CustomTasksManagerWindow {
 
 impl CustomTasksManagerWindow {
     pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, cx: &mut App) {
         if let Some(existing) = state.lock().custom_tasks_win {
             if existing
                 .update(cx, |_, win, _| crate::platform::focus_window_async(win))
@@ -1409,6 +1421,12 @@ pub struct CustomTaskEditorWindow {
 
 impl CustomTaskEditorWindow {
     pub fn open(state: Arc<Mutex<AppState>>, editing_task_id: Option<String>, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, editing_task_id, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, editing_task_id: Option<String>, cx: &mut App) {
         if let Some(existing) = state.lock().task_editor_win.take() {
             let _ = existing.update(cx, |_, win, _| win.remove_window());
         }
@@ -2437,6 +2455,12 @@ pub struct ToolbarItemEditorWindow {
 
 impl ToolbarItemEditorWindow {
     pub fn open(state: Arc<Mutex<AppState>>, item_id: String, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, item_id, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, item_id: String, cx: &mut App) {
         if let Some(existing) = state.lock().toolbar_editor_win.take() {
             let _ = existing.update(cx, |_, win, _| win.remove_window());
         }

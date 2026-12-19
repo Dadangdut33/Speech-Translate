@@ -338,9 +338,23 @@ impl DropdownPopupWindow {
     }
 
     pub fn open(state: Arc<Mutex<AppState>>, req: DropdownRequest, cx: &mut App) {
+        // Capture physical anchor immediately (before deferring out of `on_input`!)
+        let anchor = PENDING_ANCHOR.with(|cell| cell.borrow_mut().take());
+        // Defer window close/open/activate outside GPUI's `on_input` mutable `App` borrow
+        // so synchronous Win32 `WM_ACTIVATE`/`WM_NCHITTEST` callbacks NEVER panic with `RefCell already borrowed`.
+        cx.defer(move |cx| {
+            Self::open_now(state, req, anchor, cx);
+        });
+    }
+
+    fn open_now(
+        state: Arc<Mutex<AppState>>,
+        req: DropdownRequest,
+        anchor: Option<PopupAnchorMeta>,
+        cx: &mut App,
+    ) {
         Self::close(&state, cx);
 
-        let anchor = PENDING_ANCHOR.with(|cell| cell.borrow_mut().take());
         let avail_monitor_w = anchor
             .map(|a| ((a.work_right_px - a.work_left_px) as f32 / a.scale.max(0.5)) - 24.0)
             .unwrap_or(680.0);

@@ -6,7 +6,7 @@ use crate::platform::{
     apply_overlay_window_flags, begin_native_window_drag, begin_native_window_resize,
     focus_window_async, get_cursor_screen_pos_physical, get_window_client_and_monitor_physical,
     get_window_screen_rect_logical, get_window_screen_rect_physical, hide_window_to_tray,
-    set_window_rect_physical, show_window_no_activate,
+    set_overlay_frameless_shadow, set_window_rect_physical, show_window_no_activate,
 };
 use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent};
 use gpui::prelude::FluentBuilder;
@@ -14,6 +14,7 @@ use gpui::*;
 use parking_lot::Mutex;
 use st_core::{
     AudioCaptureMode, OverlayMode, OverlayStyleKey, OverlayToolbarAction, OverlayToolbarItem,
+    SubtitleTextAlign,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -150,6 +151,7 @@ pub struct SubtitleOverlayWindow {
     toolbar_visible: bool,
     last_hover_at: Option<Instant>,
     last_applied_flags: Option<(bool, bool)>,
+    last_applied_shadow_disabled: Option<bool>,
     last_physical_rect: Option<(i32, i32, i32, i32)>,
     last_compact: bool,
 }
@@ -159,6 +161,12 @@ impl SubtitleOverlayWindow {
     /// - Combined mode: max 1 window (closes Separate windows + their toolbars)
     /// - Separate mode: max 2 windows (Source + Translated, each with its own toolbar; closes Combined)
     pub fn open(state: Arc<Mutex<AppState>>, mode: OverlayMode, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, mode, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, mode: OverlayMode, cx: &mut App) {
         {
             let mut s = state.lock();
             s.config.overlay_mode = mode;
@@ -495,6 +503,7 @@ impl SubtitleOverlayWindow {
                     toolbar_visible: false,
                     last_hover_at: None,
                     last_applied_flags: Some((always_on_top, click_through)),
+                    last_applied_shadow_disabled: None,
                     last_physical_rect: None,
                     last_compact,
                 }
@@ -541,6 +550,12 @@ impl Render for SubtitleOverlayWindow {
         };
 
         let yt_style = overlay_cfg.subtitle_style_enabled;
+        // Disable OS DWM shadow & border cleanly in YouTube Subtitle Style (idle frameless floating captions!)
+        let disable_os_shadow = yt_style && !self.hovered;
+        if self.last_applied_shadow_disabled != Some(disable_os_shadow) {
+            self.last_applied_shadow_disabled = Some(disable_os_shadow);
+            set_overlay_frameless_shadow(window, disable_os_shadow);
+        }
         let fill_alpha = if yt_style {
             if self.hovered { 0.22 } else { 0.0 }
         } else if self.hovered {
@@ -555,8 +570,9 @@ impl Render for SubtitleOverlayWindow {
             a: fill_alpha,
             ..bg_base
         };
+        let hide_border = yt_style && overlay_cfg.subtitle_hide_border_idle && !self.hovered;
         let border_base = parse_hex_color(&overlay_cfg.border_color_hex, t.accent);
-        let border_alpha = if yt_style && overlay_cfg.subtitle_hide_border_idle && !self.hovered {
+        let border_alpha = if hide_border {
             0.0
         } else {
             overlay_cfg.border_opacity.clamp(0.08, 1.0)
@@ -566,6 +582,7 @@ impl Render for SubtitleOverlayWindow {
             ..border_base
         };
 
+        let text_align = overlay_cfg.subtitle_text_align;
         let tc_color = parse_hex_color(&overlay_cfg.text_color_hex, rgb(0xffffff));
         let tl_color = parse_hex_color(&overlay_cfg.translated_color_hex, t.accent);
         let pill_base = parse_hex_color(&overlay_cfg.subtitle_pill_bg_hex, rgb(0x080808));
@@ -599,8 +616,10 @@ impl Render for SubtitleOverlayWindow {
             .flex_1()
             .overflow_hidden()
             .when(yt_style, |d| d.justify_end())
-            .when(yt_style && overlay_cfg.subtitle_center_align, |d| {
-                d.items_center()
+            .map(|d| match text_align {
+                SubtitleTextAlign::Left => d.items_start(),
+                SubtitleTextAlign::Center => d.items_center(),
+                SubtitleTextAlign::Right => d.items_end(),
             });
 
         if segments.is_empty() {
@@ -639,8 +658,10 @@ impl Render for SubtitleOverlayWindow {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .when(yt_style && overlay_cfg.subtitle_center_align, |d| {
-                        d.items_center()
+                    .map(|d| match text_align {
+                        SubtitleTextAlign::Left => d.items_start(),
+                        SubtitleTextAlign::Center => d.items_center(),
+                        SubtitleTextAlign::Right => d.items_end(),
                     });
                 if show_orig {
                     let mut tc_line = div()
@@ -698,10 +719,11 @@ impl Render for SubtitleOverlayWindow {
             .id(SharedString::from(format!("overlay-glass-{slot:?}")))
             .relative()
             .size_full()
-            .rounded(px(8.0))
+            .when(!hide_border, |d| {
+                d.rounded(px(8.0)).border_2().border_color(border_col)
+            })
+            .when(hide_border, |d| d.rounded(px(0.0)).border_0())
             .bg(bg)
-            .border_2()
-            .border_color(border_col)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
                 if *hovered {
@@ -787,6 +809,16 @@ pub struct OverlayToolbarWindow {
 impl OverlayToolbarWindow {
     /// Opens/shows toolbars for all active overlay slots (Separate mode = Source + Translated; Combined = Combined).
     pub fn open(
+        state: Arc<Mutex<AppState>>,
+        physical_rect: Option<(i32, i32, i32, i32)>,
+        cx: &mut App,
+    ) {
+        cx.defer(move |cx| {
+            Self::open_now(state, physical_rect, cx);
+        });
+    }
+
+    fn open_now(
         state: Arc<Mutex<AppState>>,
         physical_rect: Option<(i32, i32, i32, i32)>,
         cx: &mut App,
@@ -1017,7 +1049,7 @@ impl OverlayToolbarWindow {
                     .send(UiEvent::OpenSettingsSection(SettingsSection::Overlays));
             }
             OverlayToolbarAction::HideOverlay => {
-                // Close THIS slot's overlay window AND close THIS toolbar window directly!
+                // Close THIS slot's overlay window AND close THIS toolbar window cleanly outside on_click!
                 let slot = self.slot;
                 let ov_handle = {
                     let mut s = self.state.lock();
@@ -1027,9 +1059,11 @@ impl OverlayToolbarWindow {
                     ov
                 };
                 if let Some(h) = ov_handle {
-                    let _ = h.update(cx, |_, w, _| {
-                        hide_window_to_tray(w);
-                        w.remove_window();
+                    cx.defer(move |cx| {
+                        let _ = h.update(cx, |_, w, _| {
+                            hide_window_to_tray(w);
+                            w.remove_window();
+                        });
                     });
                 }
                 hide_window_to_tray(window);
@@ -1572,6 +1606,17 @@ impl OverlayContextMenuWindow {
         screen_pos: Point<Pixels>,
         cx: &mut App,
     ) {
+        cx.defer(move |cx| {
+            Self::open_now(state, slot, screen_pos, cx);
+        });
+    }
+
+    fn open_now(
+        state: Arc<Mutex<AppState>>,
+        slot: OverlaySlot,
+        screen_pos: Point<Pixels>,
+        cx: &mut App,
+    ) {
         if let Some(prev) = state.lock().overlay_ctx_win.take() {
             let _ = prev.update(cx, |_, win, _| {
                 hide_window_to_tray(win);
@@ -1747,14 +1792,17 @@ impl Render for OverlayContextMenuWindow {
                         s.save_all();
                         next
                     };
-                    if show {
-                        OverlayToolbarWindow::open_for_slot(this.state.clone(), slot, None, cx);
-                    } else if let Some(h) = slot.take_toolbar_handle(&mut this.state.lock()) {
-                        let _ = h.update(cx, |_, w, _| {
-                            hide_window_to_tray(w);
-                            w.remove_window();
-                        });
-                    }
+                    let st = this.state.clone();
+                    cx.defer(move |cx| {
+                        if show {
+                            OverlayToolbarWindow::open_for_slot(st, slot, None, cx);
+                        } else if let Some(h) = slot.take_toolbar_handle(&mut st.lock()) {
+                            let _ = h.update(cx, |_, w, _| {
+                                hide_window_to_tray(w);
+                                w.remove_window();
+                            });
+                        }
+                    });
                     hide_window_to_tray(win);
                     win.remove_window();
                 })),
@@ -1899,9 +1947,12 @@ impl Render for OverlayContextMenuWindow {
                 format!("Close This Window ({})", slot.title_tag()),
                 true,
                 Box::new(cx.listener(move |this, _, win, cx| {
+                    let st = this.state.clone();
                     hide_window_to_tray(win);
                     win.remove_window();
-                    SubtitleOverlayWindow::close_slot(&this.state, slot, cx);
+                    cx.defer(move |cx| {
+                        SubtitleOverlayWindow::close_slot(&st, slot, cx);
+                    });
                 })),
             ))
             .child(item(
@@ -1910,12 +1961,14 @@ impl Render for OverlayContextMenuWindow {
                 "Close All Overlays".into(),
                 true,
                 Box::new(cx.listener(|this, _, win, cx| {
+                    let st = this.state.clone();
                     hide_window_to_tray(win);
                     win.remove_window();
-                    SubtitleOverlayWindow::close_all(&this.state, cx);
-                    this.state
-                        .lock()
-                        .set_notice(InfoSeverity::Info, "Closed subtitle overlays.");
+                    cx.defer(move |cx| {
+                        SubtitleOverlayWindow::close_all(&st, cx);
+                        st.lock()
+                            .set_notice(InfoSeverity::Info, "Closed subtitle overlays.");
+                    });
                 })),
             ))
     }
