@@ -1226,10 +1226,15 @@ pub fn render_tts_studio_settings(
         "system" => {
             const SYS_VOICES: &[&str] = &[
                 "OS Default Speech Voice",
+                #[cfg(target_os="windows")]
                 "Microsoft David Desktop (EN-US)",
+                #[cfg(target_os="windows")]
                 "Microsoft Zira Desktop (EN-US)",
+                #[cfg(target_os="windows")]
                 "Microsoft Haruka Desktop (JA-JP)",
+                #[cfg(target_os="macos")]
                 "macOS Samantha / Siri",
+                #[cfg(target_os="linux")]
                 "Linux speech-dispatcher / espeak-ng",
             ];
             let sys_opts: Vec<DropdownOption> = SYS_VOICES
@@ -1367,8 +1372,8 @@ pub fn render_tts_studio_settings(
                         },
                         SetupFlowStep {
                             number: 3,
-                            title: "Ready".into(),
-                            subtitle: if onnx_ready && piper_ready { "Local neural TTS ready".into() } else { "Complete steps 1 & 2".into() },
+                            title: "Model setup".into(),
+                            subtitle: if onnx_ready && piper_ready { "Installed. Preview unavailable in this build.".into() } else { "Complete steps 1 & 2".into() },
                             status: if onnx_ready && piper_ready { SetupStepStatus::Done } else { SetupStepStatus::Pending },
                         },
                     ],
@@ -1519,8 +1524,8 @@ pub fn render_tts_studio_settings(
                     t,
                     "globe",
                     "Microsoft Edge Neural TTS (Free Online)",
-                    "High-quality online neural voices over WebSocket. No local model files or API key needed; requires internet access.",
-                    badge(rgba(0x22d3ee1f), t.accent, "Online · Free"),
+                    "You can save voice preferences. Edge synthesis is unavailable in this build.",
+                    badge(t.bg_control, t.text_muted, "Preview unavailable"),
                 ))
                 .child(
                     group_box(t)
@@ -1931,8 +1936,8 @@ pub fn render_tts_studio_settings(
                         },
                         SetupFlowStep {
                             number: 3,
-                            title: "Ready".into(),
-                            subtitle: if onnx_ready && kokoro_ready { "Kokoro TTS ready".into() } else { "Complete steps 1 & 2".into() },
+                            title: "Model setup".into(),
+                            subtitle: if onnx_ready && kokoro_ready { "Installed. Preview unavailable in this build.".into() } else { "Complete steps 1 & 2".into() },
                             status: if onnx_ready && kokoro_ready { SetupStepStatus::Done } else { SetupStepStatus::Pending },
                         },
                     ],
@@ -2875,11 +2880,11 @@ pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: 
         _ => ActionGuard::check(!app.s2s_test_input.read(cx).value().trim().is_empty(),
             format!("Preview with {provider}"), "Enter a preview sentence first"),
     };
-    let preview_voice = if provider == "elevenlabs" {
+    let preview_voice = if provider == "system" {tts.system_voice.clone()} else if provider == "elevenlabs" {
         tts.cloud_voice.split_once('(').map(|(_, id)| id.trim_end_matches(')')).unwrap_or(&tts.cloud_voice).to_owned()
     } else { tts.cloud_voice.clone() };
     let preview_model = tts.cloud_model.clone();
-    let speed = tts.speaking_speed;
+    let speed = if primary {s2s.speed} else {tts.speaking_speed};
     let device = s2s.output_device.clone();
     let ready = preview_guard.enabled;
     (guarded_btn(

@@ -57,14 +57,27 @@ pub async fn synthesize_with_spec(
             if key.is_empty() {
                 return synthesize_os_native_fallback(trimmed, speed).await;
             }
-            synthesize_openai_pcm(key, trimmed, voice.unwrap_or("alloy"), speed, "gpt-4o-mini-tts").await
+            synthesize_openai_pcm(
+                key,
+                trimmed,
+                voice.unwrap_or("alloy"),
+                speed,
+                "gpt-4o-mini-tts",
+            )
+            .await
         }
         ModelRuntime::CloudElevenLabs => {
             let key = api_key.unwrap_or("").trim();
             if key.is_empty() {
                 return Err(TtsError::MissingApiKey("elevenlabs_api_key".into()));
             }
-            synthesize_elevenlabs_pcm(key, trimmed, voice.unwrap_or("21m00Tcm4TlvDq8ikWAM"), "eleven_multilingual_v2").await
+            synthesize_elevenlabs_pcm(
+                key,
+                trimmed,
+                voice.unwrap_or("21m00Tcm4TlvDq8ikWAM"),
+                "eleven_multilingual_v2",
+            )
+            .await
         }
         // Kokoro/Piper/Edge-TTS gracefully use local OS neural/SAPI/espeak fallback until
         // full ONNX phoneme graph or Edge token handshake is active, so S2S always speaks live!
@@ -120,9 +133,8 @@ async fn synthesize_elevenlabs_pcm(
     model: &str,
 ) -> Result<SynthesizedAudio, TtsError> {
     let client = reqwest::Client::new();
-    let url = format!(
-        "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=pcm_24000"
-    );
+    let url =
+        format!("https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=pcm_24000");
     let payload = serde_json::json!({
         "text": text,
         "model_id": model
@@ -153,7 +165,16 @@ pub async fn synthesize_os_native_fallback(
     text: &str,
     speed: f32,
 ) -> Result<SynthesizedAudio, TtsError> {
+    synthesize_native_voice(text, speed, "").await
+}
+
+async fn synthesize_native_voice(
+    text: &str,
+    speed: f32,
+    voice: &str,
+) -> Result<SynthesizedAudio, TtsError> {
     let text = text.to_string();
+    let voice = voice.to_owned();
     tokio::task::spawn_blocking(move || {
         let tmp_wav = std::env::temp_dir().join(format!(
             "st-tts-{}-{}.wav",
@@ -172,10 +193,14 @@ pub async fn synthesize_os_native_fallback(
             let rate = ((speed - 1.0) * 6.0).round().clamp(-8.0, 8.0) as i32;
             let escaped = text.replace('\'', "''");
             let wav_str = tmp_wav.to_string_lossy().replace('\'', "''");
+            let selection=if voice.starts_with("Microsoft "){
+                let name=voice.split(" (").next().unwrap_or_default().replace("'","''");
+                format!("$s.SelectVoice('{name}');")
+            }else{String::new()};
             let ps = format!(
-                "Add-Type -AssemblyName System.Speech; \
+                "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; \
                  $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-                 $s.Rate = {rate}; \
+                 {selection} $s.Rate = {rate}; \
                  $s.SetOutputToWaveFile('{wav_str}'); \
                  $s.Speak('{escaped}'); \
                  $s.Dispose();"
@@ -195,7 +220,9 @@ pub async fn synthesize_os_native_fallback(
         #[cfg(target_os = "macos")]
         {
             let wpm = (180.0 * speed.clamp(0.5, 2.5)) as u32;
-            let out = Command::new("say")
+            let mut say=Command::new("say");
+            if voice.starts_with("macOS Samantha"){say.args(["-v","Samantha"]);}
+            let out = say
                 .args([
                     "-r",
                     &wpm.to_string(),
@@ -216,6 +243,7 @@ pub async fn synthesize_os_native_fallback(
         #[cfg(target_os = "linux")]
         {
             let wpm = (165.0 * speed.clamp(0.5, 2.5)) as u32;
+            let _ = voice;
             let out = Command::new("espeak-ng")
                 .args([
                     "-s",
@@ -298,19 +326,35 @@ pub async fn speak_to_device(
 }
 
 /// Preview requests never substitute a different provider.
-pub async fn preview_voice(engine: &str, key: &str, text: &str, voice: &str, model: &str,
-    speed: f32, device: Option<String>) -> Result<(), TtsError> {
+pub async fn preview_voice(
+    engine: &str,
+    key: &str,
+    text: &str,
+    voice: &str,
+    model: &str,
+    speed: f32,
+    device: Option<String>,
+) -> Result<(), TtsError> {
     let audio = match engine {
-        "system" => synthesize_os_native_fallback(text, speed).await?,
-        "elevenlabs" | "openai" if key.trim().is_empty() => return Err(TtsError::MissingApiKey(engine.into())),
+        "system" => synthesize_native_voice(text, speed, voice).await?,
+        "elevenlabs" | "openai" if key.trim().is_empty() => {
+            return Err(TtsError::MissingApiKey(engine.into()));
+        }
         "elevenlabs" => synthesize_elevenlabs_pcm(key.trim(), text, voice, model).await?,
         "openai" => synthesize_openai_pcm(key.trim(), text, voice, speed, model).await?,
-        _ => return Err(TtsError::Synthesis("Voice preview unavailable for this engine".into())),
+        _ => {
+            return Err(TtsError::Synthesis(
+                "Voice preview unavailable for this engine".into(),
+            ));
+        }
     };
     play_speech(audio, device).await
 }
 
-async fn play_speech(audio: SynthesizedAudio, output_device: Option<String>) -> Result<(), TtsError> {
+async fn play_speech(
+    audio: SynthesizedAudio,
+    output_device: Option<String>,
+) -> Result<(), TtsError> {
     if audio.pcm_mono.is_empty() {
         return Ok(());
     }
@@ -327,4 +371,18 @@ async fn play_speech(audio: SynthesizedAudio, output_device: Option<String>) -> 
     .await
     .map_err(|e| TtsError::Synthesis(e.to_string()))??;
     Ok(())
+}
+
+#[test]
+fn unavailable_previews_fail_before_playback() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for engine in ["piper", "kokoro", "edge", "openai", "elevenlabs"] {
+        let result = rt.block_on(preview_voice(
+            engine, "", "test", "voice", "model", 1.0, None,
+        ));
+        assert!(result.is_err(), "{engine}");
+    }
 }

@@ -157,6 +157,7 @@ impl SpeechTranslateApp {
                 cx,
             )
         });
+        cx.subscribe(&s2s_test_input, |_: &mut Self, _, _: &crate::text_input::TextInputEvent, cx| cx.notify()).detach();
         let asr_prof_name_input = cx.new(|cx| {
             FluentTextInput::new(init_asr.name.clone(), "Profile display name...", false, cx)
         });

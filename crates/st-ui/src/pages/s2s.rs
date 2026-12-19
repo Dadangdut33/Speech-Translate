@@ -440,7 +440,7 @@ pub fn render_s2s_studio(
                                 .child(if tts_ready {
                                     format!("Status: {last_status}")
                                 } else {
-                                    "No TTS model selected".into()
+                                    "Preview unavailable".into()
                                 }),
                         ),
                 )
