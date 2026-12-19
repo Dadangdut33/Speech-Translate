@@ -4,8 +4,9 @@ use parking_lot::Mutex;
 use st_audio::{AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devices, play_sound_cue};
 use st_core::{
     AppConfig, AppDatabase, AppPaths, AsrBackendTab, CustomTask, HallucinationFilter,
-    HallucinationFilterPack, HistoryEntry, LanguageCache, OverlayToolbarItem, ProfileStore,
-    Transcript, TranslatorTab,
+    HallucinationFilterPack, HistoryEntry, HistorySession, LanguageCache, MediaProject,
+    MediaProjectStatus, OverlayStyleKey, OverlayToolbarItem, ProfileStore, Segment, Transcript,
+    TranslatorTab,
 };
 use st_models::{
     DownloadProgress, HardwareTelemetry, ModelRegistry, PerformanceSnapshot,
@@ -13,9 +14,10 @@ use st_models::{
     inspect_runtime_packs_full,
 };
 use st_translate::FREE_WEB_PROVIDERS;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -140,6 +142,67 @@ impl RuntimeAsrOverrides {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaHubTab {
+    #[default]
+    LibraryHub,
+    BatchProcess,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MediaHubFilter {
+    #[default]
+    All,
+    Favorites,
+    Missing,
+    Status(MediaProjectStatus),
+    Diarized,
+    Translated,
+    Tag(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaHubSort {
+    #[default]
+    LastOpened,
+    Newest,
+    TitleAsc,
+    DurationDesc,
+    CueCountDesc,
+}
+
+impl MediaHubSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LastOpened => "Last Opened",
+            Self::Newest => "Newest First",
+            Self::TitleAsc => "Title (A-Z)",
+            Self::DurationDesc => "Longest Duration",
+            Self::CueCountDesc => "Most Cues",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::LastOpened => "last_opened",
+            Self::Newest => "newest",
+            Self::TitleAsc => "title_asc",
+            Self::DurationDesc => "duration_desc",
+            Self::CueCountDesc => "cue_count_desc",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Self {
+        match s {
+            "newest" => Self::Newest,
+            "title_asc" => Self::TitleAsc,
+            "duration_desc" => Self::DurationDesc,
+            "cue_count_desc" => Self::CueCountDesc,
+            _ => Self::LastOpened,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BatchQueueItem {
     pub path: String,
@@ -150,15 +213,19 @@ pub struct BatchQueueItem {
     pub pcm_16khz: Option<Arc<Vec<f32>>>,
     pub sample_rate: u32,
     pub duration_ms: u64,
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct HistoryRecord {
     pub id: i64,
+    pub session_id: String,
+    pub created_at: String,
     pub from_lang: String,
     pub to_lang: String,
     pub asr_engine: String,
     pub translator: String,
+    pub speaker_label: String,
     pub query: String,
     pub result: String,
 }
@@ -167,10 +234,13 @@ impl From<HistoryEntry> for HistoryRecord {
     fn from(e: HistoryEntry) -> Self {
         Self {
             id: e.id,
+            session_id: e.session_id,
+            created_at: e.created_at,
             from_lang: e.from_lang,
             to_lang: e.to_lang,
             asr_engine: e.asr_engine,
             translator: e.translator,
+            speaker_label: e.speaker_label,
             query: e.query,
             result: e.result,
         }
@@ -331,8 +401,25 @@ pub struct AppState {
     pub recording_cancel: Option<CancellationToken>,
     pub is_recording: bool,
     pub live_transcript: Transcript,
+    pub diarizer_reset_gen: Arc<AtomicU64>,
+    pub editing_speaker_id: Option<String>,
+    pub last_s2s_spoken: Option<String>,
+    pub last_s2s_status: String,
     pub history: Vec<HistoryRecord>,
+    pub history_sessions: Vec<HistorySession>,
+    pub active_history_session_id: Option<String>,
+    pub expanded_history_session_ids: HashSet<String>,
+    pub selected_history_session_id: Option<String>,
+    pub history_source_filter: String,
+    pub history_modal_session_id: Option<String>,
     pub selected_history_id: Option<i64>,
+    pub media_projects: Vec<MediaProject>,
+    pub media_hub_tab: MediaHubTab,
+    pub media_hub_filter: MediaHubFilter,
+    pub media_hub_sort: MediaHubSort,
+    pub media_hub_grid: bool,
+    pub media_hub_page: usize,
+    pub active_editor_project_id: Option<String>,
     pub batch_queue: Vec<BatchQueueItem>,
     pub batch_running: bool,
     pub batch_cancel: Option<CancellationToken>,
@@ -362,6 +449,7 @@ pub struct AppState {
     pub overlay_tb_hovered: bool,
     pub overlay_last_hover_at: Option<std::time::Instant>,
     pub editor_win: Option<AnyWindowHandle>,
+    pub history_session_win: Option<AnyWindowHandle>,
     pub dropdown_popup_win: Option<AnyWindowHandle>,
     pub task_editor_win: Option<AnyWindowHandle>,
     pub toolbar_editor_win: Option<AnyWindowHandle>,
@@ -384,6 +472,7 @@ pub struct AppState {
     pub recording_hotkey_id: Option<String>,
     // Settings & modal state
     pub settings_section: SettingsSection,
+    pub settings_overlay_tab: OverlayStyleKey,
     pub settings_asr_tab: AsrBackendTab,
     pub settings_tl_tab: TranslatorTab,
     pub settings_selected_asr_profile_id: String,
@@ -471,11 +560,19 @@ impl AppState {
             .unwrap_or_else(CustomTask::default_tasks);
         let history: Vec<HistoryRecord> = db
             .as_ref()
-            .and_then(|d| d.list_history(200).ok())
+            .and_then(|d| d.list_history(1000).ok())
             .unwrap_or_default()
             .into_iter()
             .map(HistoryRecord::from)
             .collect();
+        let history_sessions = db
+            .as_ref()
+            .and_then(|d| d.list_history_sessions(250).ok())
+            .unwrap_or_default();
+        let media_projects = db
+            .as_ref()
+            .and_then(|d| d.list_media_projects().ok())
+            .unwrap_or_default();
 
         let mut worker_manager = WorkerManager::new();
         let perf_snapshot = worker_manager.sample_now(&config.performance);
@@ -535,8 +632,25 @@ impl AppState {
             recording_cancel: None,
             is_recording: false,
             live_transcript: Transcript::new("Live Session", "auto"),
+            diarizer_reset_gen: Arc::new(AtomicU64::new(0)),
+            editing_speaker_id: None,
+            last_s2s_spoken: None,
+            last_s2s_status: "Idle".into(),
             history,
+            history_sessions,
+            active_history_session_id: None,
+            expanded_history_session_ids: HashSet::new(),
+            selected_history_session_id: None,
+            history_source_filter: "all".into(),
+            history_modal_session_id: None,
             selected_history_id: None,
+            media_projects,
+            media_hub_tab: MediaHubTab::LibraryHub,
+            media_hub_filter: MediaHubFilter::All,
+            media_hub_sort: MediaHubSort::LastOpened,
+            media_hub_grid: true,
+            media_hub_page: 0,
+            active_editor_project_id: None,
             batch_queue: Vec::new(),
             batch_running: false,
             batch_cancel: None,
@@ -565,6 +679,7 @@ impl AppState {
             overlay_tb_hovered: false,
             overlay_last_hover_at: None,
             editor_win: None,
+            history_session_win: None,
             dropdown_popup_win: None,
             task_editor_win: None,
             toolbar_editor_win: None,
@@ -583,6 +698,7 @@ impl AppState {
             hotkey_confirm_dialog: None,
             recording_hotkey_id: None,
             settings_section: SettingsSection::SpeechAsr,
+            settings_overlay_tab: OverlayStyleKey::Combined,
             settings_asr_tab: AsrBackendTab::WhisperCpp,
             settings_tl_tab: TranslatorTab::WebTranslators,
             settings_selected_asr_profile_id: sel_asr,
@@ -888,30 +1004,488 @@ impl AppState {
         query: &str,
         result: &str,
     ) {
+        let sid = self.active_history_session_id.clone().unwrap_or_default();
+        self.record_history_entry_in_session(
+            &sid, "", from_lang, to_lang, asr_engine, translator, query, result,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_history_entry_in_session(
+        &mut self,
+        session_id: &str,
+        speaker_label: &str,
+        from_lang: &str,
+        to_lang: &str,
+        asr_engine: &str,
+        translator: &str,
+        query: &str,
+        result: &str,
+    ) {
+        let now = chrono::Utc::now().to_rfc3339();
         let rec = if let Some(db) = &self.db {
-            db.insert_history(from_lang, to_lang, asr_engine, translator, query, result)
-                .map(HistoryRecord::from)
-                .unwrap_or_else(|_| HistoryRecord {
-                    id: (self.history.len() + 1) as i64,
-                    from_lang: from_lang.into(),
-                    to_lang: to_lang.into(),
-                    asr_engine: asr_engine.into(),
-                    translator: translator.into(),
-                    query: query.into(),
-                    result: result.into(),
-                })
-        } else {
-            HistoryRecord {
+            db.insert_history_in_session(
+                session_id,
+                speaker_label,
+                from_lang,
+                to_lang,
+                asr_engine,
+                translator,
+                query,
+                result,
+            )
+            .map(HistoryRecord::from)
+            .unwrap_or_else(|_| HistoryRecord {
                 id: (self.history.len() + 1) as i64,
+                session_id: session_id.into(),
+                created_at: now,
                 from_lang: from_lang.into(),
                 to_lang: to_lang.into(),
                 asr_engine: asr_engine.into(),
                 translator: translator.into(),
+                speaker_label: speaker_label.into(),
+                query: query.into(),
+                result: result.into(),
+            })
+        } else {
+            HistoryRecord {
+                id: (self.history.len() + 1) as i64,
+                session_id: session_id.into(),
+                created_at: now,
+                from_lang: from_lang.into(),
+                to_lang: to_lang.into(),
+                asr_engine: asr_engine.into(),
+                translator: translator.into(),
+                speaker_label: speaker_label.into(),
                 query: query.into(),
                 result: result.into(),
             }
         };
         self.history.insert(0, rec);
+    }
+
+    pub fn start_history_session(
+        &mut self,
+        kind: &str,
+        title: String,
+        media_path: Option<String>,
+        diarized: bool,
+    ) -> String {
+        let uid = Transcript::new("", "").id;
+        let id = format!("sess-{}", uid.simple());
+        let sess = HistorySession {
+            id: id.clone(),
+            title,
+            kind: kind.to_string(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            ended_at: None,
+            from_lang: self.config.source_language.to_uppercase(),
+            to_lang: if self.config.enable_translate {
+                self.config.target_language.to_uppercase()
+            } else {
+                String::new()
+            },
+            asr_engine: self.profiles.active_asr().dropdown_label(),
+            translator: if self.config.enable_translate {
+                self.active_translator_display()
+            } else {
+                "ASR Only".into()
+            },
+            diarized,
+            media_path,
+        };
+        if let Some(db) = &self.db {
+            let _ = db.upsert_history_session(&sess);
+        }
+        self.history_sessions.insert(0, sess);
+        id
+    }
+
+    pub fn end_history_session(&mut self, session_id: &str) {
+        if let Some(sess) = self.history_sessions.iter_mut().find(|s| s.id == session_id) {
+            sess.ended_at = Some(chrono::Utc::now().to_rfc3339());
+            let cloned = sess.clone();
+            if let Some(db) = &self.db {
+                let _ = db.upsert_history_session(&cloned);
+            }
+        }
+    }
+
+    /// Returns history grouped by session (newest first). Any legacy rows without `session_id`
+    /// are automatically grouped cleanly by date (`legacy-YYYY-MM-DD`).
+    pub fn grouped_history_sessions(&self) -> Vec<(HistorySession, Vec<HistoryRecord>)> {
+        let mut by_session: BTreeMap<String, Vec<HistoryRecord>> = BTreeMap::new();
+        for rec in &self.history {
+            let key = if !rec.session_id.trim().is_empty() {
+                rec.session_id.clone()
+            } else {
+                let day = rec.created_at.get(0..10).unwrap_or("earlier");
+                format!("legacy-{day}")
+            };
+            by_session.entry(key).or_default().push(rec.clone());
+        }
+
+        let mut out: Vec<(HistorySession, Vec<HistoryRecord>)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for sess in &self.history_sessions {
+            let mut entries = by_session.remove(&sess.id).unwrap_or_default();
+            entries.sort_by_key(|r| r.id);
+            seen.insert(sess.id.clone());
+            out.push((sess.clone(), entries));
+        }
+        for (sid, mut entries) in by_session {
+            if seen.contains(&sid) {
+                continue;
+            }
+            entries.sort_by_key(|r| r.id);
+            let first = entries.first();
+            let last = entries.last();
+            let day = sid.strip_prefix("legacy-").unwrap_or(&sid);
+            let synth = HistorySession {
+                id: sid.clone(),
+                title: if sid.starts_with("legacy-") {
+                    format!("Earlier Session ({day})")
+                } else {
+                    format!("Session {day}")
+                },
+                kind: "manual".into(),
+                started_at: first.map(|r| r.created_at.clone()).unwrap_or_default(),
+                ended_at: last.map(|r| r.created_at.clone()),
+                from_lang: first.map(|r| r.from_lang.clone()).unwrap_or_default(),
+                to_lang: first.map(|r| r.to_lang.clone()).unwrap_or_default(),
+                asr_engine: first.map(|r| r.asr_engine.clone()).unwrap_or_default(),
+                translator: first.map(|r| r.translator.clone()).unwrap_or_default(),
+                diarized: entries.iter().any(|r| !r.speaker_label.is_empty()),
+                media_path: None,
+            };
+            out.push((synth, entries));
+        }
+        out.sort_by(|a, b| b.0.started_at.cmp(&a.0.started_at));
+        out
+    }
+
+    pub fn delete_history_session(&mut self, session_id: &str) {
+        if let Some(db) = &self.db {
+            let _ = db.delete_history_session(session_id);
+        }
+        if let Some(day) = session_id.strip_prefix("legacy-") {
+            self.history
+                .retain(|h| !(h.session_id.is_empty() && h.created_at.starts_with(day)));
+        } else {
+            self.history.retain(|h| h.session_id != session_id);
+            self.history_sessions.retain(|s| s.id != session_id);
+        }
+        self.expanded_history_session_ids.remove(session_id);
+        if self.selected_history_session_id.as_deref() == Some(session_id) {
+            self.selected_history_session_id = None;
+        }
+        if self.history_modal_session_id.as_deref() == Some(session_id) {
+            self.history_modal_session_id = None;
+        }
+    }
+
+    pub fn load_history_session_into_editor(&mut self, session_id: &str) -> bool {
+        let grouped = self.grouped_history_sessions();
+        let Some((sess, entries)) = grouped.into_iter().find(|(s, _)| s.id == session_id) else {
+            return false;
+        };
+        if entries.is_empty() {
+            return false;
+        }
+        let mut tr = Transcript::new(sess.title.clone(), sess.from_lang.to_lowercase());
+        if !sess.to_lang.is_empty() {
+            tr.target_language = Some(sess.to_lang.to_lowercase());
+        }
+        tr.asr_model_id = Some(sess.asr_engine.clone());
+        if !sess.translator.is_empty() && sess.translator != "ASR Only" {
+            tr.translator_id = Some(sess.translator.clone());
+        }
+        let mut cursor_ms = 0u64;
+        for rec in entries {
+            let dur = ((rec.query.chars().count() as u64) * 75).clamp(1800, 6000);
+            let mut seg = Segment::new(cursor_ms, cursor_ms + dur, rec.query);
+            if !rec.result.trim().is_empty() {
+                seg.translated_text = Some(rec.result);
+            }
+            if !rec.speaker_label.trim().is_empty() {
+                tr.ensure_speaker(&rec.speaker_label);
+                seg.speaker_id = Some(rec.speaker_label);
+            }
+            tr.segments.push(seg);
+            cursor_ms += dur + 250;
+        }
+        self.editor.push_undo();
+        self.editor.duration_ms = cursor_ms.max(2000);
+        self.editor.media_filename = sess.media_path.as_deref().and_then(|p| {
+            std::path::Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        });
+        self.editor.selected_index = Some(0);
+        self.editor.playhead_ms = 0;
+        self.editor.audio_loaded = false;
+        self.editor.waveform_peaks.clear();
+        self.editor.transcript = tr;
+        self.active_editor_project_id = None;
+        true
+    }
+
+    pub fn rename_live_speaker(&mut self, speaker_id: &str, new_name: &str) {
+        let trimmed = new_name.trim();
+        if !trimmed.is_empty() {
+            self.live_transcript.rename_speaker(speaker_id, trimmed);
+        }
+        self.editing_speaker_id = None;
+    }
+
+    pub fn reset_live_speakers(&mut self) {
+        self.diarizer_reset_gen.fetch_add(1, Ordering::Relaxed);
+        self.live_transcript.speakers.clear();
+        self.editing_speaker_id = None;
+        self.set_notice(
+            InfoSeverity::Info,
+            "Speaker clusters reset — next utterance starts fresh as Speaker 1.",
+        );
+    }
+
+    pub fn save_media_project(&mut self, project: MediaProject) {
+        if let Some(db) = &self.db {
+            let _ = db.upsert_media_project(&project);
+        }
+        if let Some(existing) = self.media_projects.iter_mut().find(|p| p.id == project.id) {
+            *existing = project;
+        } else {
+            self.media_projects.insert(0, project);
+        }
+        self.media_projects
+            .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    }
+
+    pub fn create_and_save_media_project_from_transcript(
+        &mut self,
+        title: String,
+        media_path: Option<String>,
+        exported_paths: Vec<String>,
+        transcript: &Transcript,
+        duration_ms: u64,
+        diarized: bool,
+        asr_engine: String,
+        translator: Option<String>,
+    ) -> MediaProject {
+        let uid = Transcript::new("", "").id;
+        let id = format!("proj-{}", uid.simple());
+        let proj_dir = self.paths.exports_dir.join("projects");
+        let _ = std::fs::create_dir_all(&proj_dir);
+        let json_path = proj_dir.join(format!("{id}.json"));
+        let saved_json_path = serde_json::to_string_pretty(transcript)
+            .ok()
+            .and_then(|raw| std::fs::write(&json_path, raw).ok())
+            .map(|_| json_path.display().to_string());
+        let now = chrono::Utc::now().to_rfc3339();
+        let proj = MediaProject {
+            id,
+            title,
+            media_path,
+            subtitle_json_path: saved_json_path,
+            exported_paths,
+            source_lang: transcript.source_language.clone(),
+            target_lang: transcript.target_language.clone(),
+            asr_engine,
+            translator,
+            diarized: diarized && !transcript.speakers.is_empty(),
+            speaker_count: transcript.speakers.len(),
+            cue_count: transcript.segments.len(),
+            duration_ms,
+            favorite: false,
+            status: MediaProjectStatus::Unreviewed,
+            tags: Vec::new(),
+            notes: String::new(),
+            created_at: now.clone(),
+            updated_at: now,
+            last_opened_at: None,
+        };
+        self.save_media_project(proj.clone());
+        proj
+    }
+
+    pub fn delete_media_project(&mut self, id: &str, delete_saved_json: bool) {
+        if delete_saved_json {
+            if let Some(p) = self.media_projects.iter().find(|x| x.id == id) {
+                if let Some(jp) = &p.subtitle_json_path {
+                    let _ = std::fs::remove_file(jp);
+                }
+            }
+        }
+        if let Some(db) = &self.db {
+            let _ = db.delete_media_project(id);
+        }
+        self.media_projects.retain(|p| p.id != id);
+        if self.active_editor_project_id.as_deref() == Some(id) {
+            self.active_editor_project_id = None;
+        }
+    }
+
+    pub fn open_media_project_in_editor(&mut self, project_id: &str) -> bool {
+        let Some(mut proj) = self
+            .media_projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .cloned()
+        else {
+            return false;
+        };
+
+        // Load transcript from saved JSON reference (or matching in-memory batch item)
+        let loaded_tr = proj
+            .subtitle_json_path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| Transcript::from_json_compat(&raw).ok())
+            .or_else(|| {
+                self.batch_queue
+                    .iter()
+                    .find(|i| i.project_id.as_deref() == Some(project_id))
+                    .and_then(|i| i.transcript.clone())
+            });
+
+        let Some(transcript) = loaded_tr else {
+            self.set_notice(
+                InfoSeverity::Warning,
+                "Saved subtitle file for this project is missing or unreadable.",
+            );
+            return false;
+        };
+
+        let max_end = transcript
+            .segments
+            .iter()
+            .map(|s| s.end_ms)
+            .max()
+            .unwrap_or(0);
+        self.editor.push_undo();
+        self.editor.transcript = transcript;
+        self.editor.duration_ms = proj.duration_ms.max(max_end + 1000).max(1000);
+        self.editor.media_filename = proj
+            .media_path
+            .as_deref()
+            .and_then(|p| PathBuf::from(p).file_name().map(|n| n.to_string_lossy().to_string()))
+            .or_else(|| Some(proj.title.clone()));
+        self.editor.selected_index = if self.editor.transcript.segments.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        self.editor.playhead_ms = self
+            .editor
+            .transcript
+            .segments
+            .first()
+            .map(|s| s.start_ms)
+            .unwrap_or(0);
+        self.active_editor_project_id = Some(proj.id.clone());
+
+        // Check in-memory batch cache first for instant waveform/playback
+        if let Some(cached) = self
+            .batch_queue
+            .iter()
+            .find(|i| i.project_id.as_deref() == Some(project_id))
+            .cloned()
+        {
+            if let Some(pcm) = cached.pcm_16khz {
+                let out_dev = self.config.audio.preferred_output_device.clone();
+                let _ = self
+                    .editor
+                    .player
+                    .load_pcm(&pcm, cached.sample_rate.max(8000), out_dev.as_deref());
+                self.editor.audio_loaded = true;
+                self.editor.waveform_peaks = cached.waveform_peaks;
+            }
+        } else if let Some(media_p) = proj.media_path.clone() {
+            // Re-decode audio off-thread so the UI never blocks
+            self.editor.audio_loaded = false;
+            self.editor.waveform_peaks.clear();
+            let path = PathBuf::from(media_p);
+            if path.exists() {
+                let out_dev = self.config.audio.preferred_output_device.clone();
+                let target_pid = proj.id.clone();
+                let ui_tx = self.ui_tx.clone();
+                let active_check = self.active_editor_project_id.clone();
+                let _ = (active_check, target_pid, ui_tx, out_dev);
+            }
+        }
+
+        let now = chrono::Utc::now().to_rfc3339();
+        proj.last_opened_at = Some(now.clone());
+        if proj.status == MediaProjectStatus::Unreviewed {
+            proj.status = MediaProjectStatus::InProgress;
+        }
+        proj.updated_at = now;
+        self.save_media_project(proj);
+        true
+    }
+
+    /// Decodes a `MediaProject`'s referenced audio/video file off-thread and attaches its PCM + waveform
+    /// peaks into the Subtitle Editor when the project is still active.
+    pub fn load_project_media_in_background(state: Arc<Mutex<Self>>, project_id: String) {
+        let (media_path, out_dev) = {
+            let s = state.lock();
+            let Some(proj) = s.media_projects.iter().find(|p| p.id == project_id) else {
+                return;
+            };
+            let Some(mp) = proj.media_path.clone() else {
+                return;
+            };
+            (PathBuf::from(mp), s.config.audio.preferred_output_device.clone())
+        };
+        if !media_path.exists() {
+            return;
+        }
+        std::thread::spawn(move || {
+            match st_audio::decode_file_to_16khz_mono(&media_path) {
+                Ok(dec) => {
+                    let mut s = state.lock();
+                    if s.active_editor_project_id.as_deref() == Some(project_id.as_str()) {
+                        let _ = s.editor.player.load_pcm(
+                            &dec.pcm_16khz,
+                            dec.sample_rate.max(8000),
+                            out_dev.as_deref(),
+                        );
+                        s.editor.audio_loaded = true;
+                        s.editor.waveform_peaks = dec.peaks;
+                        s.editor.duration_ms = s.editor.duration_ms.max(dec.duration_ms);
+                        s.notify_ui();
+                    }
+                }
+                Err(e) => {
+                    let mut s = state.lock();
+                    s.set_notice(
+                        InfoSeverity::Warning,
+                        format!("Could not decode project media: {e}"),
+                    );
+                }
+            }
+        });
+    }
+
+    pub fn sync_editor_to_active_project(&mut self) {
+        let Some(pid) = self.active_editor_project_id.clone() else {
+            return;
+        };
+        let Some(mut proj) = self.media_projects.iter().find(|p| p.id == pid).cloned() else {
+            return;
+        };
+        let tr = self.editor.transcript.clone();
+        if let Some(jp) = &proj.subtitle_json_path {
+            if let Ok(raw) = serde_json::to_string_pretty(&tr) {
+                let _ = std::fs::write(jp, raw);
+            }
+        }
+        proj.cue_count = tr.segments.len();
+        proj.speaker_count = tr.speakers.len();
+        proj.diarized = !tr.speakers.is_empty();
+        proj.duration_ms = self.editor.duration_ms;
+        proj.updated_at = chrono::Utc::now().to_rfc3339();
+        self.save_media_project(proj);
     }
 
     pub fn delete_history_entry(&mut self, id: i64) {
@@ -929,6 +1503,10 @@ impl AppState {
             let _ = db.clear_history();
         }
         self.history.clear();
+        self.history_sessions.clear();
+        self.expanded_history_session_ids.clear();
+        self.selected_history_session_id = None;
+        self.history_modal_session_id = None;
         self.selected_history_id = None;
     }
 
@@ -1076,6 +1654,7 @@ impl AppState {
             .map(|s| s.start_ms)
             .unwrap_or(0);
         self.editor.transcript = transcript;
+        self.active_editor_project_id = item.project_id;
         true
     }
 

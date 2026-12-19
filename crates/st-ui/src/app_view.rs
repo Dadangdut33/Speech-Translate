@@ -81,10 +81,15 @@ pub struct SpeechTranslateApp {
     pub hal_tag_input: Entity<FluentTextInput>,
     pub hal_rule_search_input: Entity<FluentTextInput>,
     pub model_lang_search_input: Entity<FluentTextInput>,
+    pub hub_search_input: Entity<FluentTextInput>,
+    pub history_search_input: Entity<FluentTextInput>,
+    pub speaker_rename_input: Entity<FluentTextInput>,
     pub settings_scroll_handle: ScrollHandle,
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
     pub runtime_log_scroll_handle: ScrollHandle,
+    pub hub_scroll_handle: ScrollHandle,
+    pub history_scroll_handle: ScrollHandle,
     pub runtime_log_last_len: usize,
 }
 
@@ -270,6 +275,15 @@ impl SpeechTranslateApp {
         });
         let model_lang_search_input = cx.new(|cx| {
             FluentTextInput::new("", "Filter languages...", false, cx)
+        });
+        let hub_search_input = cx.new(|cx| {
+            FluentTextInput::new("", "Search title, file, tags, language...", false, cx)
+        });
+        let history_search_input = cx.new(|cx| {
+            FluentTextInput::new("", "Search sessions, utterances, engines...", false, cx)
+        });
+        let speaker_rename_input = cx.new(|cx| {
+            FluentTextInput::new("", "Speaker name (e.g. Alice)...", false, cx)
         });
 
         let hotkeys = if start_services {
@@ -547,10 +561,15 @@ impl SpeechTranslateApp {
             hal_tag_input,
             hal_rule_search_input,
             model_lang_search_input,
+            hub_search_input,
+            history_search_input,
+            speaker_rename_input,
             settings_scroll_handle: ScrollHandle::new(),
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
             runtime_log_scroll_handle: ScrollHandle::new(),
+            hub_scroll_handle: ScrollHandle::new(),
+            history_scroll_handle: ScrollHandle::new(),
             runtime_log_last_len: 0,
         };
         if start_services && check_upd_on_start {
@@ -1552,11 +1571,18 @@ impl SpeechTranslateApp {
             }
             HotkeyAction::ToggleClickThrough => {
                 let mut s = self.state.lock();
-                s.config.overlay.click_through = !s.config.overlay.click_through;
-                let on = s.config.overlay.click_through;
+                let next = !s.config.overlay.click_through;
+                for key in [
+                    st_core::OverlayStyleKey::Combined,
+                    st_core::OverlayStyleKey::SeparateSource,
+                    st_core::OverlayStyleKey::SeparateTranslated,
+                ] {
+                    s.config.overlay.update_appearance(key, |a| a.click_through = next);
+                }
+                s.save_all();
                 s.set_notice(
                     InfoSeverity::Info,
-                    format!("Overlay click-through: {}", if on { "ON" } else { "OFF" }),
+                    format!("Overlay click-through: {}", if next { "ON" } else { "OFF" }),
                 );
                 cx.notify();
             }
@@ -1594,6 +1620,9 @@ impl SpeechTranslateApp {
             if let Some(tok) = s.recording_cancel.take() {
                 tok.cancel();
             }
+            if let Some(sid) = s.active_history_session_id.take() {
+                s.end_history_session(&sid);
+            }
             s.is_recording = false;
             s.play_sound("capture_stop");
             s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
@@ -1601,7 +1630,7 @@ impl SpeechTranslateApp {
             return;
         }
 
-        let (mode, pref_dev, vad_cfg, rt, asr_label, asr_model_id, rt_dir) = {
+        let (mode, pref_dev, vad_cfg, rt, asr_label, asr_model_id, rt_dir, diar_cfg, reset_gen_arc) = {
             let s = self.state.lock();
             let mode = s.config.capture_mode;
             if let Some(reason) = s.capture_readiness_reason(mode) {
@@ -1625,6 +1654,8 @@ impl SpeechTranslateApp {
                 asr.dropdown_label(),
                 asr.model_id.clone(),
                 s.paths.runtimes_dir.clone(),
+                s.config.diarization.clone(),
+                s.diarizer_reset_gen.clone(),
             )
         };
 
@@ -1640,11 +1671,28 @@ impl SpeechTranslateApp {
             Ok((handle, mut seg_rx)) => {
                 let dev_name = handle.device_name.clone();
                 let cancel = CancellationToken::new();
+                let init_reset_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
                 {
                     let mut s = self.state.lock();
                     s.capture_handle = Some(handle);
                     s.recording_cancel = Some(cancel.clone());
                     s.is_recording = true;
+                    let kind = match mode {
+                        AudioCaptureMode::Microphone => "live_mic",
+                        AudioCaptureMode::SystemLoopback => "live_speaker",
+                    };
+                    let title = format!(
+                        "{} · {}",
+                        if mode == AudioCaptureMode::Microphone {
+                            "Live Mic"
+                        } else {
+                            "System Audio"
+                        },
+                        chrono::Local::now().format("%b %d, %H:%M")
+                    );
+                    let diar_on = s.effective_diarization();
+                    let sid = s.start_history_session(kind, title, None, diar_on);
+                    s.active_history_session_id = Some(sid);
                     s.play_sound("capture_start");
                     s.set_notice(
                         InfoSeverity::Success,
@@ -1654,12 +1702,21 @@ impl SpeechTranslateApp {
 
                 let state_worker = Arc::clone(&self.state);
                 rt.spawn(async move {
-                    let mut diarizer = OnlineSpeakerClusterer::new(0.82, 6);
+                    let mut diarizer = OnlineSpeakerClusterer::new(
+                        diar_cfg.similarity_threshold,
+                        diar_cfg.max_speakers,
+                    );
+                    let mut seen_reset_gen = init_reset_gen;
                     loop {
                         tokio::select! {
                             _ = cancel.cancelled() => break,
                             maybe_seg = seg_rx.recv() => {
                                 let Some(captured) = maybe_seg else { break };
+                                let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
+                                if cur_gen != seen_reset_gen {
+                                    diarizer.reset();
+                                    seen_reset_gen = cur_gen;
+                                }
                                 process_live_segment(&state_worker, &mut diarizer, captured).await;
                             }
                         }
@@ -1900,6 +1957,9 @@ impl Render for SpeechTranslateApp {
             &self.hal_tag_input,
             &self.hal_rule_search_input,
             &self.model_lang_search_input,
+            &self.hub_search_input,
+            &self.history_search_input,
+            &self.speaker_rename_input,
         ] {
             input.update(cx, |inp, _| inp.set_theme_mode(theme_mode));
         }
@@ -2115,7 +2175,7 @@ impl Render for SpeechTranslateApp {
                                                 t,
                                                 NavPage::BatchFiles,
                                                 "batch",
-                                                "Batch Files",
+                                                "Subtitle Hub",
                                                 false,
                                                 show_rail_labels,
                                                 cx,
@@ -2269,9 +2329,10 @@ impl Render for SpeechTranslateApp {
                                     )),
                             ),
                     )
-                    // Main rounded `#272727` workspace surface with smooth page transition
+                    // Main rounded workspace surface with floating non-reflowing toast overlay
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .h_full()
                             .min_w(px(0.0))
@@ -2284,51 +2345,6 @@ impl Render for SpeechTranslateApp {
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .when_some(notice, |d, n| {
-                                let (bg, border) = match n.severity {
-                                    InfoSeverity::Info => (rgba(0x22d3ee18), t.accent),
-                                    InfoSeverity::Success => (t.success_bg, t.success_border),
-                                    InfoSeverity::Warning => (rgba(0xfacc151e), t.warning),
-                                    InfoSeverity::Error => (rgba(0xf8717122), t.danger),
-                                };
-                                d.child(
-                                    div()
-                                        .mx(px(12.0))
-                                        .mt(px(10.0))
-                                        .px(px(10.0))
-                                        .py(px(6.0))
-                                        .rounded(px(6.0))
-                                        .bg(bg)
-                                        .border_1()
-                                        .border_color(border)
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(t.text_primary)
-                                                .child(n.message),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("dismiss-notice")
-                                                .w(px(20.0))
-                                                .h(px(20.0))
-                                                .rounded(px(4.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .hover(move |s| s.bg(rgba(0xffffff12)))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.state.lock().notice = None;
-                                                    cx.notify();
-                                                }))
-                                                .child(fluent_icon("clear", 12.0, t.text_muted)),
-                                        ),
-                                )
-                            })
                             .child(if is_settings {
                                 div()
                                     .flex_1()
@@ -2347,6 +2363,66 @@ impl Render for SpeechTranslateApp {
                                     .pb(px(14.0))
                                     .overflow_hidden()
                                     .child(page_content)
+                            })
+                            // Floating notification toast: sits ABOVE all page content, max_w(420px), zero layout shift!
+                            .when_some(notice, |d, n| {
+                                let (accent_col, border_col, icon_name) = match n.severity {
+                                    InfoSeverity::Info => (t.accent, t.accent, "info"),
+                                    InfoSeverity::Success => (t.success, t.success_border, "check"),
+                                    InfoSeverity::Warning => (t.warning, t.warning, "help"),
+                                    InfoSeverity::Error => (t.danger, t.danger, "clear"),
+                                };
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(12.0))
+                                        .right(px(20.0))
+                                        .max_w(px(420.0))
+                                        .min_w(px(220.0))
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .rounded(px(8.0))
+                                        .bg(t.bg_popup)
+                                        .border_1()
+                                        .border_color(border_col)
+                                        .shadow_lg()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .mt(px(1.0))
+                                                .child(fluent_icon(icon_name, 14.0, accent_col)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .text_xs()
+                                                .line_height(px(16.0))
+                                                .text_color(t.text_primary)
+                                                .child(n.message),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("dismiss-notice")
+                                                .flex_shrink_0()
+                                                .w(px(20.0))
+                                                .h(px(20.0))
+                                                .rounded(px(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(t.bg_control_hover))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.state.lock().notice = None;
+                                                    cx.notify();
+                                                }))
+                                                .child(fluent_icon("clear", 12.0, t.text_muted)),
+                                        ),
+                                )
                             }),
                     ),
             )
@@ -2640,8 +2716,10 @@ async fn process_live_segment(
                 s.telemetry_snapshot = s.telemetry.snapshot();
 
                 for mut seg in segments {
+                    let mut speaker_lbl = String::new();
                     if let Some(ref sid) = speaker_id {
-                        s.live_transcript.ensure_speaker(sid);
+                        let sp = s.live_transcript.ensure_speaker(sid);
+                        speaker_lbl = sp.display_name.clone();
                         seg.speaker_id = Some(sid.clone());
                     }
                     let broadcast_line = seg
@@ -2650,15 +2728,43 @@ async fn process_live_segment(
                         .unwrap_or_else(|| seg.text.clone());
                     let _ = s.subtitle_broadcast.send(broadcast_line.clone());
                     if s2s_cfg.enabled {
-                        speak_batch.push(broadcast_line);
+                        let speak_text = match s2s_cfg.speak_source {
+                            st_core::S2sSpeakSource::Original => seg.text.clone(),
+                            st_core::S2sSpeakSource::Translated => {
+                                if enable_translate {
+                                    seg.translated_text
+                                        .clone()
+                                        .filter(|x| !x.trim().is_empty())
+                                        .unwrap_or_else(|| seg.text.clone())
+                                } else {
+                                    seg.text.clone()
+                                }
+                            }
+                        };
+                        if !speak_text.trim().is_empty() {
+                            speak_batch.push(speak_text);
+                        }
                     }
 
-                    // Persist to SQLite History table
-                    s.record_history_entry(
+                    // Persist utterance linked to active History Session
+                    let hist_sid = s.active_history_session_id.clone().unwrap_or_default();
+                    let to_col = if enable_translate {
+                        target_lang.to_uppercase()
+                    } else {
+                        String::new()
+                    };
+                    let tl_col = if enable_translate {
+                        tl_profile.dropdown_label()
+                    } else {
+                        "ASR Only".into()
+                    };
+                    s.record_history_entry_in_session(
+                        &hist_sid,
+                        &speaker_lbl,
                         &source_lang.to_uppercase(),
-                        &target_lang.to_uppercase(),
+                        &to_col,
                         &asr_profile.dropdown_label(),
-                        &tl_profile.dropdown_label(),
+                        &tl_col,
                         &seg.text,
                         seg.translated_text.as_deref().unwrap_or(""),
                     );
@@ -2676,7 +2782,17 @@ async fn process_live_segment(
             if s2s_cfg.enabled && !speak_batch.is_empty() {
                 if let Some(tts_model) = tts_spec {
                     let combined = speak_batch.join(" ");
-                    let _ = st_tts::speak_to_device(
+                    let dest_name = s2s_cfg
+                        .output_device
+                        .clone()
+                        .unwrap_or_else(|| "System Default Output".into());
+                    {
+                        let mut s = state.lock();
+                        s.last_s2s_status = format!("Speaking via {} -> {dest_name}", tts_profile.voice);
+                        s.last_s2s_spoken = Some(combined.clone());
+                        s.notify_ui();
+                    }
+                    let res = st_tts::speak_to_device(
                         &tts_model,
                         tts_api_key.as_deref(),
                         &combined,
@@ -2685,6 +2801,16 @@ async fn process_live_segment(
                         s2s_cfg.output_device,
                     )
                     .await;
+                    let mut s = state.lock();
+                    s.last_s2s_status = match res {
+                        Ok(_) => format!("Spoke to {dest_name}"),
+                        Err(e) => format!("TTS error: {e}"),
+                    };
+                    s.notify_ui();
+                } else {
+                    let mut s = state.lock();
+                    s.last_s2s_status = "No TTS voice model ready — configure in Settings -> TTS / S2S".into();
+                    s.notify_ui();
                 }
             }
         }
@@ -2713,6 +2839,7 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
                 "translator_label": tl_disp,
                 "source_language": s.config.source_language,
                 "target_language": s.config.target_language,
+                "enable_translate": s.config.enable_translate,
                 "segments": s.live_transcript.segments.len(),
                 "hardware": s.telemetry_snapshot.status_pill_text(),
                 "app_ram_mb": s.perf_snapshot.app_ram_mb,
@@ -2792,6 +2919,7 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
                     pcm_16khz: None,
                     sample_rate: 16_000,
                     duration_ms: 0,
+                    project_id: None,
                 });
             }
             s.notify_ui();

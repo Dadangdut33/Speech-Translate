@@ -1288,11 +1288,14 @@ fn nudge_selected(win: &SubtitleEditorWindow, start_delta: i64, end_delta: i64) 
 
 fn export_from_editor(win: &SubtitleEditorWindow, fmt: ExportFormat) {
     let mut s = win.state.lock();
+    if fmt == ExportFormat::Json {
+        s.sync_editor_to_active_project();
+    }
     let dir = s.paths.exports_dir.clone();
     let tr = s.editor.transcript.clone();
-    let stem = tr.title.replace(' ', "_");
+    let stem = tr.title.replace([' ', '/', '\\', ':'], "_");
     match export_transcript_to_file(&tr, &dir, &stem, fmt, &ExportOptions::default()) {
-        Ok(p) => s.set_notice(InfoSeverity::Success, format!("Exported → {}", p.display())),
+        Ok(p) => s.set_notice(InfoSeverity::Success, format!("Exported -> {}", p.display())),
         Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),
     }
 }

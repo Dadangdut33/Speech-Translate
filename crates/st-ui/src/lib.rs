@@ -3,6 +3,7 @@ pub mod app_view;
 pub mod dropdown_window;
 pub mod editor_window;
 pub mod fluent;
+pub mod history_window;
 pub mod icons;
 pub mod overlay;
 pub mod pages;

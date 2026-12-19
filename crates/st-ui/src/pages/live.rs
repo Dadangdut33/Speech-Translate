@@ -5,7 +5,7 @@ use crate::dropdown_window::{
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
-use crate::state::SettingsSection;
+use crate::state::{NavPage, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::AudioCaptureMode;
@@ -43,7 +43,13 @@ pub fn render_transcribe_page(
         spk_dev_opts,
         segments,
         speakers,
+        editing_speaker_id,
+        enable_translate,
         s2s_on,
+        s2s_source,
+        s2s_voice,
+        s2s_dest,
+        s2s_status,
         vad_on,
         vad_overridden,
         align_on,
@@ -64,6 +70,13 @@ pub fn render_transcribe_page(
             .unwrap_or_default();
         let (mic_lbl, mic_opts) = s.audio_device_dropdown(AudioCaptureMode::Microphone);
         let (spk_lbl, spk_opts) = s.audio_device_dropdown(AudioCaptureMode::SystemLoopback);
+        let tts_voice = s.profiles.active_tts().voice.clone();
+        let tts_dest = s
+            .config
+            .s2s
+            .output_device
+            .clone()
+            .unwrap_or_else(|| "System Default Output".into());
         (
             s.is_recording,
             s.config.capture_mode,
@@ -86,7 +99,13 @@ pub fn render_transcribe_page(
             spk_opts,
             s.live_transcript.segments.clone(),
             s.live_transcript.speakers.clone(),
+            s.editing_speaker_id.clone(),
+            s.config.enable_translate,
             s.config.s2s.enabled,
+            s.config.s2s.speak_source,
+            tts_voice,
+            tts_dest,
+            s.last_s2s_status.clone(),
             s.effective_vad(),
             s.runtime_asr_overrides.enable_vad.is_some(),
             s.effective_word_alignment(),
@@ -180,9 +199,13 @@ pub fn render_transcribe_page(
     );
 
     let swap_guard = ActionGuard::check(
-        src_lang != "auto",
+        enable_translate && src_lang != "auto",
         "Swap Source and Target languages",
-        "Cannot swap languages while Source is set to Auto Detect",
+        if !enable_translate {
+            "Translation is off (ASR-only mode)"
+        } else {
+            "Cannot swap languages while Source is set to Auto Detect"
+        },
     );
 
     // ---- Top & Bottom text panels ----
@@ -213,12 +236,20 @@ pub fn render_transcribe_page(
                 (name, col)
             });
 
-            let mut orig_row = div().flex().items_center().gap(px(8.0));
+            let mut orig_row = div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .when_some(speaker_meta.as_ref(), |d, (_, col)| {
+                    d.pl(px(8.0)).border_l_2().border_color(*col)
+                });
             if let Some((ref name, col)) = speaker_meta {
                 orig_row = orig_row.child(badge(Rgba { a: 0.20, ..col }, col, name.clone()));
             }
             orig_row = orig_row.child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .text_sm()
                     .text_color(t.text_primary)
                     .child(seg.text.clone()),
@@ -226,15 +257,151 @@ pub fn render_transcribe_page(
             orig_content = orig_content.child(orig_row);
 
             if let Some(tl) = &seg.translated_text {
-                let mut tl_row = div().flex().items_center().gap(px(8.0));
+                let mut tl_row = div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.0))
+                    .when_some(speaker_meta.as_ref(), |d, (_, col)| {
+                        d.pl(px(8.0)).border_l_2().border_color(*col)
+                    });
                 if let Some((name, col)) = speaker_meta {
                     tl_row = tl_row.child(badge(Rgba { a: 0.20, ..col }, col, name));
                 }
-                tl_row = tl_row.child(div().text_sm().text_color(t.accent).child(tl.clone()));
+                tl_row = tl_row.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_sm()
+                        .text_color(t.accent)
+                        .child(tl.clone()),
+                );
                 tl_content = tl_content.child(tl_row);
             }
         }
     }
+
+    // Build contextual Speaker Legend & TTS Summary bar (shown only when Diarization/S2S is ON or speakers exist)
+    let show_speaker_strip = diarize_on || !speakers.is_empty();
+    let show_ctx_strip = show_speaker_strip || s2s_on;
+    let mut speaker_chips = div().flex().items_center().gap(px(6.0)).flex_wrap();
+    if show_speaker_strip {
+        if speakers.is_empty() {
+            speaker_chips = speaker_chips.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(t.text_muted)
+                    .child("Diarization ON · Tags each utterance by voice signature (best on System Audio / meetings / multi-speaker media)."),
+            );
+        } else {
+            for sp in &speakers {
+                let sid = sp.id.clone();
+                let cur_name = sp.display_name.clone();
+                let col = parse_hex_color(&sp.color_hex, t.accent);
+                let count = segments
+                    .iter()
+                    .filter(|seg| seg.speaker_id.as_deref() == Some(sid.as_str()))
+                    .count();
+                let is_renaming = editing_speaker_id.as_deref() == Some(sid.as_str());
+                if is_renaming {
+                    let sid_save = sid.clone();
+                    speaker_chips = speaker_chips.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .p(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(t.bg_control)
+                            .border_1()
+                            .border_color(col)
+                            .child(div().w(px(140.0)).child(app.speaker_rename_input.clone()))
+                            .child(
+                                fluent_btn(t, true)
+                                    .id("spk-rename-save")
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next_name =
+                                            this.speaker_rename_input.read(cx).value().to_string();
+                                        this.state
+                                            .lock()
+                                            .rename_live_speaker(&sid_save, &next_name);
+                                        cx.notify();
+                                    }))
+                                    .child("Save"),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("spk-rename-cancel")
+                                    .h(px(24.0))
+                                    .px(px(6.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.lock().editing_speaker_id = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            ),
+                    );
+                } else {
+                    speaker_chips = speaker_chips.child(with_fluent_tooltip(
+                        div()
+                            .id(SharedString::from(format!("spk-chip-{sid}")))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(999.0))
+                            .bg(Rgba { a: 0.16, ..col })
+                            .border_1()
+                            .border_color(Rgba { a: 0.45, ..col })
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(Rgba { a: 0.28, ..col }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.lock().editing_speaker_id = Some(sid.clone());
+                                this.speaker_rename_input
+                                    .update(cx, |inp, cx| inp.set_value(cur_name.clone(), cx));
+                                cx.notify();
+                            }))
+                            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(col))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(format!("{} ({count})", sp.display_name)),
+                            ),
+                        t,
+                        "Click to rename this speaker live",
+                        false,
+                    ));
+                }
+            }
+            speaker_chips = speaker_chips.child(
+                fluent_btn(t, false)
+                    .id("spk-reset-btn")
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.lock().reset_live_speakers();
+                        cx.notify();
+                    }))
+                    .child(fluent_icon("refresh", 11.0, t.text_secondary))
+                    .child("Reset Speakers"),
+            );
+        }
+    }
+
+    let s2s_what_text = match s2s_source {
+        st_core::S2sSpeakSource::Original => "Original transcript".to_string(),
+        st_core::S2sSpeakSource::Translated => {
+            if enable_translate {
+                format!("Translated -> {}", tgt_lang.to_uppercase())
+            } else {
+                "Original (Translate is Off)".to_string()
+            }
+        }
+    };
 
     let top_weight = split_ratio;
     let bot_weight = (1.0 - split_ratio).max(0.20);
@@ -370,50 +537,132 @@ pub fn render_transcribe_page(
                                 ),
                         ),
                 )
+                .child(with_fluent_tooltip(
+                    div()
+                        .id("tb-toggle-translate")
+                        .flex_shrink_0()
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(if enable_translate {
+                            t.accent
+                        } else {
+                            t.border_control
+                        })
+                        .bg(if enable_translate {
+                            rgba(0x22d3ee22)
+                        } else {
+                            t.bg_control
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(t.bg_control_hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.enable_translate = !s.config.enable_translate;
+                            let on = s.config.enable_translate;
+                            s.save_all();
+                            s.set_notice(
+                                crate::state::InfoSeverity::Info,
+                                if on {
+                                    "Translation enabled (Transcribe + Translate)."
+                                } else {
+                                    "Translation disabled — running in ASR-only mode."
+                                },
+                            );
+                            cx.notify();
+                        }))
+                        .child(fluent_icon(
+                            "translate",
+                            13.0,
+                            if enable_translate {
+                                t.accent
+                            } else {
+                                t.text_muted
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if enable_translate {
+                                    t.accent
+                                } else {
+                                    t.text_secondary
+                                })
+                                .whitespace_nowrap()
+                                .child(if enable_translate {
+                                    "Translate"
+                                } else {
+                                    "ASR Only"
+                                }),
+                        ),
+                    t,
+                    if enable_translate {
+                        "Translation is ON — click to switch to ASR-only transcription"
+                    } else {
+                        "ASR-only mode (Translation is OFF) — click to enable translation"
+                    },
+                    false,
+                ))
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(140.0))
+                        .when(!enable_translate, |d| d.opacity(0.45))
                         .child(
-                            combo_trigger(t, active_tl_label, false)
+                            combo_trigger(
+                                t,
+                                if enable_translate {
+                                    active_tl_label
+                                } else {
+                                    "Translation off (ASR Only)".into()
+                                },
+                                false,
+                            )
                                 .id("cb-tl-profile")
                                 .w_full()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(
-                                                    win,
-                                                    ev.position,
-                                                    340.0,
-                                                ),
-                                                width: 340.0,
-                                                max_height: 380.0,
-                                                searchable: true,
-                                                options: tl_opts.clone(),
-                                                on_select: Arc::new(move |pid| {
-                                                    let mut s = st_cb.lock();
-                                                    s.profiles.active_translator_profile_id = pid;
-                                                    let valid_tgt = s.target_languages_for_active_translator();
-                                                    if !valid_tgt.iter().any(|l| {
-                                                        l.code.eq_ignore_ascii_case(&s.config.target_language)
-                                                    }) {
-                                                        if let Some(first) = valid_tgt.first() {
-                                                            s.config.target_language = first.code.clone();
+                                .when(enable_translate, |d| {
+                                    d.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                            cx.stop_propagation();
+                                            let st = this.state.clone();
+                                            let st_cb = st.clone();
+                                            DropdownPopupWindow::open(
+                                                st,
+                                                DropdownRequest {
+                                                    screen_origin: popup_anchor_below_click(
+                                                        win,
+                                                        ev.position,
+                                                        340.0,
+                                                    ),
+                                                    width: 340.0,
+                                                    max_height: 380.0,
+                                                    searchable: true,
+                                                    options: tl_opts.clone(),
+                                                    on_select: Arc::new(move |pid| {
+                                                        let mut s = st_cb.lock();
+                                                        s.profiles.active_translator_profile_id = pid;
+                                                        let valid_tgt = s.target_languages_for_active_translator();
+                                                        if !valid_tgt.iter().any(|l| {
+                                                            l.code.eq_ignore_ascii_case(&s.config.target_language)
+                                                        }) {
+                                                            if let Some(first) = valid_tgt.first() {
+                                                                s.config.target_language = first.code.clone();
+                                                            }
                                                         }
-                                                    }
-                                                    s.save_all();
-                                                }),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                                                        s.save_all();
+                                                    }),
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                }),
                         ),
                 )
                 .child(guarded_icon_btn(
@@ -731,11 +980,12 @@ pub fn render_transcribe_page(
                         cx.notify();
                     }),
                 ))
-                .child(div().flex_shrink_0().text_xs().text_color(t.text_secondary).child(format!("To ({tgt_count}):")))
+                .child(div().flex_shrink_0().text_xs().text_color(if enable_translate { t.text_secondary } else { t.text_muted }).child(format!("To ({tgt_count}):")))
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(108.0))
+                        .when(!enable_translate, |d| d.opacity(0.45))
                         .child(
                             combo_trigger_with_flag(
                                 t,
@@ -746,37 +996,116 @@ pub fn render_transcribe_page(
                             .id("cb-tgt-lang")
                             .h(px(30.0))
                             .w_full()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                    cx.stop_propagation();
-                                    let st = this.state.clone();
-                                    let st_cb = st.clone();
-                                    DropdownPopupWindow::open(
-                                        st,
-                                        DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(
-                                                win,
-                                                ev.position,
-                                                250.0,
-                                            ),
-                                            width: 250.0,
-                                            max_height: 340.0,
-                                            searchable: true,
-                                            options: tgt_opts.clone(),
-                                            on_select: Arc::new(move |code| {
-                                                let mut s = st_cb.lock();
-                                                s.config.target_language = code;
-                                                s.save_all();
-                                            }),
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            ),
+                            .when(enable_translate, |d| {
+                                d.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    250.0,
+                                                ),
+                                                width: 250.0,
+                                                max_height: 340.0,
+                                                searchable: true,
+                                                options: tgt_opts.clone(),
+                                                on_select: Arc::new(move |code| {
+                                                    let mut s = st_cb.lock();
+                                                    s.config.target_language = code;
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
+                            }),
                         ),
                 ),
         )
+        // Contextual Live Strip (shown ONLY when Speaker Diarization or TTS Dubbing is active!)
+        .when(show_ctx_strip, |d| {
+            d.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(t.bg_card)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .flex_wrap()
+                    .when(show_speaker_strip, |row| {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(220.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(fluent_icon("users", 12.0, t.accent))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.text_primary)
+                                                .child("Speakers:"),
+                                        ),
+                                )
+                                .child(speaker_chips),
+                        )
+                    })
+                    .when(s2s_on, |row| {
+                        row.child(with_fluent_tooltip(
+                            div()
+                                .id("live-tts-pill")
+                                .flex_shrink_0()
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(rgba(0x22d3ee1a))
+                                .border_1()
+                                .border_color(rgba(0x22d3ee55))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgba(0x22d3ee2c)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.navigate_to_page(NavPage::SpeechToSpeech, cx);
+                                }))
+                                .child(fluent_icon("headphones", 12.0, t.accent))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_primary)
+                                        .child(format!(
+                                            "TTS ON · Speaks {s2s_what_text} · {s2s_voice} -> {s2s_dest}"
+                                        )),
+                                ),
+                            t,
+                            format!("Status: {s2s_status}. Click to configure what TTS speaks and where audio plays."),
+                            false,
+                        ))
+                    }),
+            )
+        })
         .when(is_recording, |d| {
             d.child(
                 div()
@@ -797,8 +1126,8 @@ pub fn render_transcribe_page(
                     ),
             )
         })
-        // Resizable Top / Bottom Split Pane
-        .child(
+        // Resizable Top / Bottom Split Pane (or full-height ASR-only panel when translation is off)
+        .child(if enable_translate {
             div()
                 .flex_1()
                 .min_h(px(0.0))
@@ -877,8 +1206,59 @@ pub fn render_transcribe_page(
                         .p(px(12.0))
                         .overflow_y_scroll()
                         .child(tl_content),
-                ),
-        )
+                )
+        } else {
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("panel-orig-scroll")
+                        .flex_1()
+                        .min_h(px(120.0))
+                        .rounded(px(6.0))
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .p(px(12.0))
+                        .overflow_y_scroll()
+                        .child(orig_content),
+                )
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(t.bg_card)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_muted)
+                                .child("ASR-only mode · Translation is turned off."),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("live-re-enable-tl")
+                                .h(px(24.0))
+                                .px(px(9.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.enable_translate = true;
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                                .child("Enable Translation"),
+                        ),
+                )
+        })
 }
 
 fn runtime_icon_toggle(

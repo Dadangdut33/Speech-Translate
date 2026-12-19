@@ -1412,6 +1412,148 @@ fn render_speech_asr(
                     )
                 }),
         )
+        // Speaker Diarization Tuning Card (Shared by Live Capture & Batch Process)
+        .child({
+            let diar_cfg = app.state.lock().config.diarization.clone();
+            let spk_opts: Vec<DropdownOption> = [2usize, 3, 4, 6, 8, 12]
+                .into_iter()
+                .map(|n| {
+                    DropdownOption::simple(
+                        n.to_string(),
+                        format!("Up to {n} speakers"),
+                        diar_cfg.max_speakers == n,
+                    )
+                })
+                .collect();
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(fluent_icon("users", 14.0, t.accent))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Speaker Diarization (Live & Batch)"),
+                                ),
+                        )
+                        .child(badge(t.bg_control, t.text_secondary, "Online voice clustering")),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child("Tags each utterance by voice signature. In Live mode, click any speaker chip on the Transcribe screen to rename speakers or reset clusters. Best on System Audio, calls, meetings, and multi-speaker batch media."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_xs().text_color(t.text_secondary).child("Max speakers:"))
+                                .child(
+                                    combo_trigger(
+                                        t,
+                                        format!("Up to {} speakers", diar_cfg.max_speakers),
+                                        false,
+                                    )
+                                    .id("asr-diar-max-cb")
+                                    .w(px(152.0))
+                                    .h(px(28.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                            cx.stop_propagation();
+                                            let st = this.state.clone();
+                                            let st_cb = st.clone();
+                                            DropdownPopupWindow::open(
+                                                st,
+                                                DropdownRequest {
+                                                    screen_origin: popup_anchor_below_click(
+                                                        win,
+                                                        ev.position,
+                                                        180.0,
+                                                    ),
+                                                    width: 180.0,
+                                                    max_height: 220.0,
+                                                    searchable: false,
+                                                    options: spk_opts.clone(),
+                                                    on_select: Arc::new(move |val| {
+                                                        if let Ok(n) = val.parse::<usize>() {
+                                                            let mut s = st_cb.lock();
+                                                            s.config.diarization.max_speakers = n;
+                                                            s.save_all();
+                                                        }
+                                                    }),
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_xs().text_color(t.text_secondary).child("Sensitivity:"))
+                                .child(fluent_slider(
+                                    "asr-diar-thresh-sl",
+                                    t,
+                                    ((diar_cfg.similarity_threshold - 0.55) / 0.40).clamp(0.0, 1.0),
+                                    cx.listener(|this, v: &f32, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.config.diarization.similarity_threshold =
+                                            ((0.55 + *v * 0.40) * 100.0).round() / 100.0;
+                                        s.save_all();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .w(px(38.0))
+                                        .text_xs()
+                                        .text_color(t.text_primary)
+                                        .child(format!("{:.2}", diar_cfg.similarity_threshold)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("asr-diar-export-lbl")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.diarization.include_labels_in_export =
+                                        !s.config.diarization.include_labels_in_export;
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                                .child(fluent_checkbox(
+                                    t,
+                                    diar_cfg.include_labels_in_export,
+                                    "Include speaker labels in exports",
+                                )),
+                        ),
+                )
+        })
         // LOCAL MODELS & WEIGHTS TABLE (hidden on Cloud / OpenAI-Compatible tab)
         .when(tab != AsrBackendTab::CloudOpenAi, |outer| {
             outer.child(
@@ -4598,19 +4740,73 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
 }
 
 fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
-    let ov = app.state.lock().config.overlay.clone();
+    let (style_key, ov) = {
+        let s = app.state.lock();
+        let k = s.settings_overlay_tab;
+        (k, s.config.overlay.appearance_for(k))
+    };
+
+    let mode_tab = |target: st_core::OverlayStyleKey, cx: &mut Context<SpeechTranslateApp>| {
+        pivot_tab(t, target.label(), style_key == target)
+            .id(SharedString::from(format!("ov-mode-tab-{target:?}")))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.lock().settings_overlay_tab = target;
+                cx.notify();
+            }))
+    };
+
+    let preview_bg = parse_hex_color(&ov.background_hex, rgb(0x141414));
+    let preview_bg_a = Rgba {
+        a: if ov.subtitle_style_enabled {
+            0.0
+        } else {
+            ov.opacity.clamp(0.0, 1.0)
+        },
+        ..preview_bg
+    };
+    let preview_border = Rgba {
+        a: if ov.subtitle_style_enabled && ov.subtitle_hide_border_idle {
+            0.12
+        } else {
+            ov.border_opacity.clamp(0.08, 1.0)
+        },
+        ..parse_hex_color(&ov.border_color_hex, t.accent)
+    };
+    let pill_bg = Rgba {
+        a: ov.subtitle_pill_opacity.clamp(0.15, 1.0),
+        ..parse_hex_color(&ov.subtitle_pill_bg_hex, rgb(0x080808))
+    };
+    let tc_col = parse_hex_color(&ov.text_color_hex, rgb(0xffffff));
+    let tl_col = parse_hex_color(&ov.translated_color_hex, t.accent);
+    let show_orig_prev = style_key != st_core::OverlayStyleKey::SeparateTranslated;
+    let show_tl_prev = style_key != st_core::OverlayStyleKey::SeparateSource;
+
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_lg().font_weight(FontWeight::BOLD).child("Subtitle Overlay"))
+                .gap(px(10.0))
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(div().text_lg().font_weight(FontWeight::BOLD).child("Subtitle Overlay"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_muted)
+                                .child("Configure appearance and behavior independently for Combined, Separate Captured, and Separate Translated windows."),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
                         .flex()
                         .gap(px(6.0))
                         .child(
@@ -4639,16 +4835,154 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         ),
                 ),
         )
+        // Mode Selector Pivot Tabs: Combined | Separate: Captured | Separate: Translated
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(mode_tab(st_core::OverlayStyleKey::Combined, cx))
+                        .child(mode_tab(st_core::OverlayStyleKey::SeparateSource, cx))
+                        .child(mode_tab(st_core::OverlayStyleKey::SeparateTranslated, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .pb(px(4.0))
+                        .child(
+                            fluent_btn(t, false)
+                                .id("ov-copy-all")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.copy_appearance_to_all(style_key);
+                                    s.save_all();
+                                    s.set_notice(
+                                        InfoSeverity::Success,
+                                        format!("Copied {} style to all 3 overlay modes.", style_key.label()),
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(fluent_icon("copy", 12.0, t.text_primary))
+                                .child("Apply to All Modes"),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("ov-reset-mode")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.reset_appearance(style_key);
+                                    s.save_all();
+                                    s.set_notice(
+                                        InfoSeverity::Info,
+                                        format!("Reset {} overlay defaults.", style_key.label()),
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(fluent_icon("refresh", 12.0, t.text_primary))
+                                .child("Reset Mode"),
+                        ),
+                ),
+        )
+        // Live Mode Preview Banner
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(format!("Preview · {}", style_key.label())),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .child(style_key.description()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_h(px(74.0))
+                        .p(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(preview_bg_a)
+                        .border_2()
+                        .border_color(preview_border)
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(4.0))
+                        .when(ov.subtitle_style_enabled && ov.subtitle_center_align, |d| {
+                            d.items_center()
+                        })
+                        .when(show_orig_prev, |d| {
+                            d.child(
+                                div()
+                                    .when(ov.subtitle_style_enabled, |p| {
+                                        p.px(px(10.0))
+                                            .py(px(2.0))
+                                            .rounded(px(ov.subtitle_pill_radius))
+                                            .bg(pill_bg)
+                                    })
+                                    .text_size(px((ov.font_size * 0.85).clamp(13.0, 26.0)))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(tc_col)
+                                    .child("Original captured utterance preview"),
+                            )
+                        })
+                        .when(show_tl_prev, |d| {
+                            d.child(
+                                div()
+                                    .when(ov.subtitle_style_enabled, |p| {
+                                        p.px(px(10.0))
+                                            .py(px(2.0))
+                                            .rounded(px(ov.subtitle_pill_radius))
+                                            .bg(pill_bg)
+                                    })
+                                    .text_size(px((ov.font_size * 0.80).clamp(12.0, 24.0)))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tl_col)
+                                    .child("Translated subtitle preview line"),
+                            )
+                        }),
+                ),
+        )
+        // Per-Mode Window Behavior
         .child(setting_card(
             t,
             "pin",
             "Always On Top (Pinned Frameless)",
-            "Keep detached floating subtitle windows above games and fullscreen media.",
+            format!("Keep the {} window above games and fullscreen media.", style_key.label()),
             div()
                 .id("ov-set-top")
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
-                    s.config.overlay.always_on_top = !s.config.overlay.always_on_top;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.always_on_top = !a.always_on_top;
+                    });
                     s.save_all();
                     cx.notify();
                 }))
@@ -4658,13 +4992,14 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
             t,
             "overlay",
             "Show Floating Toolbar on Hover",
-            "Automatically reveal the customizable multi-row toolbar only when hovering the subtitle region.",
+            "Automatically reveal the floating toolbar when hovering this window. Toolbar layout switches to compact mode automatically below 664 px width.",
             div()
                 .id("ov-set-hover")
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
-                    s.config.overlay.show_controls_on_hover =
-                        !s.config.overlay.show_controls_on_hover;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.show_controls_on_hover = !a.show_controls_on_hover;
+                    });
                     s.save_all();
                     cx.notify();
                 }))
@@ -4672,29 +5007,16 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
         ))
         .child(setting_card(
             t,
-            "layout",
-            "Compact Toolbar Mode",
-            "Use narrow icon-only mode buttons and short flag + code language dropdowns on the floating toolbar. Turn off for full labeled controls.",
-            div()
-                .id("ov-set-compact-tb")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.overlay.compact_toolbar = !s.config.overlay.compact_toolbar;
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(fluent_switch(t, ov.compact_toolbar)),
-        ))
-        .child(setting_card(
-            t,
-            "sliders",
+            "click-through",
             "Click-Through Overlay",
-            "Let mouse clicks pass straight through the floating subtitle window.",
+            "Let mouse clicks pass straight through this floating subtitle window.",
             div()
                 .id("ov-set-ct")
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
-                    s.config.overlay.click_through = !s.config.overlay.click_through;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.click_through = !a.click_through;
+                    });
                     s.save_all();
                     cx.notify();
                 }))
@@ -4704,17 +5026,271 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
             t,
             "lock",
             "Lock Position & Size",
-            "Prevent accidental dragging or resizing of the subtitle overlay window.",
+            "Prevent accidental dragging or resizing of this subtitle overlay window.",
             div()
                 .id("ov-set-lock")
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
-                    s.config.overlay.lock_position = !s.config.overlay.lock_position;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.lock_position = !a.lock_position;
+                    });
                     s.save_all();
                     cx.notify();
                 }))
                 .child(fluent_switch(t, ov.lock_position)),
         ))
+        // Per-Mode Geometry, Opacity, Typography & Colors
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(format!("Appearance & Typography ({})", style_key.label())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Idle fill opacity:"))
+                        .child(fluent_slider(
+                            "ov-op-sl",
+                            t,
+                            ov.opacity.clamp(0.0, 1.0),
+                            cx.listener(move |this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.overlay.update_appearance(style_key, |a| {
+                                    a.opacity = (*v * 100.0).round() / 100.0;
+                                });
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", ov.opacity * 100.0))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Border opacity:"))
+                        .child(fluent_slider(
+                            "ov-border-op-sl",
+                            t,
+                            ov.border_opacity.clamp(0.0, 1.0),
+                            cx.listener(move |this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.overlay.update_appearance(style_key, |a| {
+                                    a.border_opacity = (*v * 100.0).round() / 100.0;
+                                });
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", ov.border_opacity * 100.0))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Base font size:"))
+                        .child(fluent_slider(
+                            "ov-font-sl",
+                            t,
+                            ((ov.font_size - 12.0) / 28.0).clamp(0.0, 1.0),
+                            cx.listener(move |this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                s.config.overlay.update_appearance(style_key, |a| {
+                                    a.font_size = (12.0 + *v * 28.0).round();
+                                });
+                                s.save_all();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0} px", ov.font_size))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .flex_wrap()
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Visible lines & size:"))
+                        .child(
+                            combo_trigger(t, format!("{} lines", ov.max_visible_lines), false)
+                                .id("ov-max-lines-cb")
+                                .w(px(116.0))
+                                .h(px(28.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let opts = (1usize..=8)
+                                            .map(|n| {
+                                                DropdownOption::simple(
+                                                    n.to_string(),
+                                                    format!("{n} line{}", if n == 1 { "" } else { "s" }),
+                                                    ov.max_visible_lines == n,
+                                                )
+                                            })
+                                            .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 130.0),
+                                                width: 130.0,
+                                                max_height: 240.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    if let Ok(n) = val.parse::<usize>() {
+                                                        let mut s = st_cb.lock();
+                                                        s.config.overlay.update_appearance(style_key, |a| {
+                                                            a.max_visible_lines = n;
+                                                        });
+                                                        s.save_all();
+                                                    }
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .child(
+                            combo_trigger(t, format!("{:.0} px wide", ov.width), false)
+                                .id("ov-width-cb")
+                                .w(px(126.0))
+                                .h(px(28.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let presets = [
+                                            ("520", "520 px (Compact TB)"),
+                                            ("640", "640 px (Compact TB)"),
+                                            ("720", "720 px (Wide TB)"),
+                                            ("840", "840 px (Wide TB)"),
+                                            ("1020", "1020 px (Ultrawide)"),
+                                        ];
+                                        let opts = presets
+                                            .into_iter()
+                                            .map(|(k, lbl)| {
+                                                DropdownOption::simple(
+                                                    k,
+                                                    lbl,
+                                                    (ov.width - k.parse::<f32>().unwrap_or(840.0)).abs() < 20.0,
+                                                )
+                                            })
+                                            .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(win, ev.position, 190.0),
+                                                width: 190.0,
+                                                max_height: 220.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    if let Ok(w) = val.parse::<f32>() {
+                                                        let mut s = st_cb.lock();
+                                                        s.config.overlay.update_appearance(style_key, |a| {
+                                                            a.width = w;
+                                                        });
+                                                        s.save_all();
+                                                    }
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("ov-spk-badge-cb")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.update_appearance(style_key, |a| {
+                                        a.show_speaker_badges = !a.show_speaker_badges;
+                                    });
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                                .child(fluent_checkbox(t, ov.show_speaker_badges, "Speaker badges")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .flex_wrap()
+                        .child(div().w(px(160.0)).text_xs().text_color(t.text_secondary).child("Background tint:"))
+                        .children(["#141414", "#000000", "#0F172A", "#1E1B4B", "#064E3B"].into_iter().map(|hex| {
+                            let is_cur = ov.background_hex.eq_ignore_ascii_case(hex);
+                            div()
+                                .id(SharedString::from(format!("ov-bg-sw-{hex}")))
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .rounded(px(4.0))
+                                .bg(parse_hex_color(hex, rgb(0x141414)))
+                                .border_2()
+                                .border_color(if is_cur { t.accent } else { t.border_control })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.update_appearance(style_key, |a| {
+                                        a.background_hex = hex.to_string();
+                                    });
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                        }))
+                        .child(div().w(px(16.0)))
+                        .child(div().text_xs().text_color(t.text_secondary).child("Text accent:"))
+                        .children(["#FFFFFF", "#22D3EE", "#FACC15", "#4ADE80", "#F472B6"].into_iter().map(|hex| {
+                            let is_cur = if style_key == st_core::OverlayStyleKey::SeparateTranslated {
+                                ov.translated_color_hex.eq_ignore_ascii_case(hex)
+                            } else {
+                                ov.text_color_hex.eq_ignore_ascii_case(hex)
+                            };
+                            div()
+                                .id(SharedString::from(format!("ov-tx-sw-{hex}")))
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .rounded(px(4.0))
+                                .bg(parse_hex_color(hex, rgb(0xffffff)))
+                                .border_2()
+                                .border_color(if is_cur { t.accent } else { t.border_control })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.config.overlay.update_appearance(style_key, |a| {
+                                        if style_key == st_core::OverlayStyleKey::SeparateTranslated {
+                                            a.text_color_hex = hex.to_string();
+                                            a.translated_color_hex = hex.to_string();
+                                        } else {
+                                            a.text_color_hex = hex.to_string();
+                                        }
+                                    });
+                                    s.save_all();
+                                    cx.notify();
+                                }))
+                        })),
+                ),
+        )
+        // Per-Mode YouTube Subtitle Style
         .child(
             group_box(t)
                 .flex()
@@ -4741,16 +5317,17 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                     div()
                                         .text_size(px(11.0))
                                         .text_color(t.text_muted)
-                                        .child("Frameless caption mode with rounded dark pills hugging each line (also toggleable directly on the overlay toolbar)."),
+                                        .child("Frameless caption mode with rounded dark pills hugging each line (saved separately for this mode)."),
                                 ),
                         )
                         .child(
                             div()
                                 .id("ov-yt-style-sw")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.overlay.subtitle_style_enabled =
-                                        !s.config.overlay.subtitle_style_enabled;
+                                    s.config.overlay.update_appearance(style_key, |a| {
+                                        a.subtitle_style_enabled = !a.subtitle_style_enabled;
+                                    });
                                     s.save_all();
                                     cx.notify();
                                 }))
@@ -4767,10 +5344,12 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                             "ov-yt-op-sl",
                             t,
                             ((ov.subtitle_pill_opacity - 0.15) / 0.85).clamp(0.0, 1.0),
-                            cx.listener(|this, v: &f32, _, cx| {
+                            cx.listener(move |this, v: &f32, _, cx| {
                                 let mut s = this.state.lock();
-                                s.config.overlay.subtitle_pill_opacity =
-                                    ((0.15 + *v * 0.85) * 100.0).round() / 100.0;
+                                s.config.overlay.update_appearance(style_key, |a| {
+                                    a.subtitle_pill_opacity =
+                                        ((0.15 + *v * 0.85) * 100.0).round() / 100.0;
+                                });
                                 s.save_all();
                                 cx.notify();
                             }),
@@ -4787,10 +5366,12 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                             "ov-yt-scale-sl",
                             t,
                             ((ov.subtitle_font_scale - 0.8) / 1.2).clamp(0.0, 1.0),
-                            cx.listener(|this, v: &f32, _, cx| {
+                            cx.listener(move |this, v: &f32, _, cx| {
                                 let mut s = this.state.lock();
-                                s.config.overlay.subtitle_font_scale =
-                                    ((0.8 + *v * 1.2) * 20.0).round() / 20.0;
+                                s.config.overlay.update_appearance(style_key, |a| {
+                                    a.subtitle_font_scale =
+                                        ((0.8 + *v * 1.2) * 20.0).round() / 20.0;
+                                });
                                 s.save_all();
                                 cx.notify();
                             }),
@@ -4812,7 +5393,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                         cx.stop_propagation();
-                                        let cur = this.state.lock().config.overlay.subtitle_pill_radius;
+                                        let cur = this.state.lock().config.overlay.appearance_for(style_key).subtitle_pill_radius;
                                         let opts = [
                                             ("0", "0 px (Square)"),
                                             ("4", "4 px (Subtle)"),
@@ -4842,7 +5423,9 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                                 on_select: Arc::new(move |val| {
                                                     if let Ok(r) = val.parse::<f32>() {
                                                         let mut s = st_cb.lock();
-                                                        s.config.overlay.subtitle_pill_radius = r;
+                                                        s.config.overlay.update_appearance(style_key, |a| {
+                                                            a.subtitle_pill_radius = r;
+                                                        });
                                                         s.save_all();
                                                     }
                                                 }),
@@ -4868,7 +5451,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                         cx.stop_propagation();
-                                        let cur = this.state.lock().config.overlay.subtitle_pill_bg_hex.clone();
+                                        let cur = this.state.lock().config.overlay.appearance_for(style_key).subtitle_pill_bg_hex;
                                         let opts = [
                                             ("#080808", "YouTube Black (#080808)"),
                                             ("#000000", "Pure Black (#000000)"),
@@ -4890,7 +5473,9 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                                 options: opts,
                                                 on_select: Arc::new(move |val| {
                                                     let mut s = st_cb.lock();
-                                                    s.config.overlay.subtitle_pill_bg_hex = val;
+                                                    s.config.overlay.update_appearance(style_key, |a| {
+                                                        a.subtitle_pill_bg_hex = val;
+                                                    });
                                                     s.save_all();
                                                 }),
                                             },
@@ -4908,10 +5493,11 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .child(
                             div()
                                 .id("ov-yt-center-cb")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.overlay.subtitle_center_align =
-                                        !s.config.overlay.subtitle_center_align;
+                                    s.config.overlay.update_appearance(style_key, |a| {
+                                        a.subtitle_center_align = !a.subtitle_center_align;
+                                    });
                                     s.save_all();
                                     cx.notify();
                                 }))
@@ -4920,10 +5506,11 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .child(
                             div()
                                 .id("ov-yt-border-cb")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.overlay.subtitle_hide_border_idle =
-                                        !s.config.overlay.subtitle_hide_border_idle;
+                                    s.config.overlay.update_appearance(style_key, |a| {
+                                        a.subtitle_hide_border_idle = !a.subtitle_hide_border_idle;
+                                    });
                                     s.save_all();
                                     cx.notify();
                                 }))
