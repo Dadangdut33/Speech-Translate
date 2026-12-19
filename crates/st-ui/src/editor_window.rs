@@ -8,13 +8,14 @@ use crate::text_input::{FluentTextInput, TextInputEvent};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
-use st_audio::decode_file_to_16khz_mono;
+mod studio;
 use st_core::{
     ExportFormat, ExportOptions, Segment, Transcript, export_transcript_to_file, import_srt,
     import_vtt, subtitle::fmt_srt_ts,
 };
 use std::sync::Arc;
 use std::time::Duration;
+use studio::{Delivery, Panel};
 
 #[derive(Debug, Clone, Copy)]
 enum TimelineDrag {
@@ -46,6 +47,16 @@ pub struct SubtitleEditorWindow {
     drag_mode: Option<TimelineDrag>,
     snap_enabled: bool,
     snap_guide_ms: Option<u64>,
+    focus: FocusHandle,
+    panel: Panel,
+    preview_width: f32,
+    timeline_height: f32,
+    resizing: Option<bool>,
+    revision: u64,
+    cue_page: usize,
+    track_input: Entity<FluentTextInput>,
+    shift_input: Entity<FluentTextInput>,
+    delivery: Delivery,
     _subs: Vec<Subscription>,
 }
 
@@ -58,7 +69,8 @@ impl SubtitleEditorWindow {
     }
 
     fn open_now(state: Arc<Mutex<AppState>>, cx: &mut App) {
-        if let Some(existing) = state.lock().editor_win {
+        let handle = state.lock().editor_win;
+        if let Some(existing) = handle {
             if existing
                 .update(cx, |_, win, _| crate::platform::focus_window_async(win))
                 .is_ok()
@@ -94,9 +106,15 @@ impl SubtitleEditorWindow {
                 apply_fluent_window_backdrop(window, is_dark, mica);
 
                 cx.new(|cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
                     let st_close = Arc::clone(&state_clone);
                     cx.on_release(move |_, _| {
-                        st_close.lock().editor_win = None;
+                        let mut s = st_close.lock();
+                        s.editor_win = None;
+                        s.editor.home = true;
+                        s.editor.clock = None;
+                        s.editor.player.pause();
                     })
                     .detach();
                     let (t0, tl0) = {
@@ -110,9 +128,8 @@ impl SubtitleEditorWindow {
                         )
                     };
 
-                    let text_input = cx.new(|cx| {
-                        FluentTextInput::new(t0, "Original subtitle text...", false, cx)
-                    });
+                    let text_input = cx
+                        .new(|cx| FluentTextInput::new(t0, "Original subtitle text...", false, cx));
                     let tl_input = cx.new(|cx| {
                         FluentTextInput::new(tl0, "Translated subtitle text...", false, cx)
                     });
@@ -128,7 +145,7 @@ impl SubtitleEditorWindow {
                                     seg.text = v.clone();
                                 }
                             }
-                            cx.notify();
+                            drop(s);cx.notify();
                         },
                     ));
                     subs.push(cx.subscribe(
@@ -145,24 +162,36 @@ impl SubtitleEditorWindow {
                                     };
                                 }
                             }
-                            cx.notify();
+                            drop(s);cx.notify();
                         },
                     ));
 
                     // Smooth playhead animation while audio is playing
-                    cx.spawn(async move |weak, cx| loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(50))
-                            .await;
-                        let ok = weak
-                            .update(cx, |this, cx| {
-                                if this.state.lock().editor.player.is_playing() {
-                                    cx.notify();
-                                }
-                            })
-                            .is_ok();
-                        if !ok {
-                            break;
+                    cx.spawn(async move |weak, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                            let ok = weak
+                                .update(cx, |this, cx| {
+                                    let (running, changed) = {
+                                        let mut s = this.state.lock();
+                                        let ed = &mut s.editor;
+                                        let playing = ed.clock.is_some();
+                                        ed.tick(std::time::Instant::now());
+                                        (playing, ed.revision != this.revision)
+                                    };
+                                    if changed {
+                                        this.refresh_inputs(cx);
+                                    }
+                                    if running || changed || this.delivery.needs_refresh() {
+                                        cx.notify();
+                                    }
+                                })
+                                .is_ok();
+                            if !ok {
+                                break;
+                            }
                         }
                     })
                     .detach();
@@ -177,6 +206,17 @@ impl SubtitleEditorWindow {
                         drag_mode: None,
                         snap_enabled: true,
                         snap_guide_ms: None,
+                        focus,
+                        panel: Panel::Edit,
+                        preview_width: 520.0,
+                        timeline_height: 220.0,
+                        resizing: None,
+                        revision: u64::MAX,
+                        cue_page: 0,
+                        track_input: cx.new(|cx| FluentTextInput::new("", "Track name", false, cx)),
+                        shift_input: cx
+                            .new(|cx| FluentTextInput::new("250", "Offset in ms", false, cx)),
+                        delivery: Delivery::default(),
                         _subs: subs,
                     }
                 })
@@ -185,7 +225,14 @@ impl SubtitleEditorWindow {
         .detach();
     }
 
-    fn snap_ms(&self, candidate: u64, skip_idx: usize, duration_ms: u64, playhead_ms: u64, segs: &[Segment]) -> (u64, Option<u64>) {
+    fn snap_ms(
+        &self,
+        candidate: u64,
+        skip_idx: usize,
+        duration_ms: u64,
+        playhead_ms: u64,
+        segs: &[Segment],
+    ) -> (u64, Option<u64>) {
         if !self.snap_enabled {
             return (candidate.min(duration_ms), None);
         }
@@ -294,6 +341,7 @@ impl SubtitleEditorWindow {
     }
 
     fn select_cue_opt_seek(&mut self, idx: usize, seek: bool, cx: &mut Context<Self>) {
+        self.cue_page = idx / 100;
         let (orig, tl) = {
             let mut s = self.state.lock();
             s.editor.selected_index = Some(idx);
@@ -310,7 +358,8 @@ impl SubtitleEditorWindow {
                 (String::new(), String::new())
             }
         };
-        self.text_input.update(cx, |inp, cx| inp.set_value(orig, cx));
+        self.text_input
+            .update(cx, |inp, cx| inp.set_value(orig, cx));
         self.tl_input.update(cx, |inp, cx| inp.set_value(tl, cx));
         cx.notify();
     }
@@ -336,36 +385,10 @@ impl Render for SubtitleEditorWindow {
             is_playing,
             audio_loaded,
             zoom,
-            batch_opts,
             has_live_segs,
         ) = {
             let s = self.state.lock();
-            let pos = if s.editor.audio_loaded && s.editor.player.is_playing() {
-                s.editor.player.position_ms()
-            } else {
-                s.editor.playhead_ms
-            };
-            let b_opts: Vec<DropdownOption> = s
-                .batch_queue
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| item.transcript.is_some())
-                .map(|(i, item)| {
-                    let fname = std::path::Path::new(&item.path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| item.path.clone());
-                    DropdownOption::with_sub(
-                        i.to_string(),
-                        fname,
-                        format!("{} cues", item.segments_count),
-                        s.editor.media_filename.as_deref()
-                            == std::path::Path::new(&item.path)
-                                .file_name()
-                                .and_then(|n| n.to_str()),
-                    )
-                })
-                .collect();
+            let pos = s.editor.playhead_ms;
             (
                 s.config.theme,
                 s.config.enable_mica_backdrop,
@@ -377,10 +400,9 @@ impl Render for SubtitleEditorWindow {
                 s.editor.selected_index,
                 !s.editor.undo_stack.is_empty(),
                 !s.editor.redo_stack.is_empty(),
-                s.editor.player.is_playing(),
+                s.editor.clock.is_some(),
                 s.editor.audio_loaded,
                 s.editor.timeline_zoom,
-                b_opts,
                 !s.live_transcript.segments.is_empty(),
             )
         };
@@ -392,6 +414,32 @@ impl Render for SubtitleEditorWindow {
         self.tl_input
             .update(cx, |i, _| i.set_theme_mode(theme_mode));
 
+        for input in [&self.track_input, &self.shift_input] {
+            input.update(cx, |i, _| i.set_theme_mode(theme_mode));
+        }
+        if self.state.lock().editor.home {
+            return self.home_page(t, cx).into_any_element();
+        }
+        let vw = f32::from(window.viewport_size().width);
+        let vh = f32::from(window.viewport_size().height);
+        let preview_width = self.preview_width.clamp(365.0, (vw - 425.0).max(365.0));
+        let timeline_height = self.timeline_height.clamp(165.0, (vh - 445.0).max(165.0));
+        let name = transcript.track_name.clone();
+        let secondary = transcript
+            .other_tracks
+            .iter()
+            .map(|tr| {
+                (
+                    tr.name.clone(),
+                    tr.segments
+                        .iter()
+                        .map(|s| (s.start_ms, s.end_ms))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let extra_h = ((timeline_height - 155.0) / secondary.len().max(1) as f32).clamp(3.0, 24.0);
+        let extra_count = secondary.len();
         // Find active subtitle at current playhead for the Cinema Preview Stage
         let active_cue = transcript
             .segments
@@ -422,7 +470,7 @@ impl Render for SubtitleEditorWindow {
                             .max_w(px(380.0))
                             .text_xs()
                             .text_color(t.text_muted)
-                            .child("Import an audio/video file, open a subtitle file (.srt, .vtt, .json), or choose a finished file from Batch Process."),
+                            .child("Import an audio/video file, open a subtitle file (.srt, .vtt, .json), or add a cue at the playhead."),
                     )
                     .when(has_live_segs, |d| {
                         d.child(
@@ -445,7 +493,7 @@ impl Render for SubtitleEditorWindow {
                                     } else {
                                         Some(0)
                                     };
-                                    s.editor.transcript = live;
+                                    s.editor.transcript = live;s.editor.changed();drop(s);
                                     cx.notify();
                                 }))
                                 .child("Load Current Live Session"),
@@ -453,7 +501,15 @@ impl Render for SubtitleEditorWindow {
                     }),
             );
         }
-        for (idx, seg) in transcript.segments.iter().enumerate() {
+        let total = transcript.segments.len();
+        self.cue_page = self.cue_page.min(total.saturating_sub(1) / 100);
+        for (idx, seg) in transcript
+            .segments
+            .iter()
+            .enumerate()
+            .skip(self.cue_page * 100)
+            .take(100)
+        {
             let selected = selected_idx == Some(idx);
             let cps = seg.chars_per_second();
             let cps_color = if cps > 22.0 {
@@ -472,11 +528,22 @@ impl Render for SubtitleEditorWindow {
             table_rows = table_rows.child(
                 div()
                     .id(SharedString::from(format!("nle-row-{idx}")))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                            this.select_cue_opt_seek(idx, false, cx);
+                            this.context_menu(Some(idx), e.position, w, cx);
+                        }),
+                    )
                     .px(px(10.0))
                     .py(px(7.0))
                     .border_b_1()
                     .border_color(t.border_subtle)
-                    .bg(if selected { rgba(0x22d3ee18) } else { t.bg_input })
+                    .bg(if selected {
+                        rgba(0x22d3ee18)
+                    } else {
+                        t.bg_input
+                    })
                     .hover(move |s| s.bg(t.bg_control))
                     .cursor_pointer()
                     .flex()
@@ -563,7 +630,8 @@ impl Render for SubtitleEditorWindow {
         let sel_paint = selected_idx;
         let snap_paint = self.snap_guide_ms;
         let bounds_slot = Arc::clone(&self.timeline_bounds);
-        let track_min_w = (f32::from(window.viewport_size().width) - 160.0).max(600.0) * zoom.clamp(1.0, 12.0);
+        let track_min_w =
+            (f32::from(window.viewport_size().width) - 160.0).max(600.0) * zoom.clamp(1.0, 12.0);
         let timeline_canvas = canvas(
             move |bounds, _window, _cx| {
                 *bounds_slot.lock() = Some(bounds);
@@ -574,9 +642,8 @@ impl Render for SubtitleEditorWindow {
                 let w = f32::from(bounds.size.width).max(1.0);
                 let h = f32::from(bounds.size.height).max(1.0);
                 let ox = f32::from(origin.x);
-                let ms_to_x = |ms: u64| -> f32 {
-                    ox + ((ms as f32 / dur_paint as f32).clamp(0.0, 1.0) * w)
-                };
+                let ms_to_x =
+                    |ms: u64| -> f32 { ox + ((ms as f32 / dur_paint as f32).clamp(0.0, 1.0) * w) };
 
                 // Track backgrounds: Ruler (0..22), Orig Sub (26..60), TL Sub (64..96), Waveform (102..h)
                 let ruler_h = 22.0;
@@ -584,7 +651,24 @@ impl Render for SubtitleEditorWindow {
                 let t1_h = 34.0;
                 let t2_y = 64.0;
                 let t2_h = 32.0;
-                let wf_y = 102.0;
+                let wf_y = 102.0 + extra_count as f32 * extra_h;
+                for (i, (_, blocks)) in secondary.iter().enumerate() {
+                    for &(start, end) in blocks {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(
+                                    px(ms_to_x(start)),
+                                    origin.y + px(101.0 + i as f32 * extra_h),
+                                ),
+                                size(
+                                    px((ms_to_x(end) - ms_to_x(start)).max(2.0)),
+                                    px(extra_h - 2.0),
+                                ),
+                            ),
+                            t.accent.opacity(0.45),
+                        ));
+                    }
+                }
                 let wf_h = (h - wf_y - 6.0).max(24.0);
 
                 // Track lane dividers
@@ -594,7 +678,11 @@ impl Render for SubtitleEditorWindow {
                             point(origin.x, px(f32::from(origin.y) + y)),
                             size(bounds.size.width, px(1.0)),
                         ),
-                        if t.is_dark { rgb(0x323232) } else { rgb(0xd8d8d8) },
+                        if t.is_dark {
+                            rgb(0x323232)
+                        } else {
+                            rgb(0xd8d8d8)
+                        },
                     ));
                 }
 
@@ -609,7 +697,11 @@ impl Render for SubtitleEditorWindow {
                             point(px(x), px(f32::from(origin.y) + ruler_h - tick_h)),
                             size(px(1.0), px(tick_h)),
                         ),
-                        if is_major { rgb(0x707070) } else { rgb(0x4a4a4a) },
+                        if is_major {
+                            rgb(0x707070)
+                        } else {
+                            rgb(0x4a4a4a)
+                        },
                     ));
                 }
 
@@ -626,7 +718,11 @@ impl Render for SubtitleEditorWindow {
                             size(px(bw), px(t1_h)),
                         ),
                         px(4.0),
-                        if is_sel { rgba(0x22d3ee5c) } else { rgba(0x3b82f644) },
+                        if is_sel {
+                            rgba(0x22d3ee5c)
+                        } else {
+                            rgba(0x3b82f644)
+                        },
                         px(if is_sel { 1.5 } else { 1.0 }),
                         if is_sel { rgb(0x22d3ee) } else { rgb(0x60a5fa) },
                         BorderStyle::Solid,
@@ -634,7 +730,11 @@ impl Render for SubtitleEditorWindow {
 
                     // Visible left/right edge trim handles for selected or wide cues
                     if bw >= 16.0 {
-                        let grip_col = if is_sel { rgb(0xffffff) } else { rgba(0xffffff66) };
+                        let grip_col = if is_sel {
+                            rgb(0xffffff)
+                        } else {
+                            rgba(0xffffff66)
+                        };
                         let gw = if is_sel { 4.0 } else { 2.5 };
                         window.paint_quad(fill(
                             Bounds::new(
@@ -652,16 +752,28 @@ impl Render for SubtitleEditorWindow {
                         ));
                     }
 
-                    if seg.translated_text.as_deref().is_some_and(|s| !s.is_empty()) {
+                    if seg
+                        .translated_text
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty())
+                    {
                         window.paint_quad(quad(
                             Bounds::new(
                                 point(px(x1), px(f32::from(origin.y) + t2_y)),
                                 size(px(bw), px(t2_h)),
                             ),
                             px(4.0),
-                            if is_sel { rgba(0x4ade804c) } else { rgba(0x22c55e30) },
+                            if is_sel {
+                                rgba(0x4ade804c)
+                            } else {
+                                rgba(0x22c55e30)
+                            },
                             px(if is_sel { 1.5 } else { 1.0 }),
-                            if is_sel { rgb(0x4ade80) } else { rgba(0x4ade8088) },
+                            if is_sel {
+                                rgb(0x4ade80)
+                            } else {
+                                rgba(0x4ade8088)
+                            },
                             BorderStyle::Solid,
                         ));
                     }
@@ -708,14 +820,32 @@ impl Render for SubtitleEditorWindow {
         .h_full();
 
         div()
-            .id("nle-root")
+            .id("nle-root").track_focus(&self.focus)
+            .on_key_down(cx.listener(|this,e:&KeyDownEvent,_,cx|{
+                let k=&e.keystroke;
+                if k.modifiers.control || k.modifiers.platform{
+                    let mut s=this.state.lock();
+                    let z=&mut s.editor.timeline_zoom;
+                    *z=match k.key.as_str(){
+                        "+"|"="|"add"=>(*z*1.5).min(12.0),
+                        "-"|"subtract"=>(*z/1.5).max(1.0),
+                        "0"=>1.0,_=>return,
+                    };
+                    drop(s);cx.stop_propagation();cx.notify();
+                }
+            }))
             .size_full()
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
             .flex_col()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if this.drag_mode.is_some() {
+                if let Some(vertical)=this.resizing{
+                    if !ev.dragging(){this.resizing=None;return;}
+                    if vertical{this.preview_width=f32::from(ev.position.x)-12.0;}
+                    else{this.timeline_height=f32::from(window.viewport_size().height-ev.position.y)-10.0;}
+                    cx.notify();
+                }else if this.drag_mode.is_some() {
                     this.apply_timeline_drag(f32::from(ev.position.x), cx);
                 } else {
                     handle_scrollbar_drag_move(ev, window);
@@ -724,6 +854,7 @@ impl Render for SubtitleEditorWindow {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.resizing=None;
                     end_scrollbar_drag();
                     if this.drag_mode.take().is_some() {
                         this.snap_guide_ms = None;
@@ -731,337 +862,9 @@ impl Render for SubtitleEditorWindow {
                     }
                 }),
             )
-            // Top NLE Command Bar
-            .child(
-                div()
-                    .h(px(44.0))
-                    .px(px(12.0))
-                    .bg(t.bg_window)
-                    .border_b_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                fluent_btn(t, true)
-                                    .id("nle-import-media")
-                                    .on_click(cx.listener(|this, _, _, _| {
-                                        let st = this.state.clone();
-                                        std::thread::spawn(move || {
-                                            if let Some(path) = rfd::FileDialog::new()
-                                                .set_title("Import Audio or Video File")
-                                                .add_filter(
-                                                    "Audio & Video",
-                                                    &[
-                                                        "mp4", "mkv", "webm", "avi", "mov", "opus",
-                                                        "mp3", "wav", "flac", "ogg", "m4a",
-                                                    ],
-                                                )
-                                                .pick_file()
-                                            {
-                                                match decode_file_to_16khz_mono(&path) {
-                                                    Ok(dec) => {
-                                                        let mut s = st.lock();
-                                                        let out_dev = s
-                                                            .config
-                                                            .audio
-                                                            .preferred_output_device
-                                                            .clone();
-                                                        let _ = s.editor.player.load_pcm(
-                                                            &dec.pcm_16khz,
-                                                            dec.sample_rate,
-                                                            out_dev.as_deref(),
-                                                        );
-                                                        s.editor.audio_loaded = true;
-                                                        s.editor.waveform_peaks = dec.peaks;
-                                                        s.editor.duration_ms =
-                                                            dec.duration_ms.max(1000);
-                                                        s.editor.media_filename = path
-                                                            .file_name()
-                                                            .map(|f| {
-                                                                f.to_string_lossy().to_string()
-                                                            });
-                                                        s.set_notice(
-                                                            InfoSeverity::Success,
-                                                            format!(
-                                                                "Loaded media {}",
-                                                                path.display()
-                                                            ),
-                                                        );
-                                                        s.notify_ui();
-                                                    }
-                                                    Err(e) => {
-                                                        let mut s = st.lock();
-                                                        s.set_notice(
-                                                            InfoSeverity::Error,
-                                                            format!("Media decode failed: {e}"),
-                                                        );
-                                                        s.notify_ui();
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    }))
-                                    .child(fluent_icon("waveform", 14.0, t.accent_text))
-                                    .child("Import Audio / Video"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-import-sub")
-                                    .on_click(cx.listener(|this, _, _, _| {
-                                        let st = this.state.clone();
-                                        std::thread::spawn(move || {
-                                            if let Some(path) = rfd::FileDialog::new()
-                                                .set_title(
-                                                    "Import Subtitle File (.srt, .vtt, .json)",
-                                                )
-                                                .add_filter(
-                                                    "Subtitles & JSON",
-                                                    &["srt", "vtt", "json"],
-                                                )
-                                                .pick_file()
-                                            {
-                                                if let Ok(raw) = std::fs::read_to_string(&path) {
-                                                    let ext = path
-                                                        .extension()
-                                                        .map(|e| {
-                                                            e.to_string_lossy().to_lowercase()
-                                                        })
-                                                        .unwrap_or_default();
-                                                    let title = path
-                                                        .file_stem()
-                                                        .map(|x| x.to_string_lossy().to_string())
-                                                        .unwrap_or_else(|| "Imported".into());
-                                                    let loaded = match ext.as_str() {
-                                                        "json" => {
-                                                            Transcript::from_json_compat(&raw).ok()
-                                                        }
-                                                        "vtt" => Some(import_vtt(&raw, title)),
-                                                        _ => Some(import_srt(&raw, title)),
-                                                    };
-                                                    if let Some(tr) = loaded {
-                                                        let max_end = tr
-                                                            .segments
-                                                            .iter()
-                                                            .map(|x| x.end_ms)
-                                                            .max()
-                                                            .unwrap_or(10_000);
-                                                        let mut s = st.lock();
-                                                        s.editor.push_undo();
-                                                        s.editor.duration_ms = s
-                                                            .editor
-                                                            .duration_ms
-                                                            .max(max_end + 1000);
-                                                        s.editor.transcript = tr;
-                                                        s.editor.selected_index = Some(0);
-                                                        s.notify_ui();
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    }))
-                                    .child(fluent_icon("folder", 14.0, t.text_primary))
-                                    .child("Import Subtitle"),
-                            )
-                            .child({
-                                let has_batch = !batch_opts.is_empty();
-                                let b_lbl = if has_batch {
-                                    format!("Batch Results ({})", batch_opts.len())
-                                } else {
-                                    "Batch Results (0)".into()
-                                };
-                                let b_opts_click = batch_opts.clone();
-                                let trig = combo_trigger_with_leading(
-                                    t,
-                                    Some(
-                                        fluent_icon(
-                                            "batch",
-                                            13.0,
-                                            if has_batch { t.accent } else { t.text_muted },
-                                        )
-                                        .into_any_element(),
-                                    ),
-                                    b_lbl,
-                                    false,
-                                )
-                                .id("nle-batch-cb")
-                                .w(px(164.0))
-                                .h(px(30.0))
-                                .when(!has_batch, |d| d.opacity(0.55).cursor_default())
-                                .when(has_batch, |d| {
-                                    d.on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                            cx.stop_propagation();
-                                            let st = this.state.clone();
-                                            let st_cb = st.clone();
-                                            DropdownPopupWindow::open(
-                                                st,
-                                                DropdownRequest {
-                                                    screen_origin: popup_anchor_below_click(
-                                                        win,
-                                                        ev.position,
-                                                        280.0,
-                                                    ),
-                                                    width: 280.0,
-                                                    max_height: 280.0,
-                                                    searchable: true,
-                                                    options: b_opts_click.clone(),
-                                                    on_select: Arc::new(move |idx_str| {
-                                                        if let Ok(idx) = idx_str.parse::<usize>() {
-                                                            st_cb
-                                                                .lock()
-                                                                .load_batch_item_into_editor(idx);
-                                                        }
-                                                    }),
-                                                },
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                });
-                                with_fluent_tooltip(
-                                    trig,
-                                    t,
-                                    if has_batch {
-                                        "Load a completed Batch Process file directly into the Subtitle Editor"
-                                    } else {
-                                        "No completed batch files yet — run files on the Batch Process page first"
-                                    },
-                                    !has_batch,
-                                )
-                            })
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-shift-minus")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.editor.push_undo();
-                                        s.editor.transcript.shift_all(-250);
-                                        cx.notify();
-                                    }))
-                                    .child("Shift -250ms"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-shift-plus")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.editor.push_undo();
-                                        s.editor.transcript.shift_all(250);
-                                        cx.notify();
-                                    }))
-                                    .child("Shift +250ms"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-split")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        if let Some(idx) = s.editor.selected_index {
-                                            if let Some(seg) = s.editor.transcript.segments.get(idx) {
-                                                let mid = (seg.start_ms + seg.end_ms) / 2;
-                                                s.editor.push_undo();
-                                                s.editor.transcript.split_segment(idx, mid);
-                                            }
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(fluent_icon("split", 13.0, t.text_primary))
-                                    .child("Split"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-merge")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        if let Some(idx) = s.editor.selected_index {
-                                            s.editor.push_undo();
-                                            s.editor.transcript.merge_with_next(idx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(fluent_icon("merge", 13.0, t.text_primary))
-                                    .child("Merge"),
-                            )
-                            .child(
-                                toolbar_icon_btn(t, "undo", false)
-                                    .id("nle-undo")
-                                    .opacity(if can_undo { 1.0 } else { 0.45 })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.lock().editor.undo();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                toolbar_icon_btn(t, "redo", false)
-                                    .id("nle-redo")
-                                    .opacity(if can_redo { 1.0 } else { 0.45 })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.lock().editor.redo();
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-exp-srt")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        export_from_editor(this, ExportFormat::Srt);
-                                        cx.notify();
-                                    }))
-                                    .child(fluent_icon("export", 13.0, t.text_primary))
-                                    .child("SRT"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-exp-vtt")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        export_from_editor(this, ExportFormat::Vtt);
-                                        cx.notify();
-                                    }))
-                                    .child("VTT"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-exp-ass")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        export_from_editor(this, ExportFormat::Ass);
-                                        cx.notify();
-                                    }))
-                                    .child("ASS"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("nle-exp-lrc")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        export_from_editor(this, ExportFormat::Lrc);
-                                        cx.notify();
-                                    }))
-                                    .child("LRC"),
-                            )
-                            .child(
-                                fluent_btn(t, true)
-                                    .id("nle-exp-json")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        export_from_editor(this, ExportFormat::Json);
-                                        cx.notify();
-                                    }))
-                                    .child("Save Project"),
-                            ),
-                    ),
-            )
+            .child(self.commands(t,can_undo,can_redo,cx))
+            .when(self.panel==Panel::Deliver,|d|d.child(self.delivery_page(t,cx)))
+            .when(self.panel!=Panel::Deliver,|d|d
             // Upper Split Workspace: Left Cinema Preview & Inspector | Right Cue Table
             .child(
                 div()
@@ -1073,7 +876,7 @@ impl Render for SubtitleEditorWindow {
                     // Left: Cinema Stage + Transport + Selected Cue Inspector
                     .child(
                         div()
-                            .w(px(520.0))
+                            .w(px(preview_width)).flex_shrink_0()
                             .h_full()
                             .flex()
                             .flex_col()
@@ -1082,7 +885,7 @@ impl Render for SubtitleEditorWindow {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_h(px(210.0))
+                                    .min_h(px(68.0))
                                     .rounded(px(6.0))
                                     .bg(rgb(0x111111))
                                     .border_1()
@@ -1159,16 +962,7 @@ impl Render for SubtitleEditorWindow {
                                                 fluent_btn(t, is_playing)
                                                     .id("nle-play")
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        let s = this.state.lock();
-                                                        if s.editor.audio_loaded {
-                                                            if s.editor.player.is_playing() {
-                                                                s.editor.player.pause();
-                                                            } else {
-                                                                let pos = s.editor.playhead_ms;
-                                                                s.editor.player.seek_ms(pos);
-                                                                s.editor.player.play();
-                                                            }
-                                                        }
+                                                        this.state.lock().editor.toggle_playback();
                                                         cx.notify();
                                                     }))
                                                     .child(fluent_icon(
@@ -1208,7 +1002,7 @@ impl Render for SubtitleEditorWindow {
                                         div()
                                             .text_size(px(11.0))
                                             .text_color(if audio_loaded { t.success } else { t.text_muted })
-                                            .child(if audio_loaded { "Audio synced" } else { "No audio loaded" }),
+                                            .child(if audio_loaded { "Audio synced" } else { "Silent preview" }),
                                     ),
                             )
                             // Selected Cue Inspector
@@ -1286,6 +1080,7 @@ impl Render for SubtitleEditorWindow {
                                     .child(self.tl_input.clone()),
                             ),
                     )
+                    .child(self.splitter(t,true,cx))
                     // Right: Dense Fluent Cue Table
                     .child(
                         group_box(t)
@@ -1364,13 +1159,19 @@ impl Render for SubtitleEditorWindow {
                                             .child(table_rows),
                                     )
                                     .child(fluent_v_scrollbar(t, &self.cue_scroll)),
-                            ),
+                            )
+                            .when(total>100,|d|d.child(fluent_pagination_bar(t,"cues",self.cue_page,100,total,
+                                cx.listener(|a,_,_,cx|{a.cue_page=0;cx.notify();}),
+                                cx.listener(|a,_,_,cx|{a.cue_page=a.cue_page.saturating_sub(1);cx.notify();}),
+                                cx.listener(|a,_,_,cx|{a.cue_page+=1;cx.notify();}),
+                                cx.listener(move |a,_,_,cx|{a.cue_page=total.saturating_sub(1)/100;cx.notify();})))) ,
                     ),
             )
+            .child(self.splitter(t,false,cx))
             // Bottom Full-Width Multi-Track NLE Timeline (GPU canvas())
             .child(
                 div()
-                    .h(px(205.0))
+                    .h(px(timeline_height)).flex_shrink_0()
                     .mx(px(10.0))
                     .mb(px(10.0))
                     .rounded(px(6.0))
@@ -1501,7 +1302,7 @@ impl Render for SubtitleEditorWindow {
                                     .items_center()
                                     .text_xs()
                                     .text_color(t.text_secondary)
-                                    .child("S1 · Original (drag)"),
+                                    .truncate().child(name),
                             )
                             .child(
                                 div()
@@ -1513,8 +1314,13 @@ impl Render for SubtitleEditorWindow {
                                     .items_center()
                                     .text_xs()
                                     .text_color(t.accent)
-                                    .child("S2 · Translated"),
+                                    .child("Translation"),
                             )
+                            .children(transcript.other_tracks.iter().enumerate().map(|(i,tr)|{
+                                div().id(("track",i)).h(px(extra_h)).overflow_hidden().text_xs().px(px(8.0))
+                                    .cursor_pointer().hover(move|d|d.bg(t.bg_control_hover)).child(tr.name.clone())
+                                    .on_click(cx.listener(move|this,_,_,cx|{this.activate(i,cx);}))
+                            }))
                             .child(
                                 div()
                                     .flex_1()
@@ -1523,7 +1329,7 @@ impl Render for SubtitleEditorWindow {
                                     .items_center()
                                     .text_xs()
                                     .text_color(t.text_muted)
-                                    .child("A1 · Waveform"),
+                                    .child(format!("A{} · Waveform",self.state.lock().editor.audio_index+1)),
                             ),
                     )
                     // Interactive Zoomable/Scrollable GPU Canvas Track Area
@@ -1537,6 +1343,9 @@ impl Render for SubtitleEditorWindow {
                             .child(
                                 div()
                                     .id("nle-timeline-area")
+                                    .on_mouse_down(MouseButton::Right,cx.listener(|this,e:&MouseDownEvent,w,cx|{
+                                        this.timeline_menu(e.position,w,cx);
+                                    }))
                                     .size_full()
                                     .overflow_x_scroll()
                                     .track_scroll(&self.timeline_scroll)
@@ -1557,6 +1366,10 @@ impl Render for SubtitleEditorWindow {
                                             let target_ms = (rel * dur as f32).round() as u64;
 
                                             // Check hit on S1 (26..60) or S2 (64..96) cue lanes for move / trim
+                                            if local_y>=101.0 && local_y<101.0+extra_h*extra_count as f32{
+                                                this.activate(((local_y-101.0)/extra_h) as usize,cx);
+                                                return;
+                                            }
                                             let on_cue_lane = (24.0..=62.0).contains(&local_y)
                                                 || (62.0..=98.0).contains(&local_y);
                                             let mut select_idx = None;
@@ -1619,7 +1432,7 @@ impl Render for SubtitleEditorWindow {
                             )
                             .child(fluent_h_scrollbar(t, &self.timeline_scroll)),
                     ),
-            )
+            )).into_any_element()
     }
 }
 
@@ -1645,19 +1458,5 @@ fn nudge_selected(win: &SubtitleEditorWindow, start_delta: i64, end_delta: i64) 
                 seg.end_ms = seg.end_ms.saturating_add(end_delta as u64);
             }
         }
-    }
-}
-
-fn export_from_editor(win: &SubtitleEditorWindow, fmt: ExportFormat) {
-    let mut s = win.state.lock();
-    if fmt == ExportFormat::Json {
-        s.sync_editor_to_active_project();
-    }
-    let dir = s.paths.exports_dir.clone();
-    let tr = s.editor.transcript.clone();
-    let stem = tr.title.replace([' ', '/', '\\', ':'], "_");
-    match export_transcript_to_file(&tr, &dir, &stem, fmt, &ExportOptions::default()) {
-        Ok(p) => s.set_notice(InfoSeverity::Success, format!("Exported -> {}", p.display())),
-        Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),
     }
 }

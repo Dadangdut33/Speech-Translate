@@ -1,0 +1,1198 @@
+use super::*;
+use crate::state::EditorState;
+use std::path::PathBuf;
+
+#[derive(PartialEq, Clone, Copy)]
+pub(super) enum Panel {
+    Edit,
+    Tracks,
+    Tools,
+    Deliver,
+}
+
+struct Job {
+    transcript: Transcript,
+    options: ExportOptions,
+    formats: Vec<ExportFormat>,
+    dir: PathBuf,
+    status: String,
+    progress: usize,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: Vec<Job>,
+    running: bool,
+    dirty: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Delivery {
+    queue: Arc<Mutex<Queue>>,
+    formats: Option<Vec<ExportFormat>>,
+    options: ExportOptions,
+    dir: Arc<Mutex<Option<PathBuf>>>,
+    scroll: ScrollHandle,
+    page: usize,
+}
+
+impl Delivery {
+    pub(super) fn needs_refresh(&self) -> bool {
+        let mut q = self.queue.lock();
+        std::mem::take(&mut q.dirty)
+    }
+
+    fn start(&self) {
+        let queue = self.queue.clone();
+        {
+            let mut q = queue.lock();
+            if q.running {
+                return;
+            }
+            q.running = true;
+        }
+        std::thread::spawn(move || {
+            loop {
+                let (idx, tr, opts, formats, dir) = {
+                    let mut q = queue.lock();
+                    let Some(idx) = q.jobs.iter().position(|j| j.status == "Queued") else {
+                        q.running = false;
+                        q.dirty = true;
+                        return;
+                    };
+                    q.dirty = true;
+                    let j = &mut q.jobs[idx];
+                    j.status = "Writing".into();
+                    (
+                        idx,
+                        j.transcript.clone(),
+                        j.options.clone(),
+                        j.formats.clone(),
+                        j.dir.clone(),
+                    )
+                };
+                let stem = format!("{} - {}", tr.title, tr.track_name).replace(
+                    ['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\n', '\r'],
+                    "_",
+                );
+                let mut error = None;
+                for fmt in formats {
+                    match export_transcript_to_file(&tr, &dir, &stem, fmt, &opts) {
+                        Ok(_) => {
+                            let mut q = queue.lock();
+                            q.jobs[idx].progress += 1;
+                            q.dirty = true;
+                        }
+                        Err(e) => {
+                            error = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+                let mut q = queue.lock();
+                q.jobs[idx].status = error.unwrap_or_else(|| "Complete".into());
+                q.dirty = true;
+            }
+        });
+    }
+}
+
+impl SubtitleEditorWindow {
+    pub(super) fn refresh_inputs(&mut self, cx: &mut Context<Self>) {
+        let (idx, name, a, b) = {
+            let s = self.state.lock();
+            let ed = &s.editor;
+            self.revision = ed.revision;
+            let seg = ed
+                .selected_index
+                .and_then(|i| ed.transcript.segments.get(i));
+            (
+                ed.selected_index,
+                ed.transcript.track_name.clone(),
+                seg.map(|s| s.text.clone()).unwrap_or_default(),
+                seg.and_then(|s| s.translated_text.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        self.cue_page = idx.unwrap_or(0) / 100;
+        for (input, value) in [
+            (&self.track_input, name),
+            (&self.text_input, a),
+            (&self.tl_input, b),
+        ] {
+            if input.read(cx).value() != value {
+                input.update(cx, |i, cx| i.set_value(value, cx));
+            }
+        }
+    }
+
+    pub(super) fn home_page(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+        let (projects, title) = {
+            let s = self.state.lock();
+            (
+                s.media_projects.iter().take(6).cloned().collect::<Vec<_>>(),
+                s.editor.transcript.title.clone(),
+            )
+        };
+        div()
+            .size_full()
+            .bg(t.bg_window)
+            .text_color(t.text_primary)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(760.0))
+                    .max_w_full()
+                    .p(px(24.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Subtitle Editor"),
+                    )
+                    .child(
+                        div().text_sm().text_color(t.text_secondary).child(
+                            "Start with subtitles alone or attach audio or video for timing.",
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.0))
+                            .child(
+                                fluent_btn(t, true)
+                                    .id("resume")
+                                    .child("Continue editing")
+                                    .on_click(cx.listener(|a, _, _, cx| {
+                                        a.state.lock().editor.home = false;
+                                        a.panel = Panel::Edit;
+                                        a.refresh_inputs(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("new")
+                                    .child("New project")
+                                    .on_click(cx.listener(|a, _, _, cx| {
+                                        {
+                                            let mut s = a.state.lock();
+                                            s.editor = EditorState {
+                                                home: false,
+                                                duration_ms: 30000,
+                                                ..Default::default()
+                                            };
+                                            s.active_editor_project_id = None;
+                                        }
+                                        a.panel = Panel::Edit;
+                                        a.refresh_inputs(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("open")
+                                    .child("Open subtitles...")
+                                    .on_click(cx.listener(|a, _, _, _| a.import_subtitles(true))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child(format!("Current session    {title}")),
+                    )
+                    .child(section_label(t, "RECENT HUB PROJECTS"))
+                    .when(projects.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .text_color(t.text_muted)
+                                .child("Imported files and completed batch jobs will appear here."),
+                        )
+                    })
+                    .children(projects.into_iter().map(|p| {
+                        div()
+                            .id(SharedString::from(p.id.clone()))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .bg(t.bg_card)
+                            .p(px(14.0))
+                            .rounded(px(6.0))
+                            .text_sm()
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(t.bg_control_hover))
+                            .child(fluent_icon("editor", 16.0, t.accent))
+                            .child(div().flex_1().min_w(px(0.0)).truncate().child(p.title))
+                            .child(div().text_xs().text_color(t.text_secondary).child(format!(
+                                "{} cues    ·    {}",
+                                p.cue_count,
+                                p.status.label()
+                            )))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                if a.state.lock().open_media_project_in_editor(&p.id) {
+                                    AppState::load_project_media_in_background(
+                                        a.state.clone(),
+                                        p.id.clone(),
+                                    );
+                                    a.panel = Panel::Edit;
+                                    a.refresh_inputs(cx);
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+    }
+
+    fn import_subtitles(&self, new: bool) {
+        let st = self.state.clone();
+        let expected = st.lock().editor.transcript.id;
+        std::thread::spawn(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Subtitles", &["srt", "vtt", "json"])
+                .pick_file()
+            else {
+                return;
+            };
+            let title = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let tr = std::fs::read_to_string(&path).ok().and_then(|raw| {
+                match path.extension()?.to_str()?.to_lowercase().as_str() {
+                    "json" => Transcript::from_json_compat(&raw).ok(),
+                    "vtt" => Some(import_vtt(&raw, title.clone())),
+                    _ => Some(import_srt(&raw, title.clone())),
+                }
+            });
+            let mut s = st.lock();
+            if s.editor.transcript.id != expected {
+                return;
+            }
+            let Some(tr) = tr else {
+                s.editor.message = "Unable to read subtitles.".into();
+                s.editor.changed();
+                s.set_notice(InfoSeverity::Error, "Unable to read subtitles.");
+                return;
+            };
+            if new {
+                let revision = s.editor.revision;
+                s.editor = EditorState {
+                    transcript: tr,
+                    home: false,
+                    revision,
+                    ..Default::default()
+                };
+                s.active_editor_project_id = None;
+            } else {
+                s.editor.push_undo();
+                s.editor.transcript.add_track(title, tr.segments);
+            }
+            s.editor.selected_index = (!s.editor.transcript.segments.is_empty()).then_some(0);
+            s.editor.changed();
+        });
+    }
+
+    pub(super) fn splitter(
+        &self,
+        t: FluentTheme,
+        vertical: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(if vertical {
+                "preview-divider"
+            } else {
+                "timeline-divider"
+            })
+            .bg(t.border_control)
+            .rounded(px(3.0))
+            .flex_shrink_0()
+            .hover(move |d| d.bg(t.accent))
+            .when(vertical, |d| {
+                d.w(px(5.0)).h_full().cursor(CursorStyle::ResizeLeftRight)
+            })
+            .when(!vertical, |d| {
+                d.h(px(5.0))
+                    .mx(px(10.0))
+                    .mb(px(5.0))
+                    .cursor(CursorStyle::ResizeUpDown)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |a, _, _, cx| {
+                    a.resizing = Some(vertical);
+                    cx.stop_propagation();
+                }),
+            )
+    }
+
+    pub(super) fn activate(&mut self, i: usize, cx: &mut Context<Self>) {
+        {
+            let mut s = self.state.lock();
+            let ed = &mut s.editor;
+            ed.transcript.activate_track(i);
+            ed.selected_index = (!ed.transcript.segments.is_empty()).then_some(0);
+            ed.changed();
+        }
+        self.refresh_inputs(cx);
+        cx.notify();
+    }
+
+    fn save(&self) {
+        let st = self.state.clone();
+        std::thread::spawn(move || {
+            let mut s = st.lock();
+            if s.active_editor_project_id.is_none() {
+                let tr = s.editor.transcript.clone();
+                let dur = s.editor.duration_ms;
+                let p = s.create_and_save_media_project_from_transcript(
+                    tr.title.clone(),
+                    tr.media_path.clone(),
+                    vec![],
+                    &tr,
+                    dur,
+                    !tr.speakers.is_empty(),
+                    "Editor".into(),
+                    tr.translator_id.clone(),
+                );
+                s.active_editor_project_id = Some(p.id);
+            }
+            let ok = s.sync_editor_to_active_project();
+            s.editor.message = if ok {
+                "Saved to Hub"
+            } else {
+                "Save failed. Check the projects folder."
+            }
+            .into();
+            s.editor.changed();
+            s.notify_ui();
+        });
+    }
+
+    pub(super) fn commands(
+        &mut self,
+        t: FluentTheme,
+        undo: bool,
+        redo: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (streams, index, message, tracks) = {
+            let s = self.state.lock();
+            let ed = &s.editor;
+            (
+                ed.streams.clone(),
+                ed.audio_index,
+                ed.message.clone(),
+                ed.transcript
+                    .other_tracks
+                    .iter()
+                    .map(|x| x.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let has_tracks = !tracks.is_empty();
+        let mut bar = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .bg(t.bg_window)
+            .px(px(12.0))
+            .py(px(6.0))
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_wrap()
+                    .child(guarded_icon_btn(
+                        t,
+                        "home",
+                        "library",
+                        false,
+                        ActionGuard::ready("Editor home"),
+                        cx.listener(|a, _, _, cx| {
+                            {
+                                let mut s = a.state.lock();
+                                s.editor.home = true;
+                                s.editor.clock = None;
+                                s.editor.player.pause();
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .children(
+                        [
+                            (Panel::Edit, "Edit"),
+                            (Panel::Tracks, "Tracks"),
+                            (Panel::Tools, "Tools"),
+                            (Panel::Deliver, "Deliver"),
+                        ]
+                        .into_iter()
+                        .map(|(panel, label)| {
+                            pivot_tab(t, label, self.panel == panel).id(label).on_click(
+                                cx.listener(move |a, _, _, cx| {
+                                    a.panel = panel;
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_xs()
+                            .truncate()
+                            .text_color(t.text_secondary)
+                            .child(message),
+                    )
+                    .child(guarded_icon_btn(
+                        t,
+                        "undo",
+                        "undo",
+                        false,
+                        ActionGuard::check(undo, "Undo", "No edits to undo"),
+                        cx.listener(|a, _, _, cx| {
+                            a.state.lock().editor.undo();
+                            a.refresh_inputs(cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(guarded_icon_btn(
+                        t,
+                        "redo",
+                        "redo",
+                        false,
+                        ActionGuard::check(redo, "Redo", "No edits to redo"),
+                        cx.listener(|a, _, _, cx| {
+                            a.state.lock().editor.redo();
+                            a.refresh_inputs(cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        fluent_btn(t, true)
+                            .id("save-hub")
+                            .child("Save to Hub")
+                            .on_click(cx.listener(|a, _, _, _| a.save())),
+                    ),
+            );
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .text_xs();
+        bar = match self.panel {
+            Panel::Edit => bar.child(
+                row.child(
+                    fluent_btn(t, false)
+                        .id("media")
+                        .child("Attach media...")
+                        .on_click(cx.listener(|a, _, _, _| {
+                            let st = a.state.clone();
+                            std::thread::spawn(move || {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter(
+                                        "Media",
+                                        &[
+                                            "mp4", "mkv", "webm", "mov", "avi", "mp3", "wav",
+                                            "flac", "m4a", "ogg", "opus",
+                                        ],
+                                    )
+                                    .pick_file()
+                                {
+                                    AppState::attach_audio(st, path, 0);
+                                }
+                            });
+                        })),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("add-sub")
+                        .child("Import track...")
+                        .on_click(cx.listener(|a, _, _, _| a.import_subtitles(false))),
+                )
+                .when(streams.len() > 1, |d| {
+                    d.child(
+                        combo_trigger(t, streams.get(index).cloned().unwrap_or_default(), false)
+                            .id("audio-stream")
+                            .w(px(210.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                                    let st = a.state.clone();
+                                    DropdownPopupWindow::open(
+                                        st.clone(),
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                w, e.position, 280.0,
+                                            ),
+                                            width: 280.0,
+                                            max_height: 260.0,
+                                            searchable: false,
+                                            options: streams
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(i, n)| {
+                                                    DropdownOption::simple(
+                                                        i.to_string(),
+                                                        n,
+                                                        i == index,
+                                                    )
+                                                })
+                                                .collect(),
+                                            on_select: Arc::new(move |v| {
+                                                let path =
+                                                    st.lock().editor.transcript.media_path.clone();
+                                                if let (Some(path), Ok(i)) = (path, v.parse()) {
+                                                    AppState::attach_audio(
+                                                        st.clone(),
+                                                        path.into(),
+                                                        i,
+                                                    );
+                                                }
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .text_color(t.text_muted)
+                        .child("Right-click a cue for actions   ·   Ctrl/Cmd +, −, 0 to zoom"),
+                ),
+            ),
+            Panel::Tracks => bar.child(
+                row.child(div().w(px(158.0)).child(self.track_input.clone()))
+                    .child(
+                        fluent_btn(t, false)
+                            .id("rename-track")
+                            .child("Rename")
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                let name = a.track_input.read(cx).value().trim().to_owned();
+                                if !name.is_empty() {
+                                    let mut s = a.state.lock();
+                                    s.editor.push_undo();
+                                    s.editor.transcript.track_name = name;
+                                    s.editor.changed();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .children([(false, "New track"), (true, "Duplicate")].into_iter().map(
+                        |(copy, label)| {
+                            fluent_btn(t, false)
+                                .id(label)
+                                .child(label)
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    {
+                                        let mut s = a.state.lock();
+                                        let ed = &mut s.editor;
+                                        ed.push_undo();
+                                        let tr = &mut ed.transcript;
+                                        let segs = if copy { tr.segments.clone() } else { vec![] };
+                                        tr.add_track(
+                                            format!("Track {}", tr.other_tracks.len() + 2),
+                                            segs,
+                                        );
+                                        ed.selected_index = (!tr.segments.is_empty()).then_some(0);
+                                        ed.changed();
+                                    }
+                                    a.refresh_inputs(cx);
+                                    cx.notify();
+                                }))
+                        },
+                    ))
+                    .when(has_tracks, |d| {
+                        d.child(
+                            combo_trigger(t, "Switch track", false)
+                                .id("tracks")
+                                .w(px(156.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                                        let st = a.state.clone();
+                                        DropdownPopupWindow::open(
+                                            st.clone(),
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    w, e.position, 220.0,
+                                                ),
+                                                width: 220.0,
+                                                max_height: 280.0,
+                                                searchable: true,
+                                                options: tracks
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(i, n)| {
+                                                        DropdownOption::simple(
+                                                            i.to_string(),
+                                                            n,
+                                                            false,
+                                                        )
+                                                    })
+                                                    .collect(),
+                                                on_select: Arc::new(move |v| {
+                                                    if let Ok(i) = v.parse() {
+                                                        let mut s = st.lock();
+                                                        let ed = &mut s.editor;
+                                                        ed.transcript.activate_track(i);
+                                                        ed.selected_index =
+                                                            (!ed.transcript.segments.is_empty())
+                                                                .then_some(0);
+                                                        ed.changed();
+                                                    }
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                    })
+                    .when(has_tracks, |d| {
+                        d.child(
+                            fluent_btn(t, false)
+                                .id("remove-track")
+                                .child("Remove track")
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    {
+                                        let mut s = a.state.lock();
+                                        let ed = &mut s.editor;
+                                        ed.push_undo();
+                                        ed.transcript.activate_track(0);
+                                        ed.transcript.other_tracks.remove(0);
+                                        ed.selected_index = None;
+                                        ed.changed();
+                                    }
+                                    a.refresh_inputs(cx);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            ),
+            Panel::Tools => bar.child(
+                row.child("Offset (ms)")
+                    .child(div().w(px(84.0)).child(self.shift_input.clone()))
+                    .children(
+                        [
+                            ("earlier", "Earlier"),
+                            ("later", "Later"),
+                            ("align", "Align selection to playhead"),
+                            ("split", "Split"),
+                            ("merge", "Merge next"),
+                            ("sort", "Sort by time"),
+                            ("overlap", "Trim overlaps"),
+                        ]
+                        .into_iter()
+                        .map(|(action, label)| {
+                            fluent_btn(t, false)
+                                .id(action)
+                                .child(label)
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    let offset =
+                                        a.shift_input.read(cx).value().trim().parse::<u32>().ok();
+                                    apply(&mut a.state.lock().editor, action, offset);
+                                    a.refresh_inputs(cx);
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            ),
+            Panel::Deliver => bar,
+        };
+        bar
+    }
+
+    pub(super) fn timeline_menu(&mut self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
+        let Some(b) = *self.timeline_bounds.lock() else {
+            return;
+        };
+        let idx = {
+            let mut s = self.state.lock();
+            let ed = &mut s.editor;
+            let rel =
+                (f32::from(pos.x - b.origin.x) / f32::from(b.size.width).max(1.0)).clamp(0.0, 1.0);
+            let time = (rel * ed.duration_ms.max(1000) as f32) as u64;
+            ed.playhead_ms = time;
+            ed.player.seek_ms(time);
+            if (24.0..98.0).contains(&f32::from(pos.y - b.origin.y)) {
+                ed.transcript
+                    .segments
+                    .iter()
+                    .position(|seg| seg.start_ms <= time && time < seg.end_ms)
+            } else {
+                None
+            }
+        };
+        if let Some(i) = idx {
+            self.select_cue_opt_seek(i, false, cx);
+        }
+        self.context_menu(idx, pos, w, cx);
+    }
+
+    pub(super) fn context_menu(
+        &self,
+        idx: Option<usize>,
+        pos: Point<Pixels>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let st = self.state.clone();
+        let mut options = Vec::new();
+        if let Some(i) = idx {
+            let s = st.lock();
+            let ed = &s.editor;
+            if let Some(seg) = ed.transcript.segments.get(i) {
+                let inside = seg.start_ms < ed.playhead_ms && ed.playhead_ms < seg.end_ms;
+                options.push(DropdownOption::simple(
+                    "split",
+                    if inside {
+                        "Split at playhead"
+                    } else {
+                        "Split in half"
+                    },
+                    false,
+                ));
+                if i + 1 < ed.transcript.segments.len() {
+                    options.push(DropdownOption::simple("merge", "Merge with next", false));
+                }
+                options.push(DropdownOption::simple(
+                    "align",
+                    "Move start to playhead",
+                    false,
+                ));
+                options.push(DropdownOption::simple(
+                    "duplicate",
+                    "Duplicate after cue",
+                    false,
+                ));
+                options.push(DropdownOption::simple("delete", "Delete cue", false));
+            }
+        } else {
+            options.push(DropdownOption::simple("insert", "Insert cue here", false));
+            options.push(DropdownOption::simple("fit", "Fit timeline", false));
+            options.push(DropdownOption::simple("play", "Play / pause", false));
+        }
+        DropdownPopupWindow::open(
+            st.clone(),
+            DropdownRequest {
+                screen_origin: popup_anchor_below_click(w, pos, 230.0),
+                width: 230.0,
+                max_height: 270.0,
+                searchable: false,
+                options,
+                on_select: Arc::new(move |action| {
+                    let mut s = st.lock();
+                    apply(&mut s.editor, &action, None);
+                }),
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn delivery_page(&mut self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+        let (name, base, empty) = {
+            let s = self.state.lock();
+            let tr = &s.editor.transcript;
+            (
+                tr.track_name.clone(),
+                s.paths.exports_dir.clone(),
+                tr.segments.is_empty(),
+            )
+        };
+        let dir = self.delivery.dir.lock().clone().unwrap_or(base);
+        let formats = self
+            .delivery
+            .formats
+            .get_or_insert_with(|| vec![ExportFormat::Srt])
+            .clone();
+        let opts = self.delivery.options.clone();
+        let (jobs, total, running) = {
+            let q = self.delivery.queue.lock();
+            let total = q.jobs.len();
+            self.delivery.page = self.delivery.page.min(total.saturating_sub(1) / 10);
+            let rows = q
+                .jobs
+                .iter()
+                .enumerate()
+                .skip(self.delivery.page * 10)
+                .take(10)
+                .map(|(i, j)| {
+                    (
+                        i,
+                        format!("{}   ·   {}", j.transcript.title, j.transcript.track_name),
+                        j.status.clone(),
+                        j.progress,
+                        j.formats
+                            .iter()
+                            .map(|f| f.extension().to_uppercase())
+                            .collect::<Vec<_>>(),
+                        j.dir.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (rows, total, q.running)
+        };
+        let pending = self
+            .delivery
+            .queue
+            .lock()
+            .jobs
+            .iter()
+            .any(|j| j.status == "Queued");
+        let config =
+            group_box(t)
+                .w(px(320.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(section_label(t, "ACTIVE TRACK"))
+                .child(div().truncate().child(name))
+                .child(section_label(t, "FORMATS"))
+                .child(div().flex().flex_wrap().gap(px(12.0)).children(
+                    ExportFormat::all().iter().map(|&fmt| {
+                        div()
+                            .id(fmt.extension())
+                            .cursor_pointer()
+                            .child(fluent_checkbox(
+                                t,
+                                formats.contains(&fmt),
+                                fmt.extension().to_uppercase(),
+                            ))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                let f = a.delivery.formats.get_or_insert_default();
+                                if f.contains(&fmt) {
+                                    f.retain(|v| v != &fmt);
+                                } else {
+                                    f.push(fmt);
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ))
+                .child(section_label(t, "CAPTIONS"))
+                .children(
+                    [
+                        ("Translation", opts.use_translated),
+                        ("Bilingual", opts.bilingual),
+                        ("Speaker labels", opts.include_speaker_labels),
+                    ]
+                    .into_iter()
+                    .map(|(label, on)| {
+                        div()
+                            .id(label)
+                            .cursor_pointer()
+                            .child(fluent_checkbox(t, on, label))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                let o = &mut a.delivery.options;
+                                match label {
+                                    "Translation" => {
+                                        o.use_translated = !on;
+                                        o.bilingual = false;
+                                    }
+                                    "Bilingual" => {
+                                        o.bilingual = !on;
+                                        o.use_translated = false;
+                                    }
+                                    _ => o.include_speaker_labels = !on,
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                )
+                .child(section_label(t, "DESTINATION"))
+                .child(
+                    div()
+                        .text_color(t.text_secondary)
+                        .child(dir.display().to_string()),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("choose-dir")
+                        .child("Choose folder...")
+                        .on_click(cx.listener(|a, _, _, _| {
+                            let dest = a.delivery.dir.clone();
+                            let q = a.delivery.queue.clone();
+                            std::thread::spawn(move || {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    *dest.lock() = Some(dir);
+                                    q.lock().dirty = true;
+                                }
+                            });
+                        })),
+                )
+                .child(
+                    guarded_btn(
+                        t,
+                        "enqueue-export",
+                        true,
+                        ActionGuard::check(
+                            !empty && !formats.is_empty(),
+                            "Queue this snapshot",
+                            "Add cues and choose at least one format",
+                        ),
+                        cx.listener(move |a, _, _, cx| {
+                            let tr = a.state.lock().editor.transcript.clone();
+                            a.delivery.queue.lock().jobs.push(Job {
+                                transcript: tr,
+                                formats: formats.clone(),
+                                options: opts.clone(),
+                                dir: dir.clone(),
+                                status: "Queued".into(),
+                                progress: 0,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child("Add to queue"),
+                );
+        div().flex().p(px(16.0)).gap(px(16.0)).flex_1().min_h(px(0.0)).text_xs()
+            .child(config)
+            .child(group_box(t).flex_1().min_w(px(0.0)).flex().flex_col().gap(px(10.0))
+                .child(div().flex().items_center().justify_between()
+                    .child(div().text_lg().child(format!("Export queue ({total})")))
+                    .child(guarded_btn(t,"start-exports",true,ActionGuard::check(pending&&!running,"Write all queued jobs","Queue an export first"),
+                        cx.listener(|a,_,_,cx|{a.delivery.start();cx.notify();})).child(if running{"Writing..."}else{"Start queue"})))
+                .child(div().relative().flex_1().min_h(px(0.0))
+                    .child(div().id("export-jobs").size_full().overflow_y_scroll().track_scroll(&self.delivery.scroll)
+                        .when(total==0,|d|d.child("Choose a track and formats, then add a snapshot to the queue. JSON includes all tracks."))
+                        .children(jobs.into_iter().map(|(i,title,status,progress,formats,path)|{
+                            div().flex().items_center().p(px(10.0)).gap(px(8.0)).border_b_1().border_color(t.border_subtle)
+                                .child(div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(6.0))
+                                    .child(div().truncate().child(title))
+                                    .child(div().text_color(t.text_secondary).child(format!("{}    ·    {}    {}/{}",formats.join(", "),status,progress,formats.len())))
+                                    .child(div().h(px(4.0)).bg(t.bg_control).child(div().h_full().w(relative(progress as f32/formats.len().max(1) as f32)).bg(t.accent))))
+                                .child(guarded_icon_btn(t,("folder",i),"folder",false,ActionGuard::ready("Open output folder"),move|_,_,_|{
+                                    let dir=path.clone();std::thread::spawn(move||{let _=open::that(dir);});
+                                }))
+                                .when(!running,|d|d.child(guarded_icon_btn(t,("remove",i),"trash",false,ActionGuard::ready("Remove job from queue"),
+                                    cx.listener(move|a,_,_,cx|{a.delivery.queue.lock().jobs.remove(i);cx.notify();}))))
+                        })))
+                    .child(fluent_v_scrollbar(t,&self.delivery.scroll)))
+                .child(fluent_pagination_bar(t,"delivery",self.delivery.page,10,total,
+                    cx.listener(|a,_,_,cx|{a.delivery.page=0;cx.notify();}),
+                    cx.listener(|a,_,_,cx|{a.delivery.page=a.delivery.page.saturating_sub(1);cx.notify();}),
+                    cx.listener(|a,_,_,cx|{a.delivery.page+=1;cx.notify();}),
+                    cx.listener(move|a,_,_,cx|{a.delivery.page=total.saturating_sub(1)/10;cx.notify();}))))
+    }
+}
+
+fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
+    let index = ed
+        .selected_index
+        .filter(|&i| i < ed.transcript.segments.len());
+    let pos = ed.playhead_ms;
+    match action {
+        "play" => {
+            ed.toggle_playback();
+            ed.changed();
+            return;
+        }
+        "fit" => {
+            ed.timeline_zoom = 1.0;
+            ed.changed();
+            return;
+        }
+        "earlier" | "later" if offset.is_none() => {
+            ed.message = "Enter a positive offset in milliseconds.".into();
+            ed.changed();
+            return;
+        }
+        "align" | "delete" | "split" | "merge" | "duplicate" if index.is_none() => {
+            ed.message = "Select a cue first.".into();
+            ed.changed();
+            return;
+        }
+        _ => {}
+    }
+    ed.push_undo();
+    ed.message.clear();
+    let tr = &mut ed.transcript;
+    let i = index.unwrap_or(0);
+    match action {
+        "earlier" | "later" => {
+            let delta = i64::from(offset.unwrap_or_default());
+            let start = tr.segments.iter().map(|s| s.start_ms).min().unwrap_or(0);
+            tr.shift_all(if action == "earlier" {
+                -delta.min(start as i64)
+            } else {
+                delta
+            });
+        }
+        "sort" | "overlap" => {
+            tr.sort_by_time();
+            if action == "overlap" {
+                for i in 1..tr.segments.len() {
+                    let next = tr.segments[i].start_ms;
+                    let prev = &mut tr.segments[i - 1];
+                    if next >= prev.start_ms + 100 {
+                        prev.end_ms = prev.end_ms.min(next);
+                    }
+                }
+            }
+        }
+        "insert" => {
+            tr.segments.push(Segment::new(pos, pos + 2000, "New cue"));
+            tr.sort_by_time();
+            ed.selected_index = tr.segments.iter().rposition(|s| s.start_ms == pos);
+        }
+        "align" | "duplicate" => {
+            let mut seg = tr.segments[i].clone();
+            let start = if action == "align" { pos } else { seg.end_ms };
+            let delta = start as i64 - seg.start_ms as i64;
+            seg.end_ms = start + seg.duration_ms();
+            seg.start_ms = start;
+            for word in &mut seg.words {
+                word.start_ms = word.start_ms.saturating_add_signed(delta);
+                word.end_ms = word.end_ms.saturating_add_signed(delta);
+            }
+            if action == "align" {
+                tr.segments[i] = seg;
+            } else {
+                tr.segments.insert(i + 1, seg);
+                ed.selected_index = Some(i + 1);
+            }
+        }
+        "delete" => {
+            tr.segments.remove(i);
+        }
+        "merge" => {
+            tr.merge_with_next(i);
+        }
+        "split" => {
+            let seg = &tr.segments[i];
+            let at = if pos > seg.start_ms && pos < seg.end_ms {
+                pos
+            } else {
+                seg.start_ms + seg.duration_ms() / 2
+            };
+            tr.split_segment(i, at);
+        }
+        _ => {}
+    }
+    ed.changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AppState, Delivery, Duration, EditorState, ExportFormat, Job, Panel, Segment,
+        SubtitleEditorWindow, Transcript, apply,
+    };
+    use gpui::TestAppContext;
+
+    #[test]
+    fn silent_transport_and_track_edits() {
+        let mut ed = EditorState {
+            duration_ms: 5000,
+            ..Default::default()
+        };
+        ed.toggle_playback();
+        let start = ed.clock.unwrap();
+        ed.tick(start + Duration::from_millis(750));
+        ed.toggle_playback();
+        assert_eq!(ed.playhead_ms, 750);
+        apply(&mut ed, "insert", None);
+        apply(&mut ed, "later", Some(120));
+        assert_eq!(ed.transcript.segments[0].start_ms, 870);
+        ed.transcript.add_track("Dialogue".into(), vec![]);
+        apply(&mut ed, "insert", None);
+        apply(&mut ed, "duplicate", None);
+        assert_eq!(ed.transcript.segments.len(), 2);
+        ed.undo();
+        assert_eq!(ed.transcript.segments.len(), 1);
+        let mut loaded =
+            Transcript::from_json_compat(&serde_json::to_string(&ed.transcript).unwrap()).unwrap();
+        loaded.activate_track(0);
+        assert_eq!(loaded.segments[0].start_ms, 870);
+        assert_eq!(loaded.other_tracks[0].segments[0].start_ms, 750);
+        ed.toggle_playback();
+        ed.tick(ed.clock.unwrap() + Duration::from_secs(10));
+        assert!(ed.clock.is_none());
+        assert_eq!(ed.playhead_ms, ed.duration_ms);
+    }
+
+    #[gpui::test]
+    fn editor_panels_and_delivery(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("st-panels-{}", uuid::Uuid::new_v4()));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let st = AppState::init_in_dir(rt.handle().clone(), Some(dir.clone()));
+        let state = st.clone();
+        let (_view, _vcx) =
+            cx.add_window_view(|_, cx| crate::SpeechTranslateApp::new_headless(state, cx));
+        cx.update(|app| SubtitleEditorWindow::open(st.clone(), app));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let handle = st
+            .lock()
+            .editor_win
+            .unwrap()
+            .downcast::<SubtitleEditorWindow>()
+            .unwrap();
+        for theme in [st_core::ThemeMode::Dark, st_core::ThemeMode::Light] {
+            {
+                let mut s = st.lock();
+                s.config.theme = theme;
+                let ed = &mut s.editor;
+                ed.home = false;
+                ed.transcript
+                    .add_track("Dialogue".into(), vec![Segment::new(100, 200, "Sample")]);
+                ed.streams = vec!["A1".into(), "A2".into()];
+                ed.changed();
+            }
+            for panel in [Panel::Edit, Panel::Tracks, Panel::Tools, Panel::Deliver] {
+                handle
+                    .update(cx, |a, _, cx| {
+                        a.panel = panel;
+                        cx.notify();
+                    })
+                    .unwrap();
+                cx.refresh().unwrap();
+            }
+        }
+        let delivery = Delivery::default();
+        delivery.queue.lock().jobs.push(Job {
+            transcript: st.lock().editor.transcript.clone(),
+            options: Default::default(),
+            formats: vec![ExportFormat::Srt, ExportFormat::Json],
+            dir: dir.clone(),
+            status: "Queued".into(),
+            progress: 0,
+        });
+        delivery.start();
+        for _ in 0..200 {
+            if !delivery.queue.lock().running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(delivery.queue.lock().jobs[0].progress, 2);
+        assert!(
+            dir.join("Untitled Subtitle Project - Dialogue.srt")
+                .is_file()
+        );
+        assert!(
+            dir.join("Untitled Subtitle Project - Dialogue.json")
+                .is_file()
+        );
+        st.lock().db.take();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -344,6 +344,13 @@ pub struct PendingConfirm {
 }
 
 pub struct EditorState {
+    pub clock: Option<std::time::Instant>,
+    pub streams: Vec<String>,
+    pub audio_index: usize,
+    pub audio_request: Option<Arc<()>>,
+    pub message: String,
+    pub revision: u64,
+    pub home: bool,
     pub transcript: Transcript,
     pub media_filename: Option<String>,
     pub waveform_peaks: Vec<f32>,
@@ -360,6 +367,13 @@ pub struct EditorState {
 impl Default for EditorState {
     fn default() -> Self {
         Self {
+            clock: None,
+            streams: vec![],
+            audio_index: 0,
+            audio_request: None,
+            message: String::new(),
+            revision: 0,
+            home: true,
             transcript: Transcript::new("Untitled Subtitle Project", "auto"),
             media_filename: None,
             waveform_peaks: Vec::new(),
@@ -376,6 +390,42 @@ impl Default for EditorState {
 }
 
 impl EditorState {
+    pub fn toggle_playback(&mut self){
+        if self.clock.take().is_some(){
+            self.player.pause();
+            return;
+        }
+        if self.playhead_ms>=self.duration_ms{self.playhead_ms=0;}
+        self.duration_ms=self.duration_ms.max(1000);
+        self.clock=Some(std::time::Instant::now());
+        if self.audio_loaded{
+            self.player.seek_ms(self.playhead_ms);
+            self.player.play();
+        }
+    }
+
+    pub fn tick(&mut self,now:std::time::Instant){
+        if let Some(last)=self.clock {
+            self.clock=Some(now);
+            self.playhead_ms=if self.audio_loaded && self.player.is_playing(){
+                self.player.position_ms()
+            }else{
+                self.playhead_ms.saturating_add(now.saturating_duration_since(last).as_millis() as u64)
+            };
+            if self.playhead_ms>=self.duration_ms {
+                self.playhead_ms=self.duration_ms;
+                self.player.pause();
+                self.clock=None;
+            }
+        }
+    }
+
+    pub fn changed(&mut self){
+        self.revision=self.revision.wrapping_add(1);
+        self.duration_ms=self.duration_ms.max(self.transcript.timeline_end().saturating_add(1000));
+        self.selected_index=self.selected_index.filter(|&i| i<self.transcript.segments.len());
+    }
+
     pub fn push_undo(&mut self) {
         self.undo_stack.push(self.transcript.clone());
         if self.undo_stack.len() > 50 {
@@ -387,7 +437,7 @@ impl EditorState {
     pub fn undo(&mut self) -> bool {
         if let Some(prev) = self.undo_stack.pop() {
             self.redo_stack.push(self.transcript.clone());
-            self.transcript = prev;
+            self.transcript = prev;self.changed();
             true
         } else {
             false
@@ -397,7 +447,7 @@ impl EditorState {
     pub fn redo(&mut self) -> bool {
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(self.transcript.clone());
-            self.transcript = next;
+            self.transcript = next;self.changed();
             true
         } else {
             false
@@ -1345,7 +1395,7 @@ impl AppState {
             tr.segments.push(seg);
             cursor_ms += dur + 250;
         }
-        self.editor.push_undo();
+        self.editor=EditorState{home:false, revision:self.editor.revision.wrapping_add(1),..Default::default()};
         self.editor.duration_ms = cursor_ms.max(2000);
         self.editor.media_filename = sess.media_path.as_deref().and_then(|p| {
             std::path::Path::new(p)
@@ -1511,13 +1561,8 @@ impl AppState {
             return false;
         };
 
-        let max_end = transcript
-            .segments
-            .iter()
-            .map(|s| s.end_ms)
-            .max()
-            .unwrap_or(0);
-        self.editor.push_undo();
+        let max_end=transcript.timeline_end();
+        self.editor=EditorState{home:false, revision:self.editor.revision.wrapping_add(1),..Default::default()};
         self.editor.transcript = transcript;
         self.editor.duration_ms = proj.duration_ms.max(max_end + 1000).max(1000);
         self.editor.media_filename = proj
@@ -1539,36 +1584,7 @@ impl AppState {
             .unwrap_or(0);
         self.active_editor_project_id = Some(proj.id.clone());
 
-        // Check in-memory batch cache first for instant waveform/playback
-        if let Some(cached) = self
-            .batch_queue
-            .iter()
-            .find(|i| i.project_id.as_deref() == Some(project_id))
-            .cloned()
-        {
-            if let Some(pcm) = cached.pcm_16khz {
-                let out_dev = self.config.audio.preferred_output_device.clone();
-                let _ = self
-                    .editor
-                    .player
-                    .load_pcm(&pcm, cached.sample_rate.max(8000), out_dev.as_deref());
-                self.editor.audio_loaded = true;
-                self.editor.waveform_peaks = cached.waveform_peaks;
-            }
-        } else if let Some(media_p) = proj.media_path.clone() {
-            // Re-decode audio off-thread so the UI never blocks
-            self.editor.audio_loaded = false;
-            self.editor.waveform_peaks.clear();
-            let path = PathBuf::from(media_p);
-            if path.exists() {
-                let out_dev = self.config.audio.preferred_output_device.clone();
-                let target_pid = proj.id.clone();
-                let ui_tx = self.ui_tx.clone();
-                let active_check = self.active_editor_project_id.clone();
-                let _ = (active_check, target_pid, ui_tx, out_dev);
-            }
-        }
-
+        self.editor.transcript.media_path=proj.media_path.clone();
         let now = chrono::Utc::now().to_rfc3339();
         proj.last_opened_at = Some(now.clone());
         if proj.status == MediaProjectStatus::Unreviewed {
@@ -1582,65 +1598,77 @@ impl AppState {
     /// Decodes a `MediaProject`'s referenced audio/video file off-thread and attaches its PCM + waveform
     /// peaks into the Subtitle Editor when the project is still active.
     pub fn load_project_media_in_background(state: Arc<Mutex<Self>>, project_id: String) {
-        let (media_path, out_dev) = {
-            let s = state.lock();
-            let Some(proj) = s.media_projects.iter().find(|p| p.id == project_id) else {
-                return;
-            };
-            let Some(mp) = proj.media_path.clone() else {
-                return;
-            };
-            (PathBuf::from(mp), s.config.audio.preferred_output_device.clone())
+        let path={
+            let s=state.lock();
+            if s.active_editor_project_id.as_ref()!=Some(&project_id){return;}
+            s.editor.transcript.media_path.clone()
         };
-        if !media_path.exists() {
-            return;
-        }
-        std::thread::spawn(move || {
-            match st_audio::decode_file_to_16khz_mono(&media_path) {
-                Ok(dec) => {
-                    let mut s = state.lock();
-                    if s.active_editor_project_id.as_deref() == Some(project_id.as_str()) {
-                        let _ = s.editor.player.load_pcm(
-                            &dec.pcm_16khz,
-                            dec.sample_rate.max(8000),
-                            out_dev.as_deref(),
-                        );
-                        s.editor.audio_loaded = true;
-                        s.editor.waveform_peaks = dec.peaks;
-                        s.editor.duration_ms = s.editor.duration_ms.max(dec.duration_ms);
-                        s.notify_ui();
-                    }
+        if let Some(path)=path{Self::attach_audio(state,PathBuf::from(path),0);}
+    }
+
+    pub fn attach_audio(state: Arc<Mutex<Self>>,path:PathBuf,index:usize){
+        let request=Arc::new(());
+        let device={
+            let mut s=state.lock();
+            s.editor.audio_request=Some(request.clone());
+            s.editor.message="Loading audio...".into();
+            s.editor.changed();
+            s.config.audio.preferred_output_device.clone()
+        };
+        std::thread::spawn(move||{
+            let streams=st_audio::audio_streams(&path);
+            let result=if streams.len()>1 || index>0 {
+                st_audio::decode_audio_stream(&path,index)
+            }else{st_audio::decode_file_to_16khz_mono(&path)};
+            let mut player=AudioPlayer::new();
+            let loaded=result.map(|dec|{
+                let ready=player.load_pcm(&dec.pcm_16khz,dec.sample_rate,device.as_deref());
+                (dec,ready)
+            });
+            let mut s=state.lock();
+            let ed=&mut s.editor;
+            if !ed.audio_request.as_ref().is_some_and(|r|Arc::ptr_eq(r,&request)){return;}
+            match loaded {
+                Ok((dec,ready))=>{
+                    ed.player.pause();
+                    ed.clock=None;
+                    ed.audio_loaded=ready.is_ok();
+                    ed.message=ready.err().unwrap_or_default();
+                    ed.player=player;
+                    ed.streams=streams;
+                    ed.audio_index=index;
+                    ed.media_filename=path.file_name().map(|n|n.to_string_lossy().into_owned());
+                    ed.transcript.media_path=Some(path.display().to_string());
+                    ed.waveform_peaks=dec.peaks;
+                    ed.duration_ms=dec.duration_ms.max(1000);
                 }
-                Err(e) => {
-                    let mut s = state.lock();
-                    s.set_notice(
-                        InfoSeverity::Warning,
-                        format!("Could not decode project media: {e}"),
-                    );
-                }
+                Err(e)=>ed.message=format!("Audio unavailable: {e}"),
             }
+            ed.changed();
+            s.notify_ui();
         });
     }
 
-    pub fn sync_editor_to_active_project(&mut self) {
+    pub fn sync_editor_to_active_project(&mut self) -> bool {
         let Some(pid) = self.active_editor_project_id.clone() else {
-            return;
+            return false;
         };
         let Some(mut proj) = self.media_projects.iter().find(|p| p.id == pid).cloned() else {
-            return;
+            return false;
         };
         let tr = self.editor.transcript.clone();
-        if let Some(jp) = &proj.subtitle_json_path {
-            if let Ok(raw) = serde_json::to_string_pretty(&tr) {
-                let _ = std::fs::write(jp, raw);
-            }
-        }
+        let Some(jp)=&proj.subtitle_json_path else{return false;};
+        let Ok(raw)=serde_json::to_string_pretty(&tr) else{return false;};
+        let temp=PathBuf::from(jp).with_extension("json.tmp");
+        if std::fs::write(&temp,raw).and_then(|_|std::fs::rename(temp,jp)).is_err(){return false;}
+        proj.media_path=tr.media_path.clone();
         proj.cue_count = tr.segments.len();
         proj.speaker_count = tr.speakers.len();
         proj.diarized = !tr.speakers.is_empty();
         proj.duration_ms = self.editor.duration_ms;
         proj.updated_at = chrono::Utc::now().to_rfc3339();
         self.save_media_project(proj);
+        true
     }
 
     pub fn delete_history_entry(&mut self, id: i64) {

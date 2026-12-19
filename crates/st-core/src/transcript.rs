@@ -95,9 +95,25 @@ impl Segment {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SubtitleTrack {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub segments: Vec<Segment>,
+}
+
+fn main_track() -> String {
+    "Original".into()
+}
+
 /// Canonical transcript document shared across Live Studio, Batch Files, Subtitle Editor, and IPC.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Transcript {
+    #[serde(default = "main_track")]
+    pub track_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_tracks: Vec<SubtitleTrack>,
     pub schema_version: u32,
     pub id: Uuid,
     pub title: String,
@@ -128,6 +144,8 @@ impl Transcript {
 
     pub fn new(title: impl Into<String>, source_language: impl Into<String>) -> Self {
         Self {
+            track_name: main_track(),
+            other_tracks: Vec::new(),
             schema_version: Self::CURRENT_SCHEMA,
             id: Uuid::new_v4(),
             title: title.into(),
@@ -140,6 +158,27 @@ impl Transcript {
             speakers: Vec::new(),
             segments: Vec::new(),
         }
+    }
+
+    pub fn activate_track(&mut self, index: usize) {
+        if let Some(track) = self.other_tracks.get_mut(index) {
+            std::mem::swap(&mut self.track_name, &mut track.name);
+            std::mem::swap(&mut self.segments, &mut track.segments);
+        }
+    }
+
+    pub fn add_track(&mut self, name: String, segments: Vec<Segment>) {
+        self.other_tracks.push(SubtitleTrack { name, segments });
+        self.activate_track(self.other_tracks.len() - 1);
+    }
+
+    pub fn timeline_end(&self) -> u64 {
+        self.segments
+            .iter()
+            .chain(self.other_tracks.iter().flat_map(|t| t.segments.iter()))
+            .map(|s| s.end_ms)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn speaker_display_name(&self, speaker_id: &str) -> String {
@@ -201,10 +240,8 @@ impl Transcript {
             (seg.text.clone(), String::new())
         };
 
-        let (left_words, right_words): (Vec<Word>, Vec<Word>) = seg
-            .words
-            .into_iter()
-            .partition(|w| w.end_ms <= split_at_ms);
+        let (left_words, right_words): (Vec<Word>, Vec<Word>) =
+            seg.words.into_iter().partition(|w| w.end_ms <= split_at_ms);
 
         let left = Segment {
             id: seg.id,
@@ -302,7 +339,14 @@ impl Transcript {
             segments: Vec<V1Segment>,
         }
         let v1: V1Result = serde_json::from_str(raw)?;
-        let mut t = Transcript::new("Imported v1 Result", if v1.language.is_empty() { "auto" } else { &v1.language });
+        let mut t = Transcript::new(
+            "Imported v1 Result",
+            if v1.language.is_empty() {
+                "auto"
+            } else {
+                &v1.language
+            },
+        );
         for seg in v1.segments {
             let mut s = Segment::new(
                 (seg.start.max(0.0) * 1000.0) as u64,
