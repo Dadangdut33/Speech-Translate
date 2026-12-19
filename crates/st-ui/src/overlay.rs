@@ -16,9 +16,18 @@ use st_core::{AudioCaptureMode, OverlayMode, OverlayToolbarAction, OverlayToolba
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const TOOLBAR_WIDTH_LOGICAL: f32 = 524.0;
+const TOOLBAR_WIDTH_COMPACT_LOGICAL: f32 = 508.0;
+const TOOLBAR_WIDTH_WIDE_LOGICAL: f32 = 696.0;
 const TOOLBAR_HEIGHT_LOGICAL: f32 = 78.0;
 const TOOLBAR_GAP_LOGICAL: f32 = 6.0;
+
+fn toolbar_width_logical(compact: bool) -> f32 {
+    if compact {
+        TOOLBAR_WIDTH_COMPACT_LOGICAL
+    } else {
+        TOOLBAR_WIDTH_WIDE_LOGICAL
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlaySlot {
@@ -82,12 +91,13 @@ impl OverlaySlot {
 fn compute_toolbar_physical_rect(
     overlay_rect: (i32, i32, i32, i32),
     scale: f32,
+    compact: bool,
     work_top: i32,
     work_left: i32,
     work_right: i32,
 ) -> (i32, i32, i32, i32) {
     let (ol, ot, _or, ob) = overlay_rect;
-    let tb_w = (TOOLBAR_WIDTH_LOGICAL * scale).round() as i32;
+    let tb_w = (toolbar_width_logical(compact) * scale).round() as i32;
     let tb_h = (TOOLBAR_HEIGHT_LOGICAL * scale).round() as i32;
     let gap = (TOOLBAR_GAP_LOGICAL * scale).round() as i32;
 
@@ -119,6 +129,7 @@ pub struct SubtitleOverlayWindow {
     last_hover_at: Option<Instant>,
     last_applied_flags: Option<(bool, bool)>,
     last_physical_rect: Option<(i32, i32, i32, i32)>,
+    last_compact: bool,
 }
 
 impl SubtitleOverlayWindow {
@@ -297,15 +308,7 @@ impl SubtitleOverlayWindow {
                                 } else {
                                     (0, 0, 3840, win.scale_factor().max(0.5))
                                 };
-                            let tb_phys = compute_toolbar_physical_rect(
-                                ov_phys,
-                                scale,
-                                work_top,
-                                work_left,
-                                work_right,
-                            );
-
-                            let (show_tb, hover_only, tb_handle_opt, popup_open) = {
+                            let (show_tb, hover_only, compact_tb, tb_handle_opt, popup_open) = {
                                 let mut s = st_track.lock();
                                 if slot == OverlaySlot::Combined || slot == OverlaySlot::SourceOnly
                                 {
@@ -316,15 +319,26 @@ impl SubtitleOverlayWindow {
                                 (
                                     s.config.overlay.show_toolbar,
                                     s.config.overlay.show_controls_on_hover,
+                                    s.config.overlay.compact_toolbar,
                                     slot.toolbar_handle(&s),
                                     s.dropdown_popup_win.is_some() || s.overlay_ctx_win.is_some(),
                                 )
                             };
+                            let tb_phys = compute_toolbar_physical_rect(
+                                ov_phys,
+                                scale,
+                                compact_tb,
+                                work_top,
+                                work_left,
+                                work_right,
+                            );
 
                             let (moved, was_visible, last_hover_at) = weak
                                 .update(cx, |this, _| {
-                                    let changed = this.last_physical_rect != Some(ov_phys);
+                                    let changed = this.last_physical_rect != Some(ov_phys)
+                                        || this.last_compact != compact_tb;
                                     this.last_physical_rect = Some(ov_phys);
+                                    this.last_compact = compact_tb;
                                     (changed, this.toolbar_visible, this.last_hover_at)
                                 })
                                 .unwrap_or((false, false, None));
@@ -446,6 +460,7 @@ impl SubtitleOverlayWindow {
                 })
                 .detach();
 
+                let last_compact = state_clone.lock().config.overlay.compact_toolbar;
                 SubtitleOverlayWindow {
                     state: state_clone,
                     slot,
@@ -454,6 +469,7 @@ impl SubtitleOverlayWindow {
                     last_hover_at: None,
                     last_applied_flags: Some((always_on_top, click_through)),
                     last_physical_rect: None,
+                    last_compact,
                 }
             })
         })
@@ -782,11 +798,19 @@ impl OverlayToolbarWindow {
             slot.set_toolbar_handle(&mut state.lock(), None);
         }
 
-        let (ox, oy, _, _) = state.lock().overlay_win_bounds;
+        let (ox, oy, compact_tb) = {
+            let s = state.lock();
+            (
+                s.overlay_win_bounds.0,
+                s.overlay_win_bounds.1,
+                s.config.overlay.compact_toolbar,
+            )
+        };
+        let tb_w = toolbar_width_logical(compact_tb);
         let tb_y = oy - TOOLBAR_HEIGHT_LOGICAL - TOOLBAR_GAP_LOGICAL;
         let bounds = Bounds::new(
             point(px(ox), px(tb_y)),
-            size(px(TOOLBAR_WIDTH_LOGICAL), px(TOOLBAR_HEIGHT_LOGICAL)),
+            size(px(tb_w), px(TOOLBAR_HEIGHT_LOGICAL)),
         );
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -998,6 +1022,8 @@ impl Render for OverlayToolbarWindow {
             tgt_code,
             src_compact,
             tgt_compact,
+            src_full,
+            tgt_full,
             show_flags,
             show_codes,
             src_langs,
@@ -1020,6 +1046,8 @@ impl Render for OverlayToolbarWindow {
                 s.config.target_language.clone(),
                 s.language_compact_display(&s.config.source_language),
                 s.language_compact_display(&s.config.target_language),
+                s.language_display(&s.config.source_language),
+                s.language_display(&s.config.target_language),
                 s.config.show_language_flags,
                 s.config.show_language_codes,
                 s.source_languages_for_active_asr(),
@@ -1029,6 +1057,7 @@ impl Render for OverlayToolbarWindow {
                 s.config.s2s.enabled,
             )
         };
+        let is_compact = overlay_cfg.compact_toolbar;
         let t = FluentTheme::from_mode(theme_mode);
         let slot = self.slot;
 
@@ -1057,17 +1086,12 @@ impl Render for OverlayToolbarWindow {
             })
             .collect();
 
-        let is_capsule_selector = |it: &OverlayToolbarItem| {
-            !it.show_text
-                && !matches!(
-                    it.action,
-                    OverlayToolbarAction::FlexibleSpacer
-                        | OverlayToolbarAction::DividerLine
-                        | OverlayToolbarAction::AudioDevice
-                        | OverlayToolbarAction::SourceLanguage
-                        | OverlayToolbarAction::TargetLanguage
-                        | OverlayToolbarAction::RunTask
-                )
+        // Mode selector capsule groups RecordMic + RecordSpeaker strictly!
+        let is_mode_selector = |it: &OverlayToolbarItem| {
+            matches!(
+                it.action,
+                OverlayToolbarAction::RecordMic | OverlayToolbarAction::RecordSpeaker
+            )
         };
 
         let mut container = div()
@@ -1109,10 +1133,10 @@ impl Render for OverlayToolbarWindow {
             let mut idx = 0usize;
             while idx < row_items.len() {
                 let it = row_items[idx];
-                // Group leading compact selector icons on Row 1 inside a sleek dark pill capsule
-                if row_num == 1 && idx == 0 && is_capsule_selector(it) {
+                // Group RecordMic & RecordSpeaker into the sleek mode-selector capsule (icon-only in compact, labeled in non-compact)
+                if row_num == 1 && is_mode_selector(it) {
                     let mut group_end = idx;
-                    while group_end < row_items.len() && is_capsule_selector(row_items[group_end]) {
+                    while group_end < row_items.len() && is_mode_selector(row_items[group_end]) {
                         group_end += 1;
                     }
                     if group_end - idx >= 2 {
@@ -1133,55 +1157,47 @@ impl Render for OverlayToolbarWindow {
                                 OverlayToolbarAction::RecordSpeaker => {
                                     capture_mode == AudioCaptureMode::SystemLoopback
                                 }
-                                OverlayToolbarAction::ToggleSubtitleStyle => {
-                                    overlay_cfg.subtitle_style_enabled
-                                }
-                                OverlayToolbarAction::ToggleS2s => s2s_on,
-                                OverlayToolbarAction::TogglePin => overlay_cfg.always_on_top,
-                                OverlayToolbarAction::ToggleClickThrough => {
-                                    overlay_cfg.click_through
-                                }
-                                OverlayToolbarAction::LockPosition => overlay_cfg.lock_position,
                                 _ => false,
                             };
-                            let bg_col = if !g.bg_color_hex.is_empty() {
-                                parse_hex_color(&g.bg_color_hex, rgba(0x00000000))
-                            } else if active {
+                            let bg_col = if active {
                                 t.accent
                             } else {
                                 rgba(0x00000000)
                             };
-                            let fg_col = if !g.fg_color_hex.is_empty() {
-                                parse_hex_color(&g.fg_color_hex, t.text_primary)
-                            } else if active {
+                            let fg_col = if active {
                                 t.accent_text
                             } else {
                                 t.text_primary
                             };
                             let action = g.action.clone();
-                            let tip = match &g.action {
-                                OverlayToolbarAction::ModeSwitch => format!(
-                                    "Layout: {:?} (click to switch)",
-                                    mode
-                                ),
-                                OverlayToolbarAction::ToggleSubtitleStyle => {
-                                    if overlay_cfg.subtitle_style_enabled {
-                                        "YouTube Subtitle Style: ON (click for standard box)".into()
-                                    } else {
-                                        "YouTube Subtitle Style: OFF (click to enable)".into()
-                                    }
+                            let short_lbl: String = match &g.action {
+                                OverlayToolbarAction::RecordMic => "Mic".into(),
+                                OverlayToolbarAction::RecordSpeaker => "Speaker".into(),
+                                _ => g.label.clone(),
+                            };
+                            let tip: String = match &g.action {
+                                OverlayToolbarAction::RecordMic => {
+                                    "Select Microphone capture mode (use Start button to begin)"
+                                        .into()
+                                }
+                                OverlayToolbarAction::RecordSpeaker => {
+                                    "Select System Audio capture mode (use Start button to begin)"
+                                        .into()
                                 }
                                 _ => g.label.clone(),
                             };
+                            let show_lbl = !is_compact && g.show_text;
                             let btn = div()
                                 .id(SharedString::from(format!("ftb-{slot:?}-{}", g.id)))
-                                .w(px(26.0))
+                                .when(!show_lbl, |d| d.w(px(28.0)))
+                                .when(show_lbl, |d| d.px(px(10.0)))
                                 .h(px(24.0))
                                 .rounded(px(4.0))
                                 .bg(bg_col)
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .gap(px(5.0))
                                 .cursor_pointer()
                                 .hover(move |s| {
                                     if active {
@@ -1194,7 +1210,21 @@ impl Render for OverlayToolbarWindow {
                                 .on_click(cx.listener(move |this, _, win, cx| {
                                     this.execute_action(&action, win, cx);
                                 }))
-                                .child(fluent_icon(&g.icon, 13.0, fg_col));
+                                .child(fluent_icon(&g.icon, 13.0, fg_col))
+                                .when(show_lbl, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(fg_col)
+                                            .whitespace_nowrap()
+                                            .child(short_lbl),
+                                    )
+                                });
                             capsule = capsule.child(with_fluent_tooltip(btn, t, tip, false));
                         }
                         r = r.child(capsule);
@@ -1227,7 +1257,7 @@ impl Render for OverlayToolbarWindow {
                                 false,
                             )
                             .id(SharedString::from(format!("ftb-{slot:?}-dev-{}", it.id)))
-                            .w(px(126.0))
+                            .w(px(if is_compact { 114.0 } else { 150.0 }))
                             .h(px(26.0))
                             .px(px(6.0))
                             .on_mouse_down(
@@ -1260,17 +1290,22 @@ impl Render for OverlayToolbarWindow {
                     }
                     OverlayToolbarAction::SourceLanguage => {
                         let opts = src_opts.clone();
+                        let trig_lbl = if is_compact {
+                            src_compact.clone()
+                        } else {
+                            src_full.clone()
+                        };
                         r = r.child(
                             combo_trigger_with_flag(
                                 t,
                                 if show_flags { Some(src_code.as_str()) } else { None },
-                                src_compact.clone(),
+                                trig_lbl,
                                 false,
                             )
                             .id(SharedString::from(format!("ftb-{slot:?}-src-{}", it.id)))
-                            .w(px(86.0))
+                            .w(px(if is_compact { 86.0 } else { 156.0 }))
                             .h(px(26.0))
-                            .px(px(6.0))
+                            .px(px(if is_compact { 6.0 } else { 8.0 }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
@@ -1303,17 +1338,22 @@ impl Render for OverlayToolbarWindow {
                     }
                     OverlayToolbarAction::TargetLanguage => {
                         let opts = tgt_opts.clone();
+                        let trig_lbl = if is_compact {
+                            tgt_compact.clone()
+                        } else {
+                            tgt_full.clone()
+                        };
                         r = r.child(
                             combo_trigger_with_flag(
                                 t,
                                 if show_flags { Some(tgt_code.as_str()) } else { None },
-                                tgt_compact.clone(),
+                                trig_lbl,
                                 false,
                             )
                             .id(SharedString::from(format!("ftb-{slot:?}-tgt-{}", it.id)))
-                            .w(px(86.0))
+                            .w(px(if is_compact { 86.0 } else { 156.0 }))
                             .h(px(26.0))
-                            .px(px(6.0))
+                            .px(px(if is_compact { 6.0 } else { 8.0 }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
@@ -1366,7 +1406,11 @@ impl Render for OverlayToolbarWindow {
                         let label_txt = match &it.action {
                             OverlayToolbarAction::RunTask => {
                                 if is_recording {
-                                    "Stop".into()
+                                    if capture_mode == AudioCaptureMode::Microphone {
+                                        "Stop Mic".into()
+                                    } else {
+                                        "Stop Speaker".into()
+                                    }
                                 } else if capture_mode == AudioCaptureMode::Microphone {
                                     "Start Mic".into()
                                 } else {
@@ -1496,7 +1540,7 @@ impl OverlayContextMenuWindow {
             });
         }
 
-        let bounds = Bounds::new(screen_pos, size(px(260.0), px(458.0)));
+        let bounds = Bounds::new(screen_pos, size(px(260.0), px(488.0)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -1653,6 +1697,19 @@ impl Render for OverlayContextMenuWindow {
                             w.remove_window();
                         });
                     }
+                    hide_window_to_tray(win);
+                    win.remove_window();
+                })),
+            ))
+            .child(item(
+                "dctx-compact-tb",
+                Some(ov.compact_toolbar),
+                "Compact Toolbar Mode".into(),
+                false,
+                Box::new(cx.listener(|this, _, win, _| {
+                    let mut s = this.state.lock();
+                    s.config.overlay.compact_toolbar = !s.config.overlay.compact_toolbar;
+                    s.save_all();
                     hide_window_to_tray(win);
                     win.remove_window();
                 })),

@@ -1576,14 +1576,19 @@ pub fn render_overlay_toolbar_settings(
                 }
                 _ => {
                     let is_primary = matches!(it.action, OverlayToolbarAction::RunTask);
+                    let is_mode_sel = matches!(it.action, OverlayToolbarAction::RecordMic);
                     let bg = if !it.bg_color_hex.is_empty() {
                         parse_hex_color(&it.bg_color_hex, t.bg_control)
-                    } else if is_primary {
+                    } else if is_primary || is_mode_sel {
                         t.accent
                     } else {
                         t.bg_control
                     };
-                    let fg = if is_primary { t.accent_text } else { t.text_primary };
+                    let fg = if is_primary || is_mode_sel {
+                        t.accent_text
+                    } else {
+                        t.text_primary
+                    };
                     r = r.child(
                         div()
                             .h(px(26.0))
