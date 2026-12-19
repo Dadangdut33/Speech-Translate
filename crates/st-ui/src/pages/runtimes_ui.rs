@@ -29,6 +29,37 @@ fn fmt_size_mb(bytes: u64) -> String {
     }
 }
 
+/// Splits a console entry like `"[13:25:38] ERROR: ..."` into `(timestamp, body)`.
+fn split_log_timestamp(line: &str) -> (Option<&str>, &str) {
+    if line.starts_with('[') {
+        if let Some(end) = line.find("] ") {
+            return (Some(&line[..=end]), &line[end + 2..]);
+        }
+    }
+    (None, line)
+}
+
+fn log_body_color(t: FluentTheme, body: &str) -> Rgba {
+    let low = body.to_lowercase();
+    if low.starts_with("error") || low.contains("failed") {
+        t.danger
+    } else if low.starts_with("installed")
+        || low.starts_with("imported")
+        || low.contains("verified ready")
+    {
+        t.success
+    } else if low.starts_with("selected")
+        || low.starts_with("downloaded")
+        || low.starts_with("starting install")
+    {
+        t.accent
+    } else if low.contains("cancelled") {
+        t.warning
+    } else {
+        t.text_secondary
+    }
+}
+
 /// Shared Runtime Directory & Resolution Mode card (mirrors Screen Translate's external runtime manager).
 pub fn render_runtime_directory_card(
     app: &mut SpeechTranslateApp,
@@ -65,7 +96,7 @@ pub fn render_runtime_directory_card(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex_1()
@@ -78,6 +109,7 @@ pub fn render_runtime_directory_card(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
+                                .child(fluent_icon("folder", 13.0, t.accent))
                                 .child(
                                     div()
                                         .text_xs()
@@ -186,7 +218,7 @@ pub fn render_runtime_directory_card(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex_1()
@@ -211,7 +243,7 @@ pub fn render_runtime_directory_card(
                 .child(
                     combo_trigger(t, mode.label(), false)
                         .id(SharedString::from(format!("{id_prefix}-rt-mode")))
-                        .w(px(210.0))
+                        .w(px(220.0))
                         .h(px(28.0))
                         .flex_shrink_0()
                         .on_mouse_down(
@@ -225,13 +257,7 @@ pub fn render_runtime_directory_card(
                                     RuntimeResolutionMode::System,
                                 ]
                                 .into_iter()
-                                .map(|m| {
-                                    DropdownOption::simple(
-                                        m.as_str(),
-                                        m.label(),
-                                        m == cur,
-                                    )
-                                })
+                                .map(|m| DropdownOption::simple(m.as_str(), m.label(), m == cur))
                                 .collect();
                                 let st = this.state.clone();
                                 let st_cb = st.clone();
@@ -265,7 +291,7 @@ pub fn render_runtime_directory_card(
         )
 }
 
-/// Renders manageable external runtime packs (optionally filtered to `"whisper"` or `"onnx"`).
+/// Renders manageable external runtime packs in a sleek grouped card + copyable terminal console.
 pub fn render_runtime_packs_section(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -274,7 +300,7 @@ pub fn render_runtime_packs_section(
     show_dir_card: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (packs, installs, rt_dir, logs, console_open) = {
+    let (packs, installs, rt_dir, logs, console_open, auto_scroll) = {
         let s = app.state.lock();
         let filtered: Vec<_> = s
             .runtime_packs
@@ -288,7 +314,22 @@ pub fn render_runtime_packs_section(
             s.paths.runtimes_dir.clone(),
             s.runtime_logs.iter().cloned().collect::<Vec<_>>(),
             s.runtime_console_open,
+            s.runtime_log_autoscroll,
         )
+    };
+
+    if auto_scroll && console_open && logs.len() != app.runtime_log_last_len {
+        app.runtime_log_scroll_handle.scroll_to_bottom();
+    }
+    app.runtime_log_last_len = logs.len();
+
+    let ready_count = packs.iter().filter(|p| p.ready).count();
+    let total_count = packs.len();
+    let total_disk_bytes: u64 = packs.iter().map(|p| p.size_bytes).sum();
+    let summary_text = if total_disk_bytes > 0 {
+        format!("{ready_count}/{total_count} ready · {}", fmt_size_mb(total_disk_bytes))
+    } else {
+        format!("{ready_count}/{total_count} ready")
     };
 
     let mut out = div().w_full().flex().flex_col().gap(px(10.0));
@@ -296,83 +337,96 @@ pub fn render_runtime_packs_section(
         out = out.child(render_runtime_directory_card(app, t, id_prefix, cx));
     }
 
-    // Section header + Verify All / Log Console toggle
-    out = out.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child(match backend_filter {
-                                Some("whisper") => "whisper.cpp Runtime Packs",
-                                Some("onnx") => "ONNX Runtime Packs",
-                                _ => "Separate Model Runtime Packs",
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(t.text_muted)
-                            .child("Kept outside the main executable so the app stays small. Install only the backend packs you need."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        fluent_btn(t, console_open)
-                            .id(SharedString::from(format!("{id_prefix}-rt-log-toggle")))
+    // Grouped Runtime Pack Table Card (header + row dividers instead of 5 nested boxes)
+    let mut list_card = group_box(t)
+        .w_full()
+        .min_w(px(0.0))
+        .p(px(0.0))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(10.0))
+                .bg(t.bg_card)
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w(px(0.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(match backend_filter {
+                                    Some("whisper") => "whisper.cpp Runtime Packs",
+                                    Some("onnx") => "ONNX Runtime Packs",
+                                    _ => "Runtime Packs",
+                                }),
+                        )
+                        .child(badge(
+                            if ready_count > 0 { t.success_bg } else { t.bg_control },
+                            if ready_count > 0 { t.success } else { t.text_muted },
+                            summary_text,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            fluent_btn(t, console_open)
+                                .id(SharedString::from(format!("{id_prefix}-rt-log-toggle")))
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.runtime_console_open = !s.runtime_console_open;
+                                    cx.notify();
+                                }))
+                                .child(format!("Setup Log ({})", logs.len())),
+                        )
+                        .child(
+                            guarded_btn(
+                                t,
+                                SharedString::from(format!("{id_prefix}-rt-verify-all")),
+                                false,
+                                ActionGuard::ready("Rescan all managed runtime pack markers and files"),
+                                cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.refresh_runtime_packs();
+                                    let ready_cnt = s.runtime_packs.iter().filter(|p| p.ready).count();
+                                    let total_cnt = s.runtime_packs.len();
+                                    s.push_runtime_log(format!(
+                                        "Rescanned runtimes: {ready_cnt}/{total_cnt} pack(s) ready."
+                                    ));
+                                    s.set_notice(
+                                        InfoSeverity::Info,
+                                        format!("Verified runtime packs: {ready_cnt}/{total_cnt} ready."),
+                                    );
+                                    cx.notify();
+                                }),
+                            )
                             .h(px(26.0))
                             .px(px(9.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                s.runtime_console_open = !s.runtime_console_open;
-                                cx.notify();
-                            }))
-                            .child(format!("Setup Log ({})", logs.len())),
-                    )
-                    .child(
-                        guarded_btn(
-                            t,
-                            SharedString::from(format!("{id_prefix}-rt-verify-all")),
-                            false,
-                            ActionGuard::ready("Rescan all managed runtime pack markers and files"),
-                            cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                s.refresh_runtime_packs();
-                                let ready_cnt = s.runtime_packs.iter().filter(|p| p.ready).count();
-                                let total_cnt = s.runtime_packs.len();
-                                s.push_runtime_log(format!(
-                                    "Rescanned runtimes: {ready_cnt}/{total_cnt} pack(s) ready."
-                                ));
-                                s.set_notice(
-                                    InfoSeverity::Info,
-                                    format!("Verified runtime packs: {ready_cnt} ready."),
-                                );
-                                cx.notify();
-                            }),
-                        )
-                        .h(px(26.0))
-                        .px(px(9.0))
-                        .child("Rescan"),
-                    ),
-            ),
-    );
+                            .child("Rescan"),
+                        ),
+                ),
+        );
 
-    for pack in packs {
+    let last_idx = packs.len().saturating_sub(1);
+    for (idx, pack) in packs.into_iter().enumerate() {
         let Some(pack_enum) = RuntimePackId::from_str_id(&pack.id) else {
             continue;
         };
@@ -380,13 +434,14 @@ pub fn render_runtime_packs_section(
         let active_prog = installs.get(&pack.id).cloned();
         let is_installing = active_prog.is_some();
 
-        let (status_bg, status_fg, status_lbl): (Rgba, Rgba, String) = match &pack.state {
+        let (dot_col, status_bg, status_fg, status_lbl): (Rgba, Rgba, Rgba, String) = match &pack.state {
             RuntimePackState::Installed {
                 version,
                 size_bytes,
                 marker_verified,
                 ..
             } => (
+                t.success,
                 t.success_bg,
                 t.success,
                 if *marker_verified {
@@ -396,16 +451,21 @@ pub fn render_runtime_packs_section(
                 },
             ),
             RuntimePackState::SystemDetected { .. } => {
-                (rgba(0x22d3ee1f), t.accent, "System PATH".into())
+                (t.accent, rgba(0x22d3ee1f), t.accent, "System PATH".into())
             }
-            RuntimePackState::Embedded => (t.success_bg, t.success, "Built into binary".into()),
+            RuntimePackState::Embedded => (t.success, t.success_bg, t.success, "Built-in".into()),
             RuntimePackState::MissingFiles { .. } => {
-                (rgba(0xf59e0b24), t.warning, "Missing files".into())
+                (t.warning, rgba(0xf59e0b24), t.warning, "Missing files".into())
             }
             RuntimePackState::NotInstalled => (
+                t.text_muted,
                 t.bg_control,
                 t.text_muted,
-                format!("Not installed (~{} MB)", pack.approx_size_mb),
+                if pack.has_official_prebuilt {
+                    format!("Not installed (~{} MB)", pack.approx_size_mb)
+                } else {
+                    "Local import only".into()
+                },
             ),
         };
 
@@ -420,9 +480,13 @@ pub fn render_runtime_packs_section(
             },
         );
         let install_guard = ActionGuard::check(
-            !is_installing && !matches!(pack.state, RuntimePackState::Embedded),
-            "Download and install the latest official release archive for this OS/CPU",
-            if is_installing {
+            pack.has_official_prebuilt
+                && !is_installing
+                && !matches!(pack.state, RuntimePackState::Embedded),
+            "Download and install the latest prebuilt release archive for this OS/CPU",
+            if !pack.has_official_prebuilt {
+                "No official prebuilt archive is published for this backend/platform — use 'Import...' with a local build"
+            } else if is_installing {
                 "Installation already in progress"
             } else {
                 "Runtime is already compiled into this binary"
@@ -449,52 +513,75 @@ pub fn render_runtime_packs_section(
         let pack_name_verify = pack.name.clone();
         let pack_name_import = pack.name.clone();
 
-        let mut card = group_box(t)
-            .w_full()
-            .min_w(px(0.0))
+        let mut row = div()
+            .px(px(14.0))
+            .py(px(10.0))
+            .when(idx < last_idx, |d| d.border_b_1().border_color(t.border_subtle))
+            .bg(if pack.ready {
+                if t.is_dark { rgba(0x22d3ee06) } else { rgba(0x0078d406) }
+            } else {
+                rgba(0x00000000)
+            })
             .flex()
             .flex_col()
             .gap(px(8.0))
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
+                            .items_start()
+                            .gap(px(10.0))
                             .child(
                                 div()
+                                    .mt(px(5.0))
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(999.0))
+                                    .bg(dot_col),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
+                                    .flex_col()
+                                    .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .child(pack.name.clone()),
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(t.text_primary)
+                                                    .child(pack.name.clone()),
+                                            )
+                                            .child(badge(t.bg_control, t.text_secondary, pack.device_label.clone()))
+                                            .child(badge(status_bg, status_fg, status_lbl)),
                                     )
-                                    .child(badge(t.bg_control, t.text_secondary, pack.device_label.clone()))
-                                    .child(badge(status_bg, status_fg, status_lbl)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(t.text_secondary)
-                                    .child(pack.description.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(t.text_muted)
-                                    .child(format!("Folder: {}", pack.path)),
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_secondary)
+                                            .child(pack.description.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(t.text_muted)
+                                            .child(pack.path.clone()),
+                                    ),
                             ),
                     )
                     .child(
@@ -508,7 +595,7 @@ pub fn render_runtime_packs_section(
                                     guarded_btn(
                                         t,
                                         SharedString::from(format!("{id_prefix}-inst-{pid_str}")),
-                                        !pack.installed,
+                                        pack.has_official_prebuilt && !pack.installed,
                                         install_guard,
                                         cx.listener(move |this, _, _, cx| {
                                             spawn_runtime_install(
@@ -522,7 +609,13 @@ pub fn render_runtime_packs_section(
                                     )
                                     .h(px(26.0))
                                     .px(px(10.0))
-                                    .child(if pack.installed { "Update" } else { "Install" }),
+                                    .child(if !pack.has_official_prebuilt {
+                                        "Manual"
+                                    } else if pack.installed {
+                                        "Update"
+                                    } else {
+                                        "Install"
+                                    }),
                                 )
                             })
                             .when(is_installing, |d| {
@@ -545,7 +638,7 @@ pub fn render_runtime_packs_section(
                                 guarded_btn(
                                     t,
                                     SharedString::from(format!("{id_prefix}-imp-{pid_str}")),
-                                    false,
+                                    !pack.has_official_prebuilt && !pack.installed,
                                     import_guard,
                                     cx.listener(move |this, _, _, cx| {
                                         let st = this.state.clone();
@@ -572,7 +665,7 @@ pub fn render_runtime_packs_section(
                                                     }
                                                     Err(e) => {
                                                         let mut s = st.lock();
-                                                        s.push_runtime_log(format!("Import failed for {pname}: {e}"));
+                                                        s.push_runtime_log(format!("ERROR: Import failed for {pname}: {e}"));
                                                         s.set_notice(InfoSeverity::Error, e);
                                                     }
                                                 }
@@ -582,7 +675,7 @@ pub fn render_runtime_packs_section(
                                     }),
                                 )
                                 .h(px(26.0))
-                                .px(px(8.0))
+                                .px(px(9.0))
                                 .child("Import..."),
                             )
                             .child(
@@ -667,7 +760,7 @@ pub fn render_runtime_packs_section(
                                                 s.set_notice(InfoSeverity::Info, msg);
                                             }
                                             Err(e) => {
-                                                s.push_runtime_log(format!("Uninstall failed: {e}"));
+                                                s.push_runtime_log(format!("ERROR: Uninstall failed: {e}"));
                                                 s.set_notice(InfoSeverity::Error, e);
                                             }
                                         }
@@ -687,7 +780,7 @@ pub fn render_runtime_packs_section(
             let spd_mb = prog.speed_bps as f64 / (1024.0 * 1024.0);
             let eta_txt = prog
                 .eta_secs
-                .map(|s| format!(" · ETA {}s", s))
+                .map(|s| format!(" · ETA {s}s"))
                 .unwrap_or_default();
             let detail = if tot_mb > 0.0 {
                 format!(
@@ -703,11 +796,11 @@ pub fn render_runtime_packs_section(
             let pill = if pct >= 0.999 {
                 "Extracting...".into()
             } else if prog.downloaded_bytes == 0 {
-                "Connecting...".into()
+                "Resolving...".into()
             } else {
                 format!("{:.0}%", pct * 100.0)
             };
-            card = card.child(fluent_download_progress_card(
+            row = row.child(fluent_download_progress_card(
                 t,
                 format!("Installing {}", pack.name),
                 pill,
@@ -717,76 +810,204 @@ pub fn render_runtime_packs_section(
             ));
         }
 
-        out = out.child(card);
+        list_card = list_card.child(row);
     }
 
+    out = out.child(list_card);
+
     if console_open {
-        let mut log_box = div()
+        let all_logs_text = logs.join("\n");
+        let copy_all_guard = ActionGuard::check(
+            !logs.is_empty(),
+            "Copy full setup log to clipboard",
+            "Setup console is empty",
+        );
+
+        let term_bg = if t.is_dark { rgb(0x141414) } else { rgb(0xf6f6f6) };
+        let mut log_rows = div()
             .id(SharedString::from(format!("{id_prefix}-rt-console-log")))
             .track_scroll(&app.runtime_log_scroll_handle)
             .w_full()
-            .max_h(px(140.0))
+            .h(px(210.0))
             .overflow_y_scroll()
-            .rounded(px(5.0))
-            .bg(t.bg_input)
-            .border_1()
-            .border_color(t.border_subtle)
-            .p(px(8.0))
-            .pr(px(14.0))
+            .bg(term_bg)
+            .px(px(10.0))
+            .py(px(8.0))
+            .pr(px(18.0))
             .flex()
             .flex_col()
-            .gap(px(2.0));
+            .gap(px(2.0))
+            .font_family("Consolas");
+
         if logs.is_empty() {
-            log_box = log_box.child(
+            log_rows = log_rows.child(
                 div()
                     .text_size(px(11.0))
                     .text_color(t.text_muted)
                     .child("No runtime setup activity yet."),
             );
         } else {
-            for line in logs.iter().rev().take(40) {
-                log_box = log_box.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_secondary)
-                        .child(line.clone()),
-                );
+            // Chronological order (oldest -> newest) like a real terminal
+            for (li, line) in logs.iter().enumerate() {
+                let (ts_opt, body) = split_log_timestamp(line);
+                let body_col = log_body_color(t, body);
+                let copy_line = line.clone();
+                let body_owned = body.to_string();
+                let ts_owned = ts_opt.map(ToString::to_string);
+
+                let line_el = div()
+                    .id(SharedString::from(format!("{id_prefix}-rt-ln-{li}")))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(3.0))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        s.bg(if t.is_dark {
+                            rgba(0xffffff0c)
+                        } else {
+                            rgba(0x0000000a)
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_line.clone()));
+                        this.state
+                            .lock()
+                            .set_notice(InfoSeverity::Info, "Copied log line to clipboard.");
+                        cx.notify();
+                    }))
+                    .when_some(ts_owned, |d, ts| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .child(ts),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(11.0))
+                            .text_color(body_col)
+                            .child(body_owned),
+                    );
+                log_rows = log_rows.child(line_el);
             }
         }
+
         out = out.child(
             group_box(t)
+                .w_full()
+                .min_w(px(0.0))
+                .p(px(0.0))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
                 .child(
                     div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .bg(t.bg_card)
+                        .border_b_1()
+                        .border_color(t.border_subtle)
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Runtime Setup Console"),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(fluent_icon("terminal", 13.0, t.accent))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Runtime Setup Console"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(t.text_muted)
+                                        .child("Click any line to copy"),
+                                ),
                         )
                         .child(
-                            fluent_btn(t, false)
-                                .id(SharedString::from(format!("{id_prefix}-rt-log-clear")))
-                                .h(px(22.0))
-                                .px(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.lock().runtime_logs.clear();
-                                    cx.notify();
-                                }))
-                                .child("Clear"),
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    guarded_btn(
+                                        t,
+                                        SharedString::from(format!("{id_prefix}-rt-log-copy")),
+                                        false,
+                                        copy_all_guard,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                all_logs_text.clone(),
+                                            ));
+                                            this.state.lock().set_notice(
+                                                InfoSeverity::Success,
+                                                "Copied runtime setup log to clipboard.",
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .child("Copy All"),
+                                )
+                                .child(
+                                    fluent_btn(t, auto_scroll)
+                                        .id(SharedString::from(format!("{id_prefix}-rt-log-auto")))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            s.runtime_log_autoscroll = !s.runtime_log_autoscroll;
+                                            let on = s.runtime_log_autoscroll;
+                                            drop(s);
+                                            if on {
+                                                this.runtime_log_scroll_handle.scroll_to_bottom();
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(if auto_scroll {
+                                            "Auto-scroll: On"
+                                        } else {
+                                            "Auto-scroll: Off"
+                                        }),
+                                )
+                                .child(
+                                    fluent_btn(t, false)
+                                        .id(SharedString::from(format!("{id_prefix}-rt-log-clear")))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.lock().runtime_logs.clear();
+                                            this.runtime_log_last_len = 0;
+                                            cx.notify();
+                                        }))
+                                        .child("Clear"),
+                                ),
                         ),
                 )
                 .child(
                     div()
                         .relative()
                         .w_full()
-                        .child(log_box)
+                        .h(px(210.0))
+                        .child(log_rows)
                         .child(fluent_v_scrollbar(t, &app.runtime_log_scroll_handle)),
                 ),
         );
@@ -844,11 +1065,7 @@ fn spawn_runtime_install(
                     s.refresh_runtime_packs();
                     s.set_notice(
                         InfoSeverity::Success,
-                        format!(
-                            "Installed {} ({}).",
-                            pack_id.display_name(),
-                            marker.version
-                        ),
+                        format!("Installed {} ({}).", pack_id.display_name(), marker.version),
                     );
                 }
                 RuntimeInstallEvent::Failed(err) => {

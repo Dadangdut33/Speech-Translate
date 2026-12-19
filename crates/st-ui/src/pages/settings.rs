@@ -249,7 +249,6 @@ fn render_speech_asr(
         models,
         downloads,
         models_dir,
-        runtimes_dir,
         vram_total,
         custom_model_modal_open,
         lang_cache,
@@ -318,7 +317,6 @@ fn render_speech_asr(
             filtered,
             s.active_downloads.clone(),
             s.paths.models_dir.clone(),
-            s.paths.runtimes_dir.clone(),
             s.telemetry_snapshot.primary_gpu().and_then(|g| g.vram_total_mb),
             s.custom_model_modal_open,
             s.lang_cache.clone(),
@@ -813,7 +811,6 @@ fn render_speech_asr(
                         .child(fluent_icon("export", 10.5, t.text_muted)),
                 );
             }
-            let rt_dir_open = runtimes_dir.clone();
             group_box(t)
                 .w_full()
                 .min_w(px(0.0))
@@ -889,37 +886,6 @@ fn render_speech_asr(
                         .text_color(t.text_muted)
                         .child(source_note),
                 )
-                .when(tab != AsrBackendTab::CloudOpenAi, |d| {
-                    d.child(
-                        div()
-                            .w_full()
-                            .min_w(px(0.0))
-                            .pt(px(2.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_size(px(11.0))
-                                    .text_color(t.text_muted)
-                                    .child(format!("Runtimes folder: {}", runtimes_dir.display())),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("asr-open-rt-dir")
-                                    .flex_shrink_0()
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .on_click(move |_, _, _| {
-                                        let _ = open::that(&rt_dir_open);
-                                    })
-                                    .child("Open Runtimes Folder"),
-                            ),
-                    )
-                })
                 .child(links_row)
         })
         // 3-Step Setup Flow Banner + Managed Runtime Packs (mirrors Screen Translate)
