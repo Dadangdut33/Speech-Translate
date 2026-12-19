@@ -270,6 +270,9 @@ pub struct ModelSpec {
     pub runtime: ModelRuntime,
     pub quantization: Quantization,
     pub source: ModelSource,
+    /// Original user-provided URL (HuggingFace blob/repo URL, GitHub URL, or direct link).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_url: Option<String>,
     /// Optional SHA-256 checksum for download integrity verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
@@ -303,6 +306,61 @@ pub struct ModelSpec {
 impl ModelSpec {
     pub fn is_local(&self) -> bool {
         self.runtime.is_local()
+    }
+
+    /// Returns the human-navigable source URL for this model: prefers the saved `original_url`,
+    /// otherwise derives a HuggingFace / direct / API URL directly from `self.source`.
+    pub fn source_web_url(&self) -> Option<String> {
+        if let Some(orig) = self
+            .original_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(orig.to_string());
+        }
+        match &self.source {
+            ModelSource::HuggingFace {
+                repo_id,
+                revision,
+                files,
+            } => {
+                let repo = repo_id.trim().trim_matches('/');
+                if repo.is_empty() {
+                    return None;
+                }
+                let rev = if revision.trim().is_empty() {
+                    "main"
+                } else {
+                    revision.trim()
+                };
+                if files.len() == 1 && !files[0].trim().is_empty() {
+                    Some(format!(
+                        "https://huggingface.co/{repo}/blob/{rev}/{}",
+                        files[0].trim_start_matches('/')
+                    ))
+                } else {
+                    Some(format!("https://huggingface.co/{repo}"))
+                }
+            }
+            ModelSource::DirectUrl { url, .. } => {
+                let u = url.trim();
+                if u.is_empty() {
+                    None
+                } else {
+                    Some(u.to_string())
+                }
+            }
+            ModelSource::CloudApi { base_url, .. } => {
+                let u = base_url.trim();
+                if u.is_empty() {
+                    None
+                } else {
+                    Some(u.to_string())
+                }
+            }
+            ModelSource::LocalPath { .. } => None,
+        }
     }
 
     /// Relative folder or filename under the configured `models_dir`.

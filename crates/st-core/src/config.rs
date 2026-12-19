@@ -693,6 +693,10 @@ pub struct OverlayConfig {
     pub pinned_frameless: bool,
     #[serde(default = "default_true_cfg")]
     pub show_toolbar: bool,
+    /// When true, renders the compact narrow icon-only overlay toolbar with short flag+code dropdowns.
+    /// When false, renders the wide labeled toolbar with full `[CODE] Language` dropdowns.
+    #[serde(default = "default_true_cfg")]
+    pub compact_toolbar: bool,
     /// Quick YouTube-style caption mode: frameless transparent canvas with dark rounded caption pills hugging each line.
     #[serde(default)]
     pub subtitle_style_enabled: bool,
@@ -733,6 +737,7 @@ impl Default for OverlayConfig {
             lock_position: false,
             pinned_frameless: true,
             show_toolbar: true,
+            compact_toolbar: true,
             subtitle_style_enabled: false,
             subtitle_pill_bg_hex: default_sub_pill_bg(),
             subtitle_pill_opacity: default_sub_pill_opacity(),
@@ -913,19 +918,38 @@ impl AppPaths {
         custom_models_dir: Option<&str>,
         custom_exports_dir: Option<&str>,
     ) -> Self {
+        Self::resolve_from_base_with_overrides(
+            base_dir,
+            custom_models_dir,
+            custom_exports_dir,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub fn resolve_from_base_with_overrides(
+        base_dir: PathBuf,
+        custom_models_dir: Option<&str>,
+        custom_exports_dir: Option<&str>,
+        custom_runtimes_dir: Option<&str>,
+        custom_hallucinations_dir: Option<&str>,
+        custom_cache_dir: Option<&str>,
+        custom_logs_dir: Option<&str>,
+    ) -> Self {
+        let pick = |ov: Option<&str>, default_sub: &str| {
+            ov.filter(|s| !s.trim().is_empty() && *s != "auto")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| base_dir.join(default_sub))
+        };
         let config_dir = base_dir.join("config");
-        let runtimes_dir = base_dir.join("runtimes");
-        let models_dir = custom_models_dir
-            .filter(|s| !s.trim().is_empty() && *s != "auto")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| base_dir.join("models"));
-        let hallucinations_dir = base_dir.join("hallucinations");
-        let exports_dir = custom_exports_dir
-            .filter(|s| !s.trim().is_empty() && *s != "auto")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| base_dir.join("exports"));
-        let logs_dir = base_dir.join("logs");
-        let cache_dir = base_dir.join("cache");
+        let runtimes_dir = pick(custom_runtimes_dir, "runtimes");
+        let models_dir = pick(custom_models_dir, "models");
+        let hallucinations_dir = pick(custom_hallucinations_dir, "hallucinations");
+        let exports_dir = pick(custom_exports_dir, "exports");
+        let logs_dir = pick(custom_logs_dir, "logs");
+        let cache_dir = pick(custom_cache_dir, "cache");
 
         Self {
             data_dir: base_dir.clone(),
@@ -1022,6 +1046,9 @@ fn default_true_cfg() -> bool {
 fn default_split_ratio() -> f32 {
     0.50
 }
+fn default_auto_dir() -> String {
+    "auto".into()
+}
 fn default_win_width() -> f32 {
     1240.0
 }
@@ -1071,6 +1098,18 @@ pub struct AppConfig {
     pub models_dir: String,
     /// Optional override for exports dir (`"auto"` follows `{base_dir}/exports`).
     pub exports_dir: String,
+    /// Optional override for runtimes dir (`"auto"` follows `{base_dir}/runtimes`).
+    #[serde(default = "default_auto_dir")]
+    pub runtimes_dir: String,
+    /// Optional override for hallucination filter packs dir (`"auto"` follows `{base_dir}/hallucinations`).
+    #[serde(default = "default_auto_dir")]
+    pub hallucinations_dir: String,
+    /// Optional override for cache dir (`"auto"` follows `{base_dir}/cache`).
+    #[serde(default = "default_auto_dir")]
+    pub cache_dir: String,
+    /// Optional override for logs dir (`"auto"` follows `{base_dir}/logs`).
+    #[serde(default = "default_auto_dir")]
+    pub logs_dir: String,
     pub huggingface_mirror: String,
     pub export_formats: Vec<ExportFormat>,
     pub enable_hallucination_filter: bool,
@@ -1136,6 +1175,10 @@ impl Default for AppConfig {
             last_window_fullscreen: false,
             models_dir: "auto".into(),
             exports_dir: "auto".into(),
+            runtimes_dir: "auto".into(),
+            hallucinations_dir: "auto".into(),
+            cache_dir: "auto".into(),
+            logs_dir: "auto".into(),
             huggingface_mirror: "https://huggingface.co".into(),
             export_formats: vec![
                 ExportFormat::Srt,
@@ -1193,6 +1236,15 @@ impl AppConfig {
     }
 
     pub fn paths(&self) -> AppPaths {
-        AppPaths::resolve(Some(&self.models_dir), Some(&self.exports_dir))
+        let boot = BootstrapConfig::load_or_default();
+        AppPaths::resolve_from_base_with_overrides(
+            PathBuf::from(boot.base_dir),
+            Some(&self.models_dir),
+            Some(&self.exports_dir),
+            Some(&self.runtimes_dir),
+            Some(&self.hallucinations_dir),
+            Some(&self.cache_dir),
+            Some(&self.logs_dir),
+        )
     }
 }

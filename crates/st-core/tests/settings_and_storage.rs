@@ -36,6 +36,7 @@ fn language_catalogs_differ_by_asr_model_and_translator() {
         quantization: Quantization::Q5_1,
         source: ModelSource::LocalPath { path: ".".into() },
         sha256: None,
+        original_url: None,
         size_mb: 190,
         vram_mb: 450,
         languages: vec!["en".into()],

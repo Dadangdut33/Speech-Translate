@@ -201,6 +201,30 @@ impl ModelRegistry {
         Err(RegistryError::NotFound(id.to_string()))
     }
 
+    /// Return the underlying built-in spec if `id` corresponds to a curated model.
+    pub fn is_custom(&self, id: &str) -> bool {
+        self.overlay.custom_models.iter().any(|m| m.id == id)
+    }
+
+    /// Delete a custom model permanently (optionally deleting its downloaded local files).
+    pub fn delete_custom_model(&mut self, id: &str, delete_files: bool) -> Result<(), RegistryError> {
+        if delete_files {
+            if let Some(m) = self.overlay.custom_models.iter().find(|m| m.id == id).cloned() {
+                if !matches!(m.source, ModelSource::LocalPath { .. } | ModelSource::CloudApi { .. }) {
+                    let dir = self.model_dir_for(&m);
+                    if dir.exists() {
+                        let _ = std::fs::remove_dir_all(&dir);
+                    }
+                }
+            }
+        }
+        if let Some(pos) = self.overlay.custom_models.iter().position(|m| m.id == id) {
+            self.overlay.custom_models.remove(pos);
+            return self.save();
+        }
+        Err(RegistryError::NotFound(id.to_string()))
+    }
+
     /// Delete downloaded local weight files for a model (leaves Cloud or user-imported external paths untouched).
     pub fn delete_downloaded_files(&self, id: &str) -> Result<(), RegistryError> {
         let model = self
@@ -289,6 +313,157 @@ impl ModelRegistry {
     }
 }
 
+/// Parsed representation of any user-entered model URL or HuggingFace repo ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedModelUrl {
+    /// Specific file on HuggingFace Hub (`.../blob/{rev}/{file}` or `.../resolve/{rev}/{file}`).
+    HuggingFaceFile {
+        repo_id: String,
+        revision: String,
+        file: String,
+        original_url: String,
+    },
+    /// HuggingFace repository root (`owner/repo` or `https://huggingface.co/owner/repo`).
+    HuggingFaceRepo {
+        repo_id: String,
+        original_url: String,
+    },
+    /// GitHub release asset / raw file / blob URL pointing to a concrete weight file.
+    GitHubFile {
+        repo_slug: String,
+        download_url: String,
+        filename: String,
+        original_url: String,
+    },
+    /// GitHub repository URL (`https://github.com/owner/repo`).
+    GitHubRepo {
+        repo_slug: String,
+        original_url: String,
+    },
+    /// Any other direct HTTP(S) download URL.
+    DirectFile {
+        url: String,
+        filename: String,
+    },
+}
+
+/// Parses a HuggingFace blob/resolve/repo URL, bare `owner/repo` ID, GitHub URL, or direct weight link.
+/// Preserves the exact `revision` and `file` path for `/blob/` and `/resolve/` URLs so fetching
+/// `https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v2.bin` targets ONLY `ggml-large-v2.bin`!
+pub fn parse_model_source_url(raw_input: &str) -> ParsedModelUrl {
+    let raw = raw_input.trim();
+    // Strip query string / fragment only when inspecting path segments, keep original_url intact.
+    let no_frag = raw.split('#').next().unwrap_or(raw);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+
+    if let Some(after_hf) = no_query.split("huggingface.co/").nth(1) {
+        let parts: Vec<&str> = after_hf
+            .trim_matches('/')
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            let repo_id = format!("{}/{}", parts[0], parts[1]);
+            // .../blob/<rev>/<path...> or .../resolve/<rev>/<path...> or .../raw/<rev>/<path...>
+            if parts.len() >= 5 && matches!(parts[2], "blob" | "resolve" | "raw") {
+                let revision = parts[3].to_string();
+                let file = parts[4..].join("/");
+                return ParsedModelUrl::HuggingFaceFile {
+                    repo_id,
+                    revision,
+                    file,
+                    original_url: raw.to_string(),
+                };
+            }
+            return ParsedModelUrl::HuggingFaceRepo {
+                repo_id,
+                original_url: format!("https://huggingface.co/{}/{}", parts[0], parts[1]),
+            };
+        }
+    }
+
+    if let Some(after_gh) = no_query.split("github.com/").nth(1) {
+        let parts: Vec<&str> = after_gh
+            .trim_matches('/')
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            let repo_slug = format!("{}/{}", parts[0], parts[1]);
+            // Release download asset: /owner/repo/releases/download/tag/filename
+            if parts.len() >= 6 && parts[2] == "releases" && parts[3] == "download" {
+                let filename = parts.last().copied().unwrap_or("model.bin").to_string();
+                return ParsedModelUrl::GitHubFile {
+                    repo_slug,
+                    download_url: raw.to_string(),
+                    filename,
+                    original_url: raw.to_string(),
+                };
+            }
+            // GitHub blob / raw file: /owner/repo/blob/branch/path/to/file
+            if parts.len() >= 5 && matches!(parts[2], "blob" | "raw") {
+                let rev = parts[3];
+                let path = parts[4..].join("/");
+                let filename = parts.last().copied().unwrap_or("model.bin").to_string();
+                let download_url = format!(
+                    "https://raw.githubusercontent.com/{}/{rev}/{path}",
+                    repo_slug
+                );
+                return ParsedModelUrl::GitHubFile {
+                    repo_slug,
+                    download_url,
+                    filename,
+                    original_url: raw.to_string(),
+                };
+            }
+            return ParsedModelUrl::GitHubRepo {
+                repo_slug,
+                original_url: format!("https://github.com/{}/{}", parts[0], parts[1]),
+            };
+        }
+    }
+
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        let filename = no_query
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("model.bin")
+            .to_string();
+        return ParsedModelUrl::DirectFile {
+            url: raw.to_string(),
+            filename,
+        };
+    }
+
+    // Bare HuggingFace repo ID (`owner/repo`)
+    let clean = no_query.trim_matches('/');
+    ParsedModelUrl::HuggingFaceRepo {
+        repo_id: clean.to_string(),
+        original_url: format!("https://huggingface.co/{clean}"),
+    }
+}
+
+/// Derives a readable display name from a model weight filename (e.g. `ggml-large-v2.bin` -> `ggml-large-v2`).
+pub fn humanize_model_filename(file: &str) -> String {
+    let leaf = Path::new(file)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| file.to_string());
+    let stem = leaf
+        .strip_suffix(".bin")
+        .or_else(|| leaf.strip_suffix(".gguf"))
+        .or_else(|| leaf.strip_suffix(".onnx"))
+        .or_else(|| leaf.strip_suffix(".safetensors"))
+        .or_else(|| leaf.strip_suffix(".pt"))
+        .unwrap_or(&leaf);
+    if stem.is_empty() {
+        leaf
+    } else {
+        stem.to_string()
+    }
+}
+
 fn dir_or_file_size(path: &Path) -> u64 {
     if path.is_file() {
         return std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -324,6 +499,7 @@ mod tests {
                 path: tmp.join("custom.bin").to_string_lossy().to_string(),
             },
             sha256: None,
+            original_url: None,
             size_mb: 120,
             vram_mb: 500,
             languages: vec!["id".into()],
@@ -348,6 +524,62 @@ mod tests {
         assert_eq!(reloaded.get("whisper-small-q5_1").unwrap().spec.params.beam_size, 5);
         assert!(reloaded.get("whisper-small-q5_1").unwrap().spec.is_modified);
         custom.display_name = "Updated Custom".into();
+        reg.update_model(custom.clone()).unwrap();
+        assert_eq!(reg.get("my-custom-whisper").unwrap().spec.display_name, "Updated Custom");
+        reg.delete_custom_model("my-custom-whisper", false).unwrap();
+        assert!(reg.get("my-custom-whisper").is_none());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_hf_blob_resolve_repo_and_github_urls_accurately() {
+        let blob = parse_model_source_url(
+            "https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v2.bin",
+        );
+        assert_eq!(
+            blob,
+            ParsedModelUrl::HuggingFaceFile {
+                repo_id: "ggerganov/whisper.cpp".into(),
+                revision: "main".into(),
+                file: "ggml-large-v2.bin".into(),
+                original_url:
+                    "https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v2.bin"
+                        .into(),
+            }
+        );
+
+        let resolve = parse_model_source_url(
+            "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx?download=true",
+        );
+        assert!(matches!(
+            resolve,
+            ParsedModelUrl::HuggingFaceFile {
+                ref repo_id,
+                ref file,
+                ..
+            } if repo_id == "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+                && file == "model.int8.onnx"
+        ));
+
+        let repo = parse_model_source_url("https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2");
+        assert!(matches!(
+            repo,
+            ParsedModelUrl::HuggingFaceRepo { ref repo_id, .. }
+                if repo_id == "nvidia/parakeet-tdt-0.6b-v2"
+        ));
+
+        let gh_rel = parse_model_source_url(
+            "https://github.com/org/repo/releases/download/v1.0/model-q5.bin",
+        );
+        assert!(matches!(
+            gh_rel,
+            ParsedModelUrl::GitHubFile { ref filename, .. } if filename == "model-q5.bin"
+        ));
+
+        assert_eq!(humanize_model_filename("ggml-large-v2.bin"), "ggml-large-v2");
+        assert_eq!(
+            humanize_model_filename("sub/dir/model.int8.onnx"),
+            "model.int8"
+        );
     }
 }
