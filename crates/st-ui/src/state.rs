@@ -8,8 +8,9 @@ use st_core::{
     Transcript, TranslatorTab,
 };
 use st_models::{
-    DownloadProgress, HardwareTelemetry, ModelRegistry, PerformanceSnapshot, RuntimePackInfo,
-    TelemetrySnapshot, WorkerManager, inspect_runtime_packs,
+    DownloadProgress, HardwareTelemetry, ModelRegistry, PerformanceSnapshot,
+    RuntimeInstallProgress, RuntimePackInfo, TelemetrySnapshot, WorkerManager,
+    inspect_runtime_packs_full,
 };
 use st_translate::FREE_WEB_PROVIDERS;
 use std::collections::{BTreeMap, VecDeque};
@@ -312,6 +313,10 @@ pub struct AppState {
     pub registry: ModelRegistry,
     pub lang_cache: LanguageCache,
     pub runtime_packs: Vec<RuntimePackInfo>,
+    pub runtime_installs: BTreeMap<String, RuntimeInstallProgress>,
+    pub runtime_cancels: BTreeMap<String, CancellationToken>,
+    pub runtime_logs: VecDeque<String>,
+    pub runtime_console_open: bool,
     pub worker_manager: WorkerManager,
     pub perf_snapshot: PerformanceSnapshot,
     pub telemetry: HardwareTelemetry,
@@ -444,7 +449,12 @@ impl AppState {
         let profiles = ProfileStore::load_or_create(&paths.profiles_file());
         let registry = ModelRegistry::load(paths.user_models_file(), paths.models_dir.clone());
         let lang_cache = LanguageCache::load_or_default(&paths.cache_dir.join("languages.json"));
-        let runtime_packs = inspect_runtime_packs(&paths.runtimes_dir);
+        let runtime_packs = inspect_runtime_packs_full(
+            &paths.runtimes_dir,
+            config.runtime_resolution_mode,
+            st_asr::WHISPER_CPP_ENABLED,
+            st_asr::ONNX_ENABLED,
+        );
 
         let hallucination_packs = db
             .as_ref()
@@ -506,6 +516,10 @@ impl AppState {
             registry,
             lang_cache,
             runtime_packs,
+            runtime_installs: BTreeMap::new(),
+            runtime_cancels: BTreeMap::new(),
+            runtime_logs: VecDeque::with_capacity(120),
+            runtime_console_open: false,
             worker_manager,
             perf_snapshot,
             telemetry,
@@ -921,7 +935,7 @@ impl AppState {
         self.paths = new_paths.clone();
         self.db = AppDatabase::open(&new_paths.db_file()).ok();
         self.registry = ModelRegistry::load(new_paths.user_models_file(), new_paths.models_dir.clone());
-        self.runtime_packs = inspect_runtime_packs(&new_paths.runtimes_dir);
+        self.refresh_runtime_packs();
         self.save_all();
         self.set_notice(
             InfoSeverity::Success,
@@ -958,9 +972,44 @@ impl AppState {
             self.registry.set_models_dir(self.paths.models_dir.clone());
         }
         if slot == "runtimes" {
-            self.runtime_packs = inspect_runtime_packs(&self.paths.runtimes_dir);
+            self.refresh_runtime_packs();
         }
         self.save_all();
+    }
+
+    pub fn refresh_runtime_packs(&mut self) {
+        self.runtime_packs = inspect_runtime_packs_full(
+            &self.paths.runtimes_dir,
+            self.config.runtime_resolution_mode,
+            st_asr::WHISPER_CPP_ENABLED,
+            st_asr::ONNX_ENABLED,
+        );
+    }
+
+    pub fn set_runtime_resolution_mode(&mut self, mode: st_core::RuntimeResolutionMode) {
+        self.config.runtime_resolution_mode = mode;
+        self.refresh_runtime_packs();
+        self.save_all();
+    }
+
+    pub fn push_runtime_log(&mut self, msg: impl Into<String>) {
+        if self.runtime_logs.len() >= 120 {
+            self.runtime_logs.pop_front();
+        }
+        let ts = Local::now().format("%H:%M:%S");
+        self.runtime_logs.push_back(format!("[{ts}] {}", msg.into()));
+    }
+
+    pub fn whisper_runtime_ready(&self) -> bool {
+        self.runtime_packs
+            .iter()
+            .any(|p| p.backend == "whisper" && p.ready)
+    }
+
+    pub fn onnx_runtime_ready(&self) -> bool {
+        self.runtime_packs
+            .iter()
+            .any(|p| p.backend == "onnx" && p.ready)
     }
 
     /// Effective Silero VAD Chunking setting (runtime override wins over saved profile default).
@@ -1038,7 +1087,7 @@ impl AppState {
     pub fn refresh_hardware(&mut self) {
         self.telemetry_snapshot = self.telemetry.snapshot();
         self.audio_devices = list_audio_devices();
-        self.runtime_packs = inspect_runtime_packs(&self.paths.runtimes_dir);
+        self.refresh_runtime_packs();
         self.perf_snapshot = self.worker_manager.sample_now(&self.config.performance);
         self.notify_ui();
     }

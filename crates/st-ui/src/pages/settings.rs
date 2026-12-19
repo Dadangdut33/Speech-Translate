@@ -257,6 +257,7 @@ fn render_speech_asr(
         lang_page,
         cloud_testing,
         cloud_status,
+        whisper_rt_installed,
         onnx_rt_installed,
     ) = {
         let s = app.state.lock();
@@ -300,10 +301,8 @@ fn render_speech_asr(
             })
             .collect();
 
-        let onnx_installed = s
-            .runtime_packs
-            .iter()
-            .any(|p| p.id.contains("onnx") && p.installed);
+        let whisper_installed = s.whisper_runtime_ready();
+        let onnx_installed = s.onnx_runtime_ready();
         let active_ready = s.asr_readiness_reason().is_none();
         let active_lbl = if active_ready {
             s.profiles.active_asr().dropdown_label()
@@ -327,6 +326,7 @@ fn render_speech_asr(
             s.model_lang_page,
             s.cloud_asr_testing,
             s.cloud_asr_test_status.clone(),
+            whisper_installed,
             onnx_installed,
         )
     };
@@ -756,8 +756,8 @@ fn render_speech_asr(
             let (title, best_for, source_note, docs): (&str, &str, &str, Vec<(&str, &str)>) = match tab {
                 AsrBackendTab::WhisperCpp => (
                     "whisper.cpp (Local · Free)",
-                    "Best for: Offline multilingual speech transcription (99 languages) on CPU or GPU (Vulkan / CUDA / Metal).",
-                    "Models are standard GGML .bin files downloaded from HuggingFace (ggerganov/whisper.cpp) into your Models folder. Runs directly in the built-in st-worker binary — no external Python environment required.",
+                    "Best for: Offline multilingual speech transcription (99 languages) on CPU or GPU (Vulkan / CUDA).",
+                    "Uses a separate managed whisper-cli runtime pack in your Runtimes folder so the main app stays small, plus standard GGML .bin model files downloaded from HuggingFace into your Models folder.",
                     vec![
                         ("whisper.cpp GitHub", "https://github.com/ggml-org/whisper.cpp"),
                         ("GGML Models (HuggingFace)", "https://huggingface.co/ggerganov/whisper.cpp"),
@@ -842,19 +842,21 @@ fn render_speech_asr(
                         .child(
                             div().flex_shrink_0().child(match tab {
                                 AsrBackendTab::WhisperCpp => badge(
-                                    if downloaded_count > 0 { t.success_bg } else { t.bg_control },
-                                    if downloaded_count > 0 { t.success } else { t.text_muted },
-                                    if downloaded_count > 0 {
-                                        format!("{downloaded_count} model(s) ready")
+                                    if whisper_rt_installed && downloaded_count > 0 { t.success_bg } else { t.bg_control },
+                                    if whisper_rt_installed && downloaded_count > 0 { t.success } else { t.warning },
+                                    if whisper_rt_installed && downloaded_count > 0 {
+                                        format!("Ready · {downloaded_count} model(s)")
+                                    } else if whisper_rt_installed {
+                                        "Runtime ready · Download a model".into()
                                     } else {
-                                        "Download a model below to start".into()
+                                        "Install runtime pack below".into()
                                     },
                                 ),
                                 AsrBackendTab::OnnxLocal => badge(
                                     if onnx_rt_installed && downloaded_count > 0 { t.success_bg } else { t.bg_control },
                                     if onnx_rt_installed && downloaded_count > 0 { t.success } else { t.warning },
                                     if onnx_rt_installed {
-                                        format!("ONNX library found · {downloaded_count} model(s)")
+                                        format!("ONNX Runtime ready · {downloaded_count} model(s)")
                                     } else {
                                         "ONNX Runtime needed".into()
                                     },
@@ -887,7 +889,7 @@ fn render_speech_asr(
                         .text_color(t.text_muted)
                         .child(source_note),
                 )
-                .when(tab == AsrBackendTab::OnnxLocal, |d| {
+                .when(tab != AsrBackendTab::CloudOpenAi, |d| {
                     d.child(
                         div()
                             .w_full()
@@ -919,6 +921,78 @@ fn render_speech_asr(
                     )
                 })
                 .child(links_row)
+        })
+        // 3-Step Setup Flow Banner + Managed Runtime Packs (mirrors Screen Translate)
+        .when(tab != AsrBackendTab::CloudOpenAi, |d| {
+            let rt_ready = if tab == AsrBackendTab::WhisperCpp {
+                whisper_rt_installed
+            } else {
+                onnx_rt_installed
+            };
+            let rt_sub: SharedString = if rt_ready {
+                "Runtime pack verified".into()
+            } else {
+                "Install or import below".into()
+            };
+            let mdl_sub: SharedString = if downloaded_count > 0 {
+                format!("{downloaded_count} model(s) on disk").into()
+            } else {
+                "Download a model below".into()
+            };
+            let all_ok = rt_ready && downloaded_count > 0;
+            d.child(setup_flow_banner(
+                t,
+                vec![
+                    SetupFlowStep {
+                        number: 1,
+                        title: "Runtime".into(),
+                        subtitle: rt_sub,
+                        status: if rt_ready {
+                            SetupStepStatus::Done
+                        } else {
+                            SetupStepStatus::Active
+                        },
+                    },
+                    SetupFlowStep {
+                        number: 2,
+                        title: "Models".into(),
+                        subtitle: mdl_sub,
+                        status: if downloaded_count > 0 {
+                            SetupStepStatus::Done
+                        } else if rt_ready {
+                            SetupStepStatus::Active
+                        } else {
+                            SetupStepStatus::Pending
+                        },
+                    },
+                    SetupFlowStep {
+                        number: 3,
+                        title: "Ready".into(),
+                        subtitle: if all_ok {
+                            "Available in Live Transcribe".into()
+                        } else {
+                            "Complete steps 1 & 2".into()
+                        },
+                        status: if all_ok {
+                            SetupStepStatus::Done
+                        } else {
+                            SetupStepStatus::Pending
+                        },
+                    },
+                ],
+            ))
+            .child(crate::pages::runtimes_ui::render_runtime_packs_section(
+                app,
+                t,
+                Some(if tab == AsrBackendTab::WhisperCpp {
+                    "whisper"
+                } else {
+                    "onnx"
+                }),
+                "asr-rt",
+                true,
+                cx,
+            ))
         })
         // Compute Device Segmented Toggle (Image #12: [ CPU | GPU ])
         .when(tab != AsrBackendTab::CloudOpenAi, |d| {

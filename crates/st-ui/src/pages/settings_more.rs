@@ -1124,10 +1124,7 @@ pub fn render_tts_studio_settings(
 ) -> Div {
     let (tts, s2s, paths, onnx_ready, kokoro_ready, piper_ready, out_devices, has_el_key) = {
         let s = app.state.lock();
-        let onnx_ok = s
-            .runtime_packs
-            .iter()
-            .any(|r| r.id == "onnxruntime-pack" && r.installed);
+        let onnx_ok = s.onnx_runtime_ready();
         let kokoro_ok = s
             .registry
             .get("kokoro-82m-onnx")
@@ -1334,6 +1331,37 @@ pub fn render_tts_studio_settings(
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
+                .child(setup_flow_banner(
+                    t,
+                    vec![
+                        SetupFlowStep {
+                            number: 1,
+                            title: "ONNX Runtime".into(),
+                            subtitle: if onnx_ready { "Runtime ready".into() } else { "Install below".into() },
+                            status: if onnx_ready { SetupStepStatus::Done } else { SetupStepStatus::Active },
+                        },
+                        SetupFlowStep {
+                            number: 2,
+                            title: "Voice Model".into(),
+                            subtitle: if piper_ready { "Piper weights ready".into() } else { "Not downloaded".into() },
+                            status: if piper_ready { SetupStepStatus::Done } else if onnx_ready { SetupStepStatus::Active } else { SetupStepStatus::Pending },
+                        },
+                        SetupFlowStep {
+                            number: 3,
+                            title: "Ready".into(),
+                            subtitle: if onnx_ready && piper_ready { "Local neural TTS ready".into() } else { "Complete steps 1 & 2".into() },
+                            status: if onnx_ready && piper_ready { SetupStepStatus::Done } else { SetupStepStatus::Pending },
+                        },
+                    ],
+                ))
+                .child(crate::pages::runtimes_ui::render_runtime_packs_section(
+                    app,
+                    t,
+                    Some("onnx"),
+                    "tts-piper-rt",
+                    true,
+                    cx,
+                ))
                 .child(setting_card(
                     t,
                     "cpu",
@@ -1867,6 +1895,37 @@ pub fn render_tts_studio_settings(
                                 ),
                         ),
                 )
+                .child(setup_flow_banner(
+                    t,
+                    vec![
+                        SetupFlowStep {
+                            number: 1,
+                            title: "ONNX Runtime".into(),
+                            subtitle: if onnx_ready { "Runtime ready".into() } else { "Install below".into() },
+                            status: if onnx_ready { SetupStepStatus::Done } else { SetupStepStatus::Active },
+                        },
+                        SetupFlowStep {
+                            number: 2,
+                            title: "Kokoro Weights".into(),
+                            subtitle: if kokoro_ready { "Weights ready".into() } else { "Not downloaded".into() },
+                            status: if kokoro_ready { SetupStepStatus::Done } else if onnx_ready { SetupStepStatus::Active } else { SetupStepStatus::Pending },
+                        },
+                        SetupFlowStep {
+                            number: 3,
+                            title: "Ready".into(),
+                            subtitle: if onnx_ready && kokoro_ready { "Kokoro TTS ready".into() } else { "Complete steps 1 & 2".into() },
+                            status: if onnx_ready && kokoro_ready { SetupStepStatus::Done } else { SetupStepStatus::Pending },
+                        },
+                    ],
+                ))
+                .child(crate::pages::runtimes_ui::render_runtime_packs_section(
+                    app,
+                    t,
+                    Some("onnx"),
+                    "tts-kokoro-rt",
+                    true,
+                    cx,
+                ))
                 .child(
                     group_box(t)
                         .flex()

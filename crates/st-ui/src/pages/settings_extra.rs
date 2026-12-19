@@ -809,6 +809,23 @@ pub fn render_performance_settings(
                 }))
                 .child(fluent_switch(t, policy.trim_memory_after_unload)),
         ))
+        // Managed External Model Runtimes Section (all 5 packs + dir picker + resolution mode + console)
+        .child(
+            div()
+                .pt(px(8.0))
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .text_color(t.text_primary)
+                .child("Managed Model Runtimes"),
+        )
+        .child(crate::pages::runtimes_ui::render_runtime_packs_section(
+            app,
+            t,
+            None,
+            "perf-rt",
+            true,
+            cx,
+        ))
 }
 
 // ---------------------------------------------------------------------------

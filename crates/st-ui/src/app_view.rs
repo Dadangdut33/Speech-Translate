@@ -84,6 +84,7 @@ pub struct SpeechTranslateApp {
     pub settings_scroll_handle: ScrollHandle,
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
+    pub runtime_log_scroll_handle: ScrollHandle,
 }
 
 impl SpeechTranslateApp {
@@ -548,6 +549,7 @@ impl SpeechTranslateApp {
             settings_scroll_handle: ScrollHandle::new(),
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
+            runtime_log_scroll_handle: ScrollHandle::new(),
         };
         if start_services && check_upd_on_start {
             app.check_for_updates(false);
@@ -2466,6 +2468,8 @@ async fn process_live_segment(
         hal_packs,
         use_filter,
         use_dedupe,
+        rt_dir,
+        rt_mode,
     ) = {
         let s = state.lock();
         let mut asr_prof = s.profiles.active_asr().clone();
@@ -2551,6 +2555,8 @@ async fn process_live_segment(
             s.hallucination_packs.clone(),
             s.config.enable_hallucination_filter,
             s.config.enable_repetition_removal,
+            s.paths.runtimes_dir.clone(),
+            s.config.runtime_resolution_mode,
         )
     };
 
@@ -2567,6 +2573,8 @@ async fn process_live_segment(
             && tl_profile.kind == TranslatorKind::WhisperNativeToEnglish,
         time_offset_ms: captured.start_ms,
         params: asr_profile.params.clone(),
+        runtime_dir: Some(rt_dir),
+        runtime_mode: rt_mode,
     };
 
     match transcribe_with_spec(&spec, &registry, api_key.as_deref(), &captured.pcm_16khz, &req).await
