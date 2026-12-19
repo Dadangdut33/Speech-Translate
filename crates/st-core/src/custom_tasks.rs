@@ -374,7 +374,7 @@ impl OverlayToolbarItem {
             Self {
                 id: "tb-click".into(),
                 enabled: true,
-                icon: "sliders".into(),
+                icon: "click-through".into(),
                 label: "Toggle Click-Through".into(),
                 action: OverlayToolbarAction::ToggleClickThrough,
                 row: 2,

@@ -10,9 +10,10 @@ pub mod transcript;
 
 pub use config::{
     AnimationConfig, AnimationPreset, AppConfig, AppPaths, AudioCaptureMode, AudioConfig,
-    BootstrapConfig, FUNDING_YML, IpcConfig, LlmProviderConfig, NmtOfflineSettings, OverlayConfig,
-    OverlayMode, PerformancePolicy, ProxyCollection, ProxySettings, RuntimeResolutionMode,
-    S2sConfig, ShortcutConfig, SoundActionConfig, SoundFeedbackConfig, ThemeMode,
+    BootstrapConfig, DiarizationConfig, FUNDING_YML, IpcConfig, LlmProviderConfig,
+    NmtOfflineSettings, OverlayAppearance, OverlayConfig, OverlayMode, OverlayStyleKey,
+    PerformancePolicy, ProxyCollection, ProxySettings, RuntimeResolutionMode, S2sConfig,
+    S2sSpeakSource, ShortcutConfig, SoundActionConfig, SoundFeedbackConfig, ThemeMode,
     TranslatorConfig, TranslatorKind, TtsStudioSettings, VadConfig, WebTranslatorsParams,
     default_sound_actions,
 };
@@ -20,7 +21,9 @@ pub use custom_tasks::{
     AfterCaptureWorkflow, CustomTask, CustomTaskStep, HotkeyTaskEntry, OverlayToolbarAction,
     OverlayToolbarItem, builtin_hotkey_tasks, resolve_hotkey_task_meta,
 };
-pub use db::{AppDatabase, DbError, HistoryEntry};
+pub use db::{
+    AppDatabase, DbError, HistoryEntry, HistorySession, MediaProject, MediaProjectStatus,
+};
 pub use filter::{
     BASE_HALLUCINATION_FILTER_JSON, HallucinationFilter, HallucinationFilterConfig,
     HallucinationFilterPack, HallucinationMatchMode, HallucinationRule, is_hallucination_in_packs,

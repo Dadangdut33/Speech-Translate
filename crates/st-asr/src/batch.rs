@@ -111,7 +111,10 @@ pub async fn process_media_file(
         transcript.translator_id = Some(translator_profile.dropdown_label());
     }
 
-    let mut diarizer = OnlineSpeakerClusterer::new(0.80, 8);
+    let mut diarizer = OnlineSpeakerClusterer::new(
+        config.diarization.similarity_threshold,
+        config.diarization.max_speakers,
+    );
     let params = asr_profile.params.clone();
 
     for (i, (start_ms, _end_ms, pcm_chunk)) in chunks.into_iter().enumerate() {
@@ -122,7 +125,8 @@ pub async fn process_media_file(
 
         let req = AsrRequest {
             source_language: config.source_language.clone(),
-            translate_to_english: translator_profile.kind == TranslatorKind::WhisperNativeToEnglish,
+            translate_to_english: config.enable_translate
+                && translator_profile.kind == TranslatorKind::WhisperNativeToEnglish,
             time_offset_ms: start_ms,
             params: params.clone(),
             runtime_dir: Some(config.paths().runtimes_dir),
@@ -187,7 +191,8 @@ pub async fn process_media_file(
     let opts = ExportOptions {
         use_translated: false,
         bilingual: config.enable_translate,
-        include_speaker_labels: asr_profile.enable_diarization,
+        include_speaker_labels: asr_profile.enable_diarization
+            && config.diarization.include_labels_in_export,
         max_chars_per_cue: None,
     };
     let mut exported_paths = Vec::new();
