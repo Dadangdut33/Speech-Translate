@@ -5,10 +5,11 @@
 //! in both Dark and Light themes so layout/text-shaping panics are caught immediately.
 
 use gpui::TestAppContext;
-use st_core::{AsrBackendTab, OverlayMode, ThemeMode, TranslatorTab};
+use st_core::{AsrBackendTab, OverlayMode, OverlayStyleKey, ThemeMode, TranslatorTab};
 use st_ui::dropdown_window::{DropdownOption, DropdownPopupWindow, DropdownRequest};
-use st_ui::overlay::{OverlayToolbarWindow, SubtitleOverlayWindow};
-use st_ui::state::SettingsSection;
+use st_ui::history_window::HistorySessionWindow;
+use st_ui::overlay::{OverlayToolbarWindow, SubtitleOverlayWindow, auto_compact_for_width};
+use st_ui::state::{InfoSeverity, MediaHubTab, SettingsSection};
 use st_ui::task_editor_window::{
     CustomTaskEditorWindow, CustomTasksManagerWindow, HotkeyTaskEditorWindow,
     ToolbarItemEditorWindow,
@@ -198,6 +199,94 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         });
         vcx.refresh().expect("render Duplicate Hotkey confirmation");
         state.lock().hotkey_confirm_dialog = None;
+
+        // 7. Render Subtitle Hub (Library Hub with project card + Batch Process with diarization ON)
+        app_view.update(vcx, |app, cx| {
+            let mut s = app.state.lock();
+            if s.media_projects.is_empty() {
+                let mut tr = st_core::Transcript::new("Demo Lecture", "en");
+                tr.target_language = Some("ja".into());
+                tr.ensure_speaker("SPEAKER_00");
+                tr.segments.push(st_core::Segment::new(0, 2500, "Welcome everyone."));
+                s.create_and_save_media_project_from_transcript(
+                    "Demo Lecture".into(),
+                    Some("C:/missing/demo.mp4".into()),
+                    Vec::new(),
+                    &tr,
+                    2500,
+                    true,
+                    "whisper".into(),
+                    Some("Google".into()),
+                );
+            }
+            s.media_hub_tab = MediaHubTab::LibraryHub;
+            drop(s);
+            app.navigate_to_page(NavPage::BatchFiles, cx);
+        });
+        vcx.refresh().expect("render Subtitle Hub Library Hub");
+        app_view.update(vcx, |app, cx| {
+            let mut s = app.state.lock();
+            s.media_hub_tab = MediaHubTab::BatchProcess;
+            s.runtime_asr_overrides.enable_diarization = Some(true);
+            cx.notify();
+        });
+        vcx.refresh().expect("render Subtitle Hub Batch Process");
+
+        // 8. Render Live Transcribe in ASR-only mode, Diarization strip + TTS ON pill, and floating Toast
+        app_view.update(vcx, |app, cx| {
+            let mut s = app.state.lock();
+            s.config.enable_translate = false;
+            s.config.s2s.enabled = true;
+            s.runtime_asr_overrides.enable_diarization = Some(true);
+            s.live_transcript.ensure_speaker("SPEAKER_00");
+            s.set_notice(InfoSeverity::Success, "Floating toast above workspace with max width and zero layout shift.");
+            drop(s);
+            app.navigate_to_page(NavPage::Transcribe, cx);
+        });
+        vcx.refresh().expect("render Live ASR-only + speakers + TTS + floating toast");
+        state.lock().config.enable_translate = true;
+        state.lock().config.s2s.enabled = false;
+        state.lock().runtime_asr_overrides.clear();
+        state.lock().notice = None;
+
+        // 9. Render History with expanded session
+        let test_sid = {
+            let mut s = state.lock();
+            let sid = s.start_history_session("live_speaker", "Sync Meeting".into(), None, true);
+            s.record_history_entry_in_session(
+                &sid,
+                "Speaker 1",
+                "EN",
+                "JA",
+                "whisper",
+                "Google",
+                "Hello team",
+                "皆さんこんにちは",
+            );
+            s.expanded_history_session_ids.insert(sid.clone());
+            sid
+        };
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_page(NavPage::History, cx);
+        });
+        vcx.refresh().expect("render History expanded session");
+        state.lock().delete_history_session(&test_sid);
+
+        // 10. Render Settings -> Subtitle Overlay across all 3 independent modes
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::Overlays, cx);
+        });
+        for key in [
+            OverlayStyleKey::Combined,
+            OverlayStyleKey::SeparateSource,
+            OverlayStyleKey::SeparateTranslated,
+        ] {
+            app_view.update(vcx, |app, cx| {
+                app.state.lock().settings_overlay_tab = key;
+                cx.notify();
+            });
+            vcx.refresh().expect("render Subtitle Overlay mode tab");
+        }
     }
 }
 
@@ -247,28 +336,71 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         assert_eq!(s.effective_vad(), saved_vad);
     }
 
+    // Verify auto-compact toolbar width hysteresis
+    assert!(auto_compact_for_width(500.0, false));
+    assert!(auto_compact_for_width(680.0, true));
+    assert!(!auto_compact_for_width(700.0, true));
+    assert!(!auto_compact_for_width(670.0, false));
+
+    // Verify independent overlay settings per mode (Combined / Separate Source / Separate Translated)
+    {
+        let mut s = state.lock();
+        s.config
+            .overlay
+            .update_appearance(OverlayStyleKey::Combined, |a| a.opacity = 0.77);
+        s.config
+            .overlay
+            .update_appearance(OverlayStyleKey::SeparateSource, |a| a.opacity = 0.42);
+        s.config
+            .overlay
+            .update_appearance(OverlayStyleKey::SeparateTranslated, |a| a.opacity = 0.91);
+        assert!((s.config.overlay.appearance_for(OverlayStyleKey::Combined).opacity - 0.77).abs() < 0.01);
+        assert!((s.config.overlay.appearance_for(OverlayStyleKey::SeparateSource).opacity - 0.42).abs() < 0.01);
+        assert!((s.config.overlay.appearance_for(OverlayStyleKey::SeparateTranslated).opacity - 0.91).abs() < 0.01);
+    }
+
+    let modal_sid = {
+        let mut s = state.lock();
+        let sid = s.start_history_session("batch", "Modal History Check".into(), None, true);
+        s.record_history_entry_in_session(
+            &sid,
+            "Speaker 1",
+            "EN",
+            "ID",
+            "whisper",
+            "Google",
+            "Testing modal detail",
+            "Menguji detail modal",
+        );
+        sid
+    };
+
     cx.update(|app| {
         HotkeyTaskEditorWindow::open(Arc::clone(&state), first_hk_id, app);
         CustomTasksManagerWindow::open(Arc::clone(&state), app);
         CustomTaskEditorWindow::open(Arc::clone(&state), None, app);
         ToolbarItemEditorWindow::open(Arc::clone(&state), first_tb_id, app);
         SubtitleEditorWindow::open(Arc::clone(&state), app);
+        HistorySessionWindow::open(Arc::clone(&state), modal_sid, app);
         state.lock().config.overlay.subtitle_style_enabled = true;
-        state.lock().config.overlay.compact_toolbar = false; // wide non-compact mode
         SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Bilingual, app);
         OverlayToolbarWindow::open(Arc::clone(&state), None, app);
         DropdownPopupWindow::open(
             Arc::clone(&state),
             DropdownRequest {
                 screen_origin: gpui::point(gpui::px(100.0), gpui::px(100.0)),
-                width: 240.0,
-                max_height: 240.0,
+                width: 180.0,
+                max_height: 280.0,
                 searchable: true,
                 options: vec![
                     DropdownOption::language("auto", "Auto Detect", true, true, false),
                     DropdownOption::language("en", "English", true, true, true),
-                    DropdownOption::language("ja", "Japanese", true, true, false),
-                    DropdownOption::language("id", "Indonesian", true, false, false),
+                    DropdownOption::with_sub(
+                        "long-dev",
+                        "Headphones (Realtek High Definition Audio Stereo Loopback Device Virtual Cable)",
+                        "Default",
+                        false,
+                    ),
                 ],
                 on_select: Arc::new(|_| {}),
             },
