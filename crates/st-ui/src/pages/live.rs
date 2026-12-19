@@ -5,7 +5,7 @@ use crate::dropdown_window::{
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
-use crate::state::{NavPage, SettingsSection};
+use crate::state::{InfoSeverity, NavPage, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::AudioCaptureMode;
@@ -431,18 +431,49 @@ pub fn render_transcribe_page(
         }
     }
 
-    // Build speaker chips for the hoverable right-edge Live Controls drawer
+    // Build interactive speaker management rows for the Live Controls drawer
     let show_speaker_strip = diarize_on || !speakers.is_empty();
-    let mut speaker_chips = div().flex().items_center().gap(px(6.0)).flex_wrap();
+    let mut speaker_chips = div().flex().flex_col().gap(px(6.0));
     if show_speaker_strip {
         if speakers.is_empty() {
             speaker_chips = speaker_chips.child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(t.text_muted)
-                    .child("Diarization ON · Tags each utterance by voice signature (best on System Audio / meetings / multi-speaker media)."),
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(t.bg_input)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(fluent_icon("users", 12.0, t.accent))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Listening for distinct speakers"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(t.text_muted)
+                            .child("Auto-tags utterances by voice signature (best on System Audio / calls). Once detected, click the edit icon on any speaker row to rename them live."),
+                    ),
             );
         } else {
+            speaker_chips = speaker_chips.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(t.text_muted)
+                    .child("Click a speaker's edit button to rename them across the live transcript and exports."),
+            );
             for sp in &speakers {
                 let sid = sp.id.clone();
                 let cur_name = sp.display_name.clone();
@@ -456,88 +487,168 @@ pub fn render_transcribe_page(
                     let sid_save = sid.clone();
                     speaker_chips = speaker_chips.child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .p(px(2.0))
-                            .rounded(px(5.0))
+                            .p(px(6.0))
+                            .rounded(px(6.0))
                             .bg(t.bg_control)
                             .border_1()
                             .border_color(col)
-                            .child(div().w(px(140.0)).child(app.speaker_rename_input.clone()))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
                             .child(
-                                fluent_btn(t, true)
-                                    .id("spk-rename-save")
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let next_name =
-                                            this.speaker_rename_input.read(cx).value().to_string();
-                                        this.state
-                                            .lock()
-                                            .rename_live_speaker(&sid_save, &next_name);
-                                        cx.notify();
-                                    }))
-                                    .child("Save"),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().w(px(10.0)).h(px(10.0)).rounded(px(999.0)).bg(col))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_secondary)
+                                            .child("Rename speaker"),
+                                    ),
                             )
                             .child(
-                                fluent_btn(t, false)
-                                    .id("spk-rename-cancel")
-                                    .h(px(24.0))
-                                    .px(px(6.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.lock().editing_speaker_id = None;
-                                        cx.notify();
-                                    }))
-                                    .child("Cancel"),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(div().flex_1().min_w(px(0.0)).child(app.speaker_rename_input.clone()))
+                                    .child(
+                                        guarded_icon_btn(
+                                            t,
+                                            "spk-rename-save",
+                                            "check",
+                                            true,
+                                            ActionGuard::ready("Save speaker name"),
+                                            cx.listener(move |this, _, _, cx| {
+                                                let next_name =
+                                                    this.speaker_rename_input.read(cx).value().to_string();
+                                                this.state
+                                                    .lock()
+                                                    .rename_live_speaker(&sid_save, &next_name);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .w(px(26.0))
+                                        .h(px(26.0)),
+                                    )
+                                    .child(
+                                        guarded_icon_btn(
+                                            t,
+                                            "spk-rename-cancel",
+                                            "clear",
+                                            false,
+                                            ActionGuard::ready("Cancel rename"),
+                                            cx.listener(|this, _, _, cx| {
+                                                this.state.lock().editing_speaker_id = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .w(px(26.0))
+                                        .h(px(26.0)),
+                                    ),
                             ),
                     );
                 } else {
-                    speaker_chips = speaker_chips.child(with_fluent_tooltip(
+                    let sid_edit = sid.clone();
+                    let name_edit = cur_name.clone();
+                    speaker_chips = speaker_chips.child(
                         div()
                             .id(SharedString::from(format!("spk-chip-{sid}")))
                             .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(999.0))
-                            .bg(Rgba { a: 0.16, ..col })
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(Rgba { a: 0.12, ..col })
                             .border_1()
-                            .border_color(Rgba { a: 0.45, ..col })
+                            .border_color(Rgba { a: 0.40, ..col })
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(Rgba { a: 0.28, ..col }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.lock().editing_speaker_id = Some(sid.clone());
-                                this.speaker_rename_input
-                                    .update(cx, |inp, cx| inp.set_value(cur_name.clone(), cx));
-                                cx.notify();
-                            }))
-                            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(col))
+                            .justify_between()
+                            .gap(px(8.0))
+                            .hover(move |s| s.bg(Rgba { a: 0.22, ..col }))
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_primary)
-                                    .child(format!("{} ({count})", sp.display_name)),
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w(px(12.0))
+                                            .h(px(12.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(999.0))
+                                            .bg(col)
+                                            .border_1()
+                                            .border_color(rgba(0xffffff44)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(sp.display_name.clone()),
+                                    )
+                                    .child(badge(
+                                        t.bg_control,
+                                        t.text_secondary,
+                                        format!("{count}"),
+                                    )),
+                            )
+                            .child(
+                                guarded_btn(
+                                    t,
+                                    SharedString::from(format!("spk-edit-{sid}")),
+                                    false,
+                                    ActionGuard::ready("Rename this speaker live"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.state.lock().editing_speaker_id = Some(sid_edit.clone());
+                                        this.speaker_rename_input
+                                            .update(cx, |inp, cx| inp.set_value(name_edit.clone(), cx));
+                                        cx.notify();
+                                    }),
+                                )
+                                .h(px(22.0))
+                                .px(px(6.0))
+                                .child(fluent_icon("edit", 11.0, t.accent))
+                                .child("Rename"),
                             ),
-                        t,
-                        "Click to rename this speaker live",
-                        false,
-                    ));
+                    );
                 }
             }
             speaker_chips = speaker_chips.child(
-                fluent_btn(t, false)
-                    .id("spk-reset-btn")
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.lock().reset_live_speakers();
-                        cx.notify();
-                    }))
-                    .child(fluent_icon("refresh", 11.0, t.text_secondary))
-                    .child("Reset Speakers"),
+                div()
+                    .pt(px(2.0))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        fluent_btn(t, false)
+                            .id("spk-reset-btn")
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.lock().request_confirm(
+                                    "Reset Speakers?",
+                                    "Clear all detected speaker names and voice clusters for the current live session?",
+                                    "Reset Speakers",
+                                    true,
+                                    |s| {
+                                        s.reset_live_speakers();
+                                        s.set_notice(InfoSeverity::Info, "Reset live speaker clusters.");
+                                    },
+                                );
+                                cx.notify();
+                            }))
+                            .child(fluent_icon("refresh", 11.0, t.text_secondary))
+                            .child("Reset Speakers"),
+                    ),
             );
         }
     }

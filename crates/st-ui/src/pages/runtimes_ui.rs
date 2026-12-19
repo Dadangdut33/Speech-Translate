@@ -177,16 +177,23 @@ pub fn render_runtime_directory_card(
                                 false,
                                 reset_guard,
                                 cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.set_dir_override("runtimes", None);
-                                    let p = s.paths.runtimes_dir.clone();
-                                    s.push_runtime_log(format!(
-                                        "Reset runtimes directory to default {}",
-                                        p.display()
-                                    ));
-                                    s.set_notice(
-                                        InfoSeverity::Info,
-                                        format!("Runtimes directory reset to {}", p.display()),
+                                    this.state.lock().request_confirm(
+                                        "Reset Runtimes Directory?",
+                                        "Reset the managed runtimes folder back to the default subdirectory under your base storage location?",
+                                        "Reset Directory",
+                                        false,
+                                        |s| {
+                                            s.set_dir_override("runtimes", None);
+                                            let p = s.paths.runtimes_dir.clone();
+                                            s.push_runtime_log(format!(
+                                                "Reset runtimes directory to default {}",
+                                                p.display()
+                                            ));
+                                            s.set_notice(
+                                                InfoSeverity::Info,
+                                                format!("Runtimes directory reset to {}", p.display()),
+                                            );
+                                        },
                                     );
                                     cx.notify();
                                 }),

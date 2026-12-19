@@ -1946,10 +1946,17 @@ pub fn render_overlay_toolbar_settings(
                     fluent_btn(t, false)
                         .id("otb-reset")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.overlay_toolbar = OverlayToolbarItem::default_toolbar();
-                            s.save_all();
-                            s.set_notice(InfoSeverity::Info, "Reset overlay toolbar to defaults.");
+                            this.state.lock().request_confirm(
+                                "Reset Overlay Toolbar?",
+                                "Restore the floating overlay toolbar buttons and order back to default layout?",
+                                "Reset Toolbar",
+                                true,
+                                |s| {
+                                    s.overlay_toolbar = OverlayToolbarItem::default_toolbar();
+                                    s.save_all();
+                                    s.set_notice(InfoSeverity::Info, "Reset overlay toolbar to defaults.");
+                                },
+                            );
                             cx.notify();
                         }))
                         .child("Reset"),

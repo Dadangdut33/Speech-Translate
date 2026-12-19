@@ -2350,6 +2350,7 @@ fn render_translation(
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let mut s = this.state.lock();
                                             s.profiles.active_translator_profile_id = pid_use.clone();
+                                            s.tl_test_engine = pid_use.clone();
                                             s.save_all();
                                             cx.notify();
                                         }))
@@ -3054,6 +3055,7 @@ fn render_translation(
                                                                 on_select: Arc::new(move |pid| {
                                                                     let mut s = st_cb.lock();
                                                                     s.settings_selected_tl_profile_id = pid.clone();
+                                                                    s.tl_test_engine = pid.clone();
                                                                     let _ = s.profiles.set_active_translator(&pid);
                                                                     s.save_all();
                                                                 }),
@@ -3239,7 +3241,7 @@ fn render_translation(
                             matches!(tab, TranslatorTab::OpenRouter | TranslatorTab::OpenAiCompatible),
                             |d| {
                                 d.child(form_row(t, "Model:", app.tl_prof_model_input.clone()))
-                                    .child(form_row(t, "System prompt:", app.tl_prof_prompt_input.clone()))
+                                    .child(form_row_top(t, "System prompt:", app.tl_prof_prompt_input.clone()))
                             },
                         )
                         .child(
@@ -3386,7 +3388,7 @@ fn tl_tab_btn(
     pivot_tab(t, target.label(), current == target)
         .id(SharedString::from(format!("tltab-{target:?}")))
         .on_click(cx.listener(move |this, _, _, cx| {
-            {
+            let anim_cfg = {
                 let mut s = this.state.lock();
                 s.settings_tl_tab = target;
                 s.open_dropdown = None;
@@ -3397,9 +3399,18 @@ fn tl_tab_btn(
                     .find(|p| p.tab == target)
                     .map(|p| p.id.clone())
                 {
-                    s.settings_selected_tl_profile_id = first;
+                    s.settings_selected_tl_profile_id = first.clone();
+                    s.tl_test_engine = first;
+                } else if target == TranslatorTab::WebTranslators {
+                    if s.profiles.active_translator_profile_id.starts_with("web:") {
+                        s.tl_test_engine = s.profiles.active_translator_profile_id.clone();
+                    } else {
+                        s.tl_test_engine = "web:google".into();
+                    }
                 }
-            }
+                s.config.animations.clone()
+            };
+            this.animator.trigger_tab_switch(&anim_cfg);
             this.load_selected_settings_profiles_into_inputs(cx);
             cx.notify();
         }))
@@ -3496,11 +3507,18 @@ fn render_storage(
                             format!("{title} already follows the base directory"),
                         ),
                         cx.listener(move |this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.set_dir_override(slot, None);
-                            s.set_notice(
-                                InfoSeverity::Info,
-                                format!("Reset {title} back to base directory default."),
+                            this.state.lock().request_confirm(
+                                format!("Reset {title} Path?"),
+                                format!("Reset {title} back to the default subdirectory under your base storage location? Existing files on disk will not be deleted."),
+                                "Reset Path",
+                                false,
+                                move |s| {
+                                    s.set_dir_override(slot, None);
+                                    s.set_notice(
+                                        InfoSeverity::Info,
+                                        format!("Reset {title} back to base directory default."),
+                                    );
+                                },
                             );
                             cx.notify();
                         }),
@@ -4436,7 +4454,16 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         .id("gen-log-reset")
                         .h(px(28.0))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.lock().set_dir_override("logs", None);
+                            this.state.lock().request_confirm(
+                                "Reset Log Directory?",
+                                "Reset the log directory back to the default subdirectory under your base storage location?",
+                                "Reset Path",
+                                false,
+                                |s| {
+                                    s.set_dir_override("logs", None);
+                                    s.set_notice(InfoSeverity::Info, "Reset log directory back to default.");
+                                },
+                            );
                             cx.notify();
                         }))
                         .child("Reset"),
@@ -4787,7 +4814,7 @@ fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Conte
 }
 
 fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
-    let (hk, custom_tasks, selected_id, confirm_dialog, recording_id, page) = {
+    let (hk, custom_tasks, selected_id, recording_id, page) = {
         let mut s = app.state.lock();
         if s.config.shortcuts.entries.is_empty() {
             s.config.shortcuts.entries = st_core::HotkeyTaskEntry::default_entries();
@@ -4803,7 +4830,6 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
             s.config.shortcuts.clone(),
             s.custom_tasks.clone(),
             s.selected_hotkey_id.clone(),
-            s.hotkey_confirm_dialog.clone(),
             s.recording_hotkey_id.clone(),
             s.hotkeys_page,
         )
@@ -5244,7 +5270,48 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         false,
                         ActionGuard::ready("Remove this hotkey row"),
                         cx.listener(move |this, _, _, cx| {
-                            this.state.lock().hotkey_confirm_dialog = Some((eid_del.clone(), true));
+                            let mut s = this.state.lock();
+                            let Some(entry) = s
+                                .config
+                                .shortcuts
+                                .entries
+                                .iter()
+                                .find(|e| e.id == eid_del)
+                                .cloned()
+                            else {
+                                return;
+                            };
+                            let (lbl, _) = st_core::resolve_hotkey_task_meta(
+                                &entry.task_id,
+                                &s.custom_tasks,
+                            );
+                            let disp_name = if entry.description.trim().is_empty() {
+                                lbl
+                            } else {
+                                entry.description.clone()
+                            };
+                            let hk_str = if entry.hotkey.trim().is_empty() {
+                                "unbound".to_string()
+                            } else {
+                                entry.hotkey.clone()
+                            };
+                            let tid = eid_del.clone();
+                            s.request_confirm(
+                                "Remove Hotkey?",
+                                format!("Are you sure you want to remove '{disp_name}' ({hk_str})?"),
+                                "Remove",
+                                true,
+                                move |s| {
+                                    s.config.shortcuts.entries.retain(|e| e.id != tid);
+                                    s.selected_hotkey_id = s
+                                        .config
+                                        .shortcuts
+                                        .entries
+                                        .first()
+                                        .map(|e| e.id.clone());
+                                    s.save_all();
+                                },
+                            );
                             cx.notify();
                         }),
                     )
@@ -5253,131 +5320,6 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 ),
         );
     }
-
-    // Confirmation Dialog Overlay (Images #7 & #8: Remove Hotkey? / Duplicate Hotkey?)
-    let confirm_modal = confirm_dialog.and_then(|(target_id, is_remove)| {
-        let entry = entries.iter().find(|e| e.id == target_id)?.clone();
-        let (lbl, _) = st_core::resolve_hotkey_task_meta(&entry.task_id, &custom_tasks);
-        let disp_name = if entry.description.trim().is_empty() {
-            lbl
-        } else {
-            entry.description.clone()
-        };
-        let hk_str = if entry.hotkey.trim().is_empty() {
-            "unbound".to_string()
-        } else {
-            entry.hotkey.clone()
-        };
-        let title = if is_remove {
-            "Remove Hotkey?"
-        } else {
-            "Duplicate Hotkey?"
-        };
-        let body_msg = if is_remove {
-            format!("Are you sure you want to remove '{disp_name}' ({hk_str})?")
-        } else {
-            format!("Create a copy of '{disp_name}' so you can customize it independently?")
-        };
-        let cta_label = if is_remove { "Remove" } else { "Duplicate" };
-        let tid_confirm = target_id.clone();
-
-        Some(
-            div()
-                .id("hk-confirm-backdrop")
-                .absolute()
-                .inset_0()
-                .bg(rgba(0x00000088))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(
-                    div()
-                        .w(px(440.0))
-                        .rounded(px(8.0))
-                        .bg(t.bg_popup)
-                        .border_1()
-                        .border_color(t.border_control)
-                        .shadow_lg()
-                        .p(px(20.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child(body_msg),
-                        )
-                        .child(
-                            div()
-                                .pt(px(6.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    fluent_btn(t, true)
-                                        .id("hk-confirm-yes")
-                                        .flex_1()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            if is_remove {
-                                                s.config
-                                                    .shortcuts
-                                                    .entries
-                                                    .retain(|e| e.id != tid_confirm);
-                                                s.selected_hotkey_id = s
-                                                    .config
-                                                    .shortcuts
-                                                    .entries
-                                                    .first()
-                                                    .map(|e| e.id.clone());
-                                            } else if let Some(pos) = s
-                                                .config
-                                                .shortcuts
-                                                .entries
-                                                .iter()
-                                                .position(|e| e.id == tid_confirm)
-                                            {
-                                                let mut copy =
-                                                    s.config.shortcuts.entries[pos].clone();
-                                                let n = s.config.shortcuts.entries.len() + 1;
-                                                copy.id = format!("{}_{n}", copy.id);
-                                                copy.hotkey.clear();
-                                                copy.ipc_name.clear();
-                                                let new_id = copy.id.clone();
-                                                s.config.shortcuts.entries.insert(pos + 1, copy);
-                                                s.selected_hotkey_id = Some(new_id);
-                                            }
-                                            s.hotkey_confirm_dialog = None;
-                                            s.save_all();
-                                            cx.notify();
-                                        }))
-                                        .child(cta_label),
-                                )
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id("hk-confirm-cancel")
-                                        .flex_1()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.lock().hotkey_confirm_dialog = None;
-                                            cx.notify();
-                                        }))
-                                        .child("Cancel"),
-                                ),
-                        ),
-                ),
-        )
-    });
 
     div()
         .relative()
@@ -5475,11 +5417,51 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                     "Select a hotkey row first",
                                 ),
                                 cx.listener(|this, _, _, cx| {
-                                    let sel = this.state.lock().selected_hotkey_id.clone();
-                                    if let Some(id) = sel {
-                                        this.state.lock().hotkey_confirm_dialog = Some((id, true));
-                                        cx.notify();
-                                    }
+                                    let mut s = this.state.lock();
+                                    let Some(id) = s.selected_hotkey_id.clone() else {
+                                        return;
+                                    };
+                                    let Some(entry) = s
+                                        .config
+                                        .shortcuts
+                                        .entries
+                                        .iter()
+                                        .find(|e| e.id == id)
+                                        .cloned()
+                                    else {
+                                        return;
+                                    };
+                                    let (lbl, _) = st_core::resolve_hotkey_task_meta(
+                                        &entry.task_id,
+                                        &s.custom_tasks,
+                                    );
+                                    let disp_name = if entry.description.trim().is_empty() {
+                                        lbl
+                                    } else {
+                                        entry.description.clone()
+                                    };
+                                    let hk_str = if entry.hotkey.trim().is_empty() {
+                                        "unbound".to_string()
+                                    } else {
+                                        entry.hotkey.clone()
+                                    };
+                                    s.request_confirm(
+                                        "Remove Hotkey?",
+                                        format!("Are you sure you want to remove '{disp_name}' ({hk_str})?"),
+                                        "Remove",
+                                        true,
+                                        move |s| {
+                                            s.config.shortcuts.entries.retain(|e| e.id != id);
+                                            s.selected_hotkey_id = s
+                                                .config
+                                                .shortcuts
+                                                .entries
+                                                .first()
+                                                .map(|e| e.id.clone());
+                                            s.save_all();
+                                        },
+                                    );
+                                    cx.notify();
                                 }),
                             )
                             .child(fluent_icon("trash", 12.0, t.text_primary))
@@ -5520,11 +5502,55 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                     "Select a hotkey row first",
                                 ),
                                 cx.listener(|this, _, _, cx| {
-                                    let sel = this.state.lock().selected_hotkey_id.clone();
-                                    if let Some(id) = sel {
-                                        this.state.lock().hotkey_confirm_dialog = Some((id, false));
-                                        cx.notify();
-                                    }
+                                    let mut s = this.state.lock();
+                                    let Some(id) = s.selected_hotkey_id.clone() else {
+                                        return;
+                                    };
+                                    let Some(entry) = s
+                                        .config
+                                        .shortcuts
+                                        .entries
+                                        .iter()
+                                        .find(|e| e.id == id)
+                                        .cloned()
+                                    else {
+                                        return;
+                                    };
+                                    let (lbl, _) = st_core::resolve_hotkey_task_meta(
+                                        &entry.task_id,
+                                        &s.custom_tasks,
+                                    );
+                                    let disp_name = if entry.description.trim().is_empty() {
+                                        lbl
+                                    } else {
+                                        entry.description.clone()
+                                    };
+                                    s.request_confirm(
+                                        "Duplicate Hotkey?",
+                                        format!("Create a copy of '{disp_name}' so you can customize it independently?"),
+                                        "Duplicate",
+                                        false,
+                                        move |s| {
+                                            if let Some(pos) = s
+                                                .config
+                                                .shortcuts
+                                                .entries
+                                                .iter()
+                                                .position(|e| e.id == id)
+                                            {
+                                                let mut copy = s.config.shortcuts.entries[pos].clone();
+                                                let n = s.config.shortcuts.entries.len() + 1;
+                                                copy.id = format!("{}_{n}", copy.id);
+                                                copy.hotkey.clear();
+                                                copy.ipc_name.clear();
+                                                let new_id = copy.id.clone();
+                                                s.config.shortcuts.entries.insert(pos + 1, copy);
+                                                s.selected_hotkey_id = Some(new_id);
+                                                s.save_all();
+                                            }
+                                        },
+                                    );
+                                    cx.notify();
                                 }),
                             )
                             .child(fluent_icon("copy", 12.0, t.text_primary))
@@ -5618,19 +5644,26 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                             fluent_btn(t, false)
                                 .id("hk-btn-reset")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.shortcuts.entries =
-                                        st_core::HotkeyTaskEntry::default_entries();
-                                    s.selected_hotkey_id = s
-                                        .config
-                                        .shortcuts
-                                        .entries
-                                        .first()
-                                        .map(|e| e.id.clone());
-                                    s.save_all();
-                                    s.set_notice(
-                                        InfoSeverity::Info,
-                                        "Reset global hotkeys to default bindings.",
+                                    this.state.lock().request_confirm(
+                                        "Reset Global Hotkeys?",
+                                        "Replace all hotkey rows (including custom bindings) with the default disabled hotkey list?",
+                                        "Reset Hotkeys",
+                                        true,
+                                        |s| {
+                                            s.config.shortcuts.entries =
+                                                st_core::HotkeyTaskEntry::default_entries();
+                                            s.selected_hotkey_id = s
+                                                .config
+                                                .shortcuts
+                                                .entries
+                                                .first()
+                                                .map(|e| e.id.clone());
+                                            s.save_all();
+                                            s.set_notice(
+                                                InfoSeverity::Info,
+                                                "Reset global hotkeys to default bindings.",
+                                            );
+                                        },
                                     );
                                     cx.notify();
                                 }))
@@ -5727,28 +5760,33 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         )),
                 ),
         )
-        .when_some(confirm_modal, |d, modal| d.child(modal))
 }
 
 fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
-    let (style_key, ov) = {
+    let (style_key, ov, yt_override) = {
         let s = app.state.lock();
         let k = s.settings_overlay_tab;
-        (k, s.config.overlay.appearance_for(k))
+        (k, s.config.overlay.appearance_for(k), s.overlay_preview_yt_override)
     };
+    let preview_yt = yt_override.unwrap_or(ov.subtitle_style_enabled);
 
     let mode_tab = |target: st_core::OverlayStyleKey, cx: &mut Context<SpeechTranslateApp>| {
         pivot_tab(t, target.label(), style_key == target)
             .id(SharedString::from(format!("ov-mode-tab-{target:?}")))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.lock().settings_overlay_tab = target;
+                let anim_cfg = {
+                    let mut s = this.state.lock();
+                    s.settings_overlay_tab = target;
+                    s.config.animations.clone()
+                };
+                this.animator.trigger_tab_switch(&anim_cfg);
                 cx.notify();
             }))
     };
 
     let preview_bg = parse_hex_color(&ov.background_hex, rgb(0x141414));
     let preview_bg_a = Rgba {
-        a: if ov.subtitle_style_enabled {
+        a: if preview_yt {
             0.0
         } else {
             ov.opacity.clamp(0.0, 1.0)
@@ -5756,7 +5794,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
         ..preview_bg
     };
     let preview_border = Rgba {
-        a: if ov.subtitle_style_enabled && ov.subtitle_hide_border_idle {
+        a: if preview_yt && ov.subtitle_hide_border_idle {
             0.12
         } else {
             ov.border_opacity.clamp(0.08, 1.0)
@@ -5874,12 +5912,19 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                 .h(px(26.0))
                                 .px(px(9.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.overlay.reset_appearance(style_key);
-                                    s.save_all();
-                                    s.set_notice(
-                                        InfoSeverity::Info,
-                                        format!("Reset {} overlay defaults.", style_key.label()),
+                                    this.state.lock().request_confirm(
+                                        format!("Reset {} Overlay?", style_key.label()),
+                                        format!("Restore all appearance, font, border, and subtitle pill options for {} back to defaults?", style_key.label()),
+                                        "Reset Mode",
+                                        true,
+                                        move |s| {
+                                            s.config.overlay.reset_appearance(style_key);
+                                            s.save_all();
+                                            s.set_notice(
+                                                InfoSeverity::Info,
+                                                format!("Reset {} overlay defaults.", style_key.label()),
+                                            );
+                                        },
                                     );
                                     cx.notify();
                                 }))
@@ -5899,18 +5944,54 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
+                        .flex_wrap()
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(format!("Preview · {}", style_key.label())),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child(format!("Preview · {}", style_key.label())),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .child(style_key.description()),
+                                ),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .child(style_key.description()),
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    fluent_btn(t, !preview_yt)
+                                        .id("ov-prev-glass")
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.lock().overlay_preview_yt_override = Some(false);
+                                            cx.notify();
+                                        }))
+                                        .child("Standard Glass"),
+                                )
+                                .child(
+                                    fluent_btn(t, preview_yt)
+                                        .id("ov-prev-yt")
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.lock().overlay_preview_yt_override = Some(true);
+                                            cx.notify();
+                                        }))
+                                        .child("YouTube Style"),
+                                ),
                         ),
                 )
                 .child(
@@ -5934,7 +6015,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .when(show_orig_prev, |d| {
                             d.child(
                                 div()
-                                    .when(ov.subtitle_style_enabled, |p| {
+                                    .when(preview_yt, |p| {
                                         p.px(px(10.0))
                                             .py(px(2.0))
                                             .rounded(px(ov.subtitle_pill_radius))
@@ -5949,7 +6030,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .when(show_tl_prev, |d| {
                             d.child(
                                 div()
-                                    .when(ov.subtitle_style_enabled, |p| {
+                                    .when(preview_yt, |p| {
                                         p.px(px(10.0))
                                             .py(px(2.0))
                                             .rounded(px(ov.subtitle_pill_radius))
@@ -6534,42 +6615,454 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
 }
 
 fn render_ipc(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
-    let ipc = app.state.lock().config.ipc.clone();
+    let (ipc, dbg) = {
+        let s = app.state.lock();
+        let snap = s
+            .ipc_debug
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        (s.config.ipc.clone(), snap)
+    };
+    let obs_url = format!("http://127.0.0.1:{}/", ipc.obs_bridge_port);
+    let obs_url_copy = obs_url.clone();
+    let obs_css = "body { background-color: rgba(0, 0, 0, 0); margin: 0 auto; overflow: hidden; }".to_string();
+    let log_text: String = dbg
+        .recent_events
+        .iter()
+        .map(|ev| format!("[{}] [{}] {}", ev.source, ev.level, ev.message))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let has_logs = !dbg.recent_events.is_empty();
+
+    let stat_tile = |label: &str, value: String, accent_col: Rgba| {
+        div()
+            .flex_1()
+            .min_w(px(130.0))
+            .p(px(10.0))
+            .rounded(px(6.0))
+            .bg(t.bg_card)
+            .border_1()
+            .border_color(t.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(t.text_muted)
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(accent_col)
+                    .child(value),
+            )
+    };
+
+    let mut log_rows = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .font_family("Consolas")
+        .text_size(px(11.0));
+    if dbg.recent_events.is_empty() {
+        log_rows = log_rows.child(
+            div()
+                .text_color(t.text_muted)
+                .child("No IPC or OBS events recorded yet. Connect with `stctl status` or open the OBS Browser Source URL to inspect live activity."),
+        );
+    } else {
+        for (idx, ev) in dbg.recent_events.iter().enumerate() {
+            let line_col = match ev.level.as_str() {
+                "ERROR" => t.danger,
+                "WARN" => t.warning,
+                "OK" | "TX" => t.success,
+                _ => match ev.source.as_str() {
+                    "OBS" => t.accent,
+                    _ => t.text_secondary,
+                },
+            };
+            let full_line = format!("[{}] [{}] {}", ev.source, ev.level, ev.message);
+            let copy_line = full_line.clone();
+            log_rows = log_rows.child(
+                div()
+                    .id(SharedString::from(format!("ipc-log-{idx}")))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgba(0xffffff0a)))
+                    .text_color(line_col)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_line.clone()));
+                        this.state
+                            .lock()
+                            .set_notice(InfoSeverity::Success, "Copied log line to clipboard.");
+                    }))
+                    .child(full_line),
+            );
+        }
+    }
+
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(div().text_lg().font_weight(FontWeight::BOLD).child("IPC & OBS Browser Source Bridge"))
+        .gap(px(12.0))
+        .child(settings_page_header(
+            t,
+            "IPC & OBS Bridge",
+            "Inspect local automation socket status, monitor live OBS Browser Source connections, send test captions, and review connection logs.",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    fluent_btn(t, false)
+                        .id("ipc-test-caption")
+                        .h(px(28.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let s = this.state.lock();
+                            let payload = serde_json::json!({
+                                "text": "Test caption from Speech Translate v2",
+                                "translated": "OBS Browser Source connection check",
+                                "speaker": "System"
+                            })
+                            .to_string();
+                            let _ = s.subtitle_broadcast.send(payload.clone());
+                            if let Ok(mut d) = s.ipc_debug.lock() {
+                                d.obs_broadcasts_total += 1;
+                                d.obs_last_payload = payload;
+                                d.push_event(
+                                    "OBS",
+                                    "TX",
+                                    "Sent test caption broadcast to SSE clients.",
+                                );
+                            }
+                            drop(s);
+                            this.state.lock().set_notice(
+                                InfoSeverity::Success,
+                                "Sent test caption to OBS Browser Source.",
+                            );
+                            cx.notify();
+                        }))
+                        .child(fluent_icon("play", 12.0, t.accent))
+                        .child("Send Test Caption"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("ipc-refresh-dbg")
+                        .h(px(28.0))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.notify();
+                        }))
+                        .child(fluent_icon("refresh", 12.0, t.text_primary))
+                        .child("Refresh"),
+                ),
+        ))
+        // Live Server Controls
         .child(setting_card(
             t,
             "terminal",
             "Local IPC Server (stctl CLI)",
-            format!("Named Pipe / Socket: {}", ipc.socket_name),
+            format!(
+                "Socket: {} · Restart app after changing toggle or socket name.",
+                ipc.socket_name
+            ),
             div()
-                .id("ipc-en")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.ipc.enabled = !s.config.ipc.enabled;
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(fluent_switch(t, ipc.enabled)),
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(badge(
+                    if dbg.ipc_listening { t.success_bg } else { t.bg_control },
+                    if dbg.ipc_listening { t.success } else { t.text_muted },
+                    if dbg.ipc_listening { "Listening" } else { "Stopped" },
+                ))
+                .child(
+                    div()
+                        .id("ipc-en")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.ipc.enabled = !s.config.ipc.enabled;
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(fluent_switch(t, ipc.enabled)),
+                ),
         ))
         .child(setting_card(
             t,
             "overlay",
             "OBS Browser Source SSE Caption Bridge",
-            format!("http://127.0.0.1:{}/", ipc.obs_bridge_port),
+            format!("URL: {obs_url} · Restart app after changing toggle or port."),
             div()
-                .id("obs-en")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.ipc.enable_obs_http_bridge = !s.config.ipc.enable_obs_http_bridge;
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(fluent_switch(t, ipc.enable_obs_http_bridge)),
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(badge(
+                    if dbg.obs_listening { t.success_bg } else { t.bg_control },
+                    if dbg.obs_listening { t.success } else { t.text_muted },
+                    if dbg.obs_listening { "Active" } else { "Stopped" },
+                ))
+                .child(
+                    fluent_btn(t, false)
+                        .id("obs-copy-url")
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(obs_url_copy.clone()));
+                            this.state
+                                .lock()
+                                .set_notice(InfoSeverity::Success, "Copied OBS Browser Source URL.");
+                        }))
+                        .child(fluent_icon("copy", 11.0, t.text_primary))
+                        .child("Copy URL"),
+                )
+                .child(
+                    div()
+                        .id("obs-en")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.ipc.enable_obs_http_bridge = !s.config.ipc.enable_obs_http_bridge;
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(fluent_switch(t, ipc.enable_obs_http_bridge)),
+                ),
         ))
+        // Live Counters
+        .child(
+            div()
+                .flex()
+                .items_stretch()
+                .gap(px(8.0))
+                .flex_wrap()
+                .child(stat_tile(
+                    "ACTIVE OBS CLIENTS",
+                    dbg.obs_active_clients.to_string(),
+                    if dbg.obs_active_clients > 0 { t.success } else { t.text_primary },
+                ))
+                .child(stat_tile(
+                    "TOTAL OBS CONNECTIONS",
+                    dbg.obs_total_connections.to_string(),
+                    t.text_primary,
+                ))
+                .child(stat_tile(
+                    "CAPTIONS BROADCAST",
+                    dbg.obs_broadcasts_total.to_string(),
+                    t.accent,
+                ))
+                .child(stat_tile(
+                    "IPC REQUESTS",
+                    dbg.ipc_requests_total.to_string(),
+                    t.text_primary,
+                )),
+        )
+        .when(dbg.ipc_last_error.is_some() || dbg.obs_last_error.is_some(), |d| {
+            let err_msg = dbg
+                .obs_last_error
+                .clone()
+                .or(dbg.ipc_last_error.clone())
+                .unwrap_or_default();
+            d.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0xef444418))
+                    .border_1()
+                    .border_color(t.danger)
+                    .text_xs()
+                    .text_color(t.danger)
+                    .child(format!("Last server error: {err_msg}")),
+            )
+        })
+        // Scrollable Copyable Connection & Debug Log Console
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(fluent_icon("terminal", 14.0, t.accent))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Connection & Debug Log"),
+                                )
+                                .child(badge(
+                                    t.bg_control,
+                                    t.text_secondary,
+                                    format!("{} events", dbg.recent_events.len()),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    guarded_btn(
+                                        t,
+                                        "ipc-log-copy",
+                                        false,
+                                        ActionGuard::check(
+                                            has_logs,
+                                            "Copy all IPC & OBS debug log lines",
+                                            "No log events recorded yet",
+                                        ),
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                log_text.clone(),
+                                            ));
+                                            this.state.lock().set_notice(
+                                                InfoSeverity::Success,
+                                                "Copied IPC & OBS debug log.",
+                                            );
+                                        }),
+                                    )
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .child(fluent_icon("copy", 11.0, t.text_primary))
+                                    .child("Copy All"),
+                                )
+                                .child(
+                                    guarded_btn(
+                                        t,
+                                        "ipc-log-clear",
+                                        false,
+                                        ActionGuard::check(
+                                            has_logs,
+                                            "Clear the in-memory IPC & OBS debug log",
+                                            "Log is already empty",
+                                        ),
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Ok(mut d) = this.state.lock().ipc_debug.lock() {
+                                                d.recent_events.clear();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .child("Clear"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .h(px(196.0))
+                        .rounded(px(5.0))
+                        .bg(if t.is_dark { rgb(0x141414) } else { t.bg_input })
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .p(px(8.0))
+                        .pr(px(14.0))
+                        .child(
+                            div()
+                                .id("ipc-log-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&app.ipc_log_scroll_handle)
+                                .child(log_rows),
+                        )
+                        .child(fluent_v_scrollbar(t, &app.ipc_log_scroll_handle)),
+                )
+                .when(!dbg.obs_last_payload.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(t.text_muted)
+                            .font_family("Consolas")
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(format!("Last broadcast payload: {}", dbg.obs_last_payload)),
+                    )
+                }),
+        )
+        // How to Use in OBS Studio
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(fluent_icon("help", 14.0, t.accent))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("How to Use in OBS Studio"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("1. Enable 'OBS Browser Source SSE Caption Bridge' above (and restart Speech Translate if you just toggled it or changed the port).")
+                        .child(format!("2. In OBS Studio, add a new Source -> Browser, and paste URL: {obs_url}"))
+                        .child("3. Set Width to 1920 and Height to 200 (or match your scene width). Keep 'Shutdown source when not visible' unchecked if you want instant reconnection.")
+                        .child("4. Click 'Send Test Caption' above to verify Active OBS Clients increments to 1 and the test line renders transparently over your scene.")
+                        .child("5. Tip: For CLI automation or Stream Deck triggers, call `stctl status` or `stctl record toggle` via the Local IPC Server."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .p(px(8.0))
+                        .rounded(px(5.0))
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .font_family("Consolas")
+                                .text_size(px(11.0))
+                                .text_color(t.text_primary)
+                                .child(obs_css.clone()),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("obs-copy-css")
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(obs_css.clone()));
+                                    this.state
+                                        .lock()
+                                        .set_notice(InfoSeverity::Success, "Copied OBS transparent CSS snippet.");
+                                }))
+                                .child(fluent_icon("copy", 11.0, t.text_primary))
+                                .child("Copy CSS"),
+                        ),
+                ),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -6584,8 +7077,24 @@ fn form_row(t: FluentTheme, label: &str, control: impl IntoElement) -> Div {
         .child(div().flex_1().child(control))
 }
 
+fn form_row_top(t: FluentTheme, label: &str, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w(px(110.0))
+                .pt(px(6.0))
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(label.to_string()),
+        )
+        .child(div().flex_1().min_w(px(0.0)).child(control))
+}
+
 fn switch_asr_tab(app: &mut SpeechTranslateApp, tab: AsrBackendTab, cx: &mut Context<SpeechTranslateApp>) {
-    {
+    let anim_cfg = {
         let mut s = app.state.lock();
         s.settings_asr_tab = tab;
         s.open_dropdown = None;
@@ -6598,7 +7107,9 @@ fn switch_asr_tab(app: &mut SpeechTranslateApp, tab: AsrBackendTab, cx: &mut Con
         {
             s.settings_selected_asr_profile_id = first;
         }
-    }
+        s.config.animations.clone()
+    };
+    app.animator.trigger_tab_switch(&anim_cfg);
     app.load_selected_settings_profiles_into_inputs(cx);
     cx.notify();
 }

@@ -64,7 +64,12 @@ pub fn render_batch_files(
             .cursor_pointer()
             .hover(move |s| s.bg(t.bg_control_hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.lock().media_hub_tab = target;
+                let anim_cfg = {
+                    let mut s = this.state.lock();
+                    s.media_hub_tab = target;
+                    s.config.animations.clone()
+                };
+                this.animator.trigger_tab_switch(&anim_cfg);
                 cx.notify();
             }))
             .child(fluent_icon(
@@ -1426,6 +1431,7 @@ fn start_batch(app: &SpeechTranslateApp) {
         let cancel = CancellationToken::new();
         s.batch_running = true;
         s.batch_cancel = Some(cancel.clone());
+        s.play_sound("batch_start");
         let list: Vec<String> = s.batch_queue.iter().map(|i| i.path.clone()).collect();
         let mut asr_p = s.profiles.active_asr().clone();
         asr_p.enable_vad = s.effective_vad();
@@ -1550,6 +1556,7 @@ fn start_batch(app: &SpeechTranslateApp) {
                         item.project_id = Some(proj.id.clone());
                     }
                     s.load_batch_item_into_editor(idx);
+                    s.play_sound("batch_complete");
                     s.set_notice(
                         InfoSeverity::Success,
                         format!("Saved '{fname}' ({cue_count} cues) to Library Hub & History."),
@@ -1560,6 +1567,7 @@ fn start_batch(app: &SpeechTranslateApp) {
                     if let Some(item) = s.batch_queue.get_mut(idx) {
                         item.status = format!("Error: {e}");
                     }
+                    s.play_sound("batch_error");
                     s.set_notice(InfoSeverity::Error, format!("Batch error: {e}"));
                 }
             }

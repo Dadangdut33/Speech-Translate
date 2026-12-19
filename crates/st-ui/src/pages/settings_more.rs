@@ -215,11 +215,19 @@ pub fn render_sound_settings(
                                         .id("snd-reset")
                                         .h(px(28.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.config.sound.enabled = true;
-                                            s.config.sound.volume = 0.80;
-                                            s.config.sound.actions = default_sound_actions();
-                                            s.save_all();
+                                            this.state.lock().request_confirm(
+                                                "Reset Sound Defaults?",
+                                                "Restore sound master toggle, volume (80%), and all action cue assignments back to defaults?",
+                                                "Reset Defaults",
+                                                true,
+                                                |s| {
+                                                    s.config.sound.enabled = true;
+                                                    s.config.sound.volume = 0.80;
+                                                    s.config.sound.actions = default_sound_actions();
+                                                    s.save_all();
+                                                    s.set_notice(InfoSeverity::Info, "Sound settings reset to defaults.");
+                                                },
+                                            );
                                             cx.notify();
                                         }))
                                         .child(fluent_icon("refresh", 12.0, t.text_primary))
@@ -1107,9 +1115,16 @@ pub fn render_proxy_settings(
 fn prx_row(t: FluentTheme, label: &str, ctrl: impl IntoElement) -> Div {
     div()
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(10.0))
-        .child(div().w(px(110.0)).text_xs().text_color(t.text_secondary).child(label.to_string()))
+        .child(
+            div()
+                .w(px(110.0))
+                .pt(px(6.0))
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(label.to_string()),
+        )
         .child(div().flex_1().min_w(px(0.0)).child(ctrl))
 }
 
@@ -1164,9 +1179,13 @@ pub fn render_tts_studio_settings(
         pivot_tab(t, label, tts.active_engine == id)
             .id(SharedString::from(format!("ttstab-{id}")))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let mut s = this.state.lock();
-                s.config.tts_studio.active_engine = id.into();
-                s.save_all();
+                let anim_cfg = {
+                    let mut s = this.state.lock();
+                    s.config.tts_studio.active_engine = id.into();
+                    s.save_all();
+                    s.config.animations.clone()
+                };
+                this.animator.trigger_tab_switch(&anim_cfg);
                 cx.notify();
             }))
     };
@@ -2147,10 +2166,18 @@ pub fn render_tts_studio_settings(
                 .id("tts-reset-def")
                 .h(px(28.0))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.tts_studio = Default::default();
-                    s.config.s2s.speed = 1.0;
-                    s.save_all();
+                    this.state.lock().request_confirm(
+                        "Reset TTS & S2S Defaults?",
+                        "Reset active TTS engine, selected voices, speaking speed, and cloud tuning parameters back to defaults?",
+                        "Reset Defaults",
+                        true,
+                        |s| {
+                            s.config.tts_studio = Default::default();
+                            s.config.s2s.speed = 1.0;
+                            s.save_all();
+                            s.set_notice(InfoSeverity::Info, "TTS & S2S settings reset to defaults.");
+                        },
+                    );
                     cx.notify();
                 }))
                 .child("Reset Defaults"),
@@ -2254,37 +2281,175 @@ pub fn render_tts_studio_settings(
                                 ),
                                 cx.listener(|this, _, _, cx| {
                                     let phrase = this.s2s_test_input.read(cx).value().to_string();
-                                    let (spec_opt, voice, speed, out_dev, rt) = {
+                                    let (spec, api_key, voice, speed, out_dev, rt, eng_label, missing_key_msg) = {
                                         let s = this.state.lock();
-                                        let tts_p = s.profiles.active_tts();
-                                        let v = match s.config.tts_studio.active_engine.as_str() {
-                                            "system" => s.config.tts_studio.system_voice.clone(),
-                                            "piper" => s.config.tts_studio.piper_voice_model.clone(),
-                                            "edge" => s.config.tts_studio.edge_voice.clone(),
-                                            "cloud" => s.config.tts_studio.cloud_voice.clone(),
-                                            _ => s.config.tts_studio.default_voice.clone(),
+                                        let eng = s.config.tts_studio.active_engine.clone();
+                                        let (runtime, id, label, raw_voice, key_opt, missing_msg) =
+                                            match eng.as_str() {
+                                                "system" => (
+                                                    st_core::ModelRuntime::OnnxPiperTts,
+                                                    "preview-system-tts",
+                                                    "System OS Speech",
+                                                    s.config.tts_studio.system_voice.clone(),
+                                                    None,
+                                                    None,
+                                                ),
+                                                "piper" => (
+                                                    st_core::ModelRuntime::OnnxPiperTts,
+                                                    "preview-piper-tts",
+                                                    "Piper-TTS (local preview / OS fallback)",
+                                                    s.config.tts_studio.piper_voice_model.clone(),
+                                                    None,
+                                                    None,
+                                                ),
+                                                "edge" => (
+                                                    st_core::ModelRuntime::CloudEdgeTts,
+                                                    "preview-edge-tts",
+                                                    "Edge TTS (preview / OS fallback)",
+                                                    s.config.tts_studio.edge_voice.clone(),
+                                                    None,
+                                                    None,
+                                                ),
+                                                "cloud" => {
+                                                    if s.config.tts_studio.cloud_provider == "elevenlabs" {
+                                                        let k = s
+                                                            .config
+                                                            .translator
+                                                            .cloud_api_keys
+                                                            .get("elevenlabs_api_key")
+                                                            .cloned()
+                                                            .unwrap_or_default();
+                                                        let miss = k.trim().is_empty().then(|| {
+                                                            "Set elevenlabs_api_key first to preview ElevenLabs voices."
+                                                        });
+                                                        (
+                                                            st_core::ModelRuntime::CloudElevenLabs,
+                                                            "preview-elevenlabs-tts",
+                                                            "Cloud TTS (ElevenLabs)",
+                                                            s.config.tts_studio.cloud_voice.clone(),
+                                                            (!k.trim().is_empty()).then_some(k),
+                                                            miss,
+                                                        )
+                                                    } else {
+                                                        let k = s
+                                                            .config
+                                                            .translator
+                                                            .cloud_api_keys
+                                                            .get("openai_api_key")
+                                                            .cloned()
+                                                            .unwrap_or_default();
+                                                        (
+                                                            st_core::ModelRuntime::CloudOpenAi,
+                                                            "preview-openai-tts",
+                                                            "Cloud TTS (OpenAI-compatible)",
+                                                            s.config.tts_studio.cloud_voice.clone(),
+                                                            (!k.trim().is_empty()).then_some(k),
+                                                            None,
+                                                        )
+                                                    }
+                                                }
+                                                _ => (
+                                                    st_core::ModelRuntime::OnnxKokoroTts,
+                                                    "preview-kokoro-tts",
+                                                    "Kokoro-ONNX (preview / OS fallback)",
+                                                    s.config.tts_studio.default_voice.clone(),
+                                                    None,
+                                                    None,
+                                                ),
+                                            };
+                                        // Parse voice ID out of labels like "Rachel (21m00...)" or "af_heart (English US Female)"
+                                        let parsed_voice = if runtime == st_core::ModelRuntime::CloudElevenLabs {
+                                            raw_voice
+                                                .split('(')
+                                                .nth(1)
+                                                .and_then(|x| x.split(')').next())
+                                                .map(|x| x.trim().to_string())
+                                                .unwrap_or(raw_voice)
+                                        } else {
+                                            raw_voice
+                                                .split_whitespace()
+                                                .next()
+                                                .unwrap_or(raw_voice.as_str())
+                                                .to_string()
+                                        };
+                                        let spec = st_core::ModelSpec {
+                                            id: id.into(),
+                                            display_name: label.into(),
+                                            description: String::new(),
+                                            kind: st_core::ModelKind::Tts,
+                                            runtime,
+                                            quantization: st_core::Quantization::Fp16,
+                                            source: st_core::ModelSource::CloudApi {
+                                                base_url: eng,
+                                                remote_model_name: id.into(),
+                                                api_key_setting: String::new(),
+                                            },
+                                            original_url: None,
+                                            sha256: None,
+                                            size_mb: 0,
+                                            vram_mb: 0,
+                                            languages: vec![],
+                                            supports_translate_to_en: false,
+                                            supports_word_timestamps: false,
+                                            supports_streaming: false,
+                                            params: Default::default(),
+                                            is_user_defined: false,
+                                            is_modified: false,
+                                            tags: vec![],
                                         };
                                         (
-                                            s.registry.get(&tts_p.model_id).map(|m| m.spec),
-                                            v,
+                                            spec,
+                                            key_opt,
+                                            parsed_voice,
                                             s.config.tts_studio.speaking_speed,
                                             s.config.s2s.output_device.clone(),
                                             s.tokio_rt.clone(),
+                                            label,
+                                            missing_msg,
                                         )
                                     };
-                                    if let Some(spec) = spec_opt {
-                                        rt.spawn(async move {
-                                            let _ = st_tts::speak_to_device(
-                                                &spec,
-                                                None,
-                                                &phrase,
-                                                Some(&voice),
-                                                speed,
-                                                out_dev,
-                                            )
-                                            .await;
-                                        });
+                                    if let Some(msg) = missing_key_msg {
+                                        this.state.lock().set_notice(InfoSeverity::Warning, msg);
+                                        cx.notify();
+                                        return;
                                     }
+                                    {
+                                        let mut s = this.state.lock();
+                                        s.set_notice(
+                                            InfoSeverity::Info,
+                                            format!("Previewing voice with {eng_label}..."),
+                                        );
+                                    }
+                                    let st = this.state.clone();
+                                    rt.spawn(async move {
+                                        match st_tts::speak_to_device(
+                                            &spec,
+                                            api_key.as_deref(),
+                                            &phrase,
+                                            Some(&voice),
+                                            speed,
+                                            out_dev,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                let mut s = st.lock();
+                                                s.set_notice(
+                                                    InfoSeverity::Success,
+                                                    format!("Voice preview finished ({eng_label})."),
+                                                );
+                                                s.notify_ui();
+                                            }
+                                            Err(e) => {
+                                                let mut s = st.lock();
+                                                s.set_notice(
+                                                    InfoSeverity::Error,
+                                                    format!("Voice preview failed ({eng_label}): {e}"),
+                                                );
+                                                s.notify_ui();
+                                            }
+                                        }
+                                    });
                                     cx.notify();
                                 }),
                             )
@@ -2823,18 +2988,48 @@ pub fn render_translator_tester_card(
         )
         .child(
             div()
-                .min_h(px(46.0))
-                .rounded(px(5.0))
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_subtle)
-                .p(px(10.0))
-                .text_xs()
-                .text_color(if output.is_empty() { t.text_muted } else { t.accent })
-                .child(if output.is_empty() {
-                    "Translation test output will appear here...".into()
-                } else {
-                    output
-                }),
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .child("Result (selectable & copyable)"),
+                        )
+                        .child(
+                            guarded_btn(
+                                t,
+                                "tlt-copy-output",
+                                false,
+                                ActionGuard::check(
+                                    !output.trim().is_empty(),
+                                    "Copy translation output to clipboard",
+                                    "Run a test translation first",
+                                ),
+                                cx.listener(move |this, _, _, cx| {
+                                    let txt = this.tl_test_output_input.read(cx).value().to_string();
+                                    if !txt.is_empty() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                                        this.state.lock().set_notice(
+                                            InfoSeverity::Success,
+                                            "Copied translation test output.",
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .child(fluent_icon("copy", 11.0, t.text_primary))
+                            .child("Copy"),
+                        ),
+                )
+                .child(app.tl_test_output_input.clone()),
         )
 }

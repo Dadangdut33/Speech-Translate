@@ -366,7 +366,36 @@ pub fn render_history_page(
                             }))
                             .child(fluent_icon("info", 12.0, t.accent))
                             .child("Details"),
-                    ),
+                    )
+                    .child({
+                        let sid_del = sid.clone();
+                        let title_del = sess.title.clone();
+                        let cnt_del = entries.len();
+                        guarded_icon_btn(
+                            t,
+                            SharedString::from(format!("hist-del-row-{sid}")),
+                            "trash",
+                            false,
+                            ActionGuard::ready("Delete this session"),
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let sid_ok = sid_del.clone();
+                                this.state.lock().request_confirm(
+                                    "Delete History Session?",
+                                    format!("Permanently delete '{title_del}' ({cnt_del} utterance(s)) from local history?"),
+                                    "Delete",
+                                    true,
+                                    move |s| {
+                                        s.delete_history_session(&sid_ok);
+                                        s.set_notice(InfoSeverity::Info, "Deleted history session.");
+                                    },
+                                );
+                                cx.notify();
+                            }),
+                        )
+                        .w(px(28.0))
+                        .h(px(28.0))
+                    }),
             );
 
             // Nested inline utterance preview when expanded
@@ -524,9 +553,19 @@ pub fn render_history_page(
                                 del_guard,
                                 cx.listener(|this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    if let Some(sid) = s.selected_history_session_id.clone() {
-                                        s.delete_history_session(&sid);
-                                    }
+                                    let Some(sid) = s.selected_history_session_id.clone() else {
+                                        return;
+                                    };
+                                    s.request_confirm(
+                                        "Delete Selected Session?",
+                                        "Permanently delete the currently selected history session and all its utterances from SQLite?",
+                                        "Delete",
+                                        true,
+                                        move |s| {
+                                            s.delete_history_session(&sid);
+                                            s.set_notice(InfoSeverity::Info, "Deleted selected history session.");
+                                        },
+                                    );
                                     cx.notify();
                                 }),
                             )
@@ -539,7 +578,16 @@ pub fn render_history_page(
                                 false,
                                 clear_guard,
                                 cx.listener(|this, _, _, cx| {
-                                    this.state.lock().clear_all_history();
+                                    this.state.lock().request_confirm(
+                                        "Clear All History?",
+                                        "Permanently delete ALL saved live capture and batch history sessions? This cannot be undone.",
+                                        "Clear All",
+                                        true,
+                                        |s| {
+                                            s.clear_all_history();
+                                            s.set_notice(InfoSeverity::Info, "Cleared all history sessions.");
+                                        },
+                                    );
                                     cx.notify();
                                 }),
                             )

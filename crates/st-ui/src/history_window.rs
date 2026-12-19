@@ -20,6 +20,7 @@ pub struct HistorySessionWindow {
     session_id: String,
     search_input: Entity<FluentTextInput>,
     scroll_handle: ScrollHandle,
+    confirm_delete: bool,
 }
 
 impl HistorySessionWindow {
@@ -76,6 +77,7 @@ impl HistorySessionWindow {
                         session_id,
                         search_input,
                         scroll_handle: ScrollHandle::new(),
+                        confirm_delete: false,
                     }
                 })
             },
@@ -285,12 +287,16 @@ impl Render for HistorySessionWindow {
         let sid_edit = sess.id.clone();
         let sid_del = sess.id.clone();
         let sess_title = sess.title.clone();
+        let sess_title_confirm = sess.title.clone();
+        let entry_count = entries.len();
+        let confirm_delete = self.confirm_delete;
         let entries_exp = entries.clone();
         let sess_exp = sess.clone();
         let has_tl = !tl_all.trim().is_empty();
 
         div()
             .id("hsw-root")
+            .relative()
             .size_full()
             .bg(t.bg_window)
             .text_color(t.text_primary)
@@ -570,16 +576,101 @@ impl Render for HistorySessionWindow {
                             .child(
                                 fluent_btn(t, false)
                                     .id("hsw-delete")
-                                    .on_click(cx.listener(move |this, _, win, _| {
-                                        let mut s = this.state.lock();
-                                        s.delete_history_session(&sid_del);
-                                        s.notify_ui();
-                                        win.remove_window();
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_delete = true;
+                                        cx.notify();
                                     }))
                                     .child(fluent_icon("trash", 12.0, t.danger))
                                     .child("Delete"),
                             ),
                     ),
             )
+            .when(confirm_delete, |d| {
+                let sid_ok = sid_del.clone();
+                d.child(
+                    div()
+                        .id("hsw-confirm-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000090))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .w(px(420.0))
+                                .rounded(px(8.0))
+                                .bg(t.bg_popup)
+                                .border_1()
+                                .border_color(t.border_control)
+                                .shadow_lg()
+                                .p(px(20.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Delete History Session?"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child(format!(
+                                            "Permanently delete '{sess_title_confirm}' ({entry_count} utterance(s)) from local history? This cannot be undone."
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .pt(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(8.0))
+                                        .child(
+                                            fluent_btn(t, false)
+                                                .id("hsw-confirm-cancel")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.confirm_delete = false;
+                                                    cx.notify();
+                                                }))
+                                                .child("Cancel"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("hsw-confirm-ok")
+                                                .h(px(30.0))
+                                                .px(px(14.0))
+                                                .rounded(px(5.0))
+                                                .bg(t.danger)
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(0xffffff))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, win, _| {
+                                                    let mut s = this.state.lock();
+                                                    s.delete_history_session(&sid_ok);
+                                                    s.set_notice(
+                                                        InfoSeverity::Info,
+                                                        "Deleted history session.",
+                                                    );
+                                                    s.notify_ui();
+                                                    win.remove_window();
+                                                }))
+                                                .child("Delete"),
+                                        ),
+                                ),
+                        ),
+                )
+            })
     }
 }
