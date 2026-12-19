@@ -449,6 +449,22 @@ pub fn show_window_from_tray(window: &Window) {
     focus_window_async(window);
 }
 
+/// Returns true if the OS window is currently minimized to the taskbar/dock.
+pub fn is_window_minimized(window: &Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+        win32_hwnd(window)
+            .map(|h| unsafe { IsIconic(h) != 0 })
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Focus/restore an existing OS window asynchronously so Win32 `WM_ACTIVATE` / `WM_SHOWWINDOW`
 /// never re-enters GPUI's active `App` borrow (`RefCell already borrowed`).
 pub fn focus_window_async(window: &Window) {

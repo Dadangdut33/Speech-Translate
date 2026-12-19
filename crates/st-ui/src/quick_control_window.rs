@@ -203,7 +203,12 @@ impl Render for QuickControlWindow {
             .gap(px(8.0))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, win, cx| {
                 if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-                    this.state.lock().quick_control_win = None;
+                    {
+                        let mut s = this.state.lock();
+                        s.quick_control_win = None;
+                        s.auto_pip_shown = false;
+                        s.auto_pip_dismissed_this_hide = true;
+                    }
                     hide_window_to_tray(win);
                     win.remove_window();
                 } else if ev.keystroke.key == " " {
@@ -213,26 +218,27 @@ impl Render for QuickControlWindow {
                     }
                 }
             }))
-            // Draggable Header Strip
+            // Draggable Header Strip (drag listener scoped strictly to left status area so buttons always receive clicks!)
             .child(
                 div()
-                    .id("qc-drag-bar")
+                    .id("qc-header-row")
                     .w_full()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .cursor(CursorStyle::OpenHand)
-                    .on_mouse_down(MouseButton::Left, |_, win, _| {
-                        begin_native_window_drag(win);
-                    })
                     .child(
                         div()
+                            .id("qc-drag-handle")
                             .flex_1()
                             .min_w(px(0.0))
                             .flex()
                             .items_center()
                             .gap(px(7.0))
+                            .cursor(CursorStyle::OpenHand)
+                            .on_mouse_down(MouseButton::Left, |_, win, _| {
+                                begin_native_window_drag(win);
+                            })
                             .child(
                                 div()
                                     .w(px(7.0))
@@ -258,6 +264,9 @@ impl Render for QuickControlWindow {
                             .flex()
                             .items_center()
                             .gap(px(4.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .child(
                                 guarded_icon_btn(
                                     t,
@@ -288,7 +297,12 @@ impl Render for QuickControlWindow {
                                     false,
                                     ActionGuard::ready("Close Quick Control"),
                                     cx.listener(|this, _, win, _| {
-                                        this.state.lock().quick_control_win = None;
+                                        {
+                                            let mut s = this.state.lock();
+                                            s.quick_control_win = None;
+                                            s.auto_pip_shown = false;
+                                            s.auto_pip_dismissed_this_hide = true;
+                                        }
                                         hide_window_to_tray(win);
                                         win.remove_window();
                                     }),

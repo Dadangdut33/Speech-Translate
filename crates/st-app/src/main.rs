@@ -149,7 +149,7 @@ fn main() -> anyhow::Result<()> {
                     },
                     move |window, cx| {
                         let st_close = state_for_win.clone();
-                        window.on_window_should_close(cx, move |win, _cx| {
+                        window.on_window_should_close(cx, move |win, app_cx| {
                             // Persist main window size, position, maximized, and fullscreen state
                             {
                                 let mut s = st_close.lock();
@@ -173,12 +173,16 @@ fn main() -> anyhow::Result<()> {
                                     s.save_all();
                                 }
                             }
-                            let (close_to_tray, quitting) = {
+                            let (close_to_tray, quitting, auto_pip) = {
                                 let s = st_close.lock();
-                                (s.config.close_to_tray, s.quitting)
+                                (
+                                    s.config.close_to_tray,
+                                    s.quitting,
+                                    s.config.auto_pip_quick_control,
+                                )
                             };
                             if close_to_tray && !quitting {
-                                {
+                                let should_open_pip = {
                                     let mut s = st_close.lock();
                                     if s.config.notify_on_minimize_to_tray {
                                         s.set_notice(
@@ -186,8 +190,21 @@ fn main() -> anyhow::Result<()> {
                                             "Speech Translate is still running in the system tray.",
                                         );
                                     }
-                                }
+                                    if auto_pip && s.quick_control_win.is_none() {
+                                        s.auto_pip_shown = true;
+                                        s.auto_pip_dismissed_this_hide = false;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
                                 st_ui::platform::hide_window_to_tray(win);
+                                if should_open_pip {
+                                    st_ui::quick_control_window::QuickControlWindow::open(
+                                        st_close.clone(),
+                                        app_cx,
+                                    );
+                                }
                                 false
                             } else {
                                 st_asr::stop_whisper_server();
