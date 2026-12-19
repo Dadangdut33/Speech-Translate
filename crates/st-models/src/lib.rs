@@ -12,12 +12,12 @@ pub use registry::{
     humanize_model_filename, parse_model_source_url,
 };
 pub use runtimes::{
-    RUNTIME_MARKER_FILE, RuntimeInstallEvent, RuntimeInstallProgress, RuntimeMarker,
-    RuntimePackId, RuntimePackInfo, RuntimePackState, dir_total_size_bytes,
+    GitHubAsset, GitHubRelease, RUNTIME_MARKER_FILE, RuntimeInstallEvent, RuntimeInstallProgress,
+    RuntimeMarker, RuntimePackId, RuntimePackInfo, RuntimePackState, dir_total_size_bytes,
     find_managed_onnx_dylib, find_managed_whisper_cli, import_runtime_folder,
     inspect_runtime_packs, inspect_runtime_packs_full, inspect_runtime_packs_with_mode,
-    install_runtime_pack, pack_dir, select_release_asset_for_platform, uninstall_runtime_pack,
-    verify_runtime_pack,
+    install_runtime_pack, pack_dir, pick_latest_release_with_asset,
+    select_release_asset_for_platform, uninstall_runtime_pack, verify_runtime_pack,
 };
 pub use telemetry::{GpuInfo, HardwareTelemetry, RuntimeAccelerator, TelemetrySnapshot};
 pub use workers::{

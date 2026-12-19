@@ -96,11 +96,28 @@ impl RuntimePackId {
 
     pub fn approx_size_mb(self) -> u32 {
         match self {
-            Self::WhisperCpu => 12,
+            Self::WhisperCpu => 9,
             Self::WhisperVulkan => 35,
-            Self::WhisperCuda => 180,
-            Self::OnnxCpu => 45,
-            Self::OnnxGpu => 210,
+            Self::WhisperCuda => 702,
+            Self::OnnxCpu => 93,
+            Self::OnnxGpu => 442,
+        }
+    }
+
+    /// Whether upstream GitHub releases currently publish a prebuilt binary for this OS/arch.
+    pub fn has_official_prebuilt(self) -> bool {
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        match (self, os, arch) {
+            (Self::WhisperCpu, "windows", "x86_64" | "aarch64") => true,
+            (Self::WhisperCpu, "linux", "x86_64" | "aarch64") => true,
+            (Self::WhisperCuda, "windows", "x86_64" | "aarch64") => true,
+            (Self::WhisperVulkan, _, _) => false,
+            (Self::OnnxCpu, "windows", "x86_64" | "aarch64") => true,
+            (Self::OnnxCpu, "linux", "x86_64" | "aarch64") => true,
+            (Self::OnnxCpu | Self::OnnxGpu, "macos", "aarch64" | "x86_64") => true,
+            (Self::OnnxGpu, "windows" | "linux", "x86_64") => true,
+            _ => false,
         }
     }
 
@@ -210,6 +227,7 @@ pub struct RuntimePackInfo {
     pub primary_file: Option<String>,
     pub source_page_url: String,
     pub description: String,
+    pub has_official_prebuilt: bool,
     pub state: RuntimePackState,
 }
 
@@ -245,10 +263,12 @@ pub enum RuntimeInstallEvent {
 }
 
 #[derive(Debug, Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
+pub struct GitHubRelease {
+    pub tag_name: String,
     #[serde(default)]
-    assets: Vec<GitHubAsset>,
+    pub draft: bool,
+    #[serde(default)]
+    pub assets: Vec<GitHubAsset>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -542,6 +562,7 @@ fn inspect_single_pack(
         primary_file,
         source_page_url: pack_id.release_page_url().into(),
         description: pack_id.description().into(),
+        has_official_prebuilt: pack_id.has_official_prebuilt(),
         state,
     }
 }
@@ -690,47 +711,84 @@ pub fn select_release_asset_for_platform(
                     && !l.contains("cublas")
                     && !l.contains("cuda")
                     && !l.contains("vulkan")
+                    && !l.contains("ubuntu")
                     && !l.contains("blas"))
+        }),
+        (RuntimePackId::WhisperCpu, "windows", "aarch64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            matches_all(&l, &["whisper-bin-win-cpu-arm64", ".zip"])
+        }),
+        (RuntimePackId::WhisperCpu, "linux", "x86_64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            matches_all(&l, &["whisper-bin-ubuntu-x64", ".tar.gz"])
+        }),
+        (RuntimePackId::WhisperCpu, "linux", "aarch64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            matches_all(&l, &["whisper-bin-ubuntu-arm64", ".tar.gz"])
         }),
         (RuntimePackId::WhisperCuda, "windows", "x86_64") => assets
             .iter()
             .find(|a| {
-                matches_all(&a.name, &["cublas", "12", "x64", ".zip"])
-                    || matches_all(&a.name, &["cuda", "12", "x64", ".zip"])
+                matches_all(&a.name, &["cuda", "12", "x64", ".zip"])
+                    || matches_all(&a.name, &["cublas", "12", "x64", ".zip"])
             })
             .or_else(|| {
                 assets.iter().find(|a| {
-                    matches_all(&a.name, &["cublas", "x64", ".zip"])
-                        || matches_all(&a.name, &["cuda", "x64", ".zip"])
+                    matches_all(&a.name, &["cuda", "x64", ".zip"])
+                        || matches_all(&a.name, &["cublas", "x64", ".zip"])
                 })
             }),
+        (RuntimePackId::WhisperCuda, "windows", "aarch64") => assets
+            .iter()
+            .find(|a| matches_all(&a.name, &["cuda", "arm64", ".zip"])),
         (RuntimePackId::WhisperVulkan, "windows", "x86_64") => assets.iter().find(|a| {
             matches_all(&a.name, &["vulkan", "x64", ".zip"])
                 || matches_all(&a.name, &["vulkan", "win", ".zip"])
         }),
         (RuntimePackId::OnnxCpu, "windows", "x86_64") => assets.iter().find(|a| {
             let l = a.name.to_lowercase();
-            l.starts_with("onnxruntime-win-x64-") && !l.contains("-gpu-") && l.ends_with(".zip")
+            l.starts_with("onnxruntime-win-x64-") && !l.contains("-gpu") && l.ends_with(".zip")
         }),
-        (RuntimePackId::OnnxGpu, "windows", "x86_64") => assets.iter().find(|a| {
+        (RuntimePackId::OnnxCpu, "windows", "aarch64") => assets.iter().find(|a| {
             let l = a.name.to_lowercase();
-            l.starts_with("onnxruntime-win-x64-gpu-") && l.ends_with(".zip")
+            l.starts_with("onnxruntime-win-arm64-") && !l.contains("-gpu") && l.ends_with(".zip")
         }),
+        (RuntimePackId::OnnxGpu, "windows", "x86_64") => assets
+            .iter()
+            .find(|a| {
+                let l = a.name.to_lowercase();
+                l.starts_with("onnxruntime-win-x64-gpu_cuda12-") && l.ends_with(".zip")
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    let l = a.name.to_lowercase();
+                    l.starts_with("onnxruntime-win-x64-gpu") && l.ends_with(".zip")
+                })
+            }),
         (RuntimePackId::OnnxCpu, "linux", "x86_64") => assets.iter().find(|a| {
             let l = a.name.to_lowercase();
             l.starts_with("onnxruntime-linux-x64-")
-                && !l.contains("-gpu-")
+                && !l.contains("-gpu")
                 && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
         }),
-        (RuntimePackId::OnnxGpu, "linux", "x86_64") => assets.iter().find(|a| {
-            let l = a.name.to_lowercase();
-            l.starts_with("onnxruntime-linux-x64-gpu-")
-                && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
-        }),
+        (RuntimePackId::OnnxGpu, "linux", "x86_64") => assets
+            .iter()
+            .find(|a| {
+                let l = a.name.to_lowercase();
+                l.starts_with("onnxruntime-linux-x64-gpu_cuda12-")
+                    && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    let l = a.name.to_lowercase();
+                    l.starts_with("onnxruntime-linux-x64-gpu")
+                        && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
+                })
+            }),
         (RuntimePackId::OnnxCpu, "linux", "aarch64") => assets.iter().find(|a| {
             let l = a.name.to_lowercase();
             l.starts_with("onnxruntime-linux-aarch64-")
-                && !l.contains("-gpu-")
+                && !l.contains("-gpu")
                 && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
         }),
         (RuntimePackId::OnnxCpu | RuntimePackId::OnnxGpu, "macos", "aarch64") => {
@@ -751,6 +809,31 @@ pub fn select_release_asset_for_platform(
     };
 
     found.map(|a| (a.name.clone(), a.browser_download_url.clone(), a.size))
+}
+
+/// Scans recent GitHub releases (newest first) skipping draft/empty/plugin-EP tags until a
+/// matching prebuilt archive for `(pack_id, os, arch)` is found.
+pub fn pick_latest_release_with_asset(
+    pack_id: RuntimePackId,
+    releases: &[GitHubRelease],
+    os: &str,
+    arch: &str,
+) -> Option<(String, String, String, u64)> {
+    for rel in releases {
+        if rel.draft || rel.assets.is_empty() {
+            continue;
+        }
+        let tag_lower = rel.tag_name.to_lowercase();
+        if pack_id.backend() == "onnx" && tag_lower.starts_with("plugin-ep-") {
+            continue;
+        }
+        if let Some((name, url, sz)) =
+            select_release_asset_for_platform(pack_id, &rel.assets, os, arch)
+        {
+            return Some((rel.tag_name.clone(), name, url, sz));
+        }
+    }
+    None
 }
 
 fn safe_join(dest_root: &Path, entry_path: &Path) -> Result<PathBuf, String> {
@@ -983,12 +1066,13 @@ pub async fn install_runtime_pack(
         (fname, trimmed, "custom".to_string(), None)
     } else {
         let api_url = format!(
-            "https://api.github.com/repos/{}/releases/latest",
+            "https://api.github.com/repos/{}/releases?per_page=20",
             pack_id.release_repo()
         );
-        emit_log(format!("Checking latest release from {}...", pack_id.release_repo()));
+        emit_log(format!("Checking releases from {}...", pack_id.release_repo()));
         let resp = client
             .get(&api_url)
+            .timeout(Duration::from_secs(30))
             .send()
             .await
             .map_err(|e| format!("Failed to query GitHub Releases: {e}"))?;
@@ -999,20 +1083,19 @@ pub async fn install_runtime_pack(
                 pack_id.release_repo()
             ));
         }
-        let release: GitHubRelease = resp
+        let releases: Vec<GitHubRelease> = resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
+            .map_err(|e| format!("Failed to parse GitHub releases JSON: {e}"))?;
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
-        let Some((name, url, sz)) =
-            select_release_asset_for_platform(pack_id, &release.assets, os, arch)
+        let Some((tag, name, url, sz)) =
+            pick_latest_release_with_asset(pack_id, &releases, os, arch)
         else {
             return Err(format!(
-                "No prebuilt {} archive found in {} {} for {}/{}. Use 'Import Folder...' with a local build or switch Runtime Resolution Mode to 'Auto (App then System)'.",
+                "No prebuilt {} archive found in recent {} releases for {}/{}. Use 'Import...' with a local folder or switch Runtime Resolution Mode to 'Auto (App then System)'.",
                 pack_id.display_name(),
                 pack_id.release_repo(),
-                release.tag_name,
                 os,
                 arch
             ));
@@ -1020,10 +1103,10 @@ pub async fn install_runtime_pack(
         emit_log(format!(
             "Selected release asset {} ({}, {:.1} MB).",
             name,
-            release.tag_name,
+            tag,
             sz as f64 / (1024.0 * 1024.0)
         ));
-        (name, url, release.tag_name, if sz > 0 { Some(sz) } else { None })
+        (name, url, tag, if sz > 0 { Some(sz) } else { None })
     };
 
     if cancel.is_cancelled() {
@@ -1330,6 +1413,92 @@ mod tests {
             select_release_asset_for_platform(RuntimePackId::OnnxGpu, &assets, "windows", "x86_64")
                 .map(|x| x.0),
             Some("onnxruntime-win-x64-gpu-1.20.1.zip".into())
+        );
+
+        // Verify real upstream naming conventions (v1.9.6 empty tag skipped, b5907 CUDA zip, ORT v1.32.0 gpu_cuda12 zip)
+        let real_whisper_rels = vec![
+            GitHubRelease {
+                tag_name: "v1.9.6".into(),
+                draft: false,
+                assets: vec![],
+            },
+            GitHubRelease {
+                tag_name: "b5907".into(),
+                draft: false,
+                assets: vec![
+                    GitHubAsset {
+                        name: "whisper-bin-win-cuda-12.4.0-x64.zip".into(),
+                        browser_download_url: "https://example/w-b5907-cuda12.zip".into(),
+                        size: 700_000_000,
+                    },
+                    GitHubAsset {
+                        name: "whisper-bin-ubuntu-x64.tar.gz".into(),
+                        browser_download_url: "https://example/w-b5907-linux.tar.gz".into(),
+                        size: 10_000_000,
+                    },
+                ],
+            },
+        ];
+        assert_eq!(
+            pick_latest_release_with_asset(
+                RuntimePackId::WhisperCuda,
+                &real_whisper_rels,
+                "windows",
+                "x86_64"
+            )
+            .map(|(tag, name, _, _)| (tag, name)),
+            Some(("b5907".into(), "whisper-bin-win-cuda-12.4.0-x64.zip".into()))
+        );
+        assert_eq!(
+            pick_latest_release_with_asset(
+                RuntimePackId::WhisperCpu,
+                &real_whisper_rels,
+                "linux",
+                "x86_64"
+            )
+            .map(|(tag, name, _, _)| (tag, name)),
+            Some(("b5907".into(), "whisper-bin-ubuntu-x64.tar.gz".into()))
+        );
+
+        let real_ort_rels = vec![
+            GitHubRelease {
+                tag_name: "plugin-ep-cuda/v0.4.0".into(),
+                draft: false,
+                assets: vec![GitHubAsset {
+                    name: "cuda_ep_cuda12_0.4.0_win-x64.zip".into(),
+                    browser_download_url: "https://example/ep.zip".into(),
+                    size: 100,
+                }],
+            },
+            GitHubRelease {
+                tag_name: "v1.32.0".into(),
+                draft: false,
+                assets: vec![
+                    GitHubAsset {
+                        name: "onnxruntime-win-x64-1.32.0.zip".into(),
+                        browser_download_url: "https://example/ort-132-cpu.zip".into(),
+                        size: 92_000_000,
+                    },
+                    GitHubAsset {
+                        name: "onnxruntime-win-x64-gpu_cuda12-1.32.0.zip".into(),
+                        browser_download_url: "https://example/ort-132-cuda12.zip".into(),
+                        size: 441_000_000,
+                    },
+                ],
+            },
+        ];
+        assert_eq!(
+            pick_latest_release_with_asset(
+                RuntimePackId::OnnxGpu,
+                &real_ort_rels,
+                "windows",
+                "x86_64"
+            )
+            .map(|(tag, name, _, _)| (tag, name)),
+            Some((
+                "v1.32.0".into(),
+                "onnxruntime-win-x64-gpu_cuda12-1.32.0.zip".into()
+            ))
         );
 
         let _ = std::fs::remove_dir_all(&dir);
