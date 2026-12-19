@@ -205,6 +205,8 @@ impl MediaHubSort {
 
 #[derive(Debug, Clone, Default)]
 pub struct BatchOptions {
+    pub target: String,
+    pub output: Option<PathBuf>,
     pub translate: bool,
     pub diarize: bool,
     pub vad: bool,
@@ -215,7 +217,7 @@ pub struct BatchOptions {
 
 impl BatchOptions {
     pub fn from_state(s: &AppState) -> Self {
-        Self { translate: s.config.enable_translate, diarize: s.effective_diarization(),
+        Self { target:s.config.target_language.clone(),output:None,translate: s.config.enable_translate, diarize: s.effective_diarization(),
             vad: s.effective_vad(), align: s.effective_word_alignment(),
             formats: s.config.export_formats.clone(), language: s.config.source_language.clone() }
     }
@@ -513,6 +515,7 @@ pub struct AppState {
     pub active_editor_project_id: Option<String>,
     pub edit_hub_project: Option<String>,
     pub imports: std::collections::VecDeque<(PathBuf, bool)>,
+    pub batch_output: Option<PathBuf>,
     pub batch_queue: Vec<BatchQueueItem>,
     pub batch_running: bool,
     pub batch_cancel: Option<CancellationToken>,
@@ -764,6 +767,7 @@ impl AppState {
             active_editor_project_id: None,
             edit_hub_project: None,
             imports: Default::default(),
+            batch_output: None,
             batch_queue: Vec::new(),
             batch_running: false,
             batch_cancel: None,

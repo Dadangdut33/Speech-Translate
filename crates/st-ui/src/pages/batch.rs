@@ -571,7 +571,7 @@ fn render_library_hub(
         );
     } else {
         for p in &filtered[start..end] {
-            cards_wrap = cards_wrap.child(project_card(p, is_grid, t, cx));
+            cards_wrap = cards_wrap.child(project_card(app, p, is_grid, t, cx));
         }
     }
 
@@ -748,7 +748,10 @@ fn start_batch(app: &SpeechTranslateApp) {
             .map(|(idx, i)| (idx, i.path.clone(), i.options.clone(), i.project_id.clone()))
             .collect();
         let asr_p = s.profiles.active_asr().clone();
-        let cfg = s.config.clone();
+        let mut cfg = s.config.clone();
+        if let Some(dir) = &s.batch_output {
+            cfg.exports_dir = dir.display().to_string();
+        }
         let (_kind, tl_p) = s.resolve_translator_by_id(&s.profiles.active_translator_profile_id);
         (
             list,
@@ -769,6 +772,10 @@ fn start_batch(app: &SpeechTranslateApp) {
             let mut config = config.clone();
             let mut asr_p = asr_p.clone();
             config.source_language = opts.language;
+            config.target_language = opts.target;
+            if let Some(dir) = opts.output {
+                config.exports_dir = dir.display().to_string();
+            }
             config.enable_translate = opts.translate;
             config.export_formats = opts.formats;
             config.audio.vad.enabled = opts.vad;
@@ -928,7 +935,12 @@ pub(crate) struct Review {
     path: PathBuf,
     title: Entity<FluentTextInput>,
     tags: Entity<FluentTextInput>,
-    language: Entity<FluentTextInput>,
+    source: Arc<Mutex<String>>,
+    target: Arc<Mutex<String>>,
+    output: Arc<Mutex<Option<PathBuf>>>,
+    labels: Vec<String>,
+    _tag_events: Subscription,
+    scroll: ScrollHandle,
     queue: bool,
     copy: bool,
     options: BatchOptions,
@@ -987,6 +999,26 @@ fn make_review(
             project.map(|p| p.tags.join(", ")).unwrap_or_default(),
         )
     };
+    let tag_input =
+        cx.new(|cx| FluentTextInput::new("", "Type a tag, then press Enter or comma", false, cx));
+    let events = cx.subscribe(
+        &tag_input,
+        |app, input, ev: &crate::text_input::TextInputEvent, cx| {
+            let Some(review) = app.review.as_mut() else {
+                return;
+            };
+            let raw = match ev {
+                crate::text_input::TextInputEvent::Submit(v) => v,
+                crate::text_input::TextInputEvent::Changed(v) if v.contains([',', ';', '，']) => v,
+                _ => return,
+            };
+            add_tags(&mut review.labels, raw);
+            input.update(cx, |i, cx| i.set_value("", cx));
+            cx.notify();
+        },
+    );
+    let mut labels = vec![];
+    add_tags(&mut labels, &tags);
     Review {
         path,
         queue,
@@ -994,9 +1026,13 @@ fn make_review(
         project: None,
         copy: false,
         title: cx.new(|cx| FluentTextInput::new(title, "Project title", false, cx)),
-        tags: cx.new(|cx| FluentTextInput::new(tags, "Separate tags with commas", false, cx)),
-        language: cx
-            .new(|cx| FluentTextInput::new(options.language.clone(), "auto, en, id...", false, cx)),
+        tags: tag_input,
+        labels,
+        _tag_events: events,
+        scroll: ScrollHandle::new(),
+        source: Arc::new(Mutex::new(options.language.clone())),
+        target: Arc::new(Mutex::new(options.target.clone())),
+        output: Arc::new(Mutex::new(options.output.clone())),
         options,
     }
 }
@@ -1022,12 +1058,8 @@ pub(crate) fn review_modal(
             let mut review = make_review(app, path.into(), false, None, cx);
             review.project = Some(p.id);
             review.title.update(cx, |i, cx| i.set_value(p.title, cx));
-            review
-                .tags
-                .update(cx, |i, cx| i.set_value(p.tags.join(", "), cx));
-            review
-                .language
-                .update(cx, |i, cx| i.set_value(p.source_lang, cx));
+            review.labels = p.tags;
+            *review.source.lock() = p.source_lang;
             app.review = Some(review);
         } else {
             let (path, queue) = app.state.lock().imports.pop_front()?;
@@ -1039,7 +1071,7 @@ pub(crate) fn review_modal(
         let s = app.state.lock();
         (s.config.theme, s.imports.len())
     };
-    for input in [&r.title, &r.tags, &r.language] {
+    for input in [&r.title, &r.tags] {
         input.update(cx, |i, _| i.set_theme_mode(theme));
     }
     let ext = r
@@ -1051,7 +1083,7 @@ pub(crate) fn review_modal(
     let sub = matches!(ext.as_str(), "srt" | "vtt" | "json");
     let metadata = r.project.is_some();
     let edit = r.editing.is_some() || metadata;
-    let mut tasks = div().flex().flex_wrap().gap(px(14.0));
+    let mut tasks = div().flex().flex_wrap().gap(px(10.0));
     let opts = &r.options;
     for (id, checked, label) in [
         (0, r.queue, "Transcribe"),
@@ -1059,14 +1091,14 @@ pub(crate) fn review_modal(
         (2, opts.diarize, "Identify speakers"),
         (3, opts.vad, "Voice detection"),
         (4, opts.align, "Word timing"),
-        (5, r.copy, "Copy into Hub storage"),
     ] {
-        if (edit && (id == 0 || id == 5)) || (sub && id != 5) || (!r.queue && id != 0 && id != 5) {
+        if sub || metadata || (!r.queue && id != 0) || (edit && id == 0) {
             continue;
         }
         tasks = tasks.child(
             div()
                 .id(("task", id as usize))
+                .w(px(134.0))
                 .cursor_pointer()
                 .child(fluent_checkbox(t, checked, label))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1090,6 +1122,7 @@ pub(crate) fn review_modal(
         formats = formats.child(
             div()
                 .id(SharedString::from(format!("out-{}", fmt.extension())))
+                .w(px(78.0))
                 .cursor_pointer()
                 .child(fluent_checkbox(
                     t,
@@ -1109,6 +1142,183 @@ pub(crate) fn review_modal(
                 })),
         );
     }
+    let cover = if sub {
+        None
+    } else {
+        app.thumbnails.get(r.path.clone(), &app.state)
+    };
+    let dest = r.output.lock().clone().unwrap_or_else(|| {
+        let s = app.state.lock();
+        s.batch_output
+            .clone()
+            .unwrap_or_else(|| s.paths.exports_dir.clone())
+    });
+    let output = r.output.clone();
+    let chips = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(5.0))
+        .children(r.labels.iter().enumerate().map(|(i, label)| {
+            div()
+                .id(("tag", i))
+                .rounded(px(5.0))
+                .bg(t.bg_control)
+                .px(px(8.0))
+                .py(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .max_w(px(190.0))
+                .cursor_pointer()
+                .hover(move |d| d.bg(t.bg_control_hover))
+                .child(div().truncate().child(label.clone()))
+                .child(fluent_icon("clear", 10.0, t.text_secondary))
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    if let Some(r) = &mut a.review {
+                        r.labels.remove(i);
+                    }
+                    cx.notify();
+                }))
+        }));
+    let details = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(div().text_color(t.text_secondary).child("Project title"))
+                .child(r.title.clone())
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(12.0))
+                        .child(language_picker(app, t, r.source.clone(), false, cx))
+                        .when(!sub && r.queue && opts.translate, |d| {
+                            d.child(language_picker(app, t, r.target.clone(), true, cx))
+                        }),
+                )
+                .child(div().text_color(t.text_secondary).child("Tags"))
+                .child(r.tags.clone())
+                .when(!r.labels.is_empty(), |d| d.child(chips)),
+        )
+        .when(!metadata && !sub, |d| {
+            d.child(
+                group_box(t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if edit {
+                        "Transcription options"
+                    } else {
+                        "Batch tasks"
+                    }))
+                    .child(tasks),
+            )
+        })
+        .when(!sub && r.queue, |d| {
+            d.child(
+                group_box(t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Export subtitles"),
+                    )
+                    .child(formats)
+                    .when(opts.formats.is_empty(), |d| {
+                        d.child(div().text_color(t.text_secondary).child("Save in Hub only"))
+                    })
+                    .when(!opts.formats.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(fluent_icon("folder", 14.0, t.text_secondary))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_color(t.text_secondary)
+                                        .child(dest.display().to_string()),
+                                )
+                                .child(
+                                    fluent_btn(t, false)
+                                        .id("change-folder")
+                                        .child("Change...")
+                                        .on_click(cx.listener(move |a, _, _, _| {
+                                            pick_output(a.state.clone(), Some(output.clone()))
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+        });
+    let body = div()
+        .flex()
+        .gap(px(14.0))
+        .pr(px(12.0))
+        .child(
+            group_box(t)
+                .w(px(224.0))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(media_preview(t, cover, sub).w_full().h(px(110.0)))
+                .child(
+                    div().font_weight(FontWeight::SEMIBOLD).truncate().child(
+                        r.path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                )
+                .child(div().text_color(t.accent).child(ext.to_uppercase()))
+                .child(
+                    div().text_color(t.text_muted).truncate().child(
+                        r.path
+                            .parent()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default(),
+                    ),
+                )
+                .when(!edit, |d| {
+                    d.child(div().h(px(1.0)).bg(t.border_subtle))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("File storage"),
+                        )
+                        .child(
+                            div()
+                                .id("copy-import")
+                                .cursor_pointer()
+                                .child(fluent_checkbox(t, r.copy, "Copy into Hub"))
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    if let Some(r) = &mut a.review {
+                                        r.copy = !r.copy;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().text_color(t.text_secondary).child(if r.copy {
+                            "Keep the original and use a separate copy."
+                        } else {
+                            "Link the file in its current location."
+                        }))
+                }),
+        )
+        .child(details);
     Some(
         div()
             .id("review-backdrop")
@@ -1121,9 +1331,10 @@ pub(crate) fn review_modal(
             .justify_center()
             .child(
                 div()
-                    .w(px(680.0))
+                    .w(px(812.0))
                     .max_w_full()
-                    .p(px(22.0))
+                    .max_h_full()
+                    .p(px(18.0))
                     .rounded(px(10.0))
                     .bg(t.bg_popup)
                     .shadow_lg()
@@ -1140,86 +1351,44 @@ pub(crate) fn review_modal(
                                 "Edit project details"
                             } else if edit {
                                 "Edit batch job"
+                            } else if sub {
+                                "Import subtitles"
                             } else {
-                                "Import file"
+                                "Import media"
                             }),
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .p(px(12.0))
-                            .rounded(px(6.0))
-                            .bg(t.bg_card)
-                            .child(fluent_icon(
-                                if sub { "editor" } else { "waveform" },
-                                28.0,
-                                t.accent,
-                            ))
+                            .relative()
+                            .min_h(px(0.0))
+                            .flex_shrink_1()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .child(r.path.display().to_string()),
+                                    .id("review-content").max_h_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&r.scroll)
+                                    .child(body),
                             )
-                            .child(ext.to_uppercase()),
+                            .child(fluent_v_scrollbar(t, &r.scroll)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child("Title")
-                                    .child(r.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(145.0))
-                                    .child("Source language")
-                                    .child(r.language.clone()),
-                            ),
-                    )
-                    .child(div().child("Tags").child(r.tags.clone()))
-                    .when(!metadata, |d| {
-                        d.child(section_label(
-                            t,
-                            if sub {
-                                "STORAGE"
-                            } else {
-                                "BATCH TASKS AND STORAGE"
-                            },
-                        ))
-                        .child(tasks)
-                    })
-                    .when(!sub && r.queue, |d| {
-                        d.child(section_label(t, "OUTPUT FORMATS")).child(formats)
-                    })
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(t.text_secondary)
-                                    .child(if metadata {
-                                        "Update this Hub project.".into()
-                                    } else if edit {
-                                        "Changes apply to this job.".into()
-                                    } else if r.copy {
-                                        "Keep the original and work from a copy.".into()
-                                    } else {
-                                        format!(
-                                            "Link original in place. {remaining} more to review."
-                                        )
-                                    }),
-                            )
+                            .flex_shrink_0()
+                            .pt(px(10.0))
+                            .border_t_1()
+                            .border_color(t.border_subtle)
+                            .child(div().flex_1().text_color(t.text_secondary).child(
+                                if remaining > 0 {
+                                    format!("{remaining} more to review")
+                                } else if !sub && r.queue {
+                                    "Save in Hub and add to Batch Process".into()
+                                } else {
+                                    "Save in Hub".into()
+                                },
+                            ))
                             .when(remaining > 0, |d| {
                                 d.child(
                                     fluent_btn(t, false)
@@ -1256,20 +1425,11 @@ pub(crate) fn review_modal(
                                             return;
                                         };
                                         let title = r.title.read(cx).value().trim().to_string();
-                                        let tags = r
-                                            .tags
-                                            .read(cx)
-                                            .value()
-                                            .split(',')
-                                            .map(str::trim)
-                                            .filter(|v| !v.is_empty())
-                                            .map(str::to_owned)
-                                            .collect::<Vec<_>>();
-                                        r.options.language =
-                                            r.language.read(cx).value().trim().to_lowercase();
-                                        if r.options.language.is_empty() {
-                                            r.options.language = "auto".into();
-                                        }
+                                        let mut tags = r.labels;
+                                        add_tags(&mut tags, r.tags.read(cx).value());
+                                        r.options.language = r.source.lock().clone();
+                                        r.options.target = r.target.lock().clone();
+                                        r.options.output = r.output.lock().clone();
                                         let path = r.path;
                                         let title = if title.is_empty() {
                                             file_title(&path)
@@ -1567,11 +1727,16 @@ fn project_menu(
 }
 
 fn project_card(
+    app: &SpeechTranslateApp,
     p: &MediaProject,
     grid: bool,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Stateful<Div> {
+    let cover = p
+        .media_path
+        .as_ref()
+        .and_then(|path| app.thumbnails.get(path.into(), &app.state));
     let menu = p.clone();
     let more = p.clone();
     let id = p.id.clone();
@@ -1610,18 +1775,25 @@ fn project_card(
                 .items_center()
                 .justify_center()
                 .gap(px(6.0))
-                .when(grid, |d| d.h(px(98.0)))
+                .overflow_hidden()
+                .flex_shrink_0()
+                .when(grid, |d| d.h(px(110.0)))
                 .when(!grid, |d| d.w(px(58.0)).h(px(52.0)))
-                .child(fluent_icon(
-                    if p.media_path.is_some() {
-                        "waveform"
-                    } else {
-                        "editor"
-                    },
-                    if grid { 38.0 } else { 18.0 },
-                    t.accent,
-                ))
-                .child(div().text_color(t.text_secondary).child(p.file_ext_badge())),
+                .when(cover.is_none(), |d| {
+                    d.child(fluent_icon(
+                        if p.media_path.is_some() {
+                            "waveform"
+                        } else {
+                            "editor"
+                        },
+                        if grid { 38.0 } else { 18.0 },
+                        t.accent,
+                    ))
+                    .child(div().text_color(t.text_secondary).child(p.file_ext_badge()))
+                })
+                .when_some(cover, |d, image| {
+                    d.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                }),
         )
         .child(
             div()
@@ -1733,6 +1905,7 @@ fn render_batch_queue_tab(
                 (
                     idx,
                     title,
+                    j.path.clone(),
                     j.options.clone(),
                     j.status.clone(),
                     j.project_id.clone(),
@@ -1746,20 +1919,28 @@ fn render_batch_queue_tab(
             s.asr_readiness_reason(),
             total,
             format!(
-                "{}   ·   {} → {}",
+                "{}   ·   {}",
                 s.profiles.active_asr().dropdown_label(),
-                s.active_translator_display(),
-                s.config.target_language
+                s.active_translator_display()
             ),
             s.batch_queue.iter().any(|j| j.transcript.is_none()),
-            s.paths.exports_dir.clone(),
+            s.batch_output
+                .clone()
+                .unwrap_or_else(|| s.paths.exports_dir.clone()),
         )
     };
     let mut list = div().flex().flex_col().gap(px(8.0)).pr(px(12.0));
     if total == 0 {
         list=list.child(div().p(px(30.0)).text_color(t.text_secondary).child("Drop audio or video here. Choose tasks and formats for each file before you run the queue."));
     }
-    for (idx, title, o, status, pid, done) in rows {
+    for (idx, title, path, o, status, pid, done) in rows {
+        let cover = app.thumbnails.get(path.into(), &app.state);
+        let destination = o.output.clone().unwrap_or_else(|| dir.clone());
+        let language = if o.translate {
+            format!("{} → {}", o.language, o.target)
+        } else {
+            o.language.clone()
+        };
         let mut tasks = vec!["Transcribe"];
         if o.translate {
             tasks.push("Translate");
@@ -1789,7 +1970,7 @@ fn render_batch_queue_tab(
                 .rounded(px(7.0))
                 .border_b_1()
                 .border_color(t.border_subtle)
-                .child(fluent_icon("waveform", 22.0, t.accent))
+                .child(media_preview(t, cover, false).w(px(112.0)).h(px(64.0)))
                 .child(
                     div()
                         .flex_1()
@@ -1805,9 +1986,17 @@ fn render_batch_queue_tab(
                         )
                         .child(div().text_color(t.text_secondary).child(format!(
                             "{}   ·   {}",
-                            o.language,
+                            language,
                             tasks.join(" + ")
                         )))
+                        .when(!outputs.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .text_color(t.text_muted)
+                                    .child(destination.display().to_string()),
+                            )
+                        })
                         .child(div().text_color(t.accent).child(if outputs.is_empty() {
                             "Hub only".into()
                         } else {
@@ -1886,10 +2075,18 @@ fn render_batch_queue_tab(
                 .items_center()
                 .gap(px(8.0))
                 .child(div().flex_1().min_w(px(0.0)).truncate().child(profile))
+                .when(!running, |d| {
+                    d.child(
+                        fluent_btn(t, false)
+                            .id("batch-output")
+                            .child("Choose output...")
+                            .on_click(cx.listener(|a, _, _, _| pick_output(a.state.clone(), None))),
+                    )
+                })
                 .child(
                     fluent_btn(t, false)
                         .id("outputs")
-                        .child("Output folder")
+                        .child("Open folder")
                         .on_click(move |_, _, _| {
                             let dir = dir.clone();
                             std::thread::spawn(move || {
@@ -1967,6 +2164,13 @@ mod tests {
     use super::{AppState, BatchOptions, ExportFormat, import_file};
 
     #[test]
+    fn tags_preserve_phrases_and_ignore_duplicates() {
+        let mut tags=vec!["News".to_string()];
+        super::add_tags(&mut tags,"news, #Morning  show; interview，INTERVIEW, ,");
+        assert_eq!(tags,["News","Morning show","interview"]);
+    }
+
+    #[test]
     fn reviewed_batch_import_links_one_project_and_keeps_its_options() {
         let dir = std::env::temp_dir().join(format!("st-review-{}", uuid::Uuid::new_v4()));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -1978,6 +2182,8 @@ mod tests {
         std::fs::write(&path, b"reference only").unwrap();
         let options = BatchOptions {
             language: "id".into(),
+            target: "ja".into(),
+            output: Some(dir.join("captions")),
             translate: true,
             formats: vec![ExportFormat::Vtt],
             ..Default::default()
@@ -1999,6 +2205,8 @@ mod tests {
             assert_eq!(item.project_id.as_ref(), Some(&s.media_projects[0].id));
             assert_eq!(item.options.formats, vec![ExportFormat::Vtt]);
             assert!(item.options.translate);
+            assert_eq!(item.options.target,"ja");
+            assert_eq!(item.options.output,Some(dir.join("captions")));
             assert_eq!(s.media_projects[0].tags, ["demo"]);
             assert_ne!(std::path::Path::new(&item.path), path);
             assert_eq!(
@@ -2009,4 +2217,225 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+fn add_tags(tags: &mut Vec<String>, raw: &str) {
+    for part in raw.split([',', ';', '，', '\n', '\r']) {
+        let value = part
+            .trim()
+            .trim_start_matches('#')
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !value.is_empty()
+            && !tags
+                .iter()
+                .any(|v| v.to_lowercase() == value.to_lowercase())
+        {
+            tags.push(value);
+        }
+    }
+}
+
+type OutputChoice = Arc<Mutex<Option<PathBuf>>>;
+fn pick_output(st: Arc<Mutex<AppState>>, job: Option<OutputChoice>) {
+    let base = {
+        let s = st.lock();
+        s.batch_output
+            .clone()
+            .unwrap_or_else(|| s.paths.exports_dir.clone())
+    };
+    std::thread::spawn(move || {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose subtitle output folder")
+            .set_directory(base)
+            .pick_folder()
+        {
+            if let Some(job) = job {
+                *job.lock() = Some(path);
+            } else {
+                st.lock().batch_output = Some(path);
+            }
+            st.lock().notify_ui();
+        }
+    });
+}
+
+fn language_picker(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    selection: Arc<Mutex<String>>,
+    target: bool,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let (langs, flags, codes) = {
+        let s = app.state.lock();
+        (
+            if target {
+                s.target_languages_for_active_translator()
+            } else {
+                s.source_languages_for_active_asr()
+            },
+            s.config.show_language_flags,
+            s.config.show_language_codes,
+        )
+    };
+    let mut code = selection.lock().clone();
+    if !langs.iter().any(|l| l.code.eq_ignore_ascii_case(&code)) {
+        if let Some(first) = langs.first() {
+            code = first.code.clone();
+            *selection.lock() = code.clone();
+        }
+    }
+    let label = app.state.lock().language_display(&code);
+    let opts = langs
+        .iter()
+        .map(|l| {
+            DropdownOption::language(
+                l.code.clone(),
+                l.name.clone(),
+                flags,
+                codes,
+                code.eq_ignore_ascii_case(&l.code),
+            )
+        })
+        .collect::<Vec<_>>();
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(div().text_color(t.text_secondary).child(if target {
+            "Translate to"
+        } else {
+            "Source language"
+        }))
+        .child(
+            combo_trigger_with_flag(t, flags.then_some(code.as_str()), label, false)
+                .id(if target {
+                    "batch-target"
+                } else {
+                    "batch-source"
+                })
+                .w_full()
+                .h(px(32.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        let selected = selection.clone();
+                        let state = a.state.clone();
+                        DropdownPopupWindow::open(
+                            state.clone(),
+                            DropdownRequest {
+                                screen_origin: popup_anchor_below_click(w, e.position, 280.0),
+                                width: 280.0,
+                                max_height: 350.0,
+                                searchable: true,
+                                options: opts.clone(),
+                                on_select: Arc::new(move |val| {
+                                    *selected.lock() = val;
+                                    state.lock().notify_ui();
+                                }),
+                            },
+                            cx,
+                        );
+                    }),
+                ),
+        )
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Thumbnails {
+    cache: Arc<Mutex<std::collections::HashMap<PathBuf, Option<Arc<Image>>>>>,
+}
+impl Thumbnails {
+    fn get(&self, path: PathBuf, st: &Arc<Mutex<AppState>>) -> Option<Arc<Image>> {
+        let mut cache = self.cache.lock();
+        if let Some(result) = cache.get(&path) {
+            return result.clone();
+        }
+        if cache.len() >= 160 {
+            cache.clear();
+        }
+        cache.insert(path.clone(), None);
+        drop(cache);
+        let images = self.cache.clone();
+        let rt = st.lock().tokio_rt.clone();
+        let weak = Arc::downgrade(st);
+        rt.spawn(async move {
+            static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let Ok(permit) = LIMIT.acquire().await else {
+                return;
+            };
+            let source = path.clone();
+            let image = tokio::task::spawn_blocking(move || thumbnail(&source))
+                .await
+                .ok()
+                .flatten();
+            drop(permit);
+            if let Some(image) = image {
+                images.lock().insert(path, Some(Arc::new(image)));
+                if let Some(state) = weak.upgrade() {
+                    state.lock().notify_ui();
+                }
+            }
+        });
+        None
+    }
+}
+
+fn thumbnail(path: &std::path::Path) -> Option<Image> {
+    if !path.is_file() {
+        return None;
+    }
+    // Attached cover art is also a video stream in FFmpeg.
+    let mut cmd = std::process::Command::new("ffmpeg");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd
+        .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=384:216:force_original_aspect_ratio=decrease",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "mjpeg",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    (out.status.success() && !out.stdout.is_empty())
+        .then(|| Image::from_bytes(ImageFormat::Jpeg, out.stdout))
+}
+
+fn media_preview(t: FluentTheme, cover: Option<Arc<Image>>, subtitle: bool) -> Div {
+    div()
+        .rounded(px(6.0))
+        .overflow_hidden()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(t.bg_input)
+        .when(cover.is_none(), |d| {
+            d.child(fluent_icon(
+                if subtitle { "editor" } else { "waveform" },
+                28.0,
+                t.accent,
+            ))
+        })
+        .when_some(cover, |d, image| {
+            d.child(img(image).size_full().object_fit(ObjectFit::Cover))
+        })
 }
