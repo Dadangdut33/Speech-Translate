@@ -353,7 +353,14 @@ pub fn render_tools_page(
                                 .id("tools-ov-pin")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.overlay.always_on_top = !s.config.overlay.always_on_top;
+                                    let next = !s.config.overlay.always_on_top;
+                                    for k in [
+                                        st_core::OverlayStyleKey::Combined,
+                                        st_core::OverlayStyleKey::SeparateSource,
+                                        st_core::OverlayStyleKey::SeparateTranslated,
+                                    ] {
+                                        s.config.overlay.update_appearance(k, |a| a.always_on_top = next);
+                                    }
                                     s.save_all();
                                     cx.notify();
                                 }))
@@ -364,7 +371,14 @@ pub fn render_tools_page(
                                 .id("tools-ov-lock")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.overlay.lock_position = !s.config.overlay.lock_position;
+                                    let next = !s.config.overlay.lock_position;
+                                    for k in [
+                                        st_core::OverlayStyleKey::Combined,
+                                        st_core::OverlayStyleKey::SeparateSource,
+                                        st_core::OverlayStyleKey::SeparateTranslated,
+                                    ] {
+                                        s.config.overlay.update_appearance(k, |a| a.lock_position = next);
+                                    }
                                     s.save_all();
                                     cx.notify();
                                 }))
@@ -375,7 +389,14 @@ pub fn render_tools_page(
                                 .id("tools-ov-ct")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.overlay.click_through = !s.config.overlay.click_through;
+                                    let next = !s.config.overlay.click_through;
+                                    for k in [
+                                        st_core::OverlayStyleKey::Combined,
+                                        st_core::OverlayStyleKey::SeparateSource,
+                                        st_core::OverlayStyleKey::SeparateTranslated,
+                                    ] {
+                                        s.config.overlay.update_appearance(k, |a| a.click_through = next);
+                                    }
                                     s.save_all();
                                     cx.notify();
                                 }))

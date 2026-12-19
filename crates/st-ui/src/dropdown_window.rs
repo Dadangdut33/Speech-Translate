@@ -219,15 +219,107 @@ pub fn popup_anchor_below_click(
     }
 }
 
+fn estimate_text_width(text: &str, px_per_ascii: f32) -> f32 {
+    let mut w = 0.0f32;
+    for ch in text.chars() {
+        w += if ch.is_ascii() {
+            if ch.is_ascii_uppercase() || ch == 'W' || ch == 'M' {
+                px_per_ascii * 1.15
+            } else if ch == 'i' || ch == 'l' || ch == 'I' || ch == '.' || ch == ' ' {
+                px_per_ascii * 0.52
+            } else {
+                px_per_ascii
+            }
+        } else {
+            px_per_ascii * 1.85
+        };
+    }
+    w
+}
+
+/// Estimates an ideal popup width so long device/model/translator names fit cleanly
+/// instead of being squished to a narrow trigger button width.
+fn compute_ideal_popup_width(
+    options: &[DropdownOption],
+    searchable: bool,
+    trigger_w: f32,
+    req_w: f32,
+    max_allowed_w: f32,
+) -> f32 {
+    let min_w = if searchable { 240.0 } else { 132.0 };
+    let mut max_row_w = 0.0f32;
+    for opt in options {
+        let mut rw = 44.0; // horizontal padding + checkmark + scrollbar breathing room
+        if opt.flag_code.is_some() {
+            rw += 28.0;
+        }
+        if opt.icon.is_some() {
+            rw += 22.0;
+        }
+        rw += estimate_text_width(&opt.label, 7.0);
+        if let Some(sub) = &opt.subtitle {
+            rw += 18.0 + estimate_text_width(sub, 6.2);
+        }
+        if rw > max_row_w {
+            max_row_w = rw;
+        }
+    }
+    // Keep tiny 2-5 char dropdowns crisp, while automatically expanding narrow triggers for long content
+    let cap = max_allowed_w.clamp(min_w, 680.0);
+    trigger_w.max(req_w).max(max_row_w).clamp(min_w, cap)
+}
+
+/// Estimates total popup height accounting for wrapped 2-line items at the chosen width.
+fn compute_ideal_popup_height(
+    options: &[DropdownOption],
+    popup_w: f32,
+    searchable: bool,
+    max_height: f32,
+) -> f32 {
+    let search_h = if searchable { 44.0 } else { 0.0 };
+    let usable_text_w = (popup_w - 86.0).max(120.0);
+    let mut list_h = 0.0f32;
+    let mut has_long = false;
+    for opt in options.iter().take(40) {
+        let est = estimate_text_width(&opt.label, 7.0);
+        if est > usable_text_w {
+            list_h += 44.0;
+            has_long = true;
+        } else {
+            list_h += 32.0;
+        }
+    }
+    if options.len() > 40 {
+        list_h += (options.len() - 40) as f32 * 32.0;
+    }
+    if options.is_empty() {
+        list_h = 38.0;
+    }
+    let footer_h = if has_long
+        || options.iter().any(|o| o.label.chars().count() > 54)
+    {
+        36.0
+    } else {
+        0.0
+    };
+    (list_h + search_h + footer_h + 16.0).clamp(58.0, max_height.max(180.0))
+}
+
 /// True separate OS Popup Window for ComboBox dropdowns & compact button menus.
-/// - Works across all monitors (including secondary monitors with negative virtual coordinates)
-/// - Automatically matches trigger width and flips above/below based on monitor work area
-/// - Smooth Fluent appear animation (slide + opacity fade)
+/// - Smart content-driven width expansion (never trapped at narrow trigger width!)
+/// - Multi-line graceful label wrapping + full-text preview footer for ultra-long values
+/// - Visible clickable/draggable Fluent vertical scrollbar
+/// - Keyboard navigation (`Up` / `Down` / `Enter` / `Escape`) & search match count
+/// - Multi-monitor & mixed-DPI safe (including secondary monitors with negative X/Y)
 pub struct DropdownPopupWindow {
     state: Arc<Mutex<AppState>>,
     options: Vec<DropdownOption>,
     searchable: bool,
     search_input: Entity<FluentTextInput>,
+    scroll_handle: ScrollHandle,
+    highlighted_idx: usize,
+    hovered_idx: Option<usize>,
+    last_query: String,
     on_select: Arc<dyn Fn(String) + 'static>,
     focus_handle: FocusHandle,
     had_focus: bool,
@@ -249,18 +341,28 @@ impl DropdownPopupWindow {
         Self::close(&state, cx);
 
         let anchor = PENDING_ANCHOR.with(|cell| cell.borrow_mut().take());
-
-        let item_count = req.options.len().max(1);
-        let search_h = if req.searchable { 42.0 } else { 0.0 };
-        let raw_h = (item_count as f32 * 30.0 + search_h + 14.0).clamp(54.0, req.max_height);
-
-        // Match exact trigger width when available (ensuring searchable popups have comfortable room)
-        let min_w = if req.searchable { 180.0 } else { 116.0 };
-        let width = if let Some(a) = anchor {
-            a.trig_width_logical.max(min_w).clamp(min_w, 640.0)
-        } else {
-            req.width.clamp(min_w, 640.0)
-        };
+        let avail_monitor_w = anchor
+            .map(|a| ((a.work_right_px - a.work_left_px) as f32 / a.scale.max(0.5)) - 24.0)
+            .unwrap_or(680.0);
+        let trig_w = anchor.map(|a| a.trig_width_logical).unwrap_or(req.width);
+        let width = compute_ideal_popup_width(
+            &req.options,
+            req.searchable,
+            trig_w,
+            req.width,
+            avail_monitor_w.min(680.0),
+        );
+        let raw_h = compute_ideal_popup_height(
+            &req.options,
+            width,
+            req.searchable,
+            req.max_height.max(260.0),
+        );
+        let initial_sel = req
+            .options
+            .iter()
+            .position(|o| o.selected)
+            .unwrap_or(0);
 
         // Compute exact multi-monitor physical rect with automatic above/below flip
         let (logical_origin, desired_h, opened_above, physical_rect, display_id) =
@@ -376,6 +478,10 @@ impl DropdownPopupWindow {
                     options: opts,
                     searchable,
                     search_input,
+                    scroll_handle: ScrollHandle::new(),
+                    highlighted_idx: initial_sel,
+                    hovered_idx: None,
+                    last_query: String::new(),
                     on_select,
                     focus_handle: fh,
                     had_focus: false,
@@ -418,7 +524,14 @@ impl Render for DropdownPopupWindow {
         };
 
         let q = self.search_input.read(cx).value().trim().to_lowercase();
-        let filtered: Vec<&DropdownOption> = self
+        if q != self.last_query {
+            self.last_query = q.clone();
+            self.highlighted_idx = 0;
+            self.hovered_idx = None;
+            self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        }
+
+        let filtered: Vec<DropdownOption> = self
             .options
             .iter()
             .filter(|o| {
@@ -430,14 +543,34 @@ impl Render for DropdownPopupWindow {
                         .map(|s| s.to_lowercase().contains(&q))
                         .unwrap_or(false)
             })
+            .cloned()
             .collect();
 
-        let mut list = div().flex().flex_col().gap(px(2.0));
+        if !filtered.is_empty() && self.highlighted_idx >= filtered.len() {
+            self.highlighted_idx = filtered.len() - 1;
+        }
+        let filtered_ids: Vec<String> = filtered.iter().map(|o| o.id.clone()).collect();
+        let filtered_len = filtered.len();
+        let total_len = self.options.len();
+
+        let active_preview_opt = self
+            .hovered_idx
+            .and_then(|i| filtered.get(i))
+            .or_else(|| filtered.get(self.highlighted_idx));
+        let show_preview_footer = self
+            .options
+            .iter()
+            .any(|o| o.label.chars().count() > 54)
+            || active_preview_opt
+                .map(|o| o.label.chars().count() > 44)
+                .unwrap_or(false);
+
+        let mut list = div().flex().flex_col().gap(px(2.0)).pr(px(10.0));
         if filtered.is_empty() {
             list = list.child(
                 div()
                     .px(px(10.0))
-                    .py(px(10.0))
+                    .py(px(12.0))
                     .text_xs()
                     .text_color(t.text_muted)
                     .child("No matching options"),
@@ -446,20 +579,33 @@ impl Render for DropdownPopupWindow {
             for (idx, opt) in filtered.iter().enumerate() {
                 let id_val = opt.id.clone();
                 let is_sel = opt.selected;
+                let is_hi = self.hovered_idx == Some(idx)
+                    || (self.hovered_idx.is_none() && self.highlighted_idx == idx);
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("ddwin-opt-{idx}")))
                         .relative()
                         .px(px(10.0))
                         .py(px(6.0))
-                        .rounded(px(4.0))
+                        .rounded(px(5.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .cursor_pointer()
-                        .when(is_sel, |d| d.bg(t.bg_control))
+                        .when(is_hi, |d| d.bg(t.bg_control_hover))
+                        .when(!is_hi && is_sel, |d| d.bg(t.bg_control))
                         .hover(move |s| s.bg(t.bg_control_hover))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.hovered_idx = Some(idx);
+                                this.highlighted_idx = idx;
+                                cx.notify();
+                            } else if this.hovered_idx == Some(idx) {
+                                this.hovered_idx = None;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, win, _| {
                             (this.on_select)(id_val.clone());
                             let mut s = this.state.lock();
@@ -473,9 +619,9 @@ impl Render for DropdownPopupWindow {
                                 div()
                                     .absolute()
                                     .left(px(1.0))
-                                    .top(px(6.0))
+                                    .top(px(7.0))
+                                    .bottom(px(7.0))
                                     .w(px(3.0))
-                                    .h(px(14.0))
                                     .rounded(px(999.0))
                                     .bg(t.accent),
                             )
@@ -491,18 +637,21 @@ impl Render for DropdownPopupWindow {
                                     d.child(language_flag_badge(fc, t))
                                 })
                                 .when_some(opt.icon, |d, icon_name| {
-                                    d.child(fluent_icon(
-                                        icon_name,
-                                        14.0,
-                                        if is_sel { t.accent } else { t.text_secondary },
-                                    ))
+                                    d.child(
+                                        div().flex_shrink_0().child(fluent_icon(
+                                            icon_name,
+                                            14.0,
+                                            if is_sel { t.accent } else { t.text_secondary },
+                                        )),
+                                    )
                                 })
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .text_xs()
-                                        .text_color(if is_sel {
+                                        .line_height(px(16.0))
+                                        .text_color(if is_sel || is_hi {
                                             t.text_primary
                                         } else {
                                             t.text_secondary
@@ -512,26 +661,40 @@ impl Render for DropdownPopupWindow {
                                         } else {
                                             FontWeight::NORMAL
                                         })
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
                                         .child(opt.label.clone()),
                                 ),
                         )
-                        .when_some(opt.subtitle.clone(), |d, sub| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(10.5))
-                                    .text_color(t.text_muted)
-                                    .child(sub),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when_some(opt.subtitle.clone(), |d, sub| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(t.text_muted)
+                                            .whitespace_nowrap()
+                                            .child(sub),
+                                    )
+                                })
+                                .when(is_sel, |d| {
+                                    d.child(fluent_icon("check", 12.0, t.accent))
+                                }),
+                        ),
                 );
             }
         }
 
         let reveal_h = (self.target_height * (0.72 + 0.28 * anim_p)).max(36.0);
         let slide_offset = (1.0 - anim_p) * 8.0;
+        let preview_text = active_preview_opt
+            .map(|o| match &o.subtitle {
+                Some(sub) => format!("{}  ·  {}", o.label, sub),
+                None => o.label.clone(),
+            })
+            .unwrap_or_default();
 
         let card = div()
             .w_full()
@@ -553,17 +716,57 @@ impl Render for DropdownPopupWindow {
                         .pb(px(4.0))
                         .border_b_1()
                         .border_color(t.border_subtle)
-                        .child(self.search_input.clone()),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().flex_1().min_w(px(0.0)).child(self.search_input.clone()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(t.bg_control)
+                                .text_size(px(10.0))
+                                .text_color(t.text_muted)
+                                .child(if q.is_empty() {
+                                    format!("{total_len}")
+                                } else {
+                                    format!("{filtered_len}/{total_len}")
+                                }),
+                        ),
                 )
             })
             .child(
                 div()
-                    .id("ddwin-scroll")
+                    .relative()
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .child(list),
-            );
+                    .child(
+                        div()
+                            .id("ddwin-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(list),
+                    )
+                    .child(fluent_v_scrollbar(t, &self.scroll_handle)),
+            )
+            .when(show_preview_footer && !preview_text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .bg(t.bg_control)
+                        .border_t_1()
+                        .border_color(t.border_subtle)
+                        .text_size(px(10.5))
+                        .text_color(t.text_secondary)
+                        .child(preview_text),
+                )
+            });
 
         div()
             .id("ddwin-root")
@@ -573,10 +776,51 @@ impl Render for DropdownPopupWindow {
             .flex_col()
             .when(self.opened_above, |d| d.justify_end().pb(px(slide_offset)))
             .when(!self.opened_above, |d| d.justify_start().pt(px(slide_offset)))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, win, _| {
-                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+            .on_mouse_move(|ev: &MouseMoveEvent, window, _| {
+                handle_scrollbar_drag_move(ev, window);
+            })
+            .on_mouse_up(MouseButton::Left, |_, _, _| {
+                end_scrollbar_drag();
+            })
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, win, cx| {
+                let k = ev.keystroke.key.as_str();
+                if k.eq_ignore_ascii_case("escape") {
                     this.state.lock().dropdown_popup_win = None;
+                    crate::platform::hide_window_to_tray(win);
                     win.remove_window();
+                } else if k.eq_ignore_ascii_case("down") {
+                    if !filtered_ids.is_empty() {
+                        this.hovered_idx = None;
+                        this.highlighted_idx = (this.highlighted_idx + 1) % filtered_ids.len();
+                        let target_y = (this.highlighted_idx as f32 * 30.0 - 90.0).max(0.0);
+                        let max_y = f32::from(this.scroll_handle.max_offset().y).max(0.0);
+                        this.scroll_handle
+                            .set_offset(point(px(0.0), px(-target_y.min(max_y))));
+                        cx.notify();
+                    }
+                } else if k.eq_ignore_ascii_case("up") {
+                    if !filtered_ids.is_empty() {
+                        this.hovered_idx = None;
+                        this.highlighted_idx = if this.highlighted_idx == 0 {
+                            filtered_ids.len() - 1
+                        } else {
+                            this.highlighted_idx - 1
+                        };
+                        let target_y = (this.highlighted_idx as f32 * 30.0 - 90.0).max(0.0);
+                        let max_y = f32::from(this.scroll_handle.max_offset().y).max(0.0);
+                        this.scroll_handle
+                            .set_offset(point(px(0.0), px(-target_y.min(max_y))));
+                        cx.notify();
+                    }
+                } else if k.eq_ignore_ascii_case("enter") {
+                    if let Some(id_val) = filtered_ids.get(this.highlighted_idx).cloned() {
+                        (this.on_select)(id_val);
+                        let mut s = this.state.lock();
+                        s.dropdown_popup_win = None;
+                        s.notify_ui();
+                        crate::platform::hide_window_to_tray(win);
+                        win.remove_window();
+                    }
                 }
             }))
             .child(card)

@@ -12,12 +12,16 @@ use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
-use st_core::{AudioCaptureMode, OverlayMode, OverlayToolbarAction, OverlayToolbarItem};
+use st_core::{
+    AudioCaptureMode, OverlayMode, OverlayStyleKey, OverlayToolbarAction, OverlayToolbarItem,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const TOOLBAR_WIDTH_COMPACT_LOGICAL: f32 = 508.0;
 const TOOLBAR_WIDTH_WIDE_LOGICAL: f32 = 696.0;
+const TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL: f32 = 664.0;
+const TOOLBAR_AUTO_COMPACT_EXIT_LOGICAL: f32 = 696.0;
 const TOOLBAR_HEIGHT_LOGICAL: f32 = 78.0;
 const TOOLBAR_GAP_LOGICAL: f32 = 6.0;
 
@@ -26,6 +30,16 @@ fn toolbar_width_logical(compact: bool) -> f32 {
         TOOLBAR_WIDTH_COMPACT_LOGICAL
     } else {
         TOOLBAR_WIDTH_WIDE_LOGICAL
+    }
+}
+
+/// Automatically switches a floating overlay toolbar to compact mode when its owning
+/// overlay window is narrow, using 32px hysteresis to prevent flickering while dragging edges.
+pub fn auto_compact_for_width(overlay_width_logical: f32, prev_compact: bool) -> bool {
+    if prev_compact {
+        overlay_width_logical < TOOLBAR_AUTO_COMPACT_EXIT_LOGICAL
+    } else {
+        overlay_width_logical < TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL
     }
 }
 
@@ -80,8 +94,16 @@ impl OverlaySlot {
     fn title_tag(self) -> &'static str {
         match self {
             Self::Combined => "Combined",
-            Self::SourceOnly => "Original",
+            Self::SourceOnly => "Captured",
             Self::TranslatedOnly => "Translated",
+        }
+    }
+
+    pub fn style_key(self) -> OverlayStyleKey {
+        match self {
+            Self::Combined => OverlayStyleKey::Combined,
+            Self::SourceOnly => OverlayStyleKey::SeparateSource,
+            Self::TranslatedOnly => OverlayStyleKey::SeparateTranslated,
         }
     }
 }
@@ -209,16 +231,12 @@ impl SubtitleOverlayWindow {
 
         let (w, h, always_on_top, click_through) = {
             let s = state.lock();
+            let app_cfg = s.config.overlay.appearance_for(slot.style_key());
             (
-                s.config.overlay.width,
-                match slot {
-                    OverlaySlot::Combined => s.config.overlay.height,
-                    OverlaySlot::SourceOnly | OverlaySlot::TranslatedOnly => {
-                        (s.config.overlay.height * 0.68).max(125.0)
-                    }
-                },
-                s.config.overlay.always_on_top,
-                s.config.overlay.click_through,
+                app_cfg.width.max(240.0),
+                app_cfg.height.max(84.0),
+                app_cfg.always_on_top,
+                app_cfg.click_through,
             )
         };
 
@@ -308,7 +326,13 @@ impl SubtitleOverlayWindow {
                                 } else {
                                     (0, 0, 3840, win.scale_factor().max(0.5))
                                 };
-                            let (show_tb, hover_only, compact_tb, tb_handle_opt, popup_open) = {
+                            let ov_w_logical =
+                                (ov_phys.2 - ov_phys.0).max(1) as f32 / scale.max(0.5);
+                            let prev_compact = weak
+                                .update(cx, |this, _| this.last_compact)
+                                .unwrap_or(false);
+                            let compact_tb = auto_compact_for_width(ov_w_logical, prev_compact);
+                            let (show_tb, hover_only, tb_handle_opt, popup_open) = {
                                 let mut s = st_track.lock();
                                 if slot == OverlaySlot::Combined || slot == OverlaySlot::SourceOnly
                                 {
@@ -316,10 +340,10 @@ impl SubtitleOverlayWindow {
                                         s.overlay_win_bounds = log_rect;
                                     }
                                 }
+                                let ap = s.config.overlay.appearance_for(slot.style_key());
                                 (
-                                    s.config.overlay.show_toolbar,
-                                    s.config.overlay.show_controls_on_hover,
-                                    s.config.overlay.compact_toolbar,
+                                    ap.show_toolbar,
+                                    ap.show_controls_on_hover,
                                     slot.toolbar_handle(&s),
                                     s.dropdown_popup_win.is_some() || s.overlay_ctx_win.is_some(),
                                 )
@@ -333,15 +357,15 @@ impl SubtitleOverlayWindow {
                                 work_right,
                             );
 
-                            let (moved, was_visible, last_hover_at) = weak
+                            let (moved, compact_changed, was_visible, last_hover_at) = weak
                                 .update(cx, |this, _| {
-                                    let changed = this.last_physical_rect != Some(ov_phys)
-                                        || this.last_compact != compact_tb;
+                                    let c_chg = this.last_compact != compact_tb;
+                                    let changed = this.last_physical_rect != Some(ov_phys) || c_chg;
                                     this.last_physical_rect = Some(ov_phys);
                                     this.last_compact = compact_tb;
-                                    (changed, this.toolbar_visible, this.last_hover_at)
+                                    (changed, c_chg, this.toolbar_visible, this.last_hover_at)
                                 })
-                                .unwrap_or((false, false, None));
+                                .unwrap_or((false, false, false, None));
 
                             // 1. Reposition this slot's toolbar instantly whenever this overlay moves/resizes
                             if moved {
@@ -354,6 +378,9 @@ impl SubtitleOverlayWindow {
                                             tb_phys.2,
                                             tb_phys.3,
                                         );
+                                        if compact_changed {
+                                            tb_win.refresh();
+                                        }
                                     });
                                 }
                             }
@@ -460,7 +487,7 @@ impl SubtitleOverlayWindow {
                 })
                 .detach();
 
-                let last_compact = state_clone.lock().config.overlay.compact_toolbar;
+                let last_compact = auto_compact_for_width(w, false);
                 SubtitleOverlayWindow {
                     state: state_clone,
                     slot,
@@ -481,12 +508,13 @@ impl Render for SubtitleOverlayWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme_mode, overlay_cfg, mode, segments, speakers) = {
             let s = self.state.lock();
-            let max_lines = s.config.overlay.max_visible_lines.max(1);
+            let ap = s.config.overlay.appearance_for(self.slot.style_key());
+            let max_lines = ap.max_visible_lines.max(1);
             let total = s.live_transcript.segments.len();
             let slice = s.live_transcript.segments[total.saturating_sub(max_lines)..].to_vec();
             (
                 s.config.theme,
-                s.config.overlay.clone(),
+                ap,
                 s.config.overlay_mode,
                 slice,
                 s.live_transcript.speakers.clone(),
@@ -800,11 +828,14 @@ impl OverlayToolbarWindow {
 
         let (ox, oy, compact_tb) = {
             let s = state.lock();
-            (
-                s.overlay_win_bounds.0,
-                s.overlay_win_bounds.1,
-                s.config.overlay.compact_toolbar,
-            )
+            let ap = s.config.overlay.appearance_for(slot.style_key());
+            let auto_c = if let Some((_, _, pw, _)) = physical_rect {
+                // Toolbar rect width tells us whether caller requested compact
+                pw < ((TOOLBAR_WIDTH_WIDE_LOGICAL - 40.0) as i32)
+            } else {
+                auto_compact_for_width(ap.width, false)
+            };
+            (s.overlay_win_bounds.0, s.overlay_win_bounds.1, auto_c)
         };
         let tb_w = toolbar_width_logical(compact_tb);
         let tb_y = oy - TOOLBAR_HEIGHT_LOGICAL - TOOLBAR_GAP_LOGICAL;
@@ -883,7 +914,9 @@ impl OverlayToolbarWindow {
             }
             OverlayToolbarAction::ToggleSubtitleStyle => {
                 let mut s = self.state.lock();
-                s.config.overlay.subtitle_style_enabled = !s.config.overlay.subtitle_style_enabled;
+                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
+                    a.subtitle_style_enabled = !a.subtitle_style_enabled;
+                });
                 s.save_all();
             }
             OverlayToolbarAction::ModeSwitch => {
@@ -954,17 +987,23 @@ impl OverlayToolbarWindow {
             }
             OverlayToolbarAction::ToggleClickThrough => {
                 let mut s = self.state.lock();
-                s.config.overlay.click_through = !s.config.overlay.click_through;
+                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
+                    a.click_through = !a.click_through;
+                });
                 s.save_all();
             }
             OverlayToolbarAction::TogglePin => {
                 let mut s = self.state.lock();
-                s.config.overlay.always_on_top = !s.config.overlay.always_on_top;
+                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
+                    a.always_on_top = !a.always_on_top;
+                });
                 s.save_all();
             }
             OverlayToolbarAction::LockPosition => {
                 let mut s = self.state.lock();
-                s.config.overlay.lock_position = !s.config.overlay.lock_position;
+                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
+                    a.lock_position = !a.lock_position;
+                });
                 s.save_all();
             }
             OverlayToolbarAction::OpenMainWindow => {
@@ -1010,7 +1049,7 @@ impl OverlayToolbarWindow {
 }
 
 impl Render for OverlayToolbarWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (
             theme_mode,
             mode,
@@ -1038,7 +1077,7 @@ impl Render for OverlayToolbarWindow {
             (
                 s.config.theme,
                 s.config.overlay_mode,
-                s.config.overlay.clone(),
+                s.config.overlay.appearance_for(self.slot.style_key()),
                 s.overlay_toolbar.clone(),
                 s.is_recording,
                 cm,
@@ -1057,7 +1096,7 @@ impl Render for OverlayToolbarWindow {
                 s.config.s2s.enabled,
             )
         };
-        let is_compact = overlay_cfg.compact_toolbar;
+        let is_compact = f32::from(window.viewport_size().width) < TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL;
         let t = FluentTheme::from_mode(theme_mode);
         let slot = self.slot;
 
@@ -1540,7 +1579,7 @@ impl OverlayContextMenuWindow {
             });
         }
 
-        let bounds = Bounds::new(screen_pos, size(px(260.0), px(488.0)));
+        let bounds = Bounds::new(screen_pos, size(px(268.0), px(482.0)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -1589,12 +1628,17 @@ impl OverlayContextMenuWindow {
 
 impl Render for OverlayContextMenuWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let slot = self.slot;
+        let style_key = slot.style_key();
         let (theme_mode, ov, mode) = {
             let s = self.state.lock();
-            (s.config.theme, s.config.overlay.clone(), s.config.overlay_mode)
+            (
+                s.config.theme,
+                s.config.overlay.appearance_for(style_key),
+                s.config.overlay_mode,
+            )
         };
         let t = FluentTheme::from_mode(theme_mode);
-        let slot = self.slot;
 
         let item = |id: &'static str,
                     checked: Option<bool>,
@@ -1640,6 +1684,15 @@ impl Render for OverlayContextMenuWindow {
                     win.remove_window();
                 }
             })
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text_muted)
+                    .child(format!("Window Settings: {}", style_key.label())),
+            )
             .child(item(
                 "dctx-combined",
                 Some(mode != OverlayMode::Separate),
@@ -1668,10 +1721,11 @@ impl Render for OverlayContextMenuWindow {
                 Some(ov.subtitle_style_enabled),
                 "YouTube Subtitle Style".into(),
                 false,
-                Box::new(cx.listener(|this, _, win, _| {
+                Box::new(cx.listener(move |this, _, win, _| {
                     let mut s = this.state.lock();
-                    s.config.overlay.subtitle_style_enabled =
-                        !s.config.overlay.subtitle_style_enabled;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.subtitle_style_enabled = !a.subtitle_style_enabled;
+                    });
                     s.save_all();
                     hide_window_to_tray(win);
                     win.remove_window();
@@ -1685,9 +1739,13 @@ impl Render for OverlayContextMenuWindow {
                 Box::new(cx.listener(move |this, _, win, cx| {
                     let show = {
                         let mut s = this.state.lock();
-                        s.config.overlay.show_toolbar = !s.config.overlay.show_toolbar;
+                        let mut next = false;
+                        s.config.overlay.update_appearance(style_key, |a| {
+                            a.show_toolbar = !a.show_toolbar;
+                            next = a.show_toolbar;
+                        });
                         s.save_all();
-                        s.config.overlay.show_toolbar
+                        next
                     };
                     if show {
                         OverlayToolbarWindow::open_for_slot(this.state.clone(), slot, None, cx);
@@ -1702,27 +1760,15 @@ impl Render for OverlayContextMenuWindow {
                 })),
             ))
             .child(item(
-                "dctx-compact-tb",
-                Some(ov.compact_toolbar),
-                "Compact Toolbar Mode".into(),
-                false,
-                Box::new(cx.listener(|this, _, win, _| {
-                    let mut s = this.state.lock();
-                    s.config.overlay.compact_toolbar = !s.config.overlay.compact_toolbar;
-                    s.save_all();
-                    hide_window_to_tray(win);
-                    win.remove_window();
-                })),
-            ))
-            .child(item(
                 "dctx-hover",
                 Some(ov.show_controls_on_hover),
                 "Show Controls on Hover".into(),
                 false,
-                Box::new(cx.listener(|this, _, win, _| {
+                Box::new(cx.listener(move |this, _, win, _| {
                     let mut s = this.state.lock();
-                    s.config.overlay.show_controls_on_hover =
-                        !s.config.overlay.show_controls_on_hover;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.show_controls_on_hover = !a.show_controls_on_hover;
+                    });
                     s.save_all();
                     hide_window_to_tray(win);
                     win.remove_window();
@@ -1733,9 +1779,11 @@ impl Render for OverlayContextMenuWindow {
                 Some(ov.click_through),
                 "Click-through (pass clicks)".into(),
                 false,
-                Box::new(cx.listener(|this, _, win, _| {
+                Box::new(cx.listener(move |this, _, win, _| {
                     let mut s = this.state.lock();
-                    s.config.overlay.click_through = !s.config.overlay.click_through;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.click_through = !a.click_through;
+                    });
                     s.save_all();
                     hide_window_to_tray(win);
                     win.remove_window();
@@ -1746,9 +1794,11 @@ impl Render for OverlayContextMenuWindow {
                 Some(ov.lock_position),
                 "Lock Position & Size".into(),
                 false,
-                Box::new(cx.listener(|this, _, win, _| {
+                Box::new(cx.listener(move |this, _, win, _| {
                     let mut s = this.state.lock();
-                    s.config.overlay.lock_position = !s.config.overlay.lock_position;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.lock_position = !a.lock_position;
+                    });
                     s.save_all();
                     hide_window_to_tray(win);
                     win.remove_window();
@@ -1759,9 +1809,11 @@ impl Render for OverlayContextMenuWindow {
                 Some(ov.always_on_top),
                 "Pinned (Always on Top)".into(),
                 false,
-                Box::new(cx.listener(|this, _, win, _| {
+                Box::new(cx.listener(move |this, _, win, _| {
                     let mut s = this.state.lock();
-                    s.config.overlay.always_on_top = !s.config.overlay.always_on_top;
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        a.always_on_top = !a.always_on_top;
+                    });
                     s.save_all();
                     hide_window_to_tray(win);
                     win.remove_window();
@@ -1773,10 +1825,12 @@ impl Render for OverlayContextMenuWindow {
                 None,
                 format!("Idle Fill Opacity ({:.0}%)  [+15%]", ov.opacity * 100.0),
                 false,
-                Box::new(cx.listener(|this, _, _, cx| {
+                Box::new(cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
-                    let next = s.config.overlay.opacity + 0.15;
-                    s.config.overlay.opacity = if next > 1.0 { 0.0 } else { next };
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        let next = a.opacity + 0.15;
+                        a.opacity = if next > 1.0 { 0.0 } else { next };
+                    });
                     s.save_all();
                     cx.notify();
                 })),
@@ -1786,10 +1840,12 @@ impl Render for OverlayContextMenuWindow {
                 None,
                 format!("Border Opacity ({:.0}%)  [+20%]", ov.border_opacity * 100.0),
                 false,
-                Box::new(cx.listener(|this, _, _, cx| {
+                Box::new(cx.listener(move |this, _, _, cx| {
                     let mut s = this.state.lock();
-                    let next = s.config.overlay.border_opacity + 0.20;
-                    s.config.overlay.border_opacity = if next > 1.0 { 0.1 } else { next };
+                    s.config.overlay.update_appearance(style_key, |a| {
+                        let next = a.border_opacity + 0.20;
+                        a.border_opacity = if next > 1.0 { 0.1 } else { next };
+                    });
                     s.save_all();
                     cx.notify();
                 })),
