@@ -2433,7 +2433,7 @@ impl Render for SpeechTranslateApp {
                                                 t,
                                                 NavPage::BatchFiles,
                                                 "batch",
-                                                "Subtitle Hub",
+                                                "Hub",
                                                 false,
                                                 show_rail_labels,
                                                 cx,
@@ -2479,6 +2479,20 @@ impl Render for SpeechTranslateApp {
                                             }),
                                     ),
                             )
+                            .child(div().flex().flex_col().gap(px(2.0)).pt(px(6.0))
+                                .border_t_1().border_color(t.border_subtle)
+                                .children([
+                                    ("editor", "Subtitle Editor", UiEvent::OpenSubtitleEditor),
+                                    ("pin", "Quick Control", UiEvent::ToggleQuickControl),
+                                    ("overlay", "Floating Subtitles", UiEvent::ToggleOverlay),
+                                ].into_iter().map(|(icon, label, event)| {
+                                    guarded_icon_btn(t, label, icon, false, ActionGuard::ready(label),
+                                        cx.listener(move |this, _, _, _| {
+                                            let _ = this.state.lock().ui_tx.send(event.clone());
+                                        }))
+                                        .when(show_rail_labels, |d| d.w_full().justify_start().px(px(9.0)).gap(px(10.0))
+                                            .child(div().text_xs().child(label)))
+                                })))
                             // Bottom-pinned About & Settings
                             .child(
                                 div()

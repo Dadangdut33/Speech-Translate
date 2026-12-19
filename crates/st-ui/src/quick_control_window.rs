@@ -46,7 +46,8 @@ impl QuickControlWindow {
     }
 
     fn open_now(state: Arc<Mutex<AppState>>, cx: &mut App) {
-        if let Some(existing) = state.lock().quick_control_win {
+        let existing = state.lock().quick_control_win;
+        if let Some(existing) = existing {
             if existing.update(cx, |_, win, _| focus_window_async(win)).is_ok() {
                 return;
             }
@@ -71,7 +72,10 @@ impl QuickControlWindow {
         cx.open_window(options, move |window, cx| {
             let handle = window.window_handle();
             st.lock().quick_control_win = Some(handle);
-            apply_overlay_window_flags(window, topmost, false);
+            // Apply after the platform has shown the popup and finalized its z-order.
+            window.on_next_frame(move |window, _| {
+                apply_overlay_window_flags(window, topmost, false);
+            });
 
             cx.new(|cx| {
                 let st_drop = Arc::clone(&st);
