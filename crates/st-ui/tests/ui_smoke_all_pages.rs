@@ -7,6 +7,7 @@
 use gpui::TestAppContext;
 use st_core::{AsrBackendTab, OverlayMode, OverlayStyleKey, ThemeMode, TranslatorTab};
 use st_ui::dropdown_window::{DropdownOption, DropdownPopupWindow, DropdownRequest};
+use st_ui::general_modals::{ChangelogWindow, OnboardingWindow};
 use st_ui::history_window::HistorySessionWindow;
 use st_ui::overlay::{OverlayToolbarWindow, SubtitleOverlayWindow, auto_compact_for_width};
 use st_ui::state::{InfoSeverity, MediaHubTab, SettingsSection};
@@ -382,6 +383,8 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         ToolbarItemEditorWindow::open(Arc::clone(&state), first_tb_id, app);
         SubtitleEditorWindow::open(Arc::clone(&state), app);
         HistorySessionWindow::open(Arc::clone(&state), modal_sid, app);
+        ChangelogWindow::open(Arc::clone(&state), app);
+        OnboardingWindow::open(Arc::clone(&state), app);
         state.lock().config.overlay.subtitle_style_enabled = true;
         SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Bilingual, app);
         OverlayToolbarWindow::open(Arc::clone(&state), None, app);
