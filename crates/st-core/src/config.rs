@@ -655,6 +655,14 @@ impl Default for TranslatorConfig {
     }
 }
 
+fn default_stream_interval_ms() -> u32 {
+    850
+}
+
+fn default_main_max_segments() -> usize {
+    50
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VadConfig {
     pub enabled: bool,
@@ -1710,6 +1718,14 @@ pub struct AppConfig {
     pub audio_meter_expanded: bool,
     #[serde(default = "default_true_cfg")]
     pub quick_control_always_on_top: bool,
+    #[serde(default = "default_true_cfg")]
+    pub auto_pip_quick_control: bool,
+    #[serde(default = "default_true_cfg")]
+    pub true_live_streaming: bool,
+    #[serde(default = "default_stream_interval_ms")]
+    pub streaming_interval_ms: u32,
+    #[serde(default = "default_main_max_segments")]
+    pub main_max_visible_segments: usize,
 }
 
 impl Default for AppConfig {
@@ -1778,6 +1794,10 @@ impl Default for AppConfig {
             onboarding_completed: false,
             audio_meter_expanded: true,
             quick_control_always_on_top: true,
+            auto_pip_quick_control: true,
+            true_live_streaming: true,
+            streaming_interval_ms: default_stream_interval_ms(),
+            main_max_visible_segments: default_main_max_segments(),
         }
     }
 }

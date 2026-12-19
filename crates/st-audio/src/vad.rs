@@ -20,6 +20,7 @@ pub struct SpeechSegmenter {
     in_speech: bool,
     silence_frames: usize,
     speech_frames: usize,
+    samples_since_partial: usize,
     elapsed_samples: u64,
     segment_start_ms: u64,
 }
@@ -33,6 +34,7 @@ impl SpeechSegmenter {
             in_speech: false,
             silence_frames: 0,
             speech_frames: 0,
+            samples_since_partial: 0,
             elapsed_samples: 0,
             segment_start_ms: 0,
         }
@@ -80,6 +82,7 @@ impl SpeechSegmenter {
                 self.silence_frames = 0;
                 self.speech_frames += 1;
                 self.speech_buffer.extend_from_slice(&frame);
+                self.samples_since_partial += frame.len();
 
                 if self.speech_buffer.len() >= max_samples {
                     let end_ms = (self.elapsed_samples * 1000) / TARGET_SAMPLE_RATE as u64;
@@ -87,10 +90,12 @@ impl SpeechSegmenter {
                     emitted.push((self.segment_start_ms, end_ms, pcm));
                     self.segment_start_ms = end_ms;
                     self.speech_frames = 0;
+                    self.samples_since_partial = 0;
                 }
             } else if self.in_speech {
                 self.silence_frames += 1;
                 self.speech_buffer.extend_from_slice(&frame);
+                self.samples_since_partial += frame.len();
                 if self.silence_frames >= min_silence_frames {
                     let end_ms = (self.elapsed_samples * 1000) / TARGET_SAMPLE_RATE as u64;
                     let pcm = std::mem::take(&mut self.speech_buffer);
@@ -100,6 +105,7 @@ impl SpeechSegmenter {
                     self.in_speech = false;
                     self.silence_frames = 0;
                     self.speech_frames = 0;
+                    self.samples_since_partial = 0;
                 }
             }
         }
@@ -107,8 +113,36 @@ impl SpeechSegmenter {
         (latest, emitted)
     }
 
+    /// Returns a rolling PCM snapshot of the current in-progress utterance for true live
+    /// streaming predictions BEFORE the speaker pauses. Never clears the utterance buffer.
+    pub fn take_partial_snapshot(
+        &mut self,
+        min_speech_ms: u32,
+        interval_ms: u32,
+        max_window_secs: u32,
+    ) -> Option<(u64, u64, Vec<f32>)> {
+        if !self.in_speech {
+            return None;
+        }
+        let min_samples = (min_speech_ms as usize * TARGET_SAMPLE_RATE as usize) / 1000;
+        let interval_samples = (interval_ms.max(350) as usize * TARGET_SAMPLE_RATE as usize) / 1000;
+        if self.speech_buffer.len() < min_samples || self.samples_since_partial < interval_samples {
+            return None;
+        }
+        self.samples_since_partial = 0;
+        let max_samples = (max_window_secs.max(2) as usize) * TARGET_SAMPLE_RATE as usize;
+        let start_idx = self.speech_buffer.len().saturating_sub(max_samples);
+        let end_ms = (self.elapsed_samples * 1000) / TARGET_SAMPLE_RATE as u64;
+        Some((
+            self.segment_start_ms,
+            end_ms,
+            self.speech_buffer[start_idx..].to_vec(),
+        ))
+    }
+
     /// Flush any remaining buffered speech on stop.
     pub fn flush(&mut self) -> Option<(u64, u64, Vec<f32>)> {
+        self.samples_since_partial = 0;
         if self.speech_buffer.len() >= TARGET_SAMPLE_RATE as usize / 4 {
             let end_ms = (self.elapsed_samples * 1000) / TARGET_SAMPLE_RATE as u64;
             let pcm = std::mem::take(&mut self.speech_buffer);
@@ -172,5 +206,21 @@ mod tests {
             emitted.append(&mut out);
         }
         assert!(!emitted.is_empty());
+    }
+
+    #[test]
+    fn emits_rolling_partial_snapshots_during_continuous_speech() {
+        let mut seg = SpeechSegmenter::new(VadConfig::default());
+        let loud = vec![0.25f32; 512];
+        let mut partials = 0usize;
+        // Feed ~2 seconds of continuous speech without silence
+        for _ in 0..64 {
+            let (_, emitted) = seg.push_samples(&loud);
+            assert!(emitted.is_empty(), "continuous speech should not finalize early");
+            if seg.take_partial_snapshot(400, 600, 6).is_some() {
+                partials += 1;
+            }
+        }
+        assert!(partials >= 2, "expected multiple streaming partial snapshots, got {partials}");
     }
 }

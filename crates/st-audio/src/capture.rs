@@ -64,6 +64,8 @@ pub struct CapturedSegment {
     pub start_ms: u64,
     pub end_ms: u64,
     pub pcm_16khz: Vec<f32>,
+    /// True for live rolling hypothesis snapshots emitted BEFORE the speaker finishes.
+    pub is_partial: bool,
 }
 
 /// Active live audio capture stream (Mic or System Loopback).
@@ -76,6 +78,7 @@ pub struct AudioCaptureHandle {
     paused: Arc<AtomicBool>,
     monitor_only: bool,
     live_cfg: Arc<Mutex<Option<(VoicePreprocessingConfig, VadConfig)>>>,
+    streaming_cfg: Arc<Mutex<(bool, u32)>>,
     worker: Option<JoinHandle<()>>,
     pub metrics: Arc<Mutex<AudioCaptureMetrics>>,
     pub device_name: String,
@@ -88,8 +91,18 @@ impl AudioCaptureHandle {
         preferred_device_name: Option<&str>,
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
+        streaming_enabled: bool,
+        streaming_interval_ms: u32,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
-        Self::start_inner(mode, preferred_device_name, vad_cfg, preprocess_cfg, false)
+        Self::start_inner(
+            mode,
+            preferred_device_name,
+            vad_cfg,
+            preprocess_cfg,
+            streaming_enabled,
+            streaming_interval_ms,
+            false,
+        )
     }
 
     /// Opens an audio capture stream purely for real-time dB metering & noise inspection without
@@ -100,8 +113,15 @@ impl AudioCaptureHandle {
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
     ) -> Result<Self, CaptureError> {
-        let (handle, _rx) =
-            Self::start_inner(mode, preferred_device_name, vad_cfg, preprocess_cfg, true)?;
+        let (handle, _rx) = Self::start_inner(
+            mode,
+            preferred_device_name,
+            vad_cfg,
+            preprocess_cfg,
+            false,
+            850,
+            true,
+        )?;
         Ok(handle)
     }
 
@@ -110,6 +130,8 @@ impl AudioCaptureHandle {
         preferred_device_name: Option<&str>,
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
+        streaming_enabled: bool,
+        streaming_interval_ms: u32,
         monitor_only: bool,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
         let host = cpal::default_host();
@@ -138,12 +160,17 @@ impl AudioCaptureHandle {
         let flush_requested = Arc::new(AtomicBool::new(false));
         let live_cfg: Arc<Mutex<Option<(VoicePreprocessingConfig, VadConfig)>>> =
             Arc::new(Mutex::new(None));
+        let streaming_cfg = Arc::new(Mutex::new((
+            streaming_enabled,
+            streaming_interval_ms.clamp(400, 2500),
+        )));
 
         let running_w = Arc::clone(&running);
         let paused_w = Arc::clone(&paused);
         let flush_w = Arc::clone(&flush_requested);
         let metrics_w = Arc::clone(&metrics);
         let live_cfg_w = Arc::clone(&live_cfg);
+        let streaming_cfg_w = Arc::clone(&streaming_cfg);
         let worker = std::thread::Builder::new()
             .name("st-audio-vad-worker".into())
             .spawn(move || {
@@ -166,6 +193,7 @@ impl AudioCaptureHandle {
                                     start_ms,
                                     end_ms,
                                     pcm_16khz,
+                                    is_partial: false,
                                 });
                             }
                         }
@@ -200,12 +228,28 @@ impl AudioCaptureHandle {
                                 m.is_speech = v.is_speech;
                             }
                             drop(m);
-                            for (start_ms, end_ms, pcm_16khz) in emitted {
+                            for (start_ms, end_ms, pcm_16khz) in &emitted {
                                 let _ = segment_tx.send(CapturedSegment {
-                                    start_ms,
-                                    end_ms,
-                                    pcm_16khz,
+                                    start_ms: *start_ms,
+                                    end_ms: *end_ms,
+                                    pcm_16khz: pcm_16khz.clone(),
+                                    is_partial: false,
                                 });
+                            }
+                            if emitted.is_empty() {
+                                let (stream_on, stream_ms) = *streaming_cfg_w.lock();
+                                if stream_on {
+                                    if let Some((start_ms, end_ms, pcm_16khz)) =
+                                        segmenter.take_partial_snapshot(420, stream_ms, 6)
+                                    {
+                                        let _ = segment_tx.send(CapturedSegment {
+                                            start_ms,
+                                            end_ms,
+                                            pcm_16khz,
+                                            is_partial: true,
+                                        });
+                                    }
+                                }
                             }
                         } else {
                             let (vad_res, _) = segmenter.push_samples(&[]);
@@ -232,6 +276,7 @@ impl AudioCaptureHandle {
                                 start_ms,
                                 end_ms,
                                 pcm_16khz,
+                                is_partial: false,
                             });
                         }
                     }
@@ -242,6 +287,7 @@ impl AudioCaptureHandle {
                             start_ms,
                             end_ms,
                             pcm_16khz,
+                            is_partial: false,
                         });
                     }
                 }
@@ -323,6 +369,7 @@ impl AudioCaptureHandle {
                 paused,
                 monitor_only,
                 live_cfg,
+                streaming_cfg,
                 worker: Some(worker),
                 metrics,
                 device_name,
@@ -351,6 +398,10 @@ impl AudioCaptureHandle {
 
     pub fn update_preprocessing(&self, preprocess_cfg: VoicePreprocessingConfig, vad_cfg: VadConfig) {
         *self.live_cfg.lock() = Some((preprocess_cfg, vad_cfg));
+    }
+
+    pub fn update_streaming(&self, enabled: bool, interval_ms: u32) {
+        *self.streaming_cfg.lock() = (enabled, interval_ms.clamp(400, 2500));
     }
 }
 
