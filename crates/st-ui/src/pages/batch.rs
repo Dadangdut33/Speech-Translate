@@ -69,6 +69,7 @@ pub fn render_batch_files(
         );
     } else {
         for (idx, item) in queue.iter().enumerate() {
+            let has_result = item.transcript.is_some();
             rows = rows.child(
                 div()
                     .px(px(12.0))
@@ -79,13 +80,28 @@ pub fn render_batch_files(
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
-                    .child(div().text_xs().text_color(t.text_primary).child(item.path.clone()))
+                    .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_xs().text_color(t.text_primary).child(item.path.clone()))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
                             .child(badge(rgba(0x22d3ee1f), t.accent, item.status.clone()))
+                            .when(has_result, |d| {
+                                d.child(
+                                    fluent_btn(t, false)
+                                        .id(SharedString::from(format!("b-edit-{idx}")))
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.state.lock().load_batch_item_into_editor(idx);
+                                            SubtitleEditorWindow::open(this.state.clone(), cx);
+                                        }))
+                                        .child(fluent_icon("editor", 12.0, t.accent))
+                                        .child("Edit Subtitles"),
+                                )
+                            })
                             .when(!batch_running, |d| {
                                 d.child(
                                     guarded_icon_btn(
@@ -172,6 +188,11 @@ pub fn render_batch_files(
                                                     path: f.display().to_string(),
                                                     status: "Queued".into(),
                                                     segments_count: 0,
+                                                    transcript: None,
+                                                    waveform_peaks: Vec::new(),
+                                                    pcm_16khz: None,
+                                                    sample_rate: 16_000,
+                                                    duration_ms: 0,
                                                 });
                                             }
                                             let qlen = s.batch_queue.len();
@@ -311,11 +332,18 @@ fn start_batch(app: &SpeechTranslateApp) {
         s.batch_running = true;
         s.batch_cancel = Some(cancel.clone());
         let list: Vec<String> = s.batch_queue.iter().map(|i| i.path.clone()).collect();
+        let mut asr_p = s.profiles.active_asr().clone();
+        asr_p.enable_vad = s.effective_vad();
+        asr_p.enable_forced_alignment = s.effective_word_alignment();
+        asr_p.enable_diarization = s.effective_diarization();
+        asr_p.params.word_timestamps = asr_p.enable_forced_alignment;
+        let mut cfg = s.config.clone();
+        cfg.audio.vad.enabled = asr_p.enable_vad;
         (
             list,
-            s.profiles.active_asr().clone(),
+            asr_p,
             s.profiles.active_translator().clone(),
-            s.config.clone(),
+            cfg,
             s.registry.clone(),
             s.hallucination_filter.clone(),
             s.tokio_rt.clone(),
@@ -360,24 +388,16 @@ fn start_batch(app: &SpeechTranslateApp) {
                     if let Some(item) = s.batch_queue.get_mut(idx) {
                         item.status = format!("Done ({cue_count} cues)");
                         item.segments_count = cue_count;
+                        item.transcript = Some(res.transcript.clone());
+                        item.waveform_peaks = res.decoded_audio.peaks.clone();
+                        item.pcm_16khz = Some(std::sync::Arc::new(res.decoded_audio.pcm_16khz.clone()));
+                        item.sample_rate = res.decoded_audio.sample_rate;
+                        item.duration_ms = res.decoded_audio.duration_ms;
                     }
-                    let out_dev = s.config.audio.preferred_output_device.clone();
-                    let _ = s.editor.player.load_pcm(
-                        &res.decoded_audio.pcm_16khz,
-                        res.decoded_audio.sample_rate,
-                        out_dev.as_deref(),
-                    );
-                    s.editor.audio_loaded = true;
-                    s.editor.waveform_peaks = res.decoded_audio.peaks;
-                    s.editor.duration_ms = res.decoded_audio.duration_ms.max(1000);
-                    s.editor.media_filename = PathBuf::from(&file_path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string());
-                    s.editor.transcript = res.transcript;
-                    s.editor.selected_index = Some(0);
+                    s.load_batch_item_into_editor(idx);
                     s.set_notice(
                         InfoSeverity::Success,
-                        format!("Finished ({cue_count} cues) — open Subtitle Editor to align and export."),
+                        format!("Finished ({cue_count} cues) — click 'Edit Subtitles' or pick it inside Subtitle Editor."),
                     );
                 }
                 Err(e) => {

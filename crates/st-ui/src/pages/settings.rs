@@ -367,6 +367,17 @@ fn render_speech_asr(
         let mid_dl = mid.clone();
         let mid_cancel = mid.clone();
         let mid_del = mid.clone();
+        let mid_edit = mid.clone();
+        let mid_rm = mid.clone();
+        let is_custom = spec.is_user_defined;
+        let source_url_opt = spec.source_web_url();
+        let source_sub_lbl = match &spec.source {
+            ModelSource::HuggingFace { repo_id, .. } => format!("HuggingFace · {repo_id}"),
+            ModelSource::DirectUrl { url, .. } => url.clone(),
+            ModelSource::LocalPath { path } => format!("Local · {path}"),
+            ModelSource::CloudApi { base_url, .. } => format!("API · {base_url}"),
+        };
+        let spec_for_edit = spec.clone();
 
         model_rows = model_rows.child(
             div()
@@ -401,21 +412,59 @@ fn render_speech_asr(
                         .min_w(px(0.0))
                         .flex()
                         .flex_col()
-                        .child(div().text_color(t.text_primary).child(spec.display_name.clone()))
-                        .child(div().text_size(px(10.5)).text_color(t.text_muted).child(
-                            match &spec.source {
-                                ModelSource::HuggingFace { repo_id, .. } => format!("HuggingFace · {repo_id}"),
-                                ModelSource::DirectUrl { url, .. } => url.clone(),
-                                ModelSource::LocalPath { path } => format!("Local · {path}"),
-                                ModelSource::CloudApi { base_url, .. } => format!("API · {base_url}"),
-                            },
-                        )),
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_color(t.text_primary)
+                                        .font_weight(if is_bound { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                        .child(spec.display_name.clone()),
+                                )
+                                .when(is_custom, |d| {
+                                    d.child(badge(rgba(0x22d3ee1f), t.accent, "Custom"))
+                                }),
+                        )
+                        .child(match source_url_opt {
+                            Some(url) => {
+                                let url_open = url.clone();
+                                let row_id = SharedString::from(format!("m-url-{mid}"));
+                                with_fluent_tooltip(
+                                    div()
+                                        .id(row_id)
+                                        .text_size(px(10.5))
+                                        .text_color(t.accent)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.text_color(t.accent_hover))
+                                        .on_click(move |_, _, _| {
+                                            let _ = open::that(&url_open);
+                                        })
+                                        .child(url),
+                                    t,
+                                    "Click to open source URL in browser",
+                                    false,
+                                )
+                                .into_any_element()
+                            }
+                            None => div()
+                                .text_size(px(10.5))
+                                .text_color(t.text_muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(source_sub_lbl)
+                                .into_any_element(),
+                        }),
                 )
                 .child(div().w(px(70.0)).text_color(t.text_secondary).child(spec.quantization.label()))
                 .child(div().w(px(80.0)).text_color(t.text_secondary).child(vram_note))
                 .child(
                     div()
-                        .w(px(130.0))
+                        .w(px(120.0))
                         .text_color(if item.state.is_ready() { t.success } else { t.text_muted })
                         .child(if let Some(p) = &dl {
                             format!("{:.0}%", p.fraction() * 100.0)
@@ -425,9 +474,10 @@ fn render_speech_asr(
                 )
                 .child(
                     div()
-                        .w(px(100.0))
+                        .w(px(140.0))
                         .flex()
                         .justify_end()
+                        .items_center()
                         .gap(px(4.0))
                         .when(dl.is_some(), |d| {
                             d.child(
@@ -460,21 +510,106 @@ fn render_speech_asr(
                                     .child("Get"),
                             )
                         })
+                        .when(is_custom && dl.is_none(), |d| {
+                            d.child(
+                                guarded_icon_btn(
+                                    t,
+                                    SharedString::from(format!("m-edit-{mid_edit}")),
+                                    "edit",
+                                    false,
+                                    ActionGuard::ready("Edit custom model details"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        let src_url = spec_for_edit
+                                            .source_web_url()
+                                            .unwrap_or_else(|| match &spec_for_edit.source {
+                                                ModelSource::LocalPath { path } => path.clone(),
+                                                _ => String::new(),
+                                            });
+                                        let files_str = match &spec_for_edit.source {
+                                            ModelSource::HuggingFace { files, .. } => {
+                                                files.join(", ")
+                                            }
+                                            ModelSource::DirectUrl { filename, .. } => {
+                                                filename.clone()
+                                            }
+                                            ModelSource::LocalPath { path } => path.clone(),
+                                            ModelSource::CloudApi {
+                                                remote_model_name, ..
+                                            } => remote_model_name.clone(),
+                                        };
+                                        let docs_str = spec_for_edit
+                                            .source_web_url()
+                                            .unwrap_or_default();
+                                        this.custom_model_url_input
+                                            .update(cx, |i, cx| i.set_value(src_url, cx));
+                                        this.custom_model_name_input.update(cx, |i, cx| {
+                                            i.set_value(spec_for_edit.display_name.clone(), cx)
+                                        });
+                                        this.custom_model_file_input
+                                            .update(cx, |i, cx| i.set_value(files_str, cx));
+                                        this.custom_model_docs_input
+                                            .update(cx, |i, cx| i.set_value(docs_str, cx));
+                                        this.custom_model_notes_input.update(cx, |i, cx| {
+                                            i.set_value(spec_for_edit.description.clone(), cx)
+                                        });
+                                        let mut s = this.state.lock();
+                                        s.editing_custom_model_id = Some(mid_edit.clone());
+                                        s.custom_model_modal_open = true;
+                                        s.custom_model_fetch_status.clear();
+                                        cx.notify();
+                                    }),
+                                )
+                                .w(px(24.0))
+                                .h(px(24.0)),
+                            )
+                            .child(
+                                guarded_icon_btn(
+                                    t,
+                                    SharedString::from(format!("m-rm-{mid_rm}")),
+                                    "trash",
+                                    false,
+                                    ActionGuard::ready(
+                                        "Delete this custom model from catalog (and remove downloaded files)",
+                                    ),
+                                    cx.listener(move |this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        let _ = s.registry.delete_custom_model(&mid_rm, true);
+                                        if s.editing_custom_model_id.as_deref() == Some(&mid_rm) {
+                                            s.editing_custom_model_id = None;
+                                            s.custom_model_modal_open = false;
+                                        }
+                                        s.set_notice(
+                                            InfoSeverity::Info,
+                                            format!("Deleted custom model '{mid_rm}'."),
+                                        );
+                                        cx.notify();
+                                    }),
+                                )
+                                .w(px(24.0))
+                                .h(px(24.0)),
+                            )
+                        })
                         .when(
-                            dl.is_none()
+                            !is_custom
+                                && dl.is_none()
                                 && matches!(item.state, InstalledState::Installed { .. })
                                 && !matches!(spec.source, ModelSource::LocalPath { .. }),
                             |d| {
                                 d.child(
-                                    toolbar_icon_btn(t, "trash", false)
-                                        .id(SharedString::from(format!("m-del-{mid_del}")))
-                                        .w(px(24.0))
-                                        .h(px(24.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    guarded_icon_btn(
+                                        t,
+                                        SharedString::from(format!("m-del-{mid_del}")),
+                                        "trash",
+                                        false,
+                                        ActionGuard::ready("Delete downloaded model weights"),
+                                        cx.listener(move |this, _, _, cx| {
                                             let s = this.state.lock();
                                             let _ = s.registry.delete_downloaded_files(&mid_del);
                                             cx.notify();
-                                        })),
+                                        }),
+                                    )
+                                    .w(px(24.0))
+                                    .h(px(24.0)),
                                 )
                             },
                         ),
@@ -650,80 +785,122 @@ fn render_speech_asr(
                     ],
                 ),
             };
-            let mut links_row = div().flex().items_center().gap(px(12.0)).flex_wrap();
+            let mut links_row = div().flex().items_center().gap(px(8.0)).flex_wrap().pt(px(2.0));
             for (li, (lbl, url)) in docs.into_iter().enumerate() {
                 let u = url.to_string();
                 links_row = links_row.child(
                     div()
                         .id(SharedString::from(format!("asr-doc-{tab:?}-{li}")))
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .rounded(px(5.0))
+                        .bg(t.bg_control)
+                        .border_1()
+                        .border_color(t.border_control)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
                         .text_size(px(11.0))
-                        .text_color(t.accent)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
                         .cursor_pointer()
+                        .hover(move |s| s.bg(t.bg_control_hover).border_color(t.accent))
                         .on_click(move |_, _, _| {
                             let _ = open::that(&u);
                         })
-                        .child(format!("{lbl} ->")),
+                        .child(fluent_icon("globe", 12.0, t.accent))
+                        .child(lbl)
+                        .child(fluent_icon("export", 10.5, t.text_muted)),
                 );
             }
             let rt_dir_open = runtimes_dir.clone();
             group_box(t)
+                .w_full()
+                .min_w(px(0.0))
+                .border_l_2()
+                .border_color(t.border_subtle)
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
+                        .w_full()
+                        .min_w(px(0.0))
                         .flex()
-                        .items_center()
+                        .items_start()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .text_xs()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
                                 .child(title),
                         )
-                        .child(match tab {
-                            AsrBackendTab::WhisperCpp => badge(
-                                if downloaded_count > 0 { t.success_bg } else { t.bg_control },
-                                if downloaded_count > 0 { t.success } else { t.text_muted },
-                                if downloaded_count > 0 {
-                                    format!("{downloaded_count} model(s) ready")
-                                } else {
-                                    "Download a model below to start".into()
-                                },
-                            ),
-                            AsrBackendTab::OnnxLocal => badge(
-                                if onnx_rt_installed && downloaded_count > 0 { t.success_bg } else { t.bg_control },
-                                if onnx_rt_installed && downloaded_count > 0 { t.success } else { t.warning },
-                                if onnx_rt_installed {
-                                    format!("ONNX library found · {downloaded_count} model(s)")
-                                } else {
-                                    format!("Place onnxruntime library in {}", runtimes_dir.display())
-                                },
-                            ),
-                            AsrBackendTab::CloudOpenAi => badge(
-                                if selected_prof.verified { t.success_bg } else { t.bg_control },
-                                if selected_prof.verified { t.success } else { t.warning },
-                                if selected_prof.verified {
-                                    "Verified & Ready"
-                                } else {
-                                    "Not tested yet"
-                                },
-                            ),
-                        }),
+                        .child(
+                            div().flex_shrink_0().child(match tab {
+                                AsrBackendTab::WhisperCpp => badge(
+                                    if downloaded_count > 0 { t.success_bg } else { t.bg_control },
+                                    if downloaded_count > 0 { t.success } else { t.text_muted },
+                                    if downloaded_count > 0 {
+                                        format!("{downloaded_count} model(s) ready")
+                                    } else {
+                                        "Download a model below to start".into()
+                                    },
+                                ),
+                                AsrBackendTab::OnnxLocal => badge(
+                                    if onnx_rt_installed && downloaded_count > 0 { t.success_bg } else { t.bg_control },
+                                    if onnx_rt_installed && downloaded_count > 0 { t.success } else { t.warning },
+                                    if onnx_rt_installed {
+                                        format!("ONNX library found · {downloaded_count} model(s)")
+                                    } else {
+                                        "ONNX Runtime needed".into()
+                                    },
+                                ),
+                                AsrBackendTab::CloudOpenAi => badge(
+                                    if selected_prof.verified { t.success_bg } else { t.bg_control },
+                                    if selected_prof.verified { t.success } else { t.warning },
+                                    if selected_prof.verified {
+                                        "Verified & Ready"
+                                    } else {
+                                        "Not tested yet"
+                                    },
+                                ),
+                            }),
+                        ),
                 )
-                .child(div().text_xs().text_color(t.text_secondary).child(best_for))
-                .child(div().text_size(px(11.0)).text_color(t.text_muted).child(source_note))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child(best_for),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(source_note),
+                )
                 .when(tab == AsrBackendTab::OnnxLocal, |d| {
                     d.child(
                         div()
+                            .w_full()
+                            .min_w(px(0.0))
                             .pt(px(2.0))
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap(px(8.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .text_size(px(11.0))
                                     .text_color(t.text_muted)
                                     .child(format!("Runtimes folder: {}", runtimes_dir.display())),
@@ -731,6 +908,7 @@ fn render_speech_asr(
                             .child(
                                 fluent_btn(t, false)
                                     .id("asr-open-rt-dir")
+                                    .flex_shrink_0()
                                     .h(px(24.0))
                                     .px(px(8.0))
                                     .on_click(move |_, _, _| {
@@ -972,54 +1150,66 @@ fn render_speech_asr(
                         .child(form_row(t, "API Key:", app.asr_prof_key_input.clone()))
                         .child(form_row(t, "Remote Model:", app.asr_prof_remote_model_input.clone()))
                 })
-                // Performance & Pipeline Checkboxes
+                // Per-Profile Pipeline Defaults (temporarily overridable at runtime in the main window)
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(16.0))
-                        .flex_wrap()
+                        .flex_col()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .id("asr-p-vad")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let sel = s.settings_selected_asr_profile_id.clone();
-                                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                        p.enable_vad = !p.enable_vad;
-                                    }
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, selected_prof.enable_vad, "Silero VAD Chunking")),
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .child("Profile defaults (saved per profile · can be overridden temporarily from the main window for the current session):"),
                         )
                         .child(
                             div()
-                                .id("asr-p-align")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let sel = s.settings_selected_asr_profile_id.clone();
-                                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                        p.enable_forced_alignment = !p.enable_forced_alignment;
-                                    }
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, selected_prof.enable_forced_alignment, "WhisperX Word Alignment")),
-                        )
-                        .child(
-                            div()
-                                .id("asr-p-diar")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let sel = s.settings_selected_asr_profile_id.clone();
-                                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                        p.enable_diarization = !p.enable_diarization;
-                                    }
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, selected_prof.enable_diarization, "Speaker Diarization")),
+                                .flex()
+                                .items_center()
+                                .gap(px(16.0))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .id("asr-p-vad")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            let sel = s.settings_selected_asr_profile_id.clone();
+                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
+                                                p.enable_vad = !p.enable_vad;
+                                            }
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child(fluent_checkbox(t, selected_prof.enable_vad, "Silero VAD Chunking")),
+                                )
+                                .child(
+                                    div()
+                                        .id("asr-p-align")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            let sel = s.settings_selected_asr_profile_id.clone();
+                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
+                                                p.enable_forced_alignment = !p.enable_forced_alignment;
+                                            }
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child(fluent_checkbox(t, selected_prof.enable_forced_alignment, "WhisperX Word Alignment")),
+                                )
+                                .child(
+                                    div()
+                                        .id("asr-p-diar")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            let sel = s.settings_selected_asr_profile_id.clone();
+                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
+                                                p.enable_diarization = !p.enable_diarization;
+                                            }
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child(fluent_checkbox(t, selected_prof.enable_diarization, "Speaker Diarization")),
+                                ),
                         ),
                 )
                 .child(
@@ -1209,7 +1399,13 @@ fn render_speech_asr(
                                     fluent_btn(t, true)
                                         .id("asr-add-custom-modal")
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            this.custom_model_url_input.update(cx, |i, cx| i.set_value("", cx));
+                                            this.custom_model_name_input.update(cx, |i, cx| i.set_value("", cx));
+                                            this.custom_model_file_input.update(cx, |i, cx| i.set_value("", cx));
+                                            this.custom_model_docs_input.update(cx, |i, cx| i.set_value("", cx));
+                                            this.custom_model_notes_input.update(cx, |i, cx| i.set_value("", cx));
                                             let mut s = this.state.lock();
+                                            s.editing_custom_model_id = None;
                                             s.custom_model_modal_open = !s.custom_model_modal_open;
                                             s.custom_model_fetch_status.clear();
                                             cx.notify();
@@ -2629,26 +2825,117 @@ fn render_storage(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let paths = app.state.lock().paths.clone();
+    let (paths, cfg) = {
+        let s = app.state.lock();
+        (s.paths.clone(), s.config.clone())
+    };
     let models_bytes = dir_size(&paths.models_dir);
     let exports_bytes = dir_size(&paths.exports_dir);
     let logs_bytes = dir_size(&paths.logs_dir);
+    let cache_bytes = dir_size(&paths.cache_dir);
     let config_bytes = dir_size(&paths.config_dir);
-    let total = (models_bytes + exports_bytes + logs_bytes + config_bytes).max(1);
+    let rt_bytes = dir_size(&paths.runtimes_dir);
+    let h_bytes = dir_size(&paths.hallucinations_dir);
+    let total = (models_bytes + exports_bytes + logs_bytes + cache_bytes + config_bytes + rt_bytes + h_bytes).max(1);
 
     let m_frac = (models_bytes as f32 / total as f32).max(0.02);
     let e_frac = (exports_bytes as f32 / total as f32).max(0.01);
     let l_frac = (logs_bytes as f32 / total as f32).max(0.01);
 
     let base_dir = paths.base_dir.clone();
-    let rt_dir = paths.runtimes_dir.clone();
-    let m_dir = paths.models_dir.clone();
-    let h_dir = paths.hallucinations_dir.clone();
-    let e_dir = paths.exports_dir.clone();
-    let l_dir = paths.logs_dir.clone();
+    let is_custom_dir = |val: &str| !val.trim().is_empty() && val != "auto";
+
+    let build_row = |slot: &'static str,
+                     title: &'static str,
+                     dir_path: std::path::PathBuf,
+                     bytes: u64,
+                     is_override: bool,
+                     cx: &mut Context<SpeechTranslateApp>| {
+        let open_path = dir_path.clone();
+        let sub = if is_override {
+            format!("{}  (Custom path)", dir_path.display())
+        } else {
+            format!("{}  (Follows base dir)", dir_path.display())
+        };
+        setting_card(
+            t,
+            "folder",
+            title,
+            sub,
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().text_xs().text_color(t.text_secondary).pr(px(4.0)).child(fmt_bytes(bytes)))
+                .child(
+                    guarded_btn(
+                        t,
+                        SharedString::from(format!("st-chg-{slot}")),
+                        false,
+                        ActionGuard::ready(format!("Choose a custom folder for {title}")),
+                        cx.listener(move |this, _, _, _| {
+                            let st = this.state.clone();
+                            let t_dlg = format!("Choose {title} Directory");
+                            std::thread::spawn(move || {
+                                if let Some(dir) = rfd::FileDialog::new()
+                                    .set_title(t_dlg)
+                                    .pick_folder()
+                                {
+                                    let mut s = st.lock();
+                                    s.set_dir_override(slot, Some(dir));
+                                    s.set_notice(
+                                        InfoSeverity::Success,
+                                        format!("Updated {title} directory."),
+                                    );
+                                    s.notify_ui();
+                                }
+                            });
+                        }),
+                    )
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .child("Change..."),
+                )
+                .child(
+                    guarded_btn(
+                        t,
+                        SharedString::from(format!("st-rst-{slot}")),
+                        false,
+                        ActionGuard::check(
+                            is_override,
+                            format!("Reset {title} back to default under base dir"),
+                            format!("{title} already follows the base directory"),
+                        ),
+                        cx.listener(move |this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.set_dir_override(slot, None);
+                            s.set_notice(
+                                InfoSeverity::Info,
+                                format!("Reset {title} back to base directory default."),
+                            );
+                            cx.notify();
+                        }),
+                    )
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .child("Reset"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id(SharedString::from(format!("st-open-{slot}")))
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .on_click(move |_, _, _| {
+                            let _ = std::fs::create_dir_all(&open_path);
+                            let _ = open::that(&open_path);
+                        })
+                        .child("Open"),
+                ),
+        )
+    };
+
     let c_dir = paths.config_dir.clone();
-    let rt_bytes = dir_size(&rt_dir);
-    let h_bytes = dir_size(&h_dir);
 
     div()
         .flex()
@@ -2675,16 +2962,20 @@ fn render_storage(
                             fluent_btn(t, true)
                                 .id("st-clean-caches")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    let logs_dir = this.state.lock().paths.logs_dir.clone();
+                                    let (logs_dir, cache_dir) = {
+                                        let s = this.state.lock();
+                                        (s.paths.logs_dir.clone(), s.paths.cache_dir.clone())
+                                    };
                                     let _ = std::fs::remove_dir_all(&logs_dir);
                                     let _ = std::fs::create_dir_all(&logs_dir);
+                                    let _ = std::fs::remove_dir_all(&cache_dir);
+                                    let _ = std::fs::create_dir_all(&cache_dir);
                                     this.state.lock().set_notice(InfoSeverity::Success, "Cleaned safe log & temp caches.");
                                     cx.notify();
                                 }))
                                 .child("Clean Safe Caches"),
                         ),
                 )
-                // Multi-color horizontal breakdown bar (Image #15!)
                 .child(
                     div()
                         .h(px(10.0))
@@ -2700,24 +2991,27 @@ fn render_storage(
                 .child(
                     div()
                         .flex()
-                        .gap(px(18.0))
+                        .flex_wrap()
+                        .gap(px(16.0))
                         .text_size(px(11.0))
                         .text_color(t.text_secondary)
                         .child(format!("● AI Models: {}", fmt_bytes(models_bytes)))
-                        .child(format!("● Subtitle Exports: {}", fmt_bytes(exports_bytes)))
-                        .child(format!("● Logs: {}", fmt_bytes(logs_bytes)))
-                        .child(format!("● Config & Profiles: {}", fmt_bytes(config_bytes))),
+                        .child(format!("● Runtimes: {}", fmt_bytes(rt_bytes)))
+                        .child(format!("● Exports: {}", fmt_bytes(exports_bytes)))
+                        .child(format!("● Cache: {}", fmt_bytes(cache_bytes)))
+                        .child(format!("● Logs: {}", fmt_bytes(logs_bytes))),
                 ),
         )
         .child(setting_card(
             t,
             "storage",
-            "App Base Data Directory ({base_dir})",
+            "App Base Data Directory",
             format!(
-                "{} · All sub-features default to {{base_dir}}/{{feature}}/{{sub}}",
+                "{} · Sub-folders follow this base directory unless overridden below",
                 base_dir.display()
             ),
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -2726,7 +3020,7 @@ fn render_storage(
                         t,
                         "st-change-base",
                         true,
-                        ActionGuard::ready("Choose a new base directory for SQLite DB, runtimes, models, hallucinations, exports, and logs"),
+                        ActionGuard::ready("Choose a new base directory for SQLite DB, runtimes, models, hallucinations, exports, cache, and logs"),
                         cx.listener(|this, _, _, _| {
                             let st = this.state.clone();
                             std::thread::spawn(move || {
@@ -2759,12 +3053,13 @@ fn render_storage(
                         .child("Open"),
                 ),
         ))
-        .child(storage_row(t, "Managed Runtimes ({base_dir}/runtimes)", rt_dir.display().to_string(), fmt_bytes(rt_bytes), "st-open-rt", cx.listener(move |_, _, _, _| { let _ = open::that(&rt_dir); })))
-        .child(storage_row(t, "AI Models ({base_dir}/models/{kind})", m_dir.display().to_string(), fmt_bytes(models_bytes), "st-open-m", cx.listener(move |_, _, _, _| { let _ = open::that(&m_dir); })))
-        .child(storage_row(t, "Hallucination Packs ({base_dir}/hallucinations)", h_dir.display().to_string(), fmt_bytes(h_bytes), "st-open-h", cx.listener(move |_, _, _, _| { let _ = open::that(&h_dir); })))
-        .child(storage_row(t, "Subtitle & Audio Exports ({base_dir}/exports)", e_dir.display().to_string(), fmt_bytes(exports_bytes), "st-open-e", cx.listener(move |_, _, _, _| { let _ = open::that(&e_dir); })))
-        .child(storage_row(t, "Application Logs ({base_dir}/logs)", l_dir.display().to_string(), fmt_bytes(logs_bytes), "st-open-l", cx.listener(move |_, _, _, _| { let _ = open::that(&l_dir); })))
-        .child(storage_row(t, "Config & Profiles ({base_dir}/config)", c_dir.display().to_string(), fmt_bytes(config_bytes), "st-open-c", cx.listener(move |_, _, _, _| { let _ = open::that(&c_dir); })))
+        .child(build_row("runtimes", "Managed Runtimes", paths.runtimes_dir.clone(), rt_bytes, is_custom_dir(&cfg.runtimes_dir), cx))
+        .child(build_row("models", "AI Models & Weights", paths.models_dir.clone(), models_bytes, is_custom_dir(&cfg.models_dir), cx))
+        .child(build_row("hallucinations", "Hallucination Packs", paths.hallucinations_dir.clone(), h_bytes, is_custom_dir(&cfg.hallucinations_dir), cx))
+        .child(build_row("exports", "Subtitle & Audio Exports", paths.exports_dir.clone(), exports_bytes, is_custom_dir(&cfg.exports_dir), cx))
+        .child(build_row("cache", "App & TTS Cache", paths.cache_dir.clone(), cache_bytes, is_custom_dir(&cfg.cache_dir), cx))
+        .child(build_row("logs", "Application Logs", paths.logs_dir.clone(), logs_bytes, is_custom_dir(&cfg.logs_dir), cx))
+        .child(storage_row(t, "Config & Profiles", c_dir.display().to_string(), fmt_bytes(config_bytes), "st-open-c", cx.listener(move |_, _, _, _| { let _ = open::that(&c_dir); })))
 }
 
 fn storage_row(
@@ -2945,8 +3240,6 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         let s = app.state.lock();
         (s.config.clone(), s.paths.clone())
     };
-    let db_path = paths.db_file();
-    let cfg_path = paths.config_file();
     div()
         .flex()
         .flex_col()
@@ -3217,19 +3510,6 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.check_updates_on_start)),
-        ))
-        .child(setting_card(
-            t,
-            "folder",
-            "SQLite Database & Config Mirror",
-            format!("{} (JSON mirror: {})", db_path.display(), cfg_path.display()),
-            fluent_btn(t, false)
-                .id("gen-open-cfg")
-                .on_click(cx.listener(move |this, _, _, _| {
-                    this.state.lock().save_all();
-                    let _ = open::that(&cfg_path);
-                }))
-                .child("Open config.json"),
         ))
 }
 
@@ -4352,6 +4632,21 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
         ))
         .child(setting_card(
             t,
+            "layout",
+            "Compact Toolbar Mode",
+            "Use narrow icon-only mode buttons and short flag + code language dropdowns on the floating toolbar. Turn off for full labeled controls.",
+            div()
+                .id("ov-set-compact-tb")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.overlay.compact_toolbar = !s.config.overlay.compact_toolbar;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, ov.compact_toolbar)),
+        ))
+        .child(setting_card(
+            t,
             "sliders",
             "Click-Through Overlay",
             "Let mouse clicks pass straight through the floating subtitle window.",
@@ -4706,6 +5001,7 @@ fn import_local_model_dialog(app: &SpeechTranslateApp) {
                     path: path.display().to_string(),
                 },
                 sha256: None,
+                original_url: None,
                 size_mb: (std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) / (1024 * 1024))
                     as u32,
                 vram_mb: 0,

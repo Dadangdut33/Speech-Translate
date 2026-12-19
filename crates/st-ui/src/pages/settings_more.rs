@@ -2279,7 +2279,14 @@ pub fn render_custom_model_modal(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let fetch_status = app.state.lock().custom_model_fetch_status.clone();
+    let (fetch_status, editing_id) = {
+        let s = app.state.lock();
+        (
+            s.custom_model_fetch_status.clone(),
+            s.editing_custom_model_id.clone(),
+        )
+    };
+    let is_editing = editing_id.is_some();
     let url_empty = app.custom_model_url_input.read(cx).value().trim().is_empty();
     let name_empty = app.custom_model_name_input.read(cx).value().trim().is_empty();
 
@@ -2290,21 +2297,34 @@ pub fn render_custom_model_modal(
         .gap(px(10.0))
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
+                .gap(px(10.0))
                 .child(
                     div()
-                        .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(t.text_primary)
-                        .child("Add Custom ASR Model"),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child("Paste a HuggingFace repo/file URL, GitHub repo URL, or direct .bin/.onnx link and click Fetch info."),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(t.text_primary)
+                                .child(if is_editing {
+                                    "Edit Custom ASR Model"
+                                } else {
+                                    "Add Custom ASR Model"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .child("Paste a HuggingFace file/repo URL, GitHub URL, or direct .bin/.onnx link and click Fetch info."),
+                        ),
                 ),
         )
         .child(
@@ -2321,8 +2341,8 @@ pub fn render_custom_model_modal(
                         false,
                         ActionGuard::check(
                             !url_empty,
-                            "Fetch model metadata and filenames from HuggingFace or GitHub",
-                            "Paste a HuggingFace repo ID, HuggingFace URL, or GitHub URL first",
+                            "Fetch model metadata and exact filename from HuggingFace or GitHub",
+                            "Paste a HuggingFace repo/file URL or GitHub URL first",
                         ),
                         cx.listener(|this, _, _, cx| {
                             this.fetch_custom_model_metadata(cx);
@@ -2334,7 +2354,7 @@ pub fn render_custom_model_modal(
         )
         .child(prx_row(t, "Display name:", app.custom_model_name_input.clone()))
         .child(prx_row(t, "Weight file(s):", app.custom_model_file_input.clone()))
-        .child(prx_row(t, "Docs / Repo URL:", app.custom_model_docs_input.clone()))
+        .child(prx_row(t, "Original / Docs URL:", app.custom_model_docs_input.clone()))
         .child(prx_row(t, "Notes:", app.custom_model_notes_input.clone()))
         .when(!fetch_status.is_empty(), |d| {
             d.child(div().text_size(px(11.0)).text_color(t.accent).child(fetch_status))
@@ -2348,7 +2368,9 @@ pub fn render_custom_model_modal(
                     fluent_btn(t, false)
                         .id("cm-cancel")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.lock().custom_model_modal_open = false;
+                            let mut s = this.state.lock();
+                            s.custom_model_modal_open = false;
+                            s.editing_custom_model_id = None;
                             cx.notify();
                         }))
                         .child("Cancel"),
@@ -2360,61 +2382,122 @@ pub fn render_custom_model_modal(
                         true,
                         ActionGuard::check(
                             !name_empty && !url_empty,
-                            "Save this custom model into user_models.json",
+                            if is_editing {
+                                "Update this custom model in user_models.json"
+                            } else {
+                                "Save this custom model into user_models.json"
+                            },
                             "Fill in both URL/Model ID and Display name",
                         ),
                         cx.listener(|this, _, _, cx| {
                             let raw_url = this.custom_model_url_input.read(cx).value().trim().to_string();
                             let name = this.custom_model_name_input.read(cx).value().trim().to_string();
-                            let file = this.custom_model_file_input.read(cx).value().trim().to_string();
+                            let file_in = this.custom_model_file_input.read(cx).value().trim().to_string();
+                            let docs_in = this.custom_model_docs_input.read(cx).value().trim().to_string();
                             let notes = this.custom_model_notes_input.read(cx).value().trim().to_string();
-                            let runtime = if file.ends_with(".onnx") || raw_url.contains("onnx") {
+
+                            let parsed = st_models::parse_model_source_url(&raw_url);
+                            let runtime = if file_in.to_lowercase().ends_with(".onnx")
+                                || raw_url.to_lowercase().contains(".onnx")
+                            {
                                 ModelRuntime::OnnxSenseVoice
                             } else {
                                 ModelRuntime::WhisperCpp
                             };
-                            let source = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
-                                if raw_url.contains("huggingface.co/") && !raw_url.contains("/resolve/") {
-                                    let repo = raw_url
-                                        .split("huggingface.co/")
-                                        .nth(1)
-                                        .unwrap_or(&raw_url)
-                                        .trim_matches('/')
-                                        .split('/')
-                                        .take(2)
-                                        .collect::<Vec<_>>()
-                                        .join("/");
-                                    ModelSource::HuggingFace {
-                                        repo_id: repo,
-                                        revision: "main".into(),
-                                        files: if file.is_empty() {
-                                            vec!["model.bin".into()]
-                                        } else {
-                                            file.split(',').map(|x| x.trim().to_string()).collect()
-                                        },
-                                    }
+
+                            let file_list = |fallback: &str| -> Vec<String> {
+                                if file_in.is_empty() {
+                                    vec![fallback.to_string()]
                                 } else {
-                                    ModelSource::DirectUrl {
-                                        url: raw_url.clone(),
-                                        filename: if file.is_empty() {
-                                            raw_url.rsplit('/').next().unwrap_or("model.bin").to_string()
-                                        } else {
-                                            file
-                                        },
-                                    }
-                                }
-                            } else {
-                                ModelSource::HuggingFace {
-                                    repo_id: raw_url,
-                                    revision: "main".into(),
-                                    files: if file.is_empty() {
-                                        vec!["model.bin".into()]
-                                    } else {
-                                        file.split(',').map(|x| x.trim().to_string()).collect()
-                                    },
+                                    file_in
+                                        .split(',')
+                                        .map(|x| x.trim().to_string())
+                                        .filter(|x| !x.is_empty())
+                                        .collect()
                                 }
                             };
-                            let id = format!("custom-{}", name.to_lowercase().replace(' ', "-"));
+
+                            let (source, saved_orig_url) = match parsed {
+                                st_models::ParsedModelUrl::HuggingFaceFile {
+                                    repo_id,
+                                    revision,
+                                    file,
+                                    original_url,
+                                } => (
+                                    ModelSource::HuggingFace {
+                                        repo_id,
+                                        revision,
+                                        files: file_list(&file),
+                                    },
+                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
+                                ),
+                                st_models::ParsedModelUrl::HuggingFaceRepo {
+                                    repo_id,
+                                    original_url,
+                                } => (
+                                    ModelSource::HuggingFace {
+                                        repo_id,
+                                        revision: "main".into(),
+                                        files: file_list("model.bin"),
+                                    },
+                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
+                                ),
+                                st_models::ParsedModelUrl::GitHubFile {
+                                    download_url,
+                                    filename,
+                                    original_url,
+                                    ..
+                                } => (
+                                    ModelSource::DirectUrl {
+                                        url: download_url,
+                                        filename: if file_in.is_empty() {
+                                            filename
+                                        } else {
+                                            file_in
+                                        },
+                                    },
+                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
+                                ),
+                                st_models::ParsedModelUrl::GitHubRepo { original_url, .. } => (
+                                    ModelSource::DirectUrl {
+                                        url: raw_url.clone(),
+                                        filename: if file_in.is_empty() {
+                                            "model.bin".into()
+                                        } else {
+                                            file_in
+                                        },
+                                    },
+                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
+                                ),
+                                st_models::ParsedModelUrl::DirectFile { url, filename } => (
+                                    ModelSource::DirectUrl {
+                                        url: url.clone(),
+                                        filename: if file_in.is_empty() {
+                                            filename
+                                        } else {
+                                            file_in
+                                        },
+                                    },
+                                    Some(if !docs_in.is_empty() { docs_in } else { url }),
+                                ),
+                            };
+
+                            let mut s = this.state.lock();
+                            let editing_existing = s.editing_custom_model_id.take();
+                            let id = editing_existing.clone().unwrap_or_else(|| {
+                                let slug: String = name
+                                    .to_lowercase()
+                                    .chars()
+                                    .map(|c| {
+                                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                            c
+                                        } else {
+                                            '-'
+                                        }
+                                    })
+                                    .collect();
+                                format!("custom-{}", slug.trim_matches('-'))
+                            });
                             let spec = ModelSpec {
                                 id: id.clone(),
                                 display_name: name,
@@ -2427,6 +2510,7 @@ pub fn render_custom_model_modal(
                                 runtime,
                                 quantization: Quantization::Custom("Custom".into()),
                                 source,
+                                original_url: saved_orig_url,
                                 sha256: None,
                                 size_mb: 0,
                                 vram_mb: 0,
@@ -2439,14 +2523,21 @@ pub fn render_custom_model_modal(
                                 is_modified: false,
                                 tags: vec!["custom".into()],
                             };
-                            let mut s = this.state.lock();
-                            let _ = s.registry.add_custom_model(spec);
+                            let msg = if editing_existing.is_some() {
+                                let _ = s.registry.update_model(spec);
+                                format!("Updated custom model '{id}'.")
+                            } else {
+                                match s.registry.add_custom_model(spec) {
+                                    Ok(()) => format!("Added custom model '{id}'."),
+                                    Err(e) => format!("Could not add model: {e}"),
+                                }
+                            };
                             s.custom_model_modal_open = false;
-                            s.set_notice(InfoSeverity::Success, format!("Added custom model '{id}'."));
+                            s.set_notice(InfoSeverity::Success, msg);
                             cx.notify();
                         }),
                     )
-                    .child("Save"),
+                    .child(if is_editing { "Save Changes" } else { "Save" }),
                 ),
         )
 }

@@ -1,3 +1,6 @@
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::fluent::*;
 use crate::platform::apply_fluent_window_backdrop;
 use crate::state::{AppState, InfoSeverity};
@@ -185,6 +188,8 @@ impl Render for SubtitleEditorWindow {
             is_playing,
             audio_loaded,
             zoom,
+            batch_opts,
+            has_live_segs,
         ) = {
             let s = self.state.lock();
             let pos = if s.editor.audio_loaded && s.editor.player.is_playing() {
@@ -192,6 +197,27 @@ impl Render for SubtitleEditorWindow {
             } else {
                 s.editor.playhead_ms
             };
+            let b_opts: Vec<DropdownOption> = s
+                .batch_queue
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.transcript.is_some())
+                .map(|(i, item)| {
+                    let fname = std::path::Path::new(&item.path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| item.path.clone());
+                    DropdownOption::with_sub(
+                        i.to_string(),
+                        fname,
+                        format!("{} cues", item.segments_count),
+                        s.editor.media_filename.as_deref()
+                            == std::path::Path::new(&item.path)
+                                .file_name()
+                                .and_then(|n| n.to_str()),
+                    )
+                })
+                .collect();
             (
                 s.config.theme,
                 s.config.enable_mica_backdrop,
@@ -206,6 +232,8 @@ impl Render for SubtitleEditorWindow {
                 s.editor.player.is_playing(),
                 s.editor.audio_loaded,
                 s.editor.timeline_zoom,
+                b_opts,
+                !s.live_transcript.segments.is_empty(),
             )
         };
 
@@ -225,6 +253,58 @@ impl Render for SubtitleEditorWindow {
 
         // Dense Fluent Cue Table (Right pane)
         let mut table_rows = div().flex().flex_col();
+        if transcript.segments.is_empty() {
+            table_rows = table_rows.child(
+                div()
+                    .p(px(28.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(fluent_icon("editor", 24.0, t.text_muted))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child("No subtitle cues loaded"),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(380.0))
+                            .text_xs()
+                            .text_color(t.text_muted)
+                            .child("Import an audio/video file, open a subtitle file (.srt, .vtt, .json), or choose a finished file from Batch Process."),
+                    )
+                    .when(has_live_segs, |d| {
+                        d.child(
+                            fluent_btn(t, false)
+                                .id("nle-empty-load-live")
+                                .h(px(28.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    let live = s.live_transcript.clone();
+                                    let max_end = live
+                                        .segments
+                                        .iter()
+                                        .map(|x| x.end_ms)
+                                        .max()
+                                        .unwrap_or(0);
+                                    s.editor.push_undo();
+                                    s.editor.duration_ms = max_end + 1000;
+                                    s.editor.selected_index = if live.segments.is_empty() {
+                                        None
+                                    } else {
+                                        Some(0)
+                                    };
+                                    s.editor.transcript = live;
+                                    cx.notify();
+                                }))
+                                .child("Load Current Live Session"),
+                        )
+                    }),
+            );
+        }
         for (idx, seg) in transcript.segments.iter().enumerate() {
             let selected = selected_idx == Some(idx);
             let cps = seg.chars_per_second();
@@ -581,6 +661,74 @@ impl Render for SubtitleEditorWindow {
                                     .child(fluent_icon("folder", 14.0, t.text_primary))
                                     .child("Import Subtitle"),
                             )
+                            .child({
+                                let has_batch = !batch_opts.is_empty();
+                                let b_lbl = if has_batch {
+                                    format!("Batch Results ({})", batch_opts.len())
+                                } else {
+                                    "Batch Results (0)".into()
+                                };
+                                let b_opts_click = batch_opts.clone();
+                                let trig = combo_trigger_with_leading(
+                                    t,
+                                    Some(
+                                        fluent_icon(
+                                            "batch",
+                                            13.0,
+                                            if has_batch { t.accent } else { t.text_muted },
+                                        )
+                                        .into_any_element(),
+                                    ),
+                                    b_lbl,
+                                    false,
+                                )
+                                .id("nle-batch-cb")
+                                .w(px(164.0))
+                                .h(px(30.0))
+                                .when(!has_batch, |d| d.opacity(0.55).cursor_default())
+                                .when(has_batch, |d| {
+                                    d.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                            cx.stop_propagation();
+                                            let st = this.state.clone();
+                                            let st_cb = st.clone();
+                                            DropdownPopupWindow::open(
+                                                st,
+                                                DropdownRequest {
+                                                    screen_origin: popup_anchor_below_click(
+                                                        win,
+                                                        ev.position,
+                                                        280.0,
+                                                    ),
+                                                    width: 280.0,
+                                                    max_height: 280.0,
+                                                    searchable: true,
+                                                    options: b_opts_click.clone(),
+                                                    on_select: Arc::new(move |idx_str| {
+                                                        if let Ok(idx) = idx_str.parse::<usize>() {
+                                                            st_cb
+                                                                .lock()
+                                                                .load_batch_item_into_editor(idx);
+                                                        }
+                                                    }),
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                });
+                                with_fluent_tooltip(
+                                    trig,
+                                    t,
+                                    if has_batch {
+                                        "Load a completed Batch Process file directly into the Subtitle Editor"
+                                    } else {
+                                        "No completed batch files yet — run files on the Batch Process page first"
+                                    },
+                                    !has_batch,
+                                )
+                            })
                             .child(
                                 fluent_btn(t, false)
                                     .id("nle-shift-minus")

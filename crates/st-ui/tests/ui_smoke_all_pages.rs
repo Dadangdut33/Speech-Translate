@@ -225,6 +225,28 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         .first()
         .map(|e| e.id.clone());
 
+    // Verify Subtitle Editor starts clean & empty (no fake demo cues or peaks)
+    {
+        let s = state.lock();
+        assert!(
+            s.editor.transcript.segments.is_empty(),
+            "Subtitle Editor must start empty on fresh launch"
+        );
+        assert!(s.editor.waveform_peaks.is_empty());
+        assert_eq!(s.editor.duration_ms, 0);
+    }
+
+    // Verify runtime ASR overrides do NOT alter saved profile preferences
+    {
+        let mut s = state.lock();
+        let saved_vad = s.profiles.active_asr().enable_vad;
+        s.runtime_asr_overrides.enable_vad = Some(!saved_vad);
+        assert_eq!(s.effective_vad(), !saved_vad);
+        assert_eq!(s.profiles.active_asr().enable_vad, saved_vad);
+        s.runtime_asr_overrides.clear();
+        assert_eq!(s.effective_vad(), saved_vad);
+    }
+
     cx.update(|app| {
         HotkeyTaskEditorWindow::open(Arc::clone(&state), first_hk_id, app);
         CustomTasksManagerWindow::open(Arc::clone(&state), app);
@@ -232,6 +254,7 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         ToolbarItemEditorWindow::open(Arc::clone(&state), first_tb_id, app);
         SubtitleEditorWindow::open(Arc::clone(&state), app);
         state.lock().config.overlay.subtitle_style_enabled = true;
+        state.lock().config.overlay.compact_toolbar = false; // wide non-compact mode
         SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Bilingual, app);
         OverlayToolbarWindow::open(Arc::clone(&state), None, app);
         DropdownPopupWindow::open(
@@ -254,9 +277,10 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
     });
 
     cx.run_until_parked();
-    cx.refresh().expect("render all secondary & modal windows");
+    cx.refresh().expect("render all secondary & modal windows (non-compact toolbar)");
 
-    // Verify Separate mode opens TWO overlays AND TWO independent toolbars
+    // Switch back to compact mode and verify Separate dual overlays + dual toolbars render cleanly
+    state.lock().config.overlay.compact_toolbar = true;
     cx.update(|app| {
         SubtitleOverlayWindow::open(Arc::clone(&state), OverlayMode::Separate, app);
         OverlayToolbarWindow::open(Arc::clone(&state), None, app);
