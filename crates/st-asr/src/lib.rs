@@ -39,6 +39,9 @@ pub struct AsrRequest {
     pub translate_to_english: bool,
     pub time_offset_ms: u64,
     pub params: ModelInferenceParams,
+    /// Optional app-managed runtimes directory for external `whisper-cli` / `onnxruntime` execution.
+    pub runtime_dir: Option<std::path::PathBuf>,
+    pub runtime_mode: st_core::RuntimeResolutionMode,
 }
 
 #[derive(Debug, Clone)]

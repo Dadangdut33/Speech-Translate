@@ -125,6 +125,8 @@ pub async fn process_media_file(
             translate_to_english: translator_profile.kind == TranslatorKind::WhisperNativeToEnglish,
             time_offset_ms: start_ms,
             params: params.clone(),
+            runtime_dir: Some(config.paths().runtimes_dir),
+            runtime_mode: config.runtime_resolution_mode,
         };
         let out = transcribe_with_spec(&spec, registry, api_key.as_deref(), &pcm_chunk, &req).await?;
         let sp_id = if asr_profile.enable_diarization {
