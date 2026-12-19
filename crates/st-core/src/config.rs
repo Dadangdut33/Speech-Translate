@@ -459,6 +459,53 @@ pub struct PerformancePolicy {
     pub trim_memory_after_unload: bool,
 }
 
+/// Controls where managed local model runtimes (whisper.cpp CLI, ONNX Runtime shared library) are resolved from.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeResolutionMode {
+    /// Use only runtimes installed in the app-managed `{runtimes_dir}`.
+    #[default]
+    AppOnly,
+    /// Prefer app-managed `{runtimes_dir}`, then fall back to system PATH / standard OS locations.
+    Auto,
+    /// Use system-installed runtimes from PATH / standard OS locations only.
+    System,
+}
+
+impl RuntimeResolutionMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::AppOnly => "App-managed only",
+            Self::Auto => "Auto (App then System)",
+            Self::System => "System PATH only",
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::AppOnly => "Strictly load isolated runtime packs from your configured Runtimes folder.",
+            Self::Auto => "Check your configured Runtimes folder first, then fall back to system-installed binaries or libraries.",
+            Self::System => "Use whisper-cli or onnxruntime installed on the system PATH instead of downloading packs.",
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AppOnly => "app_only",
+            Self::Auto => "auto",
+            Self::System => "system",
+        }
+    }
+
+    pub fn from_str_id(s: &str) -> Self {
+        match s {
+            "auto" => Self::Auto,
+            "system" => Self::System,
+            _ => Self::AppOnly,
+        }
+    }
+}
+
 fn default_idle_mins() -> u32 {
     10
 }
@@ -1101,6 +1148,9 @@ pub struct AppConfig {
     /// Optional override for runtimes dir (`"auto"` follows `{base_dir}/runtimes`).
     #[serde(default = "default_auto_dir")]
     pub runtimes_dir: String,
+    /// Controls whether model runtimes resolve from `{runtimes_dir}`, system PATH, or both.
+    #[serde(default)]
+    pub runtime_resolution_mode: RuntimeResolutionMode,
     /// Optional override for hallucination filter packs dir (`"auto"` follows `{base_dir}/hallucinations`).
     #[serde(default = "default_auto_dir")]
     pub hallucinations_dir: String,
@@ -1176,6 +1226,7 @@ impl Default for AppConfig {
             models_dir: "auto".into(),
             exports_dir: "auto".into(),
             runtimes_dir: "auto".into(),
+            runtime_resolution_mode: RuntimeResolutionMode::AppOnly,
             hallucinations_dir: "auto".into(),
             cache_dir: "auto".into(),
             logs_dir: "auto".into(),

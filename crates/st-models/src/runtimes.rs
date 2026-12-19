@@ -1,0 +1,1338 @@
+use chrono::Utc;
+use flate2::read::GzDecoder;
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use st_core::RuntimeResolutionMode;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+use tar::Archive;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// Marker file written into every installed app-managed runtime pack directory (mirrors Screen Translate).
+pub const RUNTIME_MARKER_FILE: &str = "st-runtime.json";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimePackId {
+    WhisperCpu,
+    WhisperVulkan,
+    WhisperCuda,
+    OnnxCpu,
+    OnnxGpu,
+}
+
+impl RuntimePackId {
+    pub fn all() -> &'static [RuntimePackId] {
+        &[
+            Self::WhisperCpu,
+            Self::WhisperVulkan,
+            Self::WhisperCuda,
+            Self::OnnxCpu,
+            Self::OnnxGpu,
+        ]
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WhisperCpu => "whisper-cpu",
+            Self::WhisperVulkan => "whisper-vulkan",
+            Self::WhisperCuda => "whisper-cuda",
+            Self::OnnxCpu => "onnx-cpu",
+            Self::OnnxGpu => "onnx-gpu",
+        }
+    }
+
+    pub fn from_str_id(id: &str) -> Option<Self> {
+        match id {
+            "whisper-cpu" => Some(Self::WhisperCpu),
+            "whisper-vulkan" => Some(Self::WhisperVulkan),
+            "whisper-cuda" => Some(Self::WhisperCuda),
+            "onnx-cpu" => Some(Self::OnnxCpu),
+            "onnx-gpu" => Some(Self::OnnxGpu),
+            _ => None,
+        }
+    }
+
+    pub fn backend(self) -> &'static str {
+        match self {
+            Self::WhisperCpu | Self::WhisperVulkan | Self::WhisperCuda => "whisper",
+            Self::OnnxCpu | Self::OnnxGpu => "onnx",
+        }
+    }
+
+    pub fn subdir(self) -> &'static str {
+        match self {
+            Self::WhisperCpu => "whisper/cpu",
+            Self::WhisperVulkan => "whisper/vulkan",
+            Self::WhisperCuda => "whisper/cuda",
+            Self::OnnxCpu => "onnx/cpu",
+            Self::OnnxGpu => "onnx/gpu",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::WhisperCpu => "whisper.cpp Runtime (CPU)",
+            Self::WhisperVulkan => "whisper.cpp Runtime (Vulkan GPU)",
+            Self::WhisperCuda => "whisper.cpp Runtime (NVIDIA CUDA)",
+            Self::OnnxCpu => "ONNX Runtime (CPU)",
+            Self::OnnxGpu => "ONNX Runtime (GPU)",
+        }
+    }
+
+    pub fn device_label(self) -> &'static str {
+        match self {
+            Self::WhisperCpu => "CPU",
+            Self::WhisperVulkan => "Vulkan",
+            Self::WhisperCuda => "CUDA",
+            Self::OnnxCpu => "CPU",
+            Self::OnnxGpu => "GPU",
+        }
+    }
+
+    pub fn approx_size_mb(self) -> u32 {
+        match self {
+            Self::WhisperCpu => 12,
+            Self::WhisperVulkan => 35,
+            Self::WhisperCuda => 180,
+            Self::OnnxCpu => 45,
+            Self::OnnxGpu => 210,
+        }
+    }
+
+    pub fn release_repo(self) -> &'static str {
+        match self {
+            Self::WhisperCpu | Self::WhisperVulkan | Self::WhisperCuda => "ggml-org/whisper.cpp",
+            Self::OnnxCpu | Self::OnnxGpu => "microsoft/onnxruntime",
+        }
+    }
+
+    pub fn release_page_url(self) -> &'static str {
+        match self {
+            Self::WhisperCpu | Self::WhisperVulkan | Self::WhisperCuda => {
+                "https://github.com/ggml-org/whisper.cpp/releases"
+            }
+            Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::WhisperCpu => {
+                "Standalone whisper-cli executable for offline GGML speech transcription on CPU."
+            }
+            Self::WhisperVulkan => {
+                "Standalone whisper-cli executable with Vulkan GPU acceleration (AMD, Intel, NVIDIA)."
+            }
+            Self::WhisperCuda => {
+                "Standalone whisper-cli executable with NVIDIA CUDA/cuBLAS acceleration."
+            }
+            Self::OnnxCpu => {
+                "Shared ONNX Runtime library (CPU) for Parakeet, SenseVoice, Moonshine, Kokoro, and Piper."
+            }
+            Self::OnnxGpu => {
+                "Shared ONNX Runtime library (GPU: CUDA / DirectML / CoreML) for accelerated local models."
+            }
+        }
+    }
+}
+
+/// Persisted metadata marker (`st-runtime.json`) inside an installed runtime pack directory.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeMarker {
+    pub pack_id: String,
+    pub version: String,
+    pub backend: String,
+    pub device: String,
+    pub installed_at: String,
+    pub source_url: String,
+    pub primary_file: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub size_bytes: u64,
+}
+
+/// Honest runtime readiness state (never claims an engine is installed unless verified).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RuntimePackState {
+    NotInstalled,
+    Installed {
+        version: String,
+        path: String,
+        primary_file: String,
+        size_bytes: u64,
+        marker_verified: bool,
+    },
+    SystemDetected {
+        version: String,
+        path: String,
+    },
+    MissingFiles {
+        dir: String,
+        reason: String,
+    },
+    Embedded,
+}
+
+impl RuntimePackState {
+    pub fn is_ready(&self) -> bool {
+        matches!(
+            self,
+            Self::Installed { .. } | Self::SystemDetected { .. } | Self::Embedded
+        )
+    }
+
+    pub fn is_uninstallable(&self) -> bool {
+        matches!(self, Self::Installed { .. } | Self::MissingFiles { .. })
+    }
+}
+
+/// Full status record for one managed runtime pack displayed in Settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimePackInfo {
+    pub id: String,
+    pub name: String,
+    pub backend: String,
+    pub device_label: String,
+    pub subdir: String,
+    pub approx_size_mb: u32,
+    pub installed: bool,
+    pub ready: bool,
+    pub version: Option<String>,
+    pub size_bytes: u64,
+    pub path: String,
+    pub primary_file: Option<String>,
+    pub source_page_url: String,
+    pub description: String,
+    pub state: RuntimePackState,
+}
+
+/// Live byte/speed/ETA progress snapshot for a runtime pack installation.
+#[derive(Debug, Clone)]
+pub struct RuntimeInstallProgress {
+    pub pack_id: String,
+    pub filename: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub elapsed_secs: u64,
+    pub eta_secs: Option<u64>,
+}
+
+impl RuntimeInstallProgress {
+    pub fn fraction(&self) -> f32 {
+        match self.total_bytes {
+            Some(total) if total > 0 => (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
+    }
+}
+
+/// Progress & log events emitted during async runtime installation.
+#[derive(Debug, Clone)]
+pub enum RuntimeInstallEvent {
+    Log(String),
+    Progress(RuntimeInstallProgress),
+    Completed(RuntimeMarker),
+    Failed(String),
+    Cancelled,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GitHubAsset {
+    pub name: String,
+    pub browser_download_url: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+pub fn pack_dir(runtimes_dir: &Path, pack_id: RuntimePackId) -> PathBuf {
+    runtimes_dir.join(pack_id.subdir())
+}
+
+fn read_marker(dir: &Path) -> Option<RuntimeMarker> {
+    let raw = std::fs::read_to_string(dir.join(RUNTIME_MARKER_FILE)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_marker(dir: &Path, marker: &RuntimeMarker) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create runtime directory '{}': {e}", dir.display()))?;
+    let json = serde_json::to_string_pretty(marker)
+        .map_err(|e| format!("Failed to serialize runtime marker: {e}"))?;
+    std::fs::write(dir.join(RUNTIME_MARKER_FILE), json)
+        .map_err(|e| format!("Failed to write {}: {e}", RUNTIME_MARKER_FILE))
+}
+
+fn is_whisper_cli_filename(name: &str) -> bool {
+    let n = name.to_lowercase();
+    #[cfg(target_os = "windows")]
+    {
+        matches!(n.as_str(), "whisper-cli.exe" | "main.exe" | "whisper.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        matches!(n.as_str(), "whisper-cli" | "whisper")
+    }
+}
+
+fn is_onnx_dylib_filename(name: &str) -> bool {
+    let n = name.to_lowercase();
+    #[cfg(target_os = "windows")]
+    {
+        n == "onnxruntime.dll"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        n == "libonnxruntime.dylib"
+            || (n.starts_with("libonnxruntime.") && n.ends_with(".dylib"))
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        n == "libonnxruntime.so" || n.starts_with("libonnxruntime.so.")
+    }
+}
+
+fn is_primary_file_for_pack(pack_id: RuntimePackId, filename: &str) -> bool {
+    match pack_id.backend() {
+        "whisper" => is_whisper_cli_filename(filename),
+        _ => is_onnx_dylib_filename(filename),
+    }
+}
+
+/// Recursively walks up to `max_depth` levels looking for a matching primary binary/library.
+fn find_primary_file_in_dir(dir: &Path, pack_id: RuntimePackId, max_depth: usize) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
+    let mut fallback: Option<PathBuf> = None;
+    while let Some((cur, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if is_primary_file_for_pack(pack_id, name) {
+                        // Prefer exact canonical name (`whisper-cli` or `onnxruntime.dll`).
+                        let lower = name.to_lowercase();
+                        if lower.starts_with("whisper-cli")
+                            || lower == "onnxruntime.dll"
+                            || lower == "libonnxruntime.so"
+                            || lower == "libonnxruntime.dylib"
+                        {
+                            return Some(path);
+                        }
+                        if fallback.is_none() {
+                            fallback = Some(path);
+                        }
+                    }
+                }
+            } else if path.is_dir() && depth < max_depth {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    fallback
+}
+
+/// Collects relative paths for marker verification (capped so huge CUDA dirs stay snappy).
+fn collect_relative_files(root: &Path, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if fname == RUNTIME_MARKER_FILE {
+                    continue;
+                }
+                if let Ok(rel) = p.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                    if out.len() >= limit {
+                        return out;
+                    }
+                }
+            } else if p.is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn dir_total_size_bytes(dir: &Path) -> u64 {
+    if !dir.is_dir() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+            } else if p.is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    total
+}
+
+fn find_in_system_path(pack_id: RuntimePackId) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if let Some(found) = find_primary_file_in_dir(&dir, pack_id, 0) {
+            return Some(found);
+        }
+    }
+    #[cfg(unix)]
+    {
+        for extra in ["/usr/local/lib", "/usr/lib", "/opt/homebrew/lib", "/usr/local/bin", "/opt/homebrew/bin"] {
+            if let Some(found) = find_primary_file_in_dir(Path::new(extra), pack_id, 0) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn inspect_single_pack(
+    runtimes_dir: &Path,
+    pack_id: RuntimePackId,
+    mode: RuntimeResolutionMode,
+    embedded_whisper: bool,
+    embedded_onnx: bool,
+) -> RuntimePackInfo {
+    let target_dir = pack_dir(runtimes_dir, pack_id);
+    let embedded = match pack_id.backend() {
+        "whisper" => embedded_whisper,
+        _ => embedded_onnx,
+    };
+
+    let check_app = matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto);
+    let check_system = matches!(mode, RuntimeResolutionMode::System | RuntimeResolutionMode::Auto);
+
+    let state = if embedded {
+        RuntimePackState::Embedded
+    } else if check_app {
+        if let Some(marker) = read_marker(&target_dir) {
+            let primary_path = target_dir.join(&marker.primary_file);
+            if primary_path.is_file() {
+                let bytes = if marker.size_bytes > 0 {
+                    marker.size_bytes
+                } else {
+                    dir_total_size_bytes(&target_dir)
+                };
+                RuntimePackState::Installed {
+                    version: marker.version,
+                    path: target_dir.display().to_string(),
+                    primary_file: primary_path.display().to_string(),
+                    size_bytes: bytes,
+                    marker_verified: true,
+                }
+            } else {
+                RuntimePackState::MissingFiles {
+                    dir: target_dir.display().to_string(),
+                    reason: format!("Marker present, but '{}' is missing.", marker.primary_file),
+                }
+            }
+        } else if let Some(primary) = find_primary_file_in_dir(&target_dir, pack_id, 3) {
+            let bytes = dir_total_size_bytes(&target_dir);
+            RuntimePackState::Installed {
+                version: "untracked".into(),
+                path: target_dir.display().to_string(),
+                primary_file: primary.display().to_string(),
+                size_bytes: bytes,
+                marker_verified: false,
+            }
+        } else if check_system {
+            if let Some(sys_path) = find_in_system_path(pack_id) {
+                RuntimePackState::SystemDetected {
+                    version: "system".into(),
+                    path: sys_path.display().to_string(),
+                }
+            } else {
+                RuntimePackState::NotInstalled
+            }
+        } else {
+            RuntimePackState::NotInstalled
+        }
+    } else if check_system {
+        if let Some(sys_path) = find_in_system_path(pack_id) {
+            RuntimePackState::SystemDetected {
+                version: "system".into(),
+                path: sys_path.display().to_string(),
+            }
+        } else {
+            RuntimePackState::NotInstalled
+        }
+    } else {
+        RuntimePackState::NotInstalled
+    };
+
+    let (installed, version, size_bytes, primary_file, disp_path) = match &state {
+        RuntimePackState::Installed {
+            version,
+            path,
+            primary_file,
+            size_bytes,
+            ..
+        } => (
+            true,
+            Some(version.clone()),
+            *size_bytes,
+            Some(primary_file.clone()),
+            path.clone(),
+        ),
+        RuntimePackState::SystemDetected { version, path } => (
+            true,
+            Some(version.clone()),
+            0,
+            Some(path.clone()),
+            path.clone(),
+        ),
+        RuntimePackState::Embedded => (
+            true,
+            Some("embedded".into()),
+            0,
+            None,
+            target_dir.display().to_string(),
+        ),
+        RuntimePackState::MissingFiles { dir, .. } => (false, None, 0, None, dir.clone()),
+        RuntimePackState::NotInstalled => (false, None, 0, None, target_dir.display().to_string()),
+    };
+
+    RuntimePackInfo {
+        id: pack_id.as_str().into(),
+        name: pack_id.display_name().into(),
+        backend: pack_id.backend().into(),
+        device_label: pack_id.device_label().into(),
+        subdir: pack_id.subdir().into(),
+        approx_size_mb: pack_id.approx_size_mb(),
+        installed,
+        ready: state.is_ready(),
+        version,
+        size_bytes,
+        path: disp_path,
+        primary_file,
+        source_page_url: pack_id.release_page_url().into(),
+        description: pack_id.description().into(),
+        state,
+    }
+}
+
+/// Inspects all 5 managed runtime packs with full awareness of resolution mode and embedded Cargo features.
+pub fn inspect_runtime_packs_full(
+    runtimes_dir: &Path,
+    mode: RuntimeResolutionMode,
+    embedded_whisper: bool,
+    embedded_onnx: bool,
+) -> Vec<RuntimePackInfo> {
+    RuntimePackId::all()
+        .iter()
+        .map(|&id| inspect_single_pack(runtimes_dir, id, mode, embedded_whisper, embedded_onnx))
+        .collect()
+}
+
+pub fn inspect_runtime_packs_with_mode(
+    runtimes_dir: &Path,
+    mode: RuntimeResolutionMode,
+) -> Vec<RuntimePackInfo> {
+    inspect_runtime_packs_full(runtimes_dir, mode, false, false)
+}
+
+/// Default inspection helper (`AppOnly`, no embedded assumptions).
+pub fn inspect_runtime_packs(runtimes_dir: &Path) -> Vec<RuntimePackInfo> {
+    inspect_runtime_packs_with_mode(runtimes_dir, RuntimeResolutionMode::AppOnly)
+}
+
+/// Verifies a single pack on disk and returns its fresh status record.
+pub fn verify_runtime_pack(
+    pack_id: RuntimePackId,
+    runtimes_dir: &Path,
+    mode: RuntimeResolutionMode,
+    embedded_whisper: bool,
+    embedded_onnx: bool,
+) -> RuntimePackInfo {
+    inspect_single_pack(runtimes_dir, pack_id, mode, embedded_whisper, embedded_onnx)
+}
+
+/// Locates the best installed `whisper-cli` executable respecting `mode` and GPU preference.
+/// Also checks legacy `{runtimes_dir}/whisper/` for manually dropped binaries.
+pub fn find_managed_whisper_cli(
+    runtimes_dir: &Path,
+    mode: RuntimeResolutionMode,
+    prefer_gpu: bool,
+) -> Option<(PathBuf, String)> {
+    let order = if prefer_gpu {
+        [
+            RuntimePackId::WhisperCuda,
+            RuntimePackId::WhisperVulkan,
+            RuntimePackId::WhisperCpu,
+        ]
+    } else {
+        [
+            RuntimePackId::WhisperCpu,
+            RuntimePackId::WhisperVulkan,
+            RuntimePackId::WhisperCuda,
+        ]
+    };
+
+    if matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto) {
+        for pid in order {
+            let dir = pack_dir(runtimes_dir, pid);
+            if let Some(marker) = read_marker(&dir) {
+                let p = dir.join(&marker.primary_file);
+                if p.is_file() {
+                    return Some((p, pid.device_label().into()));
+                }
+            } else if let Some(p) = find_primary_file_in_dir(&dir, pid, 3) {
+                return Some((p, pid.device_label().into()));
+            }
+        }
+        // Legacy flat folder fallback: `{runtimes_dir}/whisper/`
+        if let Some(p) = find_primary_file_in_dir(&runtimes_dir.join("whisper"), RuntimePackId::WhisperCpu, 1) {
+            return Some((p, "Local".into()));
+        }
+    }
+
+    if matches!(mode, RuntimeResolutionMode::Auto | RuntimeResolutionMode::System) {
+        if let Some(p) = find_in_system_path(RuntimePackId::WhisperCpu) {
+            return Some((p, "System".into()));
+        }
+    }
+
+    None
+}
+
+/// Locates the best installed `onnxruntime` dynamic library respecting `mode` and GPU preference.
+pub fn find_managed_onnx_dylib(
+    runtimes_dir: &Path,
+    mode: RuntimeResolutionMode,
+    prefer_gpu: bool,
+) -> Option<(PathBuf, String)> {
+    let order = if prefer_gpu {
+        [RuntimePackId::OnnxGpu, RuntimePackId::OnnxCpu]
+    } else {
+        [RuntimePackId::OnnxCpu, RuntimePackId::OnnxGpu]
+    };
+
+    if matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto) {
+        for pid in order {
+            let dir = pack_dir(runtimes_dir, pid);
+            if let Some(marker) = read_marker(&dir) {
+                let p = dir.join(&marker.primary_file);
+                if p.is_file() {
+                    return Some((p, pid.device_label().into()));
+                }
+            } else if let Some(p) = find_primary_file_in_dir(&dir, pid, 3) {
+                return Some((p, pid.device_label().into()));
+            }
+        }
+        // Legacy flat folder fallback: `{runtimes_dir}/onnx/`
+        if let Some(p) = find_primary_file_in_dir(&runtimes_dir.join("onnx"), RuntimePackId::OnnxCpu, 2) {
+            return Some((p, "Local".into()));
+        }
+    }
+
+    if matches!(mode, RuntimeResolutionMode::Auto | RuntimeResolutionMode::System) {
+        if let Some(p) = find_in_system_path(RuntimePackId::OnnxCpu) {
+            return Some((p, "System".into()));
+        }
+    }
+
+    None
+}
+
+/// Pure asset matcher selecting the right official GitHub release archive for OS/CPU architecture.
+pub fn select_release_asset_for_platform(
+    pack_id: RuntimePackId,
+    assets: &[GitHubAsset],
+    os: &str,
+    arch: &str,
+) -> Option<(String, String, u64)> {
+    let matches_all = |name: &str, needles: &[&str]| -> bool {
+        let lower = name.to_lowercase();
+        needles.iter().all(|n| lower.contains(n))
+    };
+
+    let found = match (pack_id, os, arch) {
+        (RuntimePackId::WhisperCpu, "windows", "x86_64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            l == "whisper-bin-x64.zip"
+                || (l.starts_with("whisper-bin-")
+                    && l.ends_with("x64.zip")
+                    && !l.contains("cublas")
+                    && !l.contains("cuda")
+                    && !l.contains("vulkan")
+                    && !l.contains("blas"))
+        }),
+        (RuntimePackId::WhisperCuda, "windows", "x86_64") => assets
+            .iter()
+            .find(|a| {
+                matches_all(&a.name, &["cublas", "12", "x64", ".zip"])
+                    || matches_all(&a.name, &["cuda", "12", "x64", ".zip"])
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    matches_all(&a.name, &["cublas", "x64", ".zip"])
+                        || matches_all(&a.name, &["cuda", "x64", ".zip"])
+                })
+            }),
+        (RuntimePackId::WhisperVulkan, "windows", "x86_64") => assets.iter().find(|a| {
+            matches_all(&a.name, &["vulkan", "x64", ".zip"])
+                || matches_all(&a.name, &["vulkan", "win", ".zip"])
+        }),
+        (RuntimePackId::OnnxCpu, "windows", "x86_64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            l.starts_with("onnxruntime-win-x64-") && !l.contains("-gpu-") && l.ends_with(".zip")
+        }),
+        (RuntimePackId::OnnxGpu, "windows", "x86_64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            l.starts_with("onnxruntime-win-x64-gpu-") && l.ends_with(".zip")
+        }),
+        (RuntimePackId::OnnxCpu, "linux", "x86_64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            l.starts_with("onnxruntime-linux-x64-")
+                && !l.contains("-gpu-")
+                && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
+        }),
+        (RuntimePackId::OnnxGpu, "linux", "x86_64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            l.starts_with("onnxruntime-linux-x64-gpu-")
+                && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
+        }),
+        (RuntimePackId::OnnxCpu, "linux", "aarch64") => assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            l.starts_with("onnxruntime-linux-aarch64-")
+                && !l.contains("-gpu-")
+                && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
+        }),
+        (RuntimePackId::OnnxCpu | RuntimePackId::OnnxGpu, "macos", "aarch64") => {
+            assets.iter().find(|a| {
+                let l = a.name.to_lowercase();
+                l.starts_with("onnxruntime-osx-arm64-")
+                    && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
+            })
+        }
+        (RuntimePackId::OnnxCpu | RuntimePackId::OnnxGpu, "macos", "x86_64") => {
+            assets.iter().find(|a| {
+                let l = a.name.to_lowercase();
+                l.starts_with("onnxruntime-osx-x86_64-")
+                    && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
+            })
+        }
+        _ => None,
+    };
+
+    found.map(|a| (a.name.clone(), a.browser_download_url.clone(), a.size))
+}
+
+fn safe_join(dest_root: &Path, entry_path: &Path) -> Result<PathBuf, String> {
+    let mut clean = PathBuf::new();
+    for comp in entry_path.components() {
+        match comp {
+            Component::Normal(c) => clean.push(c),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Blocked unsafe archive path: {}", entry_path.display()));
+            }
+        }
+    }
+    Ok(dest_root.join(clean))
+}
+
+fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive_path)
+        .map_err(|e| format!("Failed to open zip archive: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip archive: {e}"))?;
+    for i in 0..zip.len() {
+        let mut entry = zip
+            .by_index(i)
+            .map_err(|e| format!("Failed to read zip entry {i}: {e}"))?;
+        let Some(raw_name) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let out_path = safe_join(dest_dir, &raw_name)?;
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Failed to create dir '{}': {e}", out_path.display()))?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+            }
+            let mut out = std::fs::File::create(&out_path)
+                .map_err(|e| format!("Failed to create file '{}': {e}", out_path.display()))?;
+            io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Failed to extract '{}': {e}", out_path.display()))?;
+            #[cfg(unix)]
+            if let Some(mode) = entry.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(mode));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn extract_tar_gz_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive_path)
+        .map_err(|e| format!("Failed to open tarball: {e}"))?;
+    let dec = GzDecoder::new(file);
+    let mut archive = Archive::new(dec);
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("Failed to read tarball entries: {e}"))?;
+    for entry_res in entries {
+        let mut entry = entry_res.map_err(|e| format!("Tarball entry error: {e}"))?;
+        let rel = entry
+            .path()
+            .map_err(|e| format!("Invalid tar entry path: {e}"))?
+            .into_owned();
+        let out_path = safe_join(dest_dir, &rel)?;
+        if entry.header().entry_type().is_dir() {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Failed to create dir '{}': {e}", out_path.display()))?;
+        } else if entry.header().entry_type().is_file() {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+            }
+            entry
+                .unpack(&out_path)
+                .map_err(|e| format!("Failed to unpack '{}': {e}", out_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ensure_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(perms.mode() | 0o755);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+/// Copies a directory tree recursively (used by `import_runtime_folder`).
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("Failed to create dir '{}': {e}", dst.display()))?;
+    for entry in std::fs::read_dir(src)
+        .map_err(|e| format!("Failed to read folder '{}': {e}", src.display()))?
+    {
+        let entry = entry.map_err(|e| format!("Directory entry error: {e}"))?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            copy_dir_recursive(&sp, &dp)?;
+        } else if sp.is_file() {
+            std::fs::copy(&sp, &dp).map_err(|e| {
+                format!("Failed to copy '{}' -> '{}': {e}", sp.display(), dp.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Imports an already-downloaded/unpacked local folder into `{runtimes_dir}/{pack_subdir}` and writes `st-runtime.json`.
+pub fn import_runtime_folder(
+    pack_id: RuntimePackId,
+    runtimes_dir: &Path,
+    source_folder: &Path,
+) -> Result<RuntimeMarker, String> {
+    if !source_folder.is_dir() {
+        return Err(format!(
+            "Selected path is not a folder: {}",
+            source_folder.display()
+        ));
+    }
+    if find_primary_file_in_dir(source_folder, pack_id, 3).is_none() {
+        let expected = match pack_id.backend() {
+            "whisper" => "whisper-cli executable",
+            _ => "onnxruntime shared library (.dll / .so / .dylib)",
+        };
+        return Err(format!(
+            "Could not find a {expected} inside '{}'.",
+            source_folder.display()
+        ));
+    }
+
+    let dest = pack_dir(runtimes_dir, pack_id);
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)
+            .map_err(|e| format!("Failed to clear old pack folder: {e}"))?;
+    }
+    copy_dir_recursive(source_folder, &dest)?;
+
+    let primary_abs = find_primary_file_in_dir(&dest, pack_id, 3)
+        .ok_or_else(|| "Primary runtime file missing after import.".to_string())?;
+    #[cfg(unix)]
+    if pack_id.backend() == "whisper" {
+        ensure_executable(&primary_abs);
+    }
+
+    let rel_primary = primary_abs
+        .strip_prefix(&dest)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| {
+            primary_abs
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+    let marker = RuntimeMarker {
+        pack_id: pack_id.as_str().into(),
+        version: "local-import".into(),
+        backend: pack_id.backend().into(),
+        device: pack_id.device_label().into(),
+        installed_at: Utc::now().to_rfc3339(),
+        source_url: source_folder.display().to_string(),
+        primary_file: rel_primary,
+        files: collect_relative_files(&dest, 128),
+        size_bytes: dir_total_size_bytes(&dest),
+    };
+    write_marker(&dest, &marker)?;
+    Ok(marker)
+}
+
+/// Safely removes an installed managed runtime pack directory and returns freed bytes.
+pub fn uninstall_runtime_pack(pack_id: RuntimePackId, runtimes_dir: &Path) -> Result<u64, String> {
+    let target = pack_dir(runtimes_dir, pack_id);
+    if !target.exists() {
+        return Ok(0);
+    }
+    if !target.starts_with(runtimes_dir) {
+        return Err("Refusing to remove path outside configured runtimes directory.".into());
+    }
+    let freed = dir_total_size_bytes(&target);
+    std::fs::remove_dir_all(&target)
+        .map_err(|e| format!("Failed to remove '{}': {e}", target.display()))?;
+    Ok(freed)
+}
+
+/// Downloads, extracts, verifies, and registers a managed runtime pack asynchronously.
+pub async fn install_runtime_pack(
+    pack_id: RuntimePackId,
+    runtimes_dir: PathBuf,
+    custom_url: Option<String>,
+    proxy_url: Option<String>,
+    cancel: CancellationToken,
+    tx: mpsc::UnboundedSender<RuntimeInstallEvent>,
+) -> Result<RuntimeMarker, String> {
+    let emit_log = |msg: String| {
+        let _ = tx.send(RuntimeInstallEvent::Log(msg));
+    };
+
+    let mut client_builder = reqwest::Client::builder()
+        .user_agent("SpeechTranslate-v2/2.0")
+        .connect_timeout(Duration::from_secs(20));
+    if let Some(ref p) = proxy_url {
+        if !p.trim().is_empty() {
+            let proxy = reqwest::Proxy::all(p.trim())
+                .map_err(|e| format!("Invalid proxy URL '{p}': {e}"))?;
+            client_builder = client_builder.proxy(proxy);
+            emit_log(format!("Using configured proxy for download."));
+        }
+    }
+    let client = client_builder
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let (asset_name, download_url, version_tag, expected_size) = if let Some(url) =
+        custom_url.filter(|u| !u.trim().is_empty())
+    {
+        let trimmed = url.trim().to_string();
+        let fname = trimmed
+            .rsplit('/')
+            .next()
+            .unwrap_or("runtime.zip")
+            .split('?')
+            .next()
+            .unwrap_or("runtime.zip")
+            .to_string();
+        emit_log(format!("Using custom runtime archive URL: {fname}"));
+        (fname, trimmed, "custom".to_string(), None)
+    } else {
+        let api_url = format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            pack_id.release_repo()
+        );
+        emit_log(format!("Checking latest release from {}...", pack_id.release_repo()));
+        let resp = client
+            .get(&api_url)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to query GitHub Releases: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "GitHub Releases API returned HTTP {} for {}",
+                resp.status(),
+                pack_id.release_repo()
+            ));
+        }
+        let release: GitHubRelease = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        let Some((name, url, sz)) =
+            select_release_asset_for_platform(pack_id, &release.assets, os, arch)
+        else {
+            return Err(format!(
+                "No prebuilt {} archive found in {} {} for {}/{}. Use 'Import Folder...' with a local build or switch Runtime Resolution Mode to 'Auto (App then System)'.",
+                pack_id.display_name(),
+                pack_id.release_repo(),
+                release.tag_name,
+                os,
+                arch
+            ));
+        };
+        emit_log(format!(
+            "Selected release asset {} ({}, {:.1} MB).",
+            name,
+            release.tag_name,
+            sz as f64 / (1024.0 * 1024.0)
+        ));
+        (name, url, release.tag_name, if sz > 0 { Some(sz) } else { None })
+    };
+
+    if cancel.is_cancelled() {
+        let _ = tx.send(RuntimeInstallEvent::Cancelled);
+        return Err("Cancelled".into());
+    }
+
+    let tmp_dir = runtimes_dir.join(".tmp");
+    std::fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("Failed to create temp dir '{}': {e}", tmp_dir.display()))?;
+    let archive_path = tmp_dir.join(format!("{}-{}-{}", pack_id.as_str(), Uuid::new_v4(), asset_name));
+
+    let resp = client
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(|e| format!("Download request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download failed with HTTP {}", resp.status()));
+    }
+    let total_bytes = resp.content_length().or(expected_size);
+    let mut out_file = tokio::fs::File::create(&archive_path)
+        .await
+        .map_err(|e| format!("Failed to create temp archive: {e}"))?;
+
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let started = Instant::now();
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    let _ = tx.send(RuntimeInstallEvent::Progress(RuntimeInstallProgress {
+        pack_id: pack_id.as_str().into(),
+        filename: asset_name.clone(),
+        downloaded_bytes: 0,
+        total_bytes,
+        speed_bps: 0,
+        elapsed_secs: 0,
+        eta_secs: None,
+    }));
+
+    while let Some(chunk_res) = stream.next().await {
+        if cancel.is_cancelled() {
+            drop(out_file);
+            let _ = std::fs::remove_file(&archive_path);
+            emit_log("Runtime download cancelled.".into());
+            let _ = tx.send(RuntimeInstallEvent::Cancelled);
+            return Err("Cancelled".into());
+        }
+        let chunk = chunk_res.map_err(|e| {
+            let _ = std::fs::remove_file(&archive_path);
+            format!("Download stream error: {e}")
+        })?;
+        out_file.write_all(&chunk).await.map_err(|e| {
+            let _ = std::fs::remove_file(&archive_path);
+            format!("Disk write error: {e}")
+        })?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            let elapsed = started.elapsed();
+            let secs = elapsed.as_secs_f64().max(0.05);
+            let speed_bps = (downloaded as f64 / secs) as u64;
+            let eta_secs = total_bytes.and_then(|tot| {
+                if speed_bps > 0 && tot > downloaded {
+                    Some((tot - downloaded) / speed_bps)
+                } else {
+                    None
+                }
+            });
+            let _ = tx.send(RuntimeInstallEvent::Progress(RuntimeInstallProgress {
+                pack_id: pack_id.as_str().into(),
+                filename: asset_name.clone(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                speed_bps,
+                elapsed_secs: elapsed.as_secs(),
+                eta_secs,
+            }));
+            last_emit = Instant::now();
+        }
+    }
+    out_file
+        .flush()
+        .await
+        .map_err(|e| format!("Failed to flush archive: {e}"))?;
+    drop(out_file);
+
+    emit_log(format!(
+        "Downloaded {:.1} MB. Extracting archive...",
+        downloaded as f64 / (1024.0 * 1024.0)
+    ));
+
+    let dest = pack_dir(&runtimes_dir, pack_id);
+    let staging = tmp_dir.join(format!("extract-{}", Uuid::new_v4()));
+    let arch_clone = archive_path.clone();
+    let stage_clone = staging.clone();
+    let lower_name = asset_name.to_lowercase();
+
+    let extract_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        std::fs::create_dir_all(&stage_clone)
+            .map_err(|e| format!("Failed to create staging dir: {e}"))?;
+        if lower_name.ends_with(".zip") {
+            extract_zip_archive(&arch_clone, &stage_clone)
+        } else if lower_name.ends_with(".tgz") || lower_name.ends_with(".tar.gz") {
+            extract_tar_gz_archive(&arch_clone, &stage_clone)
+        } else {
+            Err(format!("Unsupported archive format: {lower_name} (expected .zip, .tgz, or .tar.gz)"))
+        }
+    })
+    .await
+    .map_err(|e| format!("Extraction task panicked: {e}"))?;
+
+    let _ = std::fs::remove_file(&archive_path);
+    if let Err(e) = extract_res {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    if find_primary_file_in_dir(&staging, pack_id, 4).is_none() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!(
+            "Archive extracted cleanly, but no matching binary/library for {} was found inside.",
+            pack_id.display_name()
+        ));
+    }
+
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)
+            .map_err(|e| format!("Failed to replace existing pack folder: {e}"))?;
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create parent runtime dir: {e}"))?;
+    }
+    if let Err(_) = std::fs::rename(&staging, &dest) {
+        copy_dir_recursive(&staging, &dest)?;
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+
+    let primary_abs = find_primary_file_in_dir(&dest, pack_id, 4)
+        .ok_or_else(|| "Primary runtime file missing after move.".to_string())?;
+    #[cfg(unix)]
+    if pack_id.backend() == "whisper" {
+        ensure_executable(&primary_abs);
+    }
+
+    let rel_primary = primary_abs
+        .strip_prefix(&dest)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let marker = RuntimeMarker {
+        pack_id: pack_id.as_str().into(),
+        version: version_tag,
+        backend: pack_id.backend().into(),
+        device: pack_id.device_label().into(),
+        installed_at: Utc::now().to_rfc3339(),
+        source_url: download_url,
+        primary_file: rel_primary,
+        files: collect_relative_files(&dest, 128),
+        size_bytes: dir_total_size_bytes(&dest),
+    };
+    write_marker(&dest, &marker)?;
+
+    let _ = tx.send(RuntimeInstallEvent::Progress(RuntimeInstallProgress {
+        pack_id: pack_id.as_str().into(),
+        filename: asset_name,
+        downloaded_bytes: downloaded,
+        total_bytes: Some(downloaded),
+        speed_bps: 0,
+        elapsed_secs: started.elapsed().as_secs(),
+        eta_secs: Some(0),
+    }));
+    emit_log(format!(
+        "Installed {} ({}) into {}.",
+        pack_id.display_name(),
+        marker.version,
+        dest.display()
+    ));
+    let _ = tx.send(RuntimeInstallEvent::Completed(marker.clone()));
+    Ok(marker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_rt_dir() -> PathBuf {
+        let p = std::env::temp_dir().join(format!("st-rt-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn marker_roundtrip_and_missing_file_detection() {
+        let dir = temp_rt_dir();
+        let packs_empty = inspect_runtime_packs_full(&dir, RuntimeResolutionMode::AppOnly, false, false);
+        assert_eq!(packs_empty.len(), 5);
+        assert!(packs_empty.iter().all(|p| !p.ready));
+
+        // Write a marker referencing a missing executable -> MissingFiles
+        let pdir = pack_dir(&dir, RuntimePackId::WhisperCpu);
+        let exe_name = if cfg!(target_os = "windows") {
+            "whisper-cli.exe"
+        } else {
+            "whisper-cli"
+        };
+        let marker = RuntimeMarker {
+            pack_id: "whisper-cpu".into(),
+            version: "v1.7.5".into(),
+            backend: "whisper".into(),
+            device: "CPU".into(),
+            installed_at: "2026-12-19T00:00:00Z".into(),
+            source_url: "https://example.invalid/whisper.zip".into(),
+            primary_file: exe_name.into(),
+            files: vec![exe_name.into()],
+            size_bytes: 1234,
+        };
+        write_marker(&pdir, &marker).unwrap();
+        let miss = verify_runtime_pack(
+            RuntimePackId::WhisperCpu,
+            &dir,
+            RuntimeResolutionMode::AppOnly,
+            false,
+            false,
+        );
+        assert!(!miss.ready);
+        assert!(matches!(miss.state, RuntimePackState::MissingFiles { .. }));
+
+        // Create primary binary -> Installed & discoverable
+        std::fs::write(pdir.join(exe_name), b"dummy").unwrap();
+        let ok = verify_runtime_pack(
+            RuntimePackId::WhisperCpu,
+            &dir,
+            RuntimeResolutionMode::AppOnly,
+            false,
+            false,
+        );
+        assert!(ok.ready);
+        assert_eq!(ok.version.as_deref(), Some("v1.7.5"));
+        assert!(find_managed_whisper_cli(&dir, RuntimeResolutionMode::AppOnly, false).is_some());
+        assert!(find_managed_whisper_cli(&dir, RuntimeResolutionMode::System, false).is_none());
+
+        // Uninstall cleanly removes folder
+        let freed = uninstall_runtime_pack(RuntimePackId::WhisperCpu, &dir).unwrap();
+        assert!(freed > 0);
+        assert!(!pdir.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_runtime_folder_and_asset_matcher() {
+        let dir = temp_rt_dir();
+        let src = temp_rt_dir();
+        let lib_name = if cfg!(target_os = "windows") {
+            "onnxruntime.dll"
+        } else if cfg!(target_os = "macos") {
+            "libonnxruntime.dylib"
+        } else {
+            "libonnxruntime.so"
+        };
+        std::fs::write(src.join(lib_name), b"onnx-stub").unwrap();
+        let marker = import_runtime_folder(RuntimePackId::OnnxCpu, &dir, &src).unwrap();
+        assert_eq!(marker.version, "local-import");
+        assert!(find_managed_onnx_dylib(&dir, RuntimeResolutionMode::AppOnly, false).is_some());
+
+        let assets = vec![
+            GitHubAsset {
+                name: "whisper-bin-x64.zip".into(),
+                browser_download_url: "https://example/w-cpu.zip".into(),
+                size: 10,
+            },
+            GitHubAsset {
+                name: "whisper-cublas-12.4.0-bin-x64.zip".into(),
+                browser_download_url: "https://example/w-cuda.zip".into(),
+                size: 20,
+            },
+            GitHubAsset {
+                name: "onnxruntime-win-x64-1.20.1.zip".into(),
+                browser_download_url: "https://example/ort-cpu.zip".into(),
+                size: 30,
+            },
+            GitHubAsset {
+                name: "onnxruntime-win-x64-gpu-1.20.1.zip".into(),
+                browser_download_url: "https://example/ort-gpu.zip".into(),
+                size: 40,
+            },
+        ];
+        assert_eq!(
+            select_release_asset_for_platform(RuntimePackId::WhisperCpu, &assets, "windows", "x86_64")
+                .map(|x| x.0),
+            Some("whisper-bin-x64.zip".into())
+        );
+        assert_eq!(
+            select_release_asset_for_platform(RuntimePackId::WhisperCuda, &assets, "windows", "x86_64")
+                .map(|x| x.0),
+            Some("whisper-cublas-12.4.0-bin-x64.zip".into())
+        );
+        assert_eq!(
+            select_release_asset_for_platform(RuntimePackId::OnnxCpu, &assets, "windows", "x86_64")
+                .map(|x| x.0),
+            Some("onnxruntime-win-x64-1.20.1.zip".into())
+        );
+        assert_eq!(
+            select_release_asset_for_platform(RuntimePackId::OnnxGpu, &assets, "windows", "x86_64")
+                .map(|x| x.0),
+            Some("onnxruntime-win-x64-gpu-1.20.1.zip".into())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src);
+    }
+}

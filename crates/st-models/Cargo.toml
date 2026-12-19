@@ -18,6 +18,10 @@ sysinfo.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+flate2.workspace = true
+tar.workspace = true
+zip.workspace = true
+uuid.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

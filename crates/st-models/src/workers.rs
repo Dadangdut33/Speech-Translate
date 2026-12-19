@@ -33,65 +33,6 @@ impl WorkerRole {
     }
 }
 
-/// Optional on-demand native runtime pack living under `{base_dir}/runtimes/{subdir}/`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RuntimePackInfo {
-    pub id: String,
-    pub name: String,
-    pub subdir: String,
-    pub approx_size_mb: u32,
-    pub installed: bool,
-    pub path: String,
-    pub description: String,
-}
-
-pub fn inspect_runtime_packs(runtimes_dir: &Path) -> Vec<RuntimePackInfo> {
-    let whisper_dir = runtimes_dir.join("whisper");
-    let onnx_dir = runtimes_dir.join("onnx");
-
-    let has_any_lib = |dir: &Path| -> bool {
-        std::fs::read_dir(dir)
-            .ok()
-            .map(|rd| {
-                rd.flatten().any(|e| {
-                    let n = e.file_name().to_string_lossy().to_lowercase();
-                    n.ends_with(".dll") || n.ends_with(".so") || n.ends_with(".dylib")
-                })
-            })
-            .unwrap_or(false)
-    };
-
-    vec![
-        RuntimePackInfo {
-            id: "whisper-vulkan-builtin".into(),
-            name: "whisper.cpp (CPU + Vulkan Built-in)".into(),
-            subdir: "whisper".into(),
-            approx_size_mb: 5,
-            installed: true,
-            path: whisper_dir.display().to_string(),
-            description: "Built-in lightweight GGML engine supporting CPU and cross-vendor Vulkan GPU acceleration.".into(),
-        },
-        RuntimePackInfo {
-            id: "whisper-cuda-pack".into(),
-            name: "whisper.cpp CUDA Acceleration Pack".into(),
-            subdir: "whisper".into(),
-            approx_size_mb: 180,
-            installed: has_any_lib(&whisper_dir),
-            path: whisper_dir.display().to_string(),
-            description: "Optional NVIDIA CUDA shared libraries (cuBLAS / cudart) for maximum RTX throughput.".into(),
-        },
-        RuntimePackInfo {
-            id: "onnxruntime-pack".into(),
-            name: "ONNX Runtime (Parakeet / SenseVoice / Kokoro / Pyannote)".into(),
-            subdir: "onnx".into(),
-            approx_size_mb: 210,
-            installed: has_any_lib(&onnx_dir),
-            path: onnx_dir.display().to_string(),
-            description: "Shared ONNX Runtime libraries for multi-model ASR, VAD, forced alignment, diarization, and neural TTS.".into(),
-        },
-    ]
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct MemorySample {
     pub app_ram_mb: f32,
@@ -412,7 +353,7 @@ mod tests {
         assert!(snap.app_pid > 0);
         assert!(snap.app_ram_mb > 0.0);
         assert!(unloaded.is_empty());
-        let packs = inspect_runtime_packs(Path::new("."));
-        assert_eq!(packs.len(), 3);
+        let packs = crate::runtimes::inspect_runtime_packs(Path::new("."));
+        assert_eq!(packs.len(), 5);
     }
 }
