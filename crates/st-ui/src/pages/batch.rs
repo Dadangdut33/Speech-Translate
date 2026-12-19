@@ -1502,7 +1502,7 @@ fn project_menu(
     DropdownPopupWindow::open(
         st.clone(),
         DropdownRequest {
-            screen_origin: popup_anchor_below_click(win, pos, 220.0),
+            screen_origin: crate::dropdown_window::popup_at_pointer(win, pos),
             width: 220.0,
             max_height: 360.0,
             searchable: false,

@@ -2487,22 +2487,26 @@ impl Render for SpeechTranslateApp {
                                                         .bg(t.accent),
                                                 )
                                             }),
-                                    ),
+                                    )
+                                    .child(div().flex().flex_col().gap(px(2.0)).mt(px(5.0)).pt(px(6.0))
+                                        .border_t_1().border_color(t.border_subtle)
+                                        .children([
+                                            ("editor", "Subtitle Editor", UiEvent::OpenSubtitleEditor),
+                                            ("gauge", "Quick Control", UiEvent::ToggleQuickControl),
+                                            ("overlay", "Floating Subtitles", UiEvent::ToggleOverlay),
+                                        ].into_iter().map(|(icon, label, event)| {
+                                            let button=div().id(label).h(px(34.0)).w_full().rounded(px(5.0))
+                                                .flex().items_center().justify_center().cursor_pointer()
+                                                .hover(move|d|d.bg(t.bg_control_hover))
+                                                .on_click(cx.listener(move |this, _, _, _| {
+                                                    let _=this.state.lock().ui_tx.send(event.clone());
+                                                }))
+                                                .child(fluent_icon(icon,16.0,t.text_secondary))
+                                                .when(show_rail_labels, |d|d.justify_start().px(px(10.0)).gap(px(10.0))
+                                                    .child(div().text_xs().whitespace_nowrap().text_color(t.text_secondary).child(label)));
+                                            if show_rail_labels {button} else {with_fluent_tooltip(button,t,label,false)}
+                                        }))),
                             )
-                            .child(div().flex().flex_col().gap(px(2.0)).pt(px(6.0))
-                                .border_t_1().border_color(t.border_subtle)
-                                .children([
-                                    ("editor", "Subtitle Editor", UiEvent::OpenSubtitleEditor),
-                                    ("pin", "Quick Control", UiEvent::ToggleQuickControl),
-                                    ("overlay", "Floating Subtitles", UiEvent::ToggleOverlay),
-                                ].into_iter().map(|(icon, label, event)| {
-                                    guarded_icon_btn(t, label, icon, false, ActionGuard::ready(label),
-                                        cx.listener(move |this, _, _, _| {
-                                            let _ = this.state.lock().ui_tx.send(event.clone());
-                                        }))
-                                        .when(show_rail_labels, |d| d.w_full().justify_start().px(px(9.0)).gap(px(10.0))
-                                            .child(div().text_xs().child(label)))
-                                })))
                             // Bottom-pinned About & Settings
                             .child(
                                 div()

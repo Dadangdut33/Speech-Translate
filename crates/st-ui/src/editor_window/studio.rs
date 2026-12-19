@@ -790,7 +790,7 @@ impl SubtitleEditorWindow {
         DropdownPopupWindow::open(
             st.clone(),
             DropdownRequest {
-                screen_origin: popup_anchor_below_click(w, pos, 230.0),
+                screen_origin: crate::dropdown_window::popup_at_pointer(w, pos),
                 width: 230.0,
                 max_height: 270.0,
                 searchable: false,

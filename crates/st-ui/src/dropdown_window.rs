@@ -163,8 +163,17 @@ pub fn popup_anchor_below_click(
     click_pos: Point<Pixels>,
     fallback_width: f32,
 ) -> Point<Pixels> {
-    let wid = window.window_handle().window_id();
-    let trigger = find_trigger_bounds_at(wid, click_pos);
+    let trigger = find_trigger_bounds_at(window.window_handle().window_id(), click_pos);
+    popup_anchor(window, click_pos, fallback_width, trigger)
+}
+
+/// A context menu starts at the pointer, even when it is inside another trigger.
+pub fn popup_at_pointer(window: &Window, pos: Point<Pixels>) -> Point<Pixels> {
+    popup_anchor(window, pos, 0.0, Some(Bounds::new(pos, size(px(0.),px(0.)))))
+}
+
+fn popup_anchor(window:&Window, click_pos:Point<Pixels>, fallback_width:f32, trigger:Option<Bounds<Pixels>>)->Point<Pixels>{
+    let offset=if fallback_width==0.0 { 2.0 } else { 18.0 };
 
     if let Some(m) = get_window_client_and_monitor_physical(window) {
         let (trig_x, trig_y, trig_w, trig_h) = if let Some(b) = trigger {
@@ -208,13 +217,13 @@ pub fn popup_anchor_below_click(
         )
     } else if let Some((wx, wy, _, _)) = get_window_screen_rect_logical(window) {
         let sx = wx + f32::from(click_pos.x) - fallback_width * 0.25;
-        let sy = wy + f32::from(click_pos.y) + 18.0;
+        let sy = wy + f32::from(click_pos.y) + offset;
         point(px(sx), px(sy))
     } else {
         let wb = window.bounds();
         point(
             wb.origin.x + click_pos.x - px(fallback_width * 0.25),
-            wb.origin.y + click_pos.y + px(18.0),
+            wb.origin.y + click_pos.y + px(offset),
         )
     }
 }
@@ -366,12 +375,15 @@ impl DropdownPopupWindow {
             req.width,
             avail_monitor_w.min(680.0),
         );
-        let raw_h = compute_ideal_popup_height(
+        let raw_h = if anchor.is_some_and(|a| a.trig_width_logical==0.0) {
+            // Rows are 16px high with 6px vertical padding, separated by 2px.
+            (req.options.len() as f32 * 30.0 + 10.0).min(req.max_height)
+        } else { compute_ideal_popup_height(
             &req.options,
             width,
             req.searchable,
             req.max_height.max(260.0),
-        );
+        ) };
         let initial_sel = req
             .options
             .iter()
