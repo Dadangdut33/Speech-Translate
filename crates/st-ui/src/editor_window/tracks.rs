@@ -38,10 +38,10 @@ pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
         ed.changed();
         return;
     }
-    if let Lane::Other(i) = lane {
-        if i >= ed.transcript.other_tracks.len() {
-            return;
-        }
+    if let Lane::Other(i) = lane
+        && i >= ed.transcript.other_tracks.len()
+    {
+        return;
     }
     if action == "remove" && ed.transcript.other_tracks.is_empty() {
         return;

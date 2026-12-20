@@ -368,7 +368,7 @@ impl SubtitleEditorWindow {
                 },
             )
         };
-        let bar = div()
+        div()
             .flex()
             .flex_col()
             .flex_shrink_0()
@@ -514,9 +514,7 @@ impl SubtitleEditorWindow {
                             .child("Save to Hub")
                             .on_click(cx.listener(|a, _, _, cx| a.prompt(Confirm::Save, cx))),
                     ),
-            );
-
-        bar
+            )
     }
 
     pub(super) fn workspace_switch(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {

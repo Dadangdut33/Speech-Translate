@@ -411,10 +411,12 @@ impl EditorState {
             self.player.pause();
             return;
         }
-        if self.playhead_ms>=self.duration_ms{self.playhead_ms=0;}
-        self.duration_ms=self.duration_ms.max(1000);
-        self.clock=Some(std::time::Instant::now());
-        if self.audio_loaded && !self.muted{
+        if self.playhead_ms >= self.duration_ms {
+            self.playhead_ms = 0;
+        }
+        self.duration_ms = self.duration_ms.max(1000);
+        self.clock = Some(std::time::Instant::now());
+        if self.audio_loaded && !self.muted {
             self.player.seek_ms(self.playhead_ms);
             self.player.play();
         }
@@ -443,7 +445,9 @@ impl EditorState {
     }
 
     pub fn dirty(&self) -> bool {
-        self.checkpoint.as_ref().is_some_and(|tr| tr != &self.transcript)
+        self.checkpoint
+            .as_ref()
+            .is_some_and(|tr| tr != &self.transcript)
     }
 
     pub fn remember_saved(&mut self) {
@@ -1418,7 +1422,9 @@ impl AppState {
     }
 
     pub fn load_history_session_into_editor(&mut self, session_id: &str) -> bool {
-        if self.defer_editor_open(EditorSource::History(session_id.into())) {return false;}
+        if self.defer_editor_open(EditorSource::History(session_id.into())) {
+            return false;
+        }
         let grouped = self.grouped_history_sessions();
         let Some((sess, entries)) = grouped.into_iter().find(|(s, _)| s.id == session_id) else {
             return false;
@@ -1588,7 +1594,9 @@ impl AppState {
     }
 
     pub fn open_media_project_in_editor(&mut self, project_id: &str) -> bool {
-        if self.defer_editor_open(EditorSource::Hub(project_id.into())) {return false;}
+        if self.defer_editor_open(EditorSource::Hub(project_id.into())) {
+            return false;
+        }
         let Some(mut proj) = self
             .media_projects
             .iter()
@@ -1701,7 +1709,7 @@ impl AppState {
                     let media = path.display().to_string();
                     if ed.transcript.media_path.as_ref() != Some(&media) {
                         ed.remember_saved();
-                        ed.transcript.media_path=Some(media);
+                        ed.transcript.media_path = Some(media);
                     }
                     ed.waveform_peaks=dec.peaks;
                     ed.duration_ms=dec.duration_ms.max(1000);
@@ -1717,11 +1725,22 @@ impl AppState {
     pub fn save_editor_snapshot(state: &Arc<Mutex<Self>>, tr: &Transcript) -> Result<(), String> {
         let (previous, dir, duration) = {
             let s = state.lock();
-            let previous = s.active_editor_project_id.as_ref().map(|id| {
-                s.media_projects.iter().find(|p| &p.id == id).cloned()
-                    .ok_or_else(|| "Project no longer exists.".to_owned())
-            }).transpose()?;
-            (previous, s.paths.exports_dir.join("projects"), s.editor.duration_ms)
+            let previous = s
+                .active_editor_project_id
+                .as_ref()
+                .map(|id| {
+                    s.media_projects
+                        .iter()
+                        .find(|p| &p.id == id)
+                        .cloned()
+                        .ok_or_else(|| "Project no longer exists.".to_owned())
+                })
+                .transpose()?;
+            (
+                previous,
+                s.paths.exports_dir.join("projects"),
+                s.editor.duration_ms,
+            )
         };
         let now = chrono::Utc::now().to_rfc3339();
         let mut project = previous.unwrap_or_else(|| MediaProject {
@@ -1729,19 +1748,29 @@ impl AppState {
             title: tr.title.clone(),
             source_lang: tr.source_language.clone(),
             target_lang: tr.target_language.clone(),
-            media_path: None, subtitle_json_path: None, exported_paths: vec![],
-            asr_engine: "Editor".into(), translator: tr.translator_id.clone(),
-            diarized: false, speaker_count: 0, cue_count: 0, duration_ms: 0,
-            favorite: false, status: MediaProjectStatus::Unreviewed,
-            tags: vec![], notes: String::new(), created_at: now.clone(),
-            updated_at: now.clone(), last_opened_at: None,
+            media_path: None,
+            subtitle_json_path: None,
+            exported_paths: vec![],
+            asr_engine: "Editor".into(),
+            translator: tr.translator_id.clone(),
+            diarized: false,
+            speaker_count: 0,
+            cue_count: 0,
+            duration_ms: 0,
+            favorite: false,
+            status: MediaProjectStatus::Unreviewed,
+            tags: vec![],
+            notes: String::new(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            last_opened_at: None,
         });
         let dest = dir.join(format!("{}.json", project.id));
         let temp = dest.with_extension("json.tmp");
         let raw = serde_json::to_vec_pretty(tr).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(&temp,raw))
-            .and_then(|_| std::fs::rename(&temp,&dest))
+            .and_then(|_| std::fs::write(&temp, raw))
+            .and_then(|_| std::fs::rename(&temp, &dest))
             .map_err(|e| e.to_string())?;
         project.subtitle_json_path = Some(dest.display().to_string());
         project.media_path = tr.media_path.clone();
@@ -1751,8 +1780,10 @@ impl AppState {
         project.duration_ms = duration;
         project.updated_at = now;
         let mut s = state.lock();
-        s.db.as_ref().ok_or("Hub database unavailable.")?
-            .upsert_media_project(&project).map_err(|e| e.to_string())?;
+        s.db.as_ref()
+            .ok_or("Hub database unavailable.")?
+            .upsert_media_project(&project)
+            .map_err(|e| e.to_string())?;
         s.active_editor_project_id = Some(project.id.clone());
         s.update_project_list(project);
         s.notify_ui();

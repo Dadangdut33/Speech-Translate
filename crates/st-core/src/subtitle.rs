@@ -218,16 +218,23 @@ fn render_ass(transcript: &Transcript, opts: &ExportOptions) -> String {
             .unwrap_or_default();
         let mut text = segment_display_text(transcript, seg, opts).replace('\n', "\\N");
         if let Some(c) = &seg.style {
-            let font: String = c.font.chars()
+            let font: String = c
+                .font
+                .chars()
                 .filter(|ch| !ch.is_control() && !matches!(ch, '{' | '}' | '\\'))
                 .take(100)
                 .collect();
             let bgr = (c.color & 0xffffff).swap_bytes() >> 8;
             let tags = format!(
                 r"{{\fn{}\fs{}\an{}\1c&H{bgr:06X}&\b{}\i{}\u{}\bord{}\shad{}}}",
-                font.trim(), c.size.clamp(8, 240), c.alignment.clamp(1, 9),
-                c.bold as u8, c.italic as u8, c.underline as u8,
-                c.outline.min(16), c.shadow.min(16)
+                font.trim(),
+                c.size.clamp(8, 240),
+                c.alignment.clamp(1, 9),
+                c.bold as u8,
+                c.italic as u8,
+                c.underline as u8,
+                c.outline.min(16),
+                c.shadow.min(16)
             );
             text.insert_str(0, &tags);
         }
@@ -433,7 +440,10 @@ mod tests {
         let mut t = Transcript::new("Demo", "en");
         let mut seg = Segment::new(0, 2000, "One two");
         seg.style = Some(crate::transcript::CueStyle {
-            alignment: 9, color: 0xfe9032, bold: true, ..Default::default()
+            alignment: 9,
+            color: 0xfe9032,
+            bold: true,
+            ..Default::default()
         });
         t.segments.push(seg);
         assert!(t.split_segment(0, 900));
@@ -441,8 +451,16 @@ mod tests {
         let json = export_transcript(&t, ExportFormat::Json, &opts).unwrap();
         let restored = Transcript::from_json_compat(&json).unwrap();
         let ass = export_transcript(&restored, ExportFormat::Ass, &opts).unwrap();
-        assert_eq!(ass.matches(r"{\fnSegoe UI\fs48\an9\1c&H3290FE&\b1\i0\u0\bord2\shad1}").count(), 2);
-        assert!(!export_transcript(&restored, ExportFormat::Srt, &opts).unwrap().contains(r"\fn"));
+        assert_eq!(
+            ass.matches(r"{\fnSegoe UI\fs48\an9\1c&H3290FE&\b1\i0\u0\bord2\shad1}")
+                .count(),
+            2
+        );
+        assert!(
+            !export_transcript(&restored, ExportFormat::Srt, &opts)
+                .unwrap()
+                .contains(r"\fn")
+        );
     }
 
     #[test]

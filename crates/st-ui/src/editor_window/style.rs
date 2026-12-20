@@ -74,7 +74,7 @@ impl SubtitleEditorWindow {
             .when((3..6).contains(&anchor), |d| d.justify_center())
             .when(anchor % 3 == 1, |d| d.items_center())
             .when(anchor % 3 == 2, |d| d.items_end())
-            .when(anchor % 3 == 0, |d| d.items_start())
+            .when(anchor.is_multiple_of(3), |d| d.items_start())
             .child(caption.child(text(rgb(style.color & 0xffffff))))
     }
 
@@ -188,32 +188,53 @@ impl SubtitleEditorWindow {
                     }))
             })));
         }
+        let font_picker = combo_trigger(t, c.font.clone(), false)
+            .w(px(198.))
+            .id("style-font")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                    let mut names = w.text_system().all_font_names();
+                    names.sort_unstable();
+                    names.dedup();
+                    let st = a.state.clone();
+                    DropdownPopupWindow::open(
+                        st.clone(),
+                        DropdownRequest {
+                            screen_origin: popup_anchor_below_click(w, e.position, 285.),
+                            width: 285.,
+                            max_height: 360.,
+                            searchable: true,
+                            options: names
+                                .iter()
+                                .map(|n| DropdownOption::simple(n, n, n == &current_font))
+                                .collect(),
+                            on_select: Arc::new(move |font| {
+                                let mut s = st.lock();
+                                let ed = &mut s.editor;
+                                if let Some(seg) = ed
+                                    .transcript
+                                    .segments
+                                    .get(i)
+                                    .filter(|_| ed.selected_index == Some(i))
+                                {
+                                    let mut style = seg.style.clone().unwrap_or_default();
+                                    style.font = font;
+                                    update_style(ed, Some(style), false);
+                                }
+                            }),
+                        },
+                        cx,
+                    );
+                }),
+            );
         content.child(row().child(section_label(t,"CUE STYLE")).child(div().text_color(t.accent).child(format!("{}    ·    Cue {}",tr.track_name,i+1))))
             .child(group_box(t).bg(t.bg_input).flex().flex_col().gap(px(12.))
                 .child(row()
-                    .child(combo_trigger(t,c.font.clone(),false).w(px(198.)).id("style-font")
-                        .on_mouse_down(MouseButton::Left,cx.listener(move|a,e:&MouseDownEvent,w,cx|{
-                            let mut names=w.text_system().all_font_names();
-                            names.sort_unstable();names.dedup();
-                            let st=a.state.clone();
-                            DropdownPopupWindow::open(st.clone(),DropdownRequest{
-                                screen_origin:popup_anchor_below_click(w,e.position,285.),
-                                width:285.,max_height:360.,searchable:true,
-                                options:names.iter().map(|n|DropdownOption::simple(n,n,n==&current_font)).collect(),
-                                on_select:Arc::new(move|font|{
-                                    let mut s=st.lock();
-                                    let ed=&mut s.editor;
-                                    if let Some(seg)=ed.transcript.segments.get(i).filter(|_|ed.selected_index==Some(i)){
-                                        let mut style=seg.style.clone().unwrap_or_default();
-                                        style.font=font;
-                                        update_style(ed,Some(style),false);
-                                    }
-                                }),
-                            },cx);
-                        })))
+                    .child(font_picker)
                     .children([("Bold",c.bold),("Italic",c.italic),("Underline",c.underline)].into_iter().map(|(label,on)|{
                         fluent_btn(t,on).id(label).child(label).on_click(cx.listener(move|a,_,_,cx|a.change_style(cx,|style|match label {
-                            "Bold"=>style.bold=!on,"Italic"=>style.italic=!on,_=>style.underline=!on,
+                            "Bold"=>style.bold = !on,"Italic"=>style.italic = !on,_=>style.underline = !on,
                         })))
                     })))
                 .child(row().child(div().w(px(82.)).text_color(t.text_secondary).child("Text color"))

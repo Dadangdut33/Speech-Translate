@@ -1190,7 +1190,7 @@ impl Render for SubtitleEditorWindow {
                                                                 "insert",
                                                                 None,
                                                             );
-                                                            this.lane=Lane::Subtitle;
+                                                            this.lane = Lane::Subtitle;
                                                             this.refresh_inputs(cx);
                                                             cx.notify();
                                                         }))

@@ -673,7 +673,11 @@ pub fn render_transcribe_page(
         let duration = {
             let s = app.state.lock();
             let cfg = &s.config.animations;
-            if cfg.sidebar_motion { cfg.duration_ms(185.0) } else { 0.0 }
+            if cfg.sidebar_motion {
+                cfg.duration_ms(185.0)
+            } else {
+                0.0
+            }
         };
         app.animator.live_drawer.animate_to(target, duration);
         cx.notify();
