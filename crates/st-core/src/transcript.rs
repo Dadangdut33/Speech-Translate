@@ -138,10 +138,16 @@ impl Segment {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SubtitleTrack {
+    #[serde(default = "translation_track")]
+    pub translation_name: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub segments: Vec<Segment>,
+}
+
+fn translation_track() -> String {
+    "Translation".into()
 }
 
 fn main_track() -> String {
@@ -153,6 +159,8 @@ fn main_track() -> String {
 pub struct Transcript {
     #[serde(default = "main_track")]
     pub track_name: String,
+    #[serde(default = "translation_track")]
+    pub translation_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_tracks: Vec<SubtitleTrack>,
     pub schema_version: u32,
@@ -186,6 +194,7 @@ impl Transcript {
     pub fn new(title: impl Into<String>, source_language: impl Into<String>) -> Self {
         Self {
             track_name: main_track(),
+            translation_name: translation_track(),
             other_tracks: Vec::new(),
             schema_version: Self::CURRENT_SCHEMA,
             id: Uuid::new_v4(),
@@ -204,12 +213,13 @@ impl Transcript {
     pub fn activate_track(&mut self, index: usize) {
         if let Some(track) = self.other_tracks.get_mut(index) {
             std::mem::swap(&mut self.track_name, &mut track.name);
+            std::mem::swap(&mut self.translation_name, &mut track.translation_name);
             std::mem::swap(&mut self.segments, &mut track.segments);
         }
     }
 
     pub fn add_track(&mut self, name: String, segments: Vec<Segment>) {
-        self.other_tracks.push(SubtitleTrack { name, segments });
+        self.other_tracks.push(SubtitleTrack { name, segments, translation_name: translation_track() });
         self.activate_track(self.other_tracks.len() - 1);
     }
 

@@ -47,6 +47,11 @@ pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
         return;
     }
     if action != "focus" && action != "manage" {
+        if action == "extract" && !ed.transcript.segments.iter().any(|s| s.translated_text.as_deref().is_some_and(|x| !x.trim().is_empty())) {
+            ed.message = "Add a translation before copying this track.".into();
+            ed.changed();
+            return;
+        }
         ed.push_undo();
     }
     let tr = &mut ed.transcript;
@@ -73,7 +78,7 @@ pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
                     Some(c)
                 })
                 .collect();
-            tr.add_track(format!("{} translation", tr.track_name), segs);
+            tr.add_track(format!("{} · {}", tr.track_name, tr.translation_name), segs);
         }
         _ => {}
     }
@@ -191,6 +196,7 @@ impl SubtitleEditorWindow {
                     }
                     _ => {
                         a.lane = lane;
+                        a.refresh_inputs(cx);
                     }
                 }
                 w.focus(&a.focus, cx);
@@ -228,6 +234,8 @@ impl SubtitleEditorWindow {
                     add(&format!("audio-{i}"), label, i == ed.audio_index);
                 }
             } else if lane == Lane::Translation {
+                add("focus", "Focus translation", self.lane == lane);
+                add("manage", "Manage translation…", false);
                 add("extract", "Copy to independent track", false);
             } else {
                 add("focus", "Focus track", lane == self.lane);
@@ -355,9 +363,12 @@ mod tests {
         let mut ed = EditorState::default();
         let mut seg = Segment::new(120, 630, "one");
         seg.translated_text = Some("uno".into());
+        ed.transcript.translation_name = "Spanish".into();
         ed.transcript.segments.push(seg);
         edit_track(&mut ed, Lane::Translation, "extract");
         assert_eq!(ed.transcript.segments[0].text, "uno");
+        assert_eq!(ed.transcript.track_name, "Original · Spanish");
+        assert_eq!(ed.transcript.other_tracks[0].translation_name, "Spanish");
         assert_eq!(ed.transcript.other_tracks[0].segments[0].text, "one");
         assert_eq!(Lane::at(105., 20., 1), Lane::Other(0));
         assert_eq!(Lane::at(124., 20., 1), Lane::Audio);

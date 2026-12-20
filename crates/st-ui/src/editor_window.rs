@@ -464,7 +464,7 @@ impl SubtitleEditorWindow {
     }
 
     fn select_cue(&mut self, idx: usize, cx: &mut Context<Self>) {
-        self.lane = Lane::Subtitle;
+        if self.lane != Lane::Translation { self.lane = Lane::Subtitle; }
         self.select_cue_opt_seek(idx, true, cx);
     }
 }
@@ -1202,8 +1202,11 @@ impl Render for SubtitleEditorWindow {
                                                     cx,
                                                 ),
                                             )
-                                            .child(self.text_input.clone())
-                                            .child(self.tl_input.clone()),
+                                            .children([(Lane::Subtitle,"editor",self.text_input.clone()),(Lane::Translation,"translate",self.tl_input.clone())]
+                                                .into_iter().map(|(lane, icon,input)|div().flex().items_center().gap(px(7.))
+                                                .child(fluent_icon(icon,15.,if self.lane==lane {t.accent}else{t.text_secondary}))
+                                                .child(div().flex_1().min_w(px(0.)).child(input)))),
+
                                     ),
                             )
                             .child(self.splitter(t, true, cx))
@@ -1365,7 +1368,7 @@ impl Render for SubtitleEditorWindow {
                                     .child(self.track_header(
                                         t,
                                         Lane::Translation,
-                                        "Translation".into(),
+                                        transcript.translation_name.clone(),
                                         39.,
                                         cx,
                                     ))
