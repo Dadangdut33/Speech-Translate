@@ -7,6 +7,7 @@ use std::path::Path;
 mod warm_server {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::Ordering;
     use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
 
@@ -32,27 +33,44 @@ mod warm_server {
         }
     }
 
-    static WARM_SERVER: LazyLock<Mutex<Option<ManagedServer>>> = LazyLock::new(|| Mutex::new(None));
-    static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    // Hold the lease until the HTTP response has been consumed. Otherwise a
+    // concurrent warm-up or model switch can kill the server under /inference.
+    static SERVER_USE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static WARM_SERVER: Mutex<Option<ManagedServer>> = Mutex::new(None);
+    static STOP_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    pub struct ServerLease {
+        _guard: tokio::sync::MutexGuard<'static, ()>,
+        port: u16,
+        pub label: String,
+    }
+
+    static HTTP_CLIENT: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
         reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_max_idle_per_host(0)
             .timeout(Duration::from_secs(90))
             .build()
-            .unwrap_or_default()
     });
 
+    fn local_client() -> Result<&'static reqwest::Client, String> {
+        HTTP_CLIENT.as_ref().map_err(|e| e.to_string())
+    }
+
     fn pick_free_port() -> Result<u16, String> {
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         Ok(port)
     }
 
     pub fn stop() {
-        let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(mut srv) = guard.take() {
-            let _ = srv.child.kill();
-            let _ = srv.child.wait();
-        }
+        let server = {
+            let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+            STOP_GENERATION.fetch_add(1, Ordering::SeqCst);
+            guard.take()
+        };
+        drop(server);
     }
 
     pub async fn ensure_running(
@@ -61,99 +79,118 @@ mod warm_server {
         dev_label: &str,
         prefer_gpu: bool,
         cpu_threads: u32,
-    ) -> Result<(u16, String), String> {
+    ) -> Result<ServerLease, String> {
         let key = ServerKey {
             server_exe: server_exe.to_path_buf(),
             model_path: model_path.to_path_buf(),
             prefer_gpu,
             cpu_threads,
         };
-
-        // Fast check: reuse existing alive server matching key
-        {
-            let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(srv) = guard.as_mut() {
-                let alive = srv.child.try_wait().ok().flatten().is_none();
-                if alive && srv.key == key {
-                    return Ok((srv.port, srv.dev_label.clone()));
-                }
-                let _ = srv.child.kill();
-                let _ = srv.child.wait();
-                *guard = None;
+        acquire(key, dev_label, |port| {
+            let mut cmd = Command::new(server_exe);
+            cmd.arg("-m")
+                .arg(model_path)
+                .arg("--host")
+                .arg("127.0.0.1")
+                .arg("--port")
+                .arg(port.to_string())
+                .arg("--inference-path")
+                .arg("/inference")
+                .arg("-l")
+                .arg("auto")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(parent) = server_exe.parent() {
+                cmd.current_dir(parent);
             }
-        }
+            if !prefer_gpu {
+                cmd.arg("-ng");
+            }
+            if cpu_threads > 0 {
+                cmd.arg("-t").arg(cpu_threads.to_string());
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            cmd.spawn()
+        })
+        .await
+    }
 
+    async fn acquire(
+        key: ServerKey,
+        dev_label: &str,
+        spawn: impl FnOnce(u16) -> std::io::Result<Child>,
+    ) -> Result<ServerLease, String> {
+        let generation = STOP_GENERATION.load(Ordering::SeqCst);
+        let lease = SERVER_USE.lock().await;
+        if generation != STOP_GENERATION.load(Ordering::SeqCst) {
+            return Err("Whisper server stopped".into());
+        }
+        let previous = {
+            let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(srv) = guard.as_mut()
+                && srv.key == key
+                && matches!(srv.child.try_wait(), Ok(None))
+            {
+                return Ok(ServerLease {
+                    _guard: lease,
+                    port: srv.port,
+                    label: srv.dev_label.clone(),
+                });
+            }
+            guard.take()
+        };
+        drop(previous);
+        let probe = local_client()?;
         let port = pick_free_port()?;
-        let mut cmd = Command::new(server_exe);
-        cmd.arg("-m")
-            .arg(model_path)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .arg("--inference-path")
-            .arg("/inference")
-            .arg("-l")
-            .arg("auto")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(parent) = server_exe.parent() {
-            cmd.current_dir(parent);
-        }
-        if !prefer_gpu {
-            cmd.arg("-ng");
-        }
-        if cpu_threads > 0 {
-            cmd.arg("-t").arg(cpu_threads.to_string());
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        let child = spawn(port).map_err(|e| format!("Failed to spawn whisper-server: {e}"))?;
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to spawn whisper-server: {e}"))?;
-
+        // Own the child before the first await so cancellation cannot orphan it.
+        let mut server = ManagedServer {
+            key,
+            port,
+            dev_label: dev_label.to_owned(),
+            child,
+        };
         let health_url = format!("http://127.0.0.1:{port}/");
         let deadline = Instant::now() + Duration::from_secs(30);
-        let probe = reqwest::Client::builder()
-            .timeout(Duration::from_millis(500))
-            .build()
-            .unwrap_or_default();
-
-        let mut ready = false;
         while Instant::now() < deadline {
-            if let Ok(Some(status)) = child.try_wait() {
+            if generation != STOP_GENERATION.load(Ordering::SeqCst) {
+                return Err("Whisper server stopped".into());
+            }
+            if let Some(status) = server.child.try_wait().map_err(|e| e.to_string())? {
                 return Err(format!("whisper-server exited early with {status}"));
             }
-            if probe.get(&health_url).send().await.is_ok() {
-                ready = true;
-                break;
+            if probe
+                .get(&health_url)
+                .timeout(Duration::from_millis(500))
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+            {
+                let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+                if generation != STOP_GENERATION.load(Ordering::SeqCst) {
+                    return Err("Whisper server stopped".into());
+                }
+                *guard = Some(server);
+                return Ok(ServerLease {
+                    _guard: lease,
+                    port,
+                    label: dev_label.to_owned(),
+                });
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
-        if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Timed out waiting for whisper-server to load model".into());
-        }
-
-        let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
-        *guard = Some(ManagedServer {
-            key,
-            port,
-            dev_label: dev_label.to_string(),
-            child,
-        });
-        Ok((port, dev_label.to_string()))
+        Err("Timed out waiting for whisper-server to load model".into())
     }
 
     pub async fn infer_wav(
-        port: u16,
+        server: &ServerLease,
         wav_bytes: Vec<u8>,
         language: &str,
         translate: bool,
@@ -168,28 +205,128 @@ mod warm_server {
             .part("file", part)
             .text("response_format", "verbose_json")
             .text("temperature", format!("{temperature:.2}"))
-            .text("language", if language.trim().is_empty() { "auto".to_string() } else { language.trim().to_string() })
+            .text(
+                "language",
+                if language.trim().is_empty() {
+                    "auto".to_string()
+                } else {
+                    language.trim().to_string()
+                },
+            )
             .text("translate", if translate { "true" } else { "false" });
         if let Some(p) = prompt {
             if !p.trim().is_empty() {
                 form = form.text("prompt", p.trim().to_string());
             }
         }
-        let url = format!("http://127.0.0.1:{port}/inference");
-        let resp = HTTP_CLIENT
+        let url = format!("http://127.0.0.1:{}/inference", server.port);
+        let resp = local_client()?
             .post(&url)
             .multipart(form)
             .send()
             .await
-            .map_err(|e| format!("whisper-server request error: {e}"))?;
+            .map_err(|e| {
+                let reason = if e.is_timeout() {
+                    "timed out"
+                } else if e.is_connect() {
+                    "connection failed"
+                } else {
+                    "request interrupted"
+                };
+                format!("whisper-server {reason}: {e}")
+            })?;
         if !resp.status().is_success() {
             let code = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!("whisper-server HTTP {code}: {}", body.trim()));
+            return Err(format!("whisper-server HTTP {code}"));
         }
         resp.json::<serde_json::Value>()
             .await
             .map_err(|e| format!("Invalid whisper-server JSON: {e}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        // Run the test executable itself as a short-lived local HTTP fixture.
+        // It has no model, user data, or external network dependencies.
+        fn mock_whisper_process(port: u16) {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.strip_prefix("content-length: ") {
+                        length = n.parse::<usize>().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let body = if request.starts_with("POST /inference ") {
+                    r#"{"text":"hello"}"#
+                } else {
+                    "ready"
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn warmup_and_first_utterance_share_one_process() {
+            if let Ok(port) = std::env::var("ST_TEST_WHISPER_PORT") {
+                mock_whisper_process(port.parse().unwrap());
+                return;
+            }
+            struct Cleanup;
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    stop();
+                }
+            }
+            let _cleanup = Cleanup;
+            let exe = std::env::current_exe().unwrap();
+            let key = ServerKey {
+                server_exe: exe.clone(),
+                model_path: "test-model".into(),
+                prefer_gpu: false,
+                cpu_threads: 1,
+            };
+            let warmup = async {
+                let server = acquire(key.clone(), "CPU", |port| {
+                    Command::new(&exe)
+                        .args(["--exact", "whisper_cpp::warm_server::tests::warmup_and_first_utterance_share_one_process"])
+                        .env("ST_TEST_WHISPER_PORT", port.to_string())
+                        .stdout(Stdio::null()).spawn()
+                }).await.unwrap();
+                server.port
+            };
+            let recognition = async {
+                let server = acquire(key.clone(), "CPU", |_| panic!("duplicate launch"))
+                    .await
+                    .unwrap();
+                let result = infer_wav(&server, vec![0; 64], "en", false, 0., None)
+                    .await
+                    .unwrap();
+                assert_eq!(result["text"], "hello");
+                assert!(SERVER_USE.try_lock().is_err());
+                server.port
+            };
+            let (a, b) = tokio::join!(biased; warmup, recognition);
+            assert_eq!(a, b);
+        }
     }
 }
 
@@ -213,7 +350,7 @@ pub async fn warm_whisper_server(
         if let Some((srv_exe, dev_label)) =
             st_models::find_managed_whisper_server(runtime_dir, runtime_mode, prefer_gpu)
         {
-            let (_port, label) = warm_server::ensure_running(
+            let session = warm_server::ensure_running(
                 &srv_exe,
                 model_path,
                 &dev_label,
@@ -222,7 +359,7 @@ pub async fn warm_whisper_server(
             )
             .await
             .map_err(AsrError::Inference)?;
-            return Ok(label);
+            return Ok(session.label);
         }
         Ok("whisper-cli".into())
     }
@@ -377,7 +514,7 @@ pub async fn transcribe_whisper_cpp(
     if let Some((srv_exe, dev_label)) =
         find_managed_whisper_server(&rt_dir, req.runtime_mode, prefer_gpu)
     {
-        if let Ok((port, active_dev)) = warm_server::ensure_running(
+        if let Ok(session) = warm_server::ensure_running(
             &srv_exe,
             model_path,
             &dev_label,
@@ -393,7 +530,7 @@ pub async fn transcribe_whisper_cpp(
                 req.source_language.trim()
             };
             match warm_server::infer_wav(
-                port,
+                &session,
                 wav_bytes,
                 lang,
                 req.translate_to_english,
@@ -446,7 +583,7 @@ pub async fn transcribe_whisper_cpp(
                             ));
                         }
                     }
-                    let accelerator = match active_dev.as_str() {
+                    let accelerator = match session.label.as_str() {
                         "CUDA" => RuntimeAccelerator::Cuda,
                         "Vulkan" => RuntimeAccelerator::Vulkan,
                         _ => RuntimeAccelerator::Cpu,
