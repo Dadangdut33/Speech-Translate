@@ -27,6 +27,7 @@ st-hotkeys.workspace = true
 st-ui.workspace = true
 tray-icon.workspace = true
 gpui.workspace = true
+rfd.workspace = true
 gpui_platform.workspace = true
 tokio.workspace = true
 tracing.workspace = true

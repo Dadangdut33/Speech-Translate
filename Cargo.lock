@@ -6262,6 +6262,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "parking_lot",
+ "rfd",
  "st-asr",
  "st-audio",
  "st-core",

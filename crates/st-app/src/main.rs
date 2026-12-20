@@ -1,3 +1,5 @@
+mod crash;
+
 use gpui::*;
 use st_ipc::{IpcCommand, send_ipc_command};
 use st_ui::{AppState, FluentAssets, SpeechTranslateApp, state::SettingsSection, state::UiEvent};
@@ -26,9 +28,14 @@ fn prune_old_logs(logs_dir: &std::path::Path, retention_days: u32) {
 }
 
 fn main() -> anyhow::Result<()> {
+    if crash::show_if_requested() {
+        return Ok(());
+    }
+    crash::install();
     let boot = st_core::AppPaths::resolve(None, None);
     let startup_cfg = st_core::AppConfig::load_or_create(&boot.config_file());
     let logs_dir = startup_cfg.paths().logs_dir;
+    crash::set_log_directory(logs_dir.clone());
     let level_str = startup_cfg.logging.log_level.to_lowercase();
     let filter_spec = if startup_cfg.logging.suppress_third_party {
         format!(
