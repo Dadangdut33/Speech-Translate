@@ -147,9 +147,18 @@ pub async fn process_media_file(
             None
         };
 
+        let language = out.detected_language.as_deref().unwrap_or(&config.source_language);
         for mut seg in out.segments {
             let cleaned = st_core::apply_text_processing(&seg.text, &config.text_processing);
-            if cleaned.is_empty() {
+            if cleaned.is_empty()
+                || (config.enable_hallucination_filter
+                    && is_hallucination_in_packs(
+                        packs,
+                        &asr_profile.hallucination_pack_ids,
+                        language,
+                        &cleaned,
+                    ))
+            {
                 continue;
             }
             seg.text = cleaned;
@@ -160,11 +169,6 @@ pub async fn process_media_file(
         }
     }
 
-    if config.enable_hallucination_filter {
-        transcript.segments.retain(|s| {
-            !is_hallucination_in_packs(packs, &asr_profile.hallucination_pack_ids, &config.source_language, &s.text)
-        });
-    }
     if config.enable_repetition_removal {
         transcript.segments = remove_repetitions(transcript.segments, 1);
     }
