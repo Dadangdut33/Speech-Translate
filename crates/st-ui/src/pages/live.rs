@@ -668,6 +668,17 @@ pub fn render_transcribe_page(
     let bot_weight = (1.0 - split_ratio).max(0.20);
     let dragging_split = app.dragging_split;
     let drawer_open = app.live_drawer_hovered || app.live_drawer_pinned || editing_speaker_id.is_some();
+    let target = if drawer_open { 1.0 } else { 0.0 };
+    if app.animator.live_drawer.target() != target {
+        let duration = {
+            let s = app.state.lock();
+            let cfg = &s.config.animations;
+            if cfg.sidebar_motion { cfg.duration_ms(185.0) } else { 0.0 }
+        };
+        app.animator.live_drawer.animate_to(target, duration);
+        cx.notify();
+    }
+    let reveal = app.animator.live_drawer.value();
     let drawer_pinned = app.live_drawer_pinned;
 
     let drawer_rail_icon = |icon: &'static str, active: bool, overridden: bool| {
@@ -765,7 +776,7 @@ pub fn render_transcribe_page(
         .id("live-features-drawer")
         .flex_shrink_0()
         .h_full()
-        .w(px(if drawer_open { 264.0 } else { 36.0 }))
+        .w(px(36.0 + 228.0 * reveal))
         .rounded(px(6.0))
         .bg(t.bg_card)
         .border_1()
@@ -777,7 +788,7 @@ pub fn render_transcribe_page(
                 cx.notify();
             }
         }))
-        .child(if !drawer_open {
+        .child(if reveal < 0.12 {
             div()
                 .size_full()
                 .py(px(8.0))
@@ -796,7 +807,10 @@ pub fn render_transcribe_page(
         } else {
             div()
                 .id("live-drawer-scroll")
-                .size_full()
+                .w(px(262.0))
+                .h_full()
+                .flex_shrink_0()
+                .opacity(reveal)
                 .p(px(9.0))
                 .flex()
                 .flex_col()

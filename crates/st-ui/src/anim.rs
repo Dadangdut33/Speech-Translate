@@ -74,6 +74,7 @@ impl Tween {
 /// Central GPUI animation controller driving rail collapse/expand, sliding active indicators,
 /// page fade/slide transitions, and floating popup animations at display refresh rate (0% CPU at rest).
 pub struct UiAnimator {
+    pub live_drawer: Tween,
     pub main_rail_w: Tween,
     pub settings_sidebar_w: Tween,
     pub main_nav_y: Tween,
@@ -86,6 +87,7 @@ pub struct UiAnimator {
 impl Default for UiAnimator {
     fn default() -> Self {
         Self {
+            live_drawer: Tween::settled(0.0),
             main_rail_w: Tween::settled(48.0),
             settings_sidebar_w: Tween::settled(196.0),
             main_nav_y: Tween::settled(0.0),
@@ -99,7 +101,8 @@ impl Default for UiAnimator {
 
 impl UiAnimator {
     pub fn any_running(&self) -> bool {
-        self.main_rail_w.is_running()
+        self.live_drawer.is_running()
+            || self.main_rail_w.is_running()
             || self.settings_sidebar_w.is_running()
             || self.main_nav_y.is_running()
             || self.page_enter.is_running()
