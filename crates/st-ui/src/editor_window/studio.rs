@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub(super) enum Panel {
     Edit,
     Tracks,
+    Style,
     Tools,
     Deliver,
 }
@@ -32,6 +33,7 @@ pub(super) struct Delivery {
     formats: Option<Vec<ExportFormat>>,
     options: ExportOptions,
     dir: Arc<Mutex<Option<PathBuf>>>,
+    config_scroll: ScrollHandle,
     scroll: ScrollHandle,
     page: usize,
 }
@@ -519,17 +521,6 @@ impl SubtitleEditorWindow {
                             )
                         })
                     })
-                    .when(self.panel == Panel::Deliver, |d| {
-                        d.child(
-                            fluent_btn(t, false)
-                                .id("back-edit")
-                                .child("Back to editor")
-                                .on_click(cx.listener(|a, _, _, cx| {
-                                    a.panel = Panel::Edit;
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .child(
                         div()
                             .flex_1()
@@ -539,51 +530,105 @@ impl SubtitleEditorWindow {
                             .text_color(t.text_secondary)
                             .child(message),
                     )
-                    .child(guarded_icon_btn(
-                        t,
-                        "undo",
-                        "undo",
-                        false,
-                        ActionGuard::check(undo, "Undo  ·  Ctrl/Cmd+Z", "No edits to undo"),
-                        cx.listener(|a, _, _, cx| {
-                            a.state.lock().editor.undo();
-                            a.refresh_inputs(cx);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(guarded_icon_btn(
-                        t,
-                        "redo",
-                        "redo",
-                        false,
-                        ActionGuard::check(redo, "Redo  ·  Ctrl/Cmd+Shift+Z", "No edits to redo"),
-                        cx.listener(|a, _, _, cx| {
-                            a.state.lock().editor.redo();
-                            a.refresh_inputs(cx);
-                            cx.notify();
-                        }),
-                    ))
+                    .when(self.panel != Panel::Deliver, |d| {
+                        d.child(guarded_icon_btn(
+                            t,
+                            "undo",
+                            "undo",
+                            false,
+                            ActionGuard::check(undo, "Undo  ·  Ctrl/Cmd+Z", "No edits to undo"),
+                            cx.listener(|a, _, _, cx| {
+                                a.state.lock().editor.undo();
+                                a.refresh_inputs(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(guarded_icon_btn(
+                            t,
+                            "redo",
+                            "redo",
+                            false,
+                            ActionGuard::check(
+                                redo,
+                                "Redo  ·  Ctrl/Cmd+Shift+Z",
+                                "No edits to redo",
+                            ),
+                            cx.listener(|a, _, _, cx| {
+                                a.state.lock().editor.redo();
+                                a.refresh_inputs(cx);
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .child(
                         fluent_btn(t, false)
                             .id("save-hub")
                             .child("Save to Hub")
                             .on_click(cx.listener(|a, _, _, _| a.save())),
-                    )
-                    .when(self.panel != Panel::Deliver, |d| {
-                        d.child(
-                            fluent_btn(t, true)
-                                .id("deliver")
-                                .child(fluent_icon("export", 14.0, t.accent_text))
-                                .child("Deliver")
-                                .on_click(cx.listener(|a, _, _, cx| {
-                                    a.panel = Panel::Deliver;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                    ),
             );
 
         bar
+    }
+
+    pub(super) fn workspace_switch(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+        let jobs = self.delivery.queue.lock().jobs.len();
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .h(px(42.))
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(t.border_subtle)
+            .bg(t.bg_card)
+            .children(
+                [(false, "Edit", "editor"), (true, "Deliver", "export")]
+                    .into_iter()
+                    .map(|(deliver, label, icon)| {
+                        let active = (self.panel == Panel::Deliver) == deliver;
+                        div()
+                            .id(("workspace", deliver as usize))
+                            .h_full()
+                            .w(px(140.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .gap(px(8.))
+                            .text_sm()
+                            .border_b_2()
+                            .border_color(if active { t.accent } else { t.bg_card })
+                            .text_color(if active { t.accent } else { t.text_secondary })
+                            .hover(move |d| d.bg(t.bg_control_hover))
+                            .child(fluent_icon(
+                                icon,
+                                16.,
+                                if active { t.accent } else { t.text_secondary },
+                            ))
+                            .child(label)
+                            .when(deliver && jobs > 0, |d| {
+                                d.child(badge(t.bg_control, t.text_secondary, jobs.to_string()))
+                            })
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                if !active {
+                                    if deliver {
+                                        a.previous_panel = a.panel;
+                                        let mut s = a.state.lock();
+                                        if s.editor.clock.is_some() {
+                                            s.editor.toggle_playback();
+                                        }
+                                        a.panel = Panel::Deliver;
+                                    } else {
+                                        a.panel = a.previous_panel;
+                                    }
+                                    w.focus(&a.focus, cx);
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+            )
     }
 
     pub(super) fn workspace_tabs(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
@@ -597,6 +642,7 @@ impl SubtitleEditorWindow {
             .children(
                 [
                     (Panel::Edit, "Cues"),
+                    (Panel::Style, "Style"),
                     (Panel::Tracks, "Tracks"),
                     (Panel::Tools, "Timing tools"),
                 ]
@@ -633,7 +679,9 @@ impl SubtitleEditorWindow {
             .flex_col()
             .gap(px(12.0))
             .text_xs();
-        let body = if self.panel == Panel::Tracks {
+        let body = if self.panel == Panel::Style {
+            self.style_panel(content, t, tr, cx)
+        } else if self.panel == Panel::Tracks {
             let controls = row
                 .child(div().w(px(158.0)).child(self.track_input.clone()))
                 .child(
@@ -982,7 +1030,7 @@ impl SubtitleEditorWindow {
             .any(|j| j.status == "Queued");
         let config =
             group_box(t)
-                .w(px(320.0))
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(14.0))
@@ -1010,6 +1058,11 @@ impl SubtitleEditorWindow {
                             }))
                     }),
                 ))
+                .child(
+                    div()
+                        .text_color(t.text_secondary)
+                        .child("ASS keeps cue styling. JSON keeps editable styles and all tracks."),
+                )
                 .child(section_label(t, "CAPTIONS"))
                 .children(
                     [
@@ -1087,7 +1140,9 @@ impl SubtitleEditorWindow {
                     .child("Add to queue"),
                 );
         div().flex().p(px(16.0)).gap(px(16.0)).flex_1().min_h(px(0.0)).text_xs()
-            .child(config)
+            .child(div().relative().w(px(342.)).h_full().child(div().id("deliver-config").size_full().pr(px(12.))
+                .overflow_y_scroll().track_scroll(&self.delivery.config_scroll).child(config))
+                .child(fluent_v_scrollbar(t,&self.delivery.config_scroll)))
             .child(group_box(t).flex_1().min_w(px(0.0)).flex().flex_col().gap(px(10.0))
                 .child(div().flex().items_center().justify_between()
                     .child(div().text_lg().child(format!("Export queue ({total})")))
@@ -1174,7 +1229,11 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
     let tr = &mut ed.transcript;
     let i = index.unwrap_or(0);
     match action {
-        "duration" => tr.segments[i].end_ms = tr.segments[i].start_ms.saturating_add(u64::from(offset.unwrap_or_default())),
+        "duration" => {
+            tr.segments[i].end_ms = tr.segments[i]
+                .start_ms
+                .saturating_add(u64::from(offset.unwrap_or_default()))
+        }
         "in" => tr.segments[i].start_ms = pos,
         "out" => tr.segments[i].end_ms = pos,
         "earlier" | "later" => {
@@ -1199,9 +1258,14 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
             }
         }
         "insert" => {
-            let end = tr.segments.iter().map(|seg| seg.start_ms)
-                .filter(|&t| t >= pos.saturating_add(100)).min()
-                .unwrap_or(u64::MAX).min(pos.saturating_add(2000));
+            let end = tr
+                .segments
+                .iter()
+                .map(|seg| seg.start_ms)
+                .filter(|&t| t >= pos.saturating_add(100))
+                .min()
+                .unwrap_or(u64::MAX)
+                .min(pos.saturating_add(2000));
             let cue = Segment::new(pos, end, "New cue");
             let id = cue.id;
             tr.segments.push(cue);
@@ -1312,10 +1376,17 @@ mod tests {
                 ed.home = false;
                 ed.transcript
                     .add_track("Dialogue".into(), vec![Segment::new(100, 200, "Sample")]);
+                ed.selected_index = Some(0);
                 ed.streams = vec!["A1".into(), "A2".into()];
                 ed.changed();
             }
-            for panel in [Panel::Edit, Panel::Tracks, Panel::Tools, Panel::Deliver] {
+            for panel in [
+                Panel::Edit,
+                Panel::Style,
+                Panel::Tracks,
+                Panel::Tools,
+                Panel::Deliver,
+            ] {
                 handle
                     .update(cx, |a, _, cx| {
                         a.panel = panel;
@@ -1382,17 +1453,22 @@ mod tests {
         assert_eq!(st.lock().editor.transcript.segments.len(), 2);
         cx.simulate_keystrokes(window, "ctrl-y");
         assert_eq!(st.lock().editor.transcript.segments.len(), 1);
-        handle.update(cx, |a, _, cx| {
-            a.set_duration("1379", cx);
-            assert_eq!(st.lock().editor.transcript.segments[0].end_ms, 1479);
-            assert_eq!(a.snap_ms(301, 0, 2000, 300, &[Segment::new(301, 400, "Other")]), (300, Some(300)));
-            let mut s = st.lock();
-            let ed = &mut s.editor;
-            ed.playhead_ms = 100;
-            apply(ed, "insert", None);
-            let seg = &ed.transcript.segments[ed.selected_index.unwrap()];
-            assert_eq!((seg.start_ms, seg.text.as_str()), (100, "New cue"));
-        }).unwrap();
+        handle
+            .update(cx, |a, _, cx| {
+                a.set_duration("1379", cx);
+                assert_eq!(st.lock().editor.transcript.segments[0].end_ms, 1479);
+                assert_eq!(
+                    a.snap_ms(301, 0, 2000, 300, &[Segment::new(301, 400, "Other")]),
+                    (300, Some(300))
+                );
+                let mut s = st.lock();
+                let ed = &mut s.editor;
+                ed.playhead_ms = 100;
+                apply(ed, "insert", None);
+                let seg = &ed.transcript.segments[ed.selected_index.unwrap()];
+                assert_eq!((seg.start_ms, seg.text.as_str()), (100, "New cue"));
+            })
+            .unwrap();
         let delivery = Delivery::default();
         delivery.queue.lock().jobs.push(Job {
             transcript: st.lock().editor.transcript.clone(),

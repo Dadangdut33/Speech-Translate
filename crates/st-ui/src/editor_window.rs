@@ -9,6 +9,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
 mod studio;
+mod style;
 use st_core::{
     ExportFormat, ExportOptions, Segment, Transcript, export_transcript_to_file, import_srt,
     import_vtt, subtitle::fmt_srt_ts,
@@ -51,6 +52,7 @@ pub struct SubtitleEditorWindow {
     snap_guide_ms: Option<u64>,
     focus: FocusHandle,
     panel: Panel,
+    previous_panel: Panel,
     preview_width: f32,
     timeline_height: f32,
     resizing: Option<bool>,
@@ -131,19 +133,29 @@ impl SubtitleEditorWindow {
                         )
                     };
 
-                    let text_input = cx
-                        .new(|cx| FluentTextInput::new(t0, "Original subtitle text...", false, cx));
+                    let text_input = cx.new(|cx| {
+                        FluentTextInput::new_multiline(t0, "Subtitle text...", 56., false, cx)
+                    });
                     let tl_input = cx.new(|cx| {
-                        FluentTextInput::new(tl0, "Translated subtitle text...", false, cx)
+                        FluentTextInput::new_multiline(
+                            tl0,
+                            "Translated subtitle text...",
+                            56.,
+                            false,
+                            cx,
+                        )
                     });
 
                     let duration_input = cx.new(|cx| FluentTextInput::new("", "ms", false, cx));
                     let mut subs = Vec::new();
-                    subs.push(cx.subscribe(&duration_input, |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
-                        if let TextInputEvent::Submit(value) = ev {
-                            a.set_duration(value, cx);
-                        }
-                    }));
+                    subs.push(cx.subscribe(
+                        &duration_input,
+                        |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                            if let TextInputEvent::Submit(value) = ev {
+                                a.set_duration(value, cx);
+                            }
+                        },
+                    ));
                     subs.push(cx.subscribe(
                         &text_input,
                         |this: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
@@ -224,6 +236,7 @@ impl SubtitleEditorWindow {
                         snap_guide_ms: None,
                         focus,
                         panel: Panel::Edit,
+                        previous_panel: Panel::Edit,
                         preview_width: 520.0,
                         timeline_height: 238.0,
                         resizing: None,
@@ -254,8 +267,14 @@ impl SubtitleEditorWindow {
             return (candidate.min(duration_ms), None);
         }
         // A fixed time threshold makes snapping unusable at both zoom extremes.
-        let width = self.timeline_bounds.lock().as_ref().map_or(1.0, |b| f32::from(b.size.width));
-        let threshold = (duration_ms as f32 * 8.0 / width.max(1.0)).round().clamp(1., 1000.) as u64;
+        let width = self
+            .timeline_bounds
+            .lock()
+            .as_ref()
+            .map_or(1.0, |b| f32::from(b.size.width));
+        let threshold = (duration_ms as f32 * 8.0 / width.max(1.0))
+            .round()
+            .clamp(1., 1000.) as u64;
         if candidate.abs_diff(playhead_ms) <= threshold {
             return (playhead_ms, Some(playhead_ms));
         }
@@ -322,8 +341,11 @@ impl SubtitleEditorWindow {
                 let (snapped_s, guide_s) = self.snap_ms(raw_start, idx, dur_ms, ph, segs);
                 let (snapped_e, guide_e) =
                     self.snap_ms(raw_start.saturating_add(cue_len_ms), idx, dur_ms, ph, segs);
-                let (final_start, guide) = if guide_s.is_some() && (guide_e != Some(ph)
-                    || (guide_s == Some(ph) && ph.abs_diff(raw_start) <= ph.abs_diff(raw_start + cue_len_ms))) {
+                let (final_start, guide) = if guide_s.is_some()
+                    && (guide_e != Some(ph)
+                        || (guide_s == Some(ph)
+                            && ph.abs_diff(raw_start) <= ph.abs_diff(raw_start + cue_len_ms)))
+                {
                     (snapped_s.min(max_start), guide_s)
                 } else if guide_e.is_some() {
                     (snapped_e.saturating_sub(cue_len_ms).min(max_start), guide_e)
@@ -437,7 +459,7 @@ impl Render for SubtitleEditorWindow {
         let vw = f32::from(window.viewport_size().width);
         let vh = f32::from(window.viewport_size().height);
         let preview_width = self.preview_width.clamp(365.0, (vw - 425.0).max(365.0));
-        let timeline_height = self.timeline_height.clamp(184.0, (vh - 396.0).max(184.0));
+        let timeline_height = self.timeline_height.clamp(184.0, (vh - 466.0).max(184.0));
         let name = transcript.track_name.clone();
         let secondary = transcript
             .other_tracks
@@ -455,11 +477,20 @@ impl Render for SubtitleEditorWindow {
         let extra_h = ((timeline_height - 183.0) / secondary.len().max(1) as f32).clamp(3.0, 24.0);
         let extra_count = secondary.len();
         // Find active subtitle at current playhead for the Cinema Preview Stage
-        let active_cue = transcript
-            .segments
-            .iter()
-            .find(|seg| playhead_ms >= seg.start_ms && playhead_ms <= seg.end_ms)
-            .or_else(|| selected_idx.and_then(|i| transcript.segments.get(i)));
+        let selected_cue = selected_idx.and_then(|i| transcript.segments.get(i));
+        let active_cue = selected_cue
+            .filter(|s| {
+                !is_playing
+                    && (self.panel == Panel::Style
+                        || (s.start_ms <= playhead_ms && playhead_ms < s.end_ms))
+            })
+            .or_else(|| {
+                transcript
+                    .segments
+                    .iter()
+                    .find(|seg| playhead_ms >= seg.start_ms && playhead_ms < seg.end_ms)
+            })
+            .or_else(|| selected_cue.filter(|_| !is_playing));
 
         // Dense Fluent Cue Table (Right pane)
         let mut table_rows = div().flex().flex_col();
@@ -867,7 +898,11 @@ impl Render for SubtitleEditorWindow {
                         "-" | "subtract" => this.zoom_to(zoom - 0.2, None),
                         "0" => this.zoom_to(1., None),
                         "b" | "m" if !e.is_held => {
-                            studio::apply(&mut this.state.lock().editor, if k.key == "b" { "split" } else { "merge" }, None);
+                            studio::apply(
+                                &mut this.state.lock().editor,
+                                if k.key == "b" { "split" } else { "merge" },
+                                None,
+                            );
                             this.refresh_inputs(cx);
                         }
                         "z" | "y" => {
@@ -913,7 +948,9 @@ impl Render for SubtitleEditorWindow {
             .flex()
             .flex_col()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if handle_slider_drag_move(ev, window, cx) { return; }
+                if handle_slider_drag_move(ev, window, cx) {
+                    return;
+                }
                 if let Some(vertical) = this.resizing {
                     if !ev.dragging() {
                         this.resizing = None;
@@ -923,7 +960,7 @@ impl Render for SubtitleEditorWindow {
                         this.preview_width = f32::from(ev.position.x) - 12.0;
                     } else {
                         this.timeline_height =
-                            f32::from(window.viewport_size().height - ev.position.y) - 10.0;
+                            f32::from(window.viewport_size().height - ev.position.y) - 52.0;
                     }
                     cx.notify();
                 } else if this.drag_mode.is_some() {
@@ -1005,42 +1042,9 @@ impl Render for SubtitleEditorWindow {
                                                         fmt_srt_ts(duration_ms)
                                                     )),
                                             )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .items_center()
-                                                    .gap(px(4.0))
-                                                    .when_some(active_cue, |d, cue| {
-                                                        d.child(
-                                                            div()
-                                                                .px(px(14.0))
-                                                                .py(px(6.0))
-                                                                .rounded(px(4.0))
-                                                                .bg(rgba(0x000000b8))
-                                                                .text_sm()
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(rgb(0xffffff))
-                                                                .child(cue.text.clone()),
-                                                        )
-                                                        .when_some(
-                                                            cue.translated_text.clone(),
-                                                            |d2, tl| {
-                                                                d2.child(
-                                                                    div()
-                                                                        .px(px(12.0))
-                                                                        .py(px(4.0))
-                                                                        .rounded(px(4.0))
-                                                                        .bg(rgba(0x000000a0))
-                                                                        .text_xs()
-                                                                        .text_color(t.accent)
-                                                                        .child(tl),
-                                                                )
-                                                            },
-                                                        )
-                                                    }),
-                                            ),
+                                            .when_some(active_cue, |d, cue| {
+                                                d.child(Self::caption_preview(cue, preview_width))
+                                            }),
                                     )
                                     .child(self.transport_bar(t, is_playing, audio_loaded, cx))
                                     // Selected Cue Inspector
@@ -1106,7 +1110,11 @@ impl Render for SubtitleEditorWindow {
                                                         .h(px(24.0))
                                                         .px(px(8.0))
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            studio::apply(&mut this.state.lock().editor, "insert", None);
+                                                            studio::apply(
+                                                                &mut this.state.lock().editor,
+                                                                "insert",
+                                                                None,
+                                                            );
                                                             this.refresh_inputs(cx);
 
                                                             cx.notify();
@@ -1275,9 +1283,15 @@ impl Render for SubtitleEditorWindow {
                                                         let delta = f32::from(
                                                             e.delta.pixel_delta(px(16.)).y,
                                                         );
-                                                        if delta == 0. { return; }
-                                                        let zoom = this.state.lock().editor.timeline_zoom;
-                                                        this.zoom_to(zoom + delta.signum() * 0.2, Some(e.position.x));
+                                                        if delta == 0. {
+                                                            return;
+                                                        }
+                                                        let zoom =
+                                                            this.state.lock().editor.timeline_zoom;
+                                                        this.zoom_to(
+                                                            zoom + delta.signum() * 0.2,
+                                                            Some(e.position.x),
+                                                        );
                                                         cx.stop_propagation();
                                                         cx.notify();
                                                     }
@@ -1347,7 +1361,9 @@ impl Render for SubtitleEditorWindow {
                                                         if let Some((i, mode)) = drag {
                                                             {
                                                                 let mut s = this.state.lock();
-                                                                if s.editor.clock.is_some() { s.editor.toggle_playback(); }
+                                                                if s.editor.clock.is_some() {
+                                                                    s.editor.toggle_playback();
+                                                                }
                                                             }
                                                             this.drag_pending = true;
                                                             this.drag_mode = Some(mode);
@@ -1378,6 +1394,7 @@ impl Render for SubtitleEditorWindow {
                             ),
                     )
             })
+            .child(self.workspace_switch(t, cx))
             .into_any_element()
     }
 }
@@ -1710,7 +1727,11 @@ impl SubtitleEditorWindow {
     }
 
     fn set_duration(&mut self, value: &str, cx: &mut Context<Self>) {
-        studio::apply(&mut self.state.lock().editor, "duration", value.trim().parse().ok());
+        studio::apply(
+            &mut self.state.lock().editor,
+            "duration",
+            value.trim().parse().ok(),
+        );
         self.refresh_inputs(cx);
         cx.notify();
     }
@@ -1725,12 +1746,21 @@ impl SubtitleEditorWindow {
             .child(div().text_color(t.text_secondary).child("Duration"))
             .child(div().w(px(80.)).child(self.duration_input.clone()))
             .child("ms")
-            .child(guarded_btn(t, "duration-set", false, ActionGuard::check(seg.is_some(), "Set exact duration", "Select a cue first"),
-                cx.listener(|a,_,w,cx|{
-                    let value = a.duration_input.read(cx).value().to_owned();
-                    a.set_duration(&value,cx);
-                    w.focus(&a.focus,cx);
-                })).h(px(24.)).child("Set"))
+            .child(
+                guarded_btn(
+                    t,
+                    "duration-set",
+                    false,
+                    ActionGuard::check(seg.is_some(), "Set exact duration", "Select a cue first"),
+                    cx.listener(|a, _, w, cx| {
+                        let value = a.duration_input.read(cx).value().to_owned();
+                        a.set_duration(&value, cx);
+                        w.focus(&a.focus, cx);
+                    }),
+                )
+                .h(px(24.))
+                .child("Set"),
+            )
             .child(div().flex_1())
             .children(
                 [
@@ -1760,16 +1790,62 @@ impl SubtitleEditorWindow {
     }
 
     fn timeline_bar(&self, t: FluentTheme, zoom: f32, pos: u64, cx: &mut Context<Self>) -> Div {
-        div().h(px(38.)).flex_shrink_0().mx(px(12.)).flex().items_center().gap(px(8.)).text_xs()
-            .child(fluent_icon("waveform",14.,t.accent)).child(div().font_weight(FontWeight::SEMIBOLD).child("Timeline"))
+        div()
+            .h(px(38.))
+            .flex_shrink_0()
+            .mx(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_xs()
+            .child(fluent_icon("waveform", 14., t.accent))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Timeline"))
             .child(div().text_color(t.accent).child(fmt_srt_ts(pos)))
-            .child(div().flex_1().min_w(px(0.)).truncate().text_color(t.text_muted).child("Ctrl/Cmd+B split   ·   Ctrl/Cmd+M merge   ·   Ctrl/Cmd+wheel zoom"))
-            .child(fluent_btn(t,self.snap_enabled).id("snap").h(px(26.)).child("Snap").on_click(cx.listener(|a,_,w,cx|{a.snap_enabled=!a.snap_enabled;w.focus(&a.focus,cx);cx.notify();})))
-            .child(div().text_color(t.text_secondary).child(format!("{zoom:.1}×")))
-            .child(div().flex().w(px(170.)).child(fluent_slider("timeline-zoom", t, zoom.log2()/7.,
-                cx.listener(|a,v:&f32,w,cx|{w.focus(&a.focus,cx);a.zoom_to(2_f32.powf(*v*7.),None);cx.notify();}))))
-            .child(fluent_btn(t,false).id("fit").h(px(26.)).child("Fit")
-                .on_click(cx.listener(|a,_,w,cx|{w.focus(&a.focus,cx);a.zoom_to(1.,None);cx.notify();})))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_color(t.text_muted)
+                    .child("Ctrl/Cmd+B split   ·   Ctrl/Cmd+M merge   ·   Ctrl/Cmd+wheel zoom"),
+            )
+            .child(
+                fluent_btn(t, self.snap_enabled)
+                    .id("snap")
+                    .h(px(26.))
+                    .child("Snap")
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        a.snap_enabled = !a.snap_enabled;
+                        w.focus(&a.focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_color(t.text_secondary)
+                    .child(format!("{zoom:.1}×")),
+            )
+            .child(div().flex().w(px(170.)).child(fluent_slider(
+                "timeline-zoom",
+                t,
+                zoom.log2() / 7.,
+                cx.listener(|a, v: &f32, w, cx| {
+                    w.focus(&a.focus, cx);
+                    a.zoom_to(2_f32.powf(*v * 7.), None);
+                    cx.notify();
+                }),
+            )))
+            .child(
+                fluent_btn(t, false)
+                    .id("fit")
+                    .h(px(26.))
+                    .child("Fit")
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        w.focus(&a.focus, cx);
+                        a.zoom_to(1., None);
+                        cx.notify();
+                    })),
+            )
     }
 }
 
