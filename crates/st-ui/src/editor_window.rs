@@ -49,6 +49,7 @@ pub struct SubtitleEditorWindow {
     cue_scroll: ScrollHandle,
     panel_scroll: ScrollHandle,
     drag_pending: bool,
+    lane_scroll: ScrollHandle,
     timeline_scroll: ScrollHandle,
     timeline_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     drag_mode: Option<TimelineDrag>,
@@ -256,6 +257,7 @@ impl SubtitleEditorWindow {
                         cue_scroll: ScrollHandle::new(),
                         panel_scroll: ScrollHandle::new(),
                         drag_pending: false,
+                        lane_scroll: ScrollHandle::new(),
                         timeline_scroll: ScrollHandle::new(),
                         timeline_bounds: Arc::new(Mutex::new(None)),
                         drag_mode: None,
@@ -469,7 +471,7 @@ impl Render for SubtitleEditorWindow {
                 !s.editor.undo_stack.is_empty(),
                 !s.editor.redo_stack.is_empty(),
                 s.editor.clock.is_some(),
-                s.editor.audio_loaded,
+                s.editor.audio_loaded && !s.editor.muted,
                 s.editor.timeline_zoom,
                 !s.live_transcript.segments.is_empty(),
             )
@@ -506,10 +508,13 @@ impl Render for SubtitleEditorWindow {
             let ed = &s.editor;
             if ed.muted {
                 format!("A{} · Muted", ed.audio_index + 1)
-            } else if !ed.audio_loaded && ed.waveform_peaks.is_empty() {
+            } else if !ed.audio_loaded && ed.waveform_peaks.is_empty() && ed.streams.is_empty() {
                 "Audio · Empty".into()
             } else {
-                format!("A{} · Waveform", ed.audio_index + 1)
+                ed.streams
+                    .get(ed.audio_index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("A{} · Waveform", ed.audio_index + 1))
             }
         };
         let secondary = transcript
@@ -525,7 +530,8 @@ impl Render for SubtitleEditorWindow {
                 )
             })
             .collect::<Vec<_>>();
-        let extra_h = ((timeline_height - 183.0) / secondary.len().max(1) as f32).clamp(3.0, 24.0);
+        let extra_h = 24.0;
+        let lanes_height = (timeline_height - 40.).max(145. + secondary.len() as f32 * extra_h);
         let extra_count = secondary.len();
         // Find active subtitle at current playhead for the Cinema Preview Stage
         let selected_cue = selected_idx.and_then(|i| transcript.segments.get(i));
@@ -1184,8 +1190,8 @@ impl Render for SubtitleEditorWindow {
                                                                 "insert",
                                                                 None,
                                                             );
+                                                            this.lane=Lane::Subtitle;
                                                             this.refresh_inputs(cx);
-
                                                             cx.notify();
                                                         }))
                                                         .child(fluent_icon(
@@ -1257,7 +1263,10 @@ impl Render for SubtitleEditorWindow {
                             .border_color(t.border_subtle)
                             .flex()
                             .overflow_hidden()
-                            // Track Headers Column (with Zoom & Snap Controls)
+                            .relative()
+                            .child(div().id("timeline-lanes").size_full().overflow_y_scroll().track_scroll(&self.lane_scroll)
+                            .child(div().w_full().h(px(lanes_height)).flex()
+                            // Headers and canvas scroll together vertically.
                             .child(
                                 div()
                                     .w(px(164.0))
@@ -1439,7 +1448,8 @@ impl Render for SubtitleEditorWindow {
                                             ),
                                     )
                                     .child(fluent_h_scrollbar(t, &self.timeline_scroll)),
-                            ),
+                            )))
+                            .child(fluent_v_scrollbar(t,&self.lane_scroll)),
                     )
             })
             .child(self.workspace_switch(t, cx))

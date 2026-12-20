@@ -33,6 +33,7 @@ pub(super) struct Delivery {
     formats: Option<Vec<ExportFormat>>,
     options: ExportOptions,
     dir: Arc<Mutex<Option<PathBuf>>>,
+    track: Arc<Mutex<usize>>,
     config_scroll: ScrollHandle,
     scroll: ScrollHandle,
     page: usize,
@@ -561,6 +562,7 @@ impl SubtitleEditorWindow {
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 if !active {
                                     if deliver {
+                                        *a.delivery.track.lock() = 0;
                                         a.previous_panel = a.panel;
                                         let mut s = a.state.lock();
                                         if s.editor.clock.is_some() {
@@ -899,11 +901,12 @@ impl SubtitleEditorWindow {
             let time = (rel * ed.duration_ms.max(1000) as f32) as u64;
             ed.playhead_ms = time;
             ed.player.seek_ms(time);
-            if (24.0..98.0).contains(&f32::from(pos.y - b.origin.y)) {
-                ed.transcript
-                    .segments
-                    .iter()
-                    .position(|seg| seg.start_ms <= time && time < seg.end_ms)
+            if (24.0..98.0).contains(&y) {
+                ed.transcript.segments.iter().position(|seg| {
+                    seg.start_ms <= time
+                        && time < seg.end_ms
+                        && (y < 62. || seg.translated_text.as_ref().is_some_and(|t| !t.is_empty()))
+                })
             } else {
                 None
             }
@@ -1003,15 +1006,62 @@ impl SubtitleEditorWindow {
     }
 
     pub(super) fn delivery_page(&mut self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
-        let (name, base, empty) = {
+        let (tracks, base) = {
             let s = self.state.lock();
             let tr = &s.editor.transcript;
-            (
-                tr.track_name.clone(),
-                s.paths.exports_dir.clone(),
-                tr.segments.is_empty(),
-            )
+            let tracks = std::iter::once((tr.track_name.clone(), tr.segments.len()))
+                .chain(
+                    tr.other_tracks
+                        .iter()
+                        .map(|track| (track.name.clone(), track.segments.len())),
+                )
+                .collect::<Vec<_>>();
+            (tracks, s.paths.exports_dir.clone())
         };
+        let target = self.delivery.track.clone();
+        let selected = (*target.lock()).min(tracks.len() - 1);
+        let empty = tracks[selected].1 == 0;
+        let picker = combo_trigger(
+            t,
+            format!("{}   ·   {} cues", tracks[selected].0, tracks[selected].1),
+            false,
+        )
+        .id("delivery-track")
+        .w_full()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                let target = target.clone();
+                let queue = a.delivery.queue.clone();
+                DropdownPopupWindow::open(
+                    a.state.clone(),
+                    DropdownRequest {
+                        screen_origin: popup_anchor_below_click(w, e.position, 300.),
+                        width: 300.,
+                        max_height: 300.,
+                        searchable: tracks.len() > 8,
+                        options: tracks
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (name, count))| {
+                                DropdownOption::simple(
+                                    i.to_string(),
+                                    format!("{name}   ·   {count} cues"),
+                                    i == selected,
+                                )
+                            })
+                            .collect(),
+                        on_select: Arc::new(move |v| {
+                            if let Ok(index) = v.parse() {
+                                *target.lock() = index;
+                                queue.lock().dirty = true;
+                            }
+                        }),
+                    },
+                    cx,
+                );
+            }),
+        );
         let dir = self.delivery.dir.lock().clone().unwrap_or(base);
         let formats = self
             .delivery
@@ -1058,8 +1108,8 @@ impl SubtitleEditorWindow {
                 .flex()
                 .flex_col()
                 .gap(px(14.0))
-                .child(section_label(t, "ACTIVE TRACK"))
-                .child(div().truncate().child(name))
+                .child(section_label(t, "SUBTITLE TRACK"))
+                .child(picker)
                 .child(section_label(t, "FORMATS"))
                 .child(div().flex().flex_wrap().gap(px(12.0)).children(
                     ExportFormat::all().iter().map(|&fmt| {
@@ -1149,7 +1199,10 @@ impl SubtitleEditorWindow {
                             "Add cues and choose at least one format",
                         ),
                         cx.listener(move |a, _, _, cx| {
-                            let tr = a.state.lock().editor.transcript.clone();
+                            let mut tr = a.state.lock().editor.transcript.clone();
+                            if selected > 0 {
+                                tr.activate_track(selected - 1);
+                            }
                             a.delivery.queue.lock().jobs.push(Job {
                                 transcript: tr,
                                 formats: formats.clone(),
