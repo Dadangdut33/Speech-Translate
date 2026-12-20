@@ -249,11 +249,8 @@ impl SubtitleEditorWindow {
                                 p.status.label()
                             )))
                             .on_click(cx.listener(move |a, _, _, cx| {
-                                if a.state.lock().open_media_project_in_editor(&p.id) {
-                                    AppState::load_project_media_in_background(
-                                        a.state.clone(),
-                                        p.id.clone(),
-                                    );
+                                if AppState::open_media_project_in_editor(a.state.clone(), p.id.clone()) {
+                                    a.lane = Lane::Subtitle;
                                     a.panel = Panel::Edit;
                                     a.refresh_inputs(cx);
                                     cx.notify();
@@ -1631,7 +1628,13 @@ mod tests {
         }
         let id = st.lock().active_editor_project_id.clone().unwrap();
         let before = st.lock().editor.transcript.clone();
-        assert!(st.lock().open_media_project_in_editor(&id));
+        assert!(AppState::open_media_project_in_editor(st.clone(), id.clone()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while st.lock().editor.opening_project.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(st.lock().active_editor_project_id.as_ref(), Some(&id));
         assert_eq!(st.lock().editor.transcript, before);
         let delivery = Delivery::default();
         delivery.queue.lock().jobs.push(Job {

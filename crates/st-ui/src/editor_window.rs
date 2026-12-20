@@ -143,6 +143,7 @@ impl SubtitleEditorWindow {
                     cx.on_release(move |_, _| {
                         let mut s = st_close.lock();
                         s.editor_win = None;
+                        s.editor.opening_project = None;
                         s.editor.home = true;
                         s.editor.clock = None;
                         s.editor.player.pause();
@@ -248,7 +249,7 @@ impl SubtitleEditorWindow {
                                         let ed = &mut s.editor;
                                         let playing = ed.clock.is_some();
                                         ed.tick(std::time::Instant::now());
-                                        let busy = ed.audio_request.is_some() || ed.importing || this.video.loading_label().is_some();
+                                        let busy = ed.opening_project.is_some() || ed.audio_request.is_some() || ed.importing || this.video.loading_label().is_some();
                                         (playing, ed.revision != this.revision,
                                             (busy && s.config.animations.enabled) || s.config.video_preview != this.video.settings)
                                     };
@@ -520,13 +521,17 @@ impl Render for SubtitleEditorWindow {
         for input in [&self.duration_input, &self.track_input, &self.shift_input] {
             input.update(cx, |i, _| i.set_theme_mode(theme_mode));
         }
-        let (home, preview, busy, animated) = {
+        let (home, opening, preview, busy, animated) = {
             let s = self.state.lock();
             let busy = if s.editor.importing { Some("Reading subtitles…") }
                 else if s.editor.audio_request.is_some() { Some("Preparing audio and waveform…") }
                 else { None };
-            (s.editor.home, s.config.video_preview, busy, s.config.animations.enabled)
+            (s.editor.home, s.editor.opening_project.is_some(), s.config.video_preview, busy, s.config.animations.enabled)
         };
+        if opening {
+            return div().size_full().bg(t.bg_window).flex().items_center().justify_center()
+                .child(video::loading(t, "Opening subtitle project…", animated)).into_any_element();
+        }
         let source = transcript
             .media_path
             .as_deref()

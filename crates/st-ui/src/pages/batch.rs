@@ -1620,11 +1620,9 @@ pub(crate) fn queue_linked(s: &mut AppState, path: PathBuf) {
 }
 
 fn open_project(st: Arc<Mutex<AppState>>, id: String, cx: &mut App) {
-    if !st.lock().open_media_project_in_editor(&id) {
-        return;
+    if AppState::open_media_project_in_editor(st.clone(), id) {
+        SubtitleEditorWindow::open(st, cx);
     }
-    AppState::load_project_media_in_background(st.clone(), id);
-    SubtitleEditorWindow::open(st, cx);
 }
 
 fn project_menu(
@@ -1681,12 +1679,11 @@ fn project_menu(
                 match v.as_str() {
                     "details" => s.edit_hub_project = Some(p.id),
                     "edit" => {
-                        if s.open_media_project_in_editor(&p.id) {
-                            let _ = s.ui_tx.send(crate::state::UiEvent::OpenSubtitleEditor);
-                            drop(s);
-                            AppState::load_project_media_in_background(st.clone(), p.id);
-                            return;
+                        drop(s);
+                        if AppState::open_media_project_in_editor(st.clone(), p.id) {
+                            let _ = st.lock().ui_tx.send(crate::state::UiEvent::OpenSubtitleEditor);
                         }
+                        return;
                     }
                     "folder" => {
                         if let Some(path) = p

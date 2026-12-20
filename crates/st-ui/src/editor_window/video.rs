@@ -173,7 +173,7 @@ impl Decoder {
                 "rawvideo", "pipe:1",
             ])
             .spawn()
-            .map_err(|_| "Could not start ffmpeg. Install it and check PATH.")?;
+            .map_err(|_| "Could not start FFmpeg. Restore the media-tools folder or check PATH.")?;
         Ok(Self { child, next: index })
     }
 

@@ -73,13 +73,7 @@ impl SubtitleEditorWindow {
                 let st = self.state.clone();
                 std::thread::spawn(move || {
                     let loaded = match source {
-                        EditorSource::Hub(id) => {
-                            let ok = st.lock().open_media_project_in_editor(&id);
-                            if ok {
-                                AppState::load_project_media_in_background(st.clone(), id);
-                            }
-                            ok
-                        }
+                        EditorSource::Hub(id) => AppState::open_media_project_in_editor(st.clone(), id),
                         EditorSource::History(id) => {
                             st.lock().load_history_session_into_editor(&id)
                         }

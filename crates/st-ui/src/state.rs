@@ -357,6 +357,7 @@ pub struct EditorState {
     pub clock: Option<std::time::Instant>,
     pub streams: Vec<String>,
     pub audio_index: usize,
+    pub opening_project: Option<Arc<()>>,
     pub importing: bool,
     pub audio_request: Option<Arc<()>>,
     pub message: String,
@@ -388,6 +389,7 @@ impl Default for EditorState {
             clock: None,
             streams: vec![],
             audio_index: 0,
+            opening_project: None,
             importing: false,
             audio_request: None,
             message: String::new(),
@@ -1621,32 +1623,56 @@ impl AppState {
         }
     }
 
-    pub fn open_media_project_in_editor(&mut self, project_id: &str) -> bool {
-        if self.defer_editor_open(EditorSource::Hub(project_id.into())) {
-            return false;
-        }
-        let Some(mut proj) = self
-            .media_projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-        else {
+    pub fn open_media_project_in_editor(state: Arc<Mutex<Self>>, project_id: String) -> bool {
+        let request = Arc::new(());
+        let path = {
+            let mut s = state.lock();
+            if s.defer_editor_open(EditorSource::Hub(project_id.clone())) {
+                return false;
+            }
+            let Some(proj) = s.media_projects.iter().find(|p| p.id == project_id) else {
+                return false;
+            };
+            let path = proj.subtitle_json_path.clone();
+            s.editor.opening_project = Some(request.clone());
+            s.editor.revision = s.editor.revision.wrapping_add(1);
+            path
+        };
+        std::thread::spawn(move || {
+            let transcript = path.as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|raw| Transcript::from_json_compat(&raw).ok());
+            {
+                let mut s = state.lock();
+                if !s.editor.opening_project.as_ref().is_some_and(|r| Arc::ptr_eq(r, &request)) {
+                    return;
+                }
+                s.editor.opening_project = None;
+                s.editor.revision = s.editor.revision.wrapping_add(1);
+                if s.defer_editor_open(EditorSource::Hub(project_id.clone())) {
+                    return;
+                }
+                let loaded = s.install_media_project(&project_id, transcript);
+                if !loaded {
+                    s.editor.message = "Could not open the selected project.".into();
+                }
+                s.notify_ui();
+                if !loaded { return; }
+            }
+            Self::load_project_media_in_background(state, project_id);
+        });
+        true
+    }
+
+    fn install_media_project(&mut self, project_id: &str, transcript: Option<Transcript>) -> bool {
+        let Some(mut proj) = self.media_projects.iter().find(|p| p.id == project_id).cloned() else {
             return false;
         };
-
-        // Load transcript from saved JSON reference (or matching in-memory batch item)
-        let loaded_tr = proj
-            .subtitle_json_path
-            .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|raw| Transcript::from_json_compat(&raw).ok())
-            .or_else(|| {
-                self.batch_queue
-                    .iter()
-                    .find(|i| i.project_id.as_deref() == Some(project_id))
-                    .and_then(|i| i.transcript.clone())
-            });
-
+        let loaded_tr = transcript.or_else(|| {
+            self.batch_queue.iter()
+                .find(|i| i.project_id.as_deref() == Some(project_id))
+                .and_then(|i| i.transcript.clone())
+        });
         let Some(mut transcript) = loaded_tr else {
             self.set_notice(
                 InfoSeverity::Warning,
