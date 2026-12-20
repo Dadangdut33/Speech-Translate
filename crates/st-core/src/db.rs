@@ -647,6 +647,14 @@ mod tests {
 
         let packs = db.load_or_seed_hallucination_packs().unwrap();
         assert_eq!(packs[0].id, "base-filter");
+        let mut legacy = packs.clone();
+        legacy[0].name = "Base Filter".into();
+        legacy[0].enabled = false;
+        db.save_hallucination_packs(&legacy).unwrap();
+        let upgraded = db.load_or_seed_hallucination_packs().unwrap();
+        assert_eq!(upgraded[0].name, "Whisper Hallucination Filters");
+        assert!(!upgraded[0].enabled);
+        assert_eq!(upgraded[0].rules.len(), packs[0].rules.len());
         assert!(packs[0].rules.len() > 200);
         let toolbar = db.load_or_seed_overlay_toolbar().unwrap();
         assert!(toolbar.len() >= 10);

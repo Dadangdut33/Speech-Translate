@@ -103,3 +103,29 @@ fn old_sound_mapping_gains_batch_cues_without_resetting_customizations() {
     assert_eq!(restored.sound.actions[0].custom_path, "custom.wav");
     assert_eq!(restored.sound.actions.iter().filter(|cue| cue.id.starts_with("batch_")).count(), 3);
 }
+
+#[test]
+fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
+    use st_core::config::{PreviewQuality, PreviewRate, VideoPreviewConfig};
+
+    let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
+    legacy.as_object_mut().unwrap().remove("confirm_transcription");
+    legacy.as_object_mut().unwrap().remove("video_preview");
+    let mut cfg: AppConfig = serde_json::from_value(legacy).unwrap();
+    assert!(!cfg.confirm_transcription);
+    assert_eq!(cfg.video_preview, VideoPreviewConfig::default());
+    cfg.confirm_transcription = true;
+    cfg.capture_mode = st_core::AudioCaptureMode::Both;
+    cfg.video_preview.quality = PreviewQuality::High;
+    cfg.video_preview.rate = PreviewRate::Ten;
+    let saved: AppConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+    assert_eq!(saved.video_preview, cfg.video_preview);
+    assert_eq!(saved.capture_mode, st_core::AudioCaptureMode::Both);
+    assert!(saved.confirm_transcription);
+
+    let mut profiles = st_core::ProfileStore::default();
+    profiles.asr_profiles[0].hallucination_pack_ids.clear();
+    let saved: st_core::ProfileStore =
+        serde_json::from_value(serde_json::to_value(profiles).unwrap()).unwrap();
+    assert!(saved.asr_profiles[0].hallucination_pack_ids.is_empty());
+}
