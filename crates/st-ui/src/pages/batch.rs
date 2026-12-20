@@ -2397,7 +2397,7 @@ fn thumbnail(path: &std::path::Path) -> Option<Image> {
         return None;
     }
     // Attached cover art is also a video stream in FFmpeg.
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = st_audio::decode::media_command("ffmpeg");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

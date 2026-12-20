@@ -2,6 +2,19 @@ use crate::capture::linear_resample;
 use crate::vad::TARGET_SAMPLE_RATE;
 use std::path::Path;
 use std::process::Command;
+
+/// Release bundles keep both tools next to the application. Developer builds
+/// can use a system installation without modifying the application's PATH.
+pub fn media_command(tool: &str) -> Command {
+    let bundled = std::env::current_exe().ok().and_then(|exe| {
+        let dir = exe.parent()?.join("media-tools");
+        Some(dir.join(format!("{tool}{}", std::env::consts::EXE_SUFFIX)))
+    });
+    match bundled.filter(|file| file.is_file()) {
+        Some(file) => Command::new(file),
+        None => Command::new(tool),
+    }
+}
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -56,7 +69,7 @@ pub fn audio_streams(path: &Path) -> Vec<String> {
 /// A successful probe with zero streams means the video is silent.
 /// A failed probe still allows native audio decoding.
 pub fn probe_audio_streams(path: &Path) -> Option<Vec<String>> {
-    let mut cmd = Command::new("ffprobe");
+    let mut cmd = media_command("ffprobe");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -179,7 +192,7 @@ fn decode_via_symphonia(path: &Path) -> Result<Vec<f32>, DecodeError> {
 }
 
 fn decode_via_ffmpeg(path: &Path, index: Option<usize>) -> Result<Vec<f32>, DecodeError> {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = media_command("ffmpeg");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -247,7 +260,7 @@ fn select_second_audio_stream() {
             .unwrap()
             .as_nanos()
     ));
-    let output = Command::new("ffmpeg")
+    let output = media_command("ffmpeg")
         .args([
             "-v",
             "error",

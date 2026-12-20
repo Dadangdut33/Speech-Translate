@@ -11,7 +11,7 @@ use std::{
 const STEP_MS: u64 = 50;
 
 fn command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
+    let mut cmd = st_audio::decode::media_command(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -36,7 +36,7 @@ fn probe(path: &Path) -> Result<VideoInfo, &'static str> {
     }
     let out=command("ffprobe").args(["-v","error","-select_streams","V:0","-show_entries",
         "stream=width,height,sample_aspect_ratio,duration:stream_side_data=rotation:format=duration","-of","json"])
-        .arg(path).output().map_err(|_|"Video preview requires ffprobe and ffmpeg on PATH.")?;
+        .arg(path).output().map_err(|_|"Media tools missing. Restore the media-tools folder or install FFmpeg.")?;
     let data: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|_| "Could not read this video.")?;
     let stream = &data["streams"][0];
