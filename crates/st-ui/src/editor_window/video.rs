@@ -311,6 +311,7 @@ impl Worker {
 
 pub(super) struct Stage<'a> {
     pub name: Option<String>,
+    pub fullscreen: Option<Size<Pixels>>,
     pub pos: u64,
     pub duration: u64,
     pub cue: Option<&'a Segment>,
@@ -322,6 +323,8 @@ pub(super) struct Stage<'a> {
 #[derive(Default)]
 pub(super) struct Preview {
     pub(super) settings: Settings,
+    pub(super) menu: Option<Point<Pixels>>,
+    menu_scroll: ScrollHandle,
     fps: Option<f64>,
     worker: Option<Worker>,
     frame: Option<Arc<RenderImage>>,
@@ -413,6 +416,7 @@ impl Preview {
     ) -> Div {
         let Stage {
             name,
+            fullscreen,
             pos,
             duration,
             cue,
@@ -446,7 +450,7 @@ impl Preview {
         let mut layer = div().relative().overflow_hidden().flex().flex_col();
         let mut caption_width = width;
         if let Some(frame) = &self.frame {
-            if let Some(size) = *self.bounds.lock() {
+            if let Some(size) = fullscreen.or(*self.bounds.lock()) {
                 let source = frame.size(0);
                 let ratio = source.width.0 as f32 / source.height.0 as f32;
                 caption_width = f32::from(size.width).min(f32::from(size.height) * ratio);
@@ -511,6 +515,9 @@ impl Preview {
                     .child(self.status),
             );
         }
+        if let Some(size) = fullscreen {
+            return viewer.flex_none().w(size.width).h(size.height).bg(rgb(0));
+        }
         div()
             .flex_1()
             .min_h(px(68.))
@@ -545,6 +552,7 @@ impl Preview {
                     .child(
                         div()
                             .id("video-settings")
+                            .debug_selector(|| "video-settings".into())
                             .cursor_pointer()
                             .p(px(4.))
                             .rounded(px(3.))
@@ -559,128 +567,267 @@ impl Preview {
                     ),
             )
             .child(viewer)
-            .when(self.settings.show_opacity, |d| {
-                let opacity = 100 - self.settings.dimming.min(100);
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .px(px(10.))
-                        .gap(px(10.))
-                        .h(px(30.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .bg(t.bg_card)
-                        .text_color(t.text_secondary)
-                        .child("Video opacity")
-                        .child(div().flex_1().child(fluent_slider(
-                            "preview-opacity",
-                            t,
-                            opacity as f32 / 100.,
-                            cx.listener(|a, val: &f32, _, cx| {
-                                {
-                                    let mut s = a.state.lock();
-                                    s.config.video_preview.dimming =
-                                        100 - (val.clamp(0., 1.) * 100.).round() as u8;
-                                    s.config.video_preview.hide_video = false;
-                                    s.mark_save_dirty();
-                                }
-                                cx.notify();
-                            }),
-                        )))
-                        .child(div().w(px(38.)).text_right().child(format!("{opacity}%"))),
-                )
-            })
     }
 }
+
 impl SubtitleEditorWindow {
-    pub(super) fn toggle_preview(&self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.video.menu = None;
         w.focus(&self.focus, cx);
         w.defer(cx, |w, _| w.toggle_fullscreen());
     }
 
-    pub(super) fn preview_menu(&self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn preview_menu(
+        &mut self,
+        pos: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.video.menu = Some(pos);
+        self.video.menu_scroll.set_offset(point(px(0.), px(0.)));
+        w.focus(&self.focus, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn preview_controls(
+        &self,
+        t: FluentTheme,
+        pos: Point<Pixels>,
+        size: Size<Pixels>,
+        fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let cfg = self.video.settings;
-        let state = self.state.clone();
-        let options = [
-            (
-                "draft",
-                "Draft · up to 480 × 270",
-                cfg.quality == PreviewQuality::Draft,
-            ),
-            (
-                "balanced",
-                "Balanced · up to 800 × 450",
-                cfg.quality == PreviewQuality::Balanced,
-            ),
-            (
-                "high",
-                "High · up to 1280 × 720",
-                cfg.quality == PreviewQuality::High,
-            ),
-            (
-                "original",
-                "Original resolution",
-                cfg.quality == PreviewQuality::Original,
-            ),
-            (
-                "native",
-                "Original frame rate",
-                cfg.rate == PreviewRate::Original,
-            ),
-            ("five", "Playback · 5 fps", cfg.rate == PreviewRate::Five),
-            ("ten", "Playback · 10 fps", cfg.rate == PreviewRate::Ten),
-            (
-                "twenty",
-                "Playback · 20 fps",
-                cfg.rate == PreviewRate::Twenty,
-            ),
-            ("video", "Show video", !cfg.hide_video),
-            ("opacity", "Video opacity slider", cfg.show_opacity),
-            (
-                "backdrop",
-                "Caption background · preview only",
-                cfg.caption_backdrop,
-            ),
-            ("captions", "Show subtitles", !cfg.hide_captions),
-            ("stats", "Show preview resolution and rate", cfg.show_stats),
-        ]
-        .into_iter()
-        .map(|(id, name, on)| DropdownOption::simple(id, name, on))
-        .collect();
-        DropdownPopupWindow::open(
-            self.state.clone(),
-            DropdownRequest {
-                screen_origin: crate::dropdown_window::popup_at_pointer(w, pos),
-                width: 272.,
-                max_height: 450.,
-                searchable: false,
-                options,
-                on_select: Arc::new(move |id| {
-                    let mut s = state.lock();
-                    let cfg = &mut s.config.video_preview;
-                    match id.as_str() {
-                        "original" => cfg.quality = PreviewQuality::Original,
-                        "native" => cfg.rate = PreviewRate::Original,
-                        "video" => cfg.hide_video = !cfg.hide_video,
-                        "opacity" => cfg.show_opacity = !cfg.show_opacity,
-                        "backdrop" => cfg.caption_backdrop = !cfg.caption_backdrop,
-                        "draft" => cfg.quality = PreviewQuality::Draft,
-                        "balanced" => cfg.quality = PreviewQuality::Balanced,
-                        "high" => cfg.quality = PreviewQuality::High,
-                        "five" => cfg.rate = PreviewRate::Five,
-                        "ten" => cfg.rate = PreviewRate::Ten,
-                        "twenty" => cfg.rate = PreviewRate::Twenty,
-                        "captions" => cfg.hide_captions = !cfg.hide_captions,
-                        "stats" => cfg.show_stats = !cfg.show_stats,
+        let width = (f32::from(size.width) - 16.).clamp(1., 354.);
+        let height = (f32::from(size.height) - 16.).clamp(1., 428.);
+        let left = f32::from(pos.x)
+            .min(f32::from(size.width) - width - 8.)
+            .max(0.);
+        let top = f32::from(pos.y)
+            .min(f32::from(size.height) - height - 8.)
+            .max(0.);
+        let heading = |name: &'static str| {
+            div()
+                .text_color(t.text_secondary)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name)
+        };
+        let row = || div().flex().items_center().gap(px(6.));
+        let rule = || div().h(px(1.)).flex_shrink_0().bg(t.border_subtle);
+        let change = |id: &'static str| {
+            cx.listener(move |a: &mut Self, _: &ClickEvent, _, cx| {
+                {
+                    let mut s = a.state.lock();
+                    let p = &mut s.config.video_preview;
+                    match id {
+                        "Draft" => p.quality = PreviewQuality::Draft,
+                        "Balanced" => p.quality = PreviewQuality::Balanced,
+                        "High" => p.quality = PreviewQuality::High,
+                        "Original" => p.quality = PreviewQuality::Original,
+                        "5 fps" => p.rate = PreviewRate::Five,
+                        "10 fps" => p.rate = PreviewRate::Ten,
+                        "20 fps" => p.rate = PreviewRate::Twenty,
+                        "Source" => p.rate = PreviewRate::Original,
+                        "Video" => p.hide_video = !p.hide_video,
+                        "Subtitles" => p.hide_captions = !p.hide_captions,
+                        "Caption background" => p.caption_backdrop = !p.caption_backdrop,
+                        "Statistics" => p.show_stats = !p.show_stats,
+                        "Reset opacity" => p.dimming = 0,
                         _ => return,
                     }
                     s.mark_save_dirty();
-                    s.notify_ui();
+                }
+                cx.notify();
+            })
+        };
+        let choice = |label: &'static str, on: bool| {
+            fluent_btn(t, false)
+                .id(label)
+                .flex_1()
+                .px(px(4.))
+                .h(px(28.))
+                .when(on, |el| {
+                    el.bg(t.accent.opacity(0.12))
+                        .border_color(t.accent)
+                        .text_color(t.accent)
+                })
+                .child(label)
+                .on_click(change(label))
+        };
+        let check = |label: &'static str, on: bool| {
+            div()
+                .id(label)
+                .flex_1()
+                .child(fluent_checkbox(t, on, label))
+                .on_click(change(label))
+        };
+        let opacity = 100 - cfg.dimming.min(100);
+        let body = div()
+            .id("preview-options-scroll")
+            .overflow_y_scroll()
+            .track_scroll(&self.video.menu_scroll)
+            .px(px(16.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                row()
+                    .child(fluent_icon("settings", 16., t.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Video preview"),
+                    )
+                    .child(
+                        fluent_btn(t, false)
+                            .id("view-mode")
+                            .px(px(8.))
+                            .h(px(26.))
+                            .child(fluent_icon("fullscreen", 13., t.text_primary))
+                            .child(if fullscreen {
+                                "Exit fullscreen"
+                            } else {
+                                "Fullscreen"
+                            })
+                            .on_click(cx.listener(|a, _, w, cx| a.toggle_preview(w, cx))),
+                    ),
+            )
+            .child(rule())
+            .child(heading("Resolution"))
+            .child(
+                row().children(
+                    [
+                        ("Draft", PreviewQuality::Draft),
+                        ("Balanced", PreviewQuality::Balanced),
+                        ("High", PreviewQuality::High),
+                        ("Original", PreviewQuality::Original),
+                    ]
+                    .into_iter()
+                    .map(|(label, value)| choice(label, cfg.quality == value)),
+                ),
+            )
+            .child(heading("Frame rate"))
+            .child(
+                row().children(
+                    [
+                        ("5 fps", PreviewRate::Five),
+                        ("10 fps", PreviewRate::Ten),
+                        ("20 fps", PreviewRate::Twenty),
+                        ("Source", PreviewRate::Original),
+                    ]
+                    .into_iter()
+                    .map(|(label, value)| choice(label, cfg.rate == value)),
+                ),
+            )
+            .child(rule())
+            .child(
+                row()
+                    .child(heading("Video opacity"))
+                    .child(div().flex_1())
+                    .child(format!("{opacity}%"))
+                    .child(
+                        div()
+                            .id("reset-opacity")
+                            .cursor_pointer()
+                            .text_color(t.accent)
+                            .child("Reset")
+                            .on_click(change("Reset opacity")),
+                    ),
+            )
+            .child(
+                div().flex().w_full().child(
+                    fluent_slider(
+                        "preview-opacity",
+                        t,
+                        opacity as f32 / 100.,
+                        cx.listener(|a, val: &f32, _, cx| {
+                            {
+                                let mut s = a.state.lock();
+                                s.config.video_preview.dimming =
+                                    100 - (val.clamp(0., 1.) * 100.).round() as u8;
+                                s.config.video_preview.hide_video = false;
+                                s.mark_save_dirty();
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .debug_selector(|| "preview-opacity".into()),
+                ),
+            )
+            .child(rule())
+            .child(heading("Show in preview"))
+            .child(
+                row()
+                    .child(check("Video", !cfg.hide_video))
+                    .child(check("Subtitles", !cfg.hide_captions)),
+            )
+            .child(
+                row()
+                    .child(check("Caption background", cfg.caption_backdrop))
+                    .child(check("Statistics", cfg.show_stats)),
+            )
+            .child(
+                div()
+                    .text_color(t.text_muted)
+                    .child("These settings affect playback only."),
+            );
+        div()
+            .id("preview-options")
+            .on_mouse_move(|ev, w, cx| {
+                if !handle_scrollbar_drag_move(ev, w) {
+                    handle_slider_drag_move(ev, w, cx);
+                }
+                cx.stop_propagation();
+            })
+            .on_mouse_up(MouseButton::Left, |_, _, cx| {
+                end_slider_drag();
+                end_scrollbar_drag();
+                cx.stop_propagation();
+            })
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|a, _, _, cx| {
+                    a.video.menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
                 }),
-            },
-            cx,
-        );
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|a, _, _, cx| {
+                    a.video.menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("preview-panel")
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(width))
+                    .max_h(px(height))
+                    .flex()
+                    .flex_col()
+                    .text_xs()
+                    .text_color(t.text_primary)
+                    .bg(t.bg_popup)
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border_control)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(body)
+                    .child(fluent_v_scrollbar(t, &self.video.menu_scroll)),
+            )
     }
 }
 #[cfg(test)]

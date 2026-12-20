@@ -159,6 +159,9 @@ fn main_track() -> String {
 pub struct Transcript {
     #[serde(default = "main_track")]
     pub track_name: String,
+    /// Canonical position of the editable track among the ordered inactive tracks.
+    #[serde(default)]
+    pub active_track_index: usize,
     #[serde(default = "translation_track")]
     pub translation_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -194,6 +197,7 @@ impl Transcript {
     pub fn new(title: impl Into<String>, source_language: impl Into<String>) -> Self {
         Self {
             track_name: main_track(),
+            active_track_index: 0,
             translation_name: translation_track(),
             other_tracks: Vec::new(),
             schema_version: Self::CURRENT_SCHEMA,
@@ -210,12 +214,30 @@ impl Transcript {
         }
     }
 
+    pub fn track_index(&self) -> usize {
+        self.active_track_index.min(self.other_tracks.len())
+    }
+
     pub fn activate_track(&mut self, index: usize) {
-        if let Some(track) = self.other_tracks.get_mut(index) {
-            std::mem::swap(&mut self.track_name, &mut track.name);
-            std::mem::swap(&mut self.translation_name, &mut track.translation_name);
-            std::mem::swap(&mut self.segments, &mut track.segments);
-        }
+        if index >= self.other_tracks.len() { return; }
+        let old = self.track_index();
+        let track = self.other_tracks.remove(index);
+        self.other_tracks.insert(old - usize::from(index < old), SubtitleTrack {
+            name: std::mem::replace(&mut self.track_name, track.name),
+            translation_name: std::mem::replace(&mut self.translation_name, track.translation_name),
+            segments: std::mem::replace(&mut self.segments, track.segments),
+        });
+        self.active_track_index = index + usize::from(index >= old);
+    }
+
+    pub fn remove_active_track(&mut self) {
+        if self.other_tracks.is_empty() { return; }
+        let next = self.track_index().min(self.other_tracks.len() - 1);
+        let track = self.other_tracks.remove(next);
+        self.track_name = track.name;
+        self.translation_name = track.translation_name;
+        self.segments = track.segments;
+        self.active_track_index = next;
     }
 
     pub fn add_track(&mut self, name: String, segments: Vec<Segment>) {

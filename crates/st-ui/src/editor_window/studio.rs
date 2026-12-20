@@ -33,7 +33,7 @@ pub(super) struct Delivery {
     formats: Option<Vec<ExportFormat>>,
     options: ExportOptions,
     dir: Arc<Mutex<Option<PathBuf>>>,
-    track: Arc<Mutex<usize>>,
+    track: Arc<Mutex<Option<usize>>>,
     config_scroll: ScrollHandle,
     scroll: ScrollHandle,
     page: usize,
@@ -358,13 +358,6 @@ impl SubtitleEditorWindow {
             )
     }
 
-    pub(super) fn activate(&mut self, i: usize, cx: &mut Context<Self>) {
-        tracks::edit_track(&mut self.state.lock().editor, Lane::Other(i), "focus");
-        self.lane = Lane::Subtitle;
-        self.refresh_inputs(cx);
-        cx.notify();
-    }
-
     pub(super) fn commands(
         &mut self,
         t: FluentTheme,
@@ -579,7 +572,7 @@ impl SubtitleEditorWindow {
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 if !active {
                                     if deliver {
-                                        *a.delivery.track.lock() = 0;
+                                        *a.delivery.track.lock() = None;
                                         a.previous_panel = a.panel;
                                         let mut s = a.state.lock();
                                         if s.editor.clock.is_some() {
@@ -652,13 +645,15 @@ impl SubtitleEditorWindow {
             let translated = self.lane == Lane::Translation;
             let filled = tr.segments.iter().filter(|seg| seg.translated_text.as_deref().is_some_and(|text| !text.trim().is_empty())).count();
             let mut list = div().flex().flex_col().gap(px(5.));
-            for (lane,name,detail) in [
-                (Lane::Subtitle,tr.track_name.clone(),format!("{} cues",tr.segments.len())),
-                (Lane::Translation,tr.translation_name.clone(),format!("{} / {} translated",filled,tr.segments.len())),
-            ].into_iter().chain(tr.other_tracks.iter().enumerate().map(|(i,x)|
-                (Lane::Other(i),x.name.clone(),format!("{} cues",x.segments.len())))) {
+            for lane in tracks::rows(tr,true) {
+                let name=lane.name(tr);
+                let segments=lane.segments(tr);
+                let detail=if lane.linked() {
+                    let count=segments.iter().filter(|s|s.translated_text.as_ref().is_some_and(|s|!s.trim().is_empty())).count();
+                    if count==0 {"Add translation".into()}else{format!("{count} / {} linked",segments.len())}
+                }else{format!("{} cues",segments.len())};
                 let active = lane == self.lane;
-                let linked = lane == Lane::Translation;
+                let linked = lane.linked();
                 list = list.child(div().id(SharedString::from(format!("manage-{lane:?}")))
                     .ml(px(if linked {16.} else {0.})).px(px(12.)).py(px(10.)).rounded(px(6.))
                     .flex().items_center().gap(px(9.)).cursor_pointer()
@@ -672,7 +667,7 @@ impl SubtitleEditorWindow {
                     .on_mouse_down(MouseButton::Right,cx.listener(move |a,ev:&MouseDownEvent,w,cx|a.track_menu(lane,ev.position,w,cx)))
                     .on_click(cx.listener(move |a,_,w,cx|{
                         w.focus(&a.focus,cx);
-                        if let Lane::Other(i)=lane { a.activate(i,cx); }
+                        if lane.other().is_some() { a.track_action(lane,"focus",cx); }
                         else { a.lane=lane; a.refresh_inputs(cx); cx.notify(); }
                     })));
             }
@@ -851,8 +846,7 @@ impl SubtitleEditorWindow {
     pub(super) fn timeline_menu(
         &mut self,
         pos: Point<Pixels>,
-        extra_h: f32,
-        count: usize,
+        rows: &[Lane],
         w: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -860,9 +854,8 @@ impl SubtitleEditorWindow {
             return;
         };
         let y = f32::from(pos.y - b.origin.y);
-        if y >= 23. {
-            let lane = Lane::at(y, extra_h, count);
-            if matches!(lane, Lane::Audio | Lane::Other(_)) {
+        if let Some(lane) = tracks::at(y,rows) {
+            if lane == Lane::Audio || lane.other().is_some() {
                 self.track_menu(lane, pos, w, cx);
                 return;
             }
@@ -876,11 +869,11 @@ impl SubtitleEditorWindow {
             let time = (rel * ed.duration_ms.max(1000) as f32) as u64;
             ed.playhead_ms = time;
             ed.player.seek_ms(time);
-            if (24.0..98.0).contains(&y) {
+            if y >= tracks::RULER {
                 ed.transcript.segments.iter().position(|seg| {
                     seg.start_ms <= time
                         && time < seg.end_ms
-                        && (y < 62. || seg.translated_text.as_ref().is_some_and(|t| !t.is_empty()))
+
                 })
             } else {
                 None
@@ -982,20 +975,16 @@ impl SubtitleEditorWindow {
     }
 
     pub(super) fn delivery_page(&mut self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
-        let (tracks, base) = {
+        let (tracks, base, active) = {
             let s = self.state.lock();
             let tr = &s.editor.transcript;
-            let tracks = std::iter::once((tr.track_name.clone(), tr.segments.len()))
-                .chain(
-                    tr.other_tracks
-                        .iter()
-                        .map(|track| (track.name.clone(), track.segments.len())),
-                )
-                .collect::<Vec<_>>();
-            (tracks, s.paths.exports_dir.clone())
+            let tracks = tracks::rows(tr,false).into_iter().filter(|lane|!lane.linked())
+                .map(|lane| (lane.name(tr),lane.segments(tr).len(),lane.other())).collect::<Vec<_>>();
+            (tracks, s.paths.exports_dir.clone(),tr.track_index())
         };
         let target = self.delivery.track.clone();
-        let selected = (*target.lock()).min(tracks.len() - 1);
+        let selected = target.lock().unwrap_or(active).min(tracks.len() - 1);
+        let selected_other = tracks[selected].2;
         let empty = tracks[selected].1 == 0;
         let picker = combo_trigger(
             t,
@@ -1019,7 +1008,7 @@ impl SubtitleEditorWindow {
                         options: tracks
                             .iter()
                             .enumerate()
-                            .map(|(i, (name, count))| {
+                            .map(|(i, (name, count, _))| {
                                 DropdownOption::simple(
                                     i.to_string(),
                                     format!("{name}   ·   {count} cues"),
@@ -1029,7 +1018,7 @@ impl SubtitleEditorWindow {
                             .collect(),
                         on_select: Arc::new(move |v| {
                             if let Ok(index) = v.parse() {
-                                *target.lock() = index;
+                                *target.lock() = Some(index);
                                 queue.lock().dirty = true;
                             }
                         }),
@@ -1184,8 +1173,8 @@ impl SubtitleEditorWindow {
                         ),
                         cx.listener(move |a, _, _, cx| {
                             let mut tr = a.state.lock().editor.transcript.clone();
-                            if selected > 0 {
-                                tr.activate_track(selected - 1);
+                            if let Some(index) = selected_other {
+                                tr.activate_track(index);
                             }
                             a.delivery.queue.lock().jobs.push(Job {
                                 transcript: tr,
@@ -1433,12 +1422,14 @@ mod tests {
             {
                 let mut s = st.lock();
                 s.config.theme = theme;
-                s.config.video_preview.show_opacity = true;
                 s.config.video_preview.caption_backdrop = true;
                 let ed = &mut s.editor;
                 ed.home = false;
-                ed.transcript
-                    .add_track("Dialogue".into(), vec![Segment::new(100, 200, "Sample")]);
+                ed.transcript = Transcript::new("Untitled Subtitle Project", "auto");
+                let mut sample=Segment::new(100, 200, "Sample");
+                sample.translated_text=Some("Example".into());
+                ed.transcript.track_name="Dialogue".into();
+                ed.transcript.segments.push(sample);
                 ed.selected_index = Some(0);
                 ed.streams = vec!["A1".into(), "A2".into()];
                 ed.changed();
@@ -1472,6 +1463,21 @@ mod tests {
             let mut s = st.lock();
             s.editor.selected_index = Some(0);
             s.editor.playhead_ms = 800;
+        }
+        {
+            use gpui::{VisualTestContext, MouseButton::Left};
+            let mut view=VisualTestContext::from_window(window,cx);
+            let pos=view.debug_bounds("video-settings").unwrap().center();
+            view.simulate_click(pos,Default::default());
+            view.refresh().unwrap();
+            let slider=view.debug_bounds("preview-opacity").unwrap();
+            let p=slider.center();
+            view.simulate_mouse_down(p,Left,Default::default());
+            view.simulate_mouse_up(p,Left,Default::default()); assert!(!crate::fluent::end_slider_drag());
+            assert!((35..65).contains(&st.lock().config.video_preview.dimming));
+            view.simulate_keystrokes("escape");
+            view.refresh().unwrap();
+            assert!(view.debug_bounds("preview-opacity").is_none());
         }
         cx.simulate_keystrokes(window, "o");
         assert_eq!(st.lock().editor.transcript.segments[0].end_ms, 800);

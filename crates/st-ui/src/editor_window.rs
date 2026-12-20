@@ -569,22 +569,10 @@ impl Render for SubtitleEditorWindow {
                     .unwrap_or_else(|| format!("A{} · Waveform", ed.audio_index + 1))
             }
         };
-        let secondary = transcript
-            .other_tracks
-            .iter()
-            .map(|tr| {
-                (
-                    tr.name.clone(),
-                    tr.segments
-                        .iter()
-                        .map(|s| (s.start_ms, s.end_ms))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let extra_h = 24.0;
-        let lanes_height = (timeline_height - 40.).max(145. + secondary.len() as f32 * extra_h);
-        let extra_count = secondary.len();
+        let rows = tracks::rows(&transcript, false);
+        let lanes_height = (timeline_height - 40.).max(82. + rows.len() as f32 * tracks::HEIGHT);
+        let menu_rows = rows.clone();
+        let click_rows = rows.clone();
         // Find active subtitle at current playhead for the Cinema Preview Stage
         let selected_cue = selected_idx.and_then(|i| transcript.segments.get(i));
         let active_cue = selected_cue
@@ -603,10 +591,11 @@ impl Render for SubtitleEditorWindow {
 
         if window.is_fullscreen() && self.panel != Panel::Deliver {
             return div().size_full().relative().flex().flex_col().bg(rgb(0x101010)).track_focus(&self.focus)
-                .on_mouse_move(|ev,w,cx| { handle_slider_drag_move(ev,w,cx); })
-                .on_mouse_up(MouseButton::Left, |_,_,_| {end_slider_drag();})
+                .on_mouse_move(|ev,w,cx| { if !handle_scrollbar_drag_move(ev,w){handle_slider_drag_move(ev,w,cx);} })
+                .on_mouse_up(MouseButton::Left, |_,_,_| {end_slider_drag();end_scrollbar_drag();})
                 .on_key_down(cx.listener(|a,ev:&KeyDownEvent,w,cx|{
                     if a.confirm.is_some() || ev.is_held { return; }
+                    if ev.keystroke.key=="escape" && a.video.menu.take().is_some(){cx.notify();return;}
                     match ev.keystroke.key.as_str() {
                         "f11" | "escape" => a.toggle_preview(w,cx),
                         "space" => a.transport("play",cx),
@@ -616,9 +605,9 @@ impl Render for SubtitleEditorWindow {
                     cx.stop_propagation();
                 }))
                 .child(self.video.stage(t, video::Stage {
-                    name:media_name,pos:playhead_ms,duration:duration_ms,cue:active_cue,width:vw,busy,animated,
+                    fullscreen:Some(window.viewport_size()),name:media_name,pos:playhead_ms,duration:duration_ms,cue:active_cue,width:vw,busy,animated,
                 },cx).on_mouse_down(MouseButton::Right,cx.listener(|a,e:&MouseDownEvent,w,cx| a.preview_menu(e.position,w,cx))))
-                .child(div().bg(t.bg_card).text_color(t.text_primary).p(px(6.)).child(self.transport_bar(t,is_playing,audio_loaded,cx)))
+                .when_some(self.video.menu,|el,pos|el.child(self.preview_controls(t,pos,window.viewport_size(),true,cx)))
                 .when_some(self.confirm.clone(), |d,c|d.child(self.confirm_sheet(t,c,cx)))
                 .into_any_element();
         }
@@ -802,10 +791,16 @@ impl Render for SubtitleEditorWindow {
 
         // Multi-Track NLE Timeline: GPU canvas() drawing Audio Waveform + Subtitle Blocks + Grips + Snap + Playhead!
         let peaks_paint = peaks.clone();
-        let segs_paint = transcript.segments.clone();
+        let painted = rows.iter().map(|&lane| {
+            let blocks=lane.segments(&transcript).iter()
+                .filter(|seg|!lane.linked() || seg.translated_text.as_ref().is_some_and(|t|!t.trim().is_empty()))
+                .map(|seg|(seg.start_ms,seg.end_ms)).collect::<Vec<_>>();
+            (lane,blocks)
+        }).collect::<Vec<_>>();
+        let focus_lane = self.lane;
         let dur_paint = duration_ms.max(1);
         let ph_paint = playhead_ms;
-        let sel_paint = selected_idx;
+        let sel_paint = selected_cue.map(|seg|(seg.start_ms,seg.end_ms));
         let snap_paint = self.snap_guide_ms;
         let bounds_slot = Arc::clone(&self.timeline_bounds);
         let viewport = (vw - 186.0).max(1.0);
@@ -833,45 +828,33 @@ impl Render for SubtitleEditorWindow {
                 let ms_to_x =
                     |ms: u64| -> f32 { ox + ((ms as f32 / dur_paint as f32).clamp(0.0, 1.0) * w) };
 
-                // Track backgrounds: Ruler (0..22), Orig Sub (26..60), TL Sub (64..96), Waveform (102..h)
-                let ruler_h = 22.0;
-                let t1_y = 26.0;
-                let t1_h = 34.0;
-                let t2_y = 64.0;
-                let t2_h = 32.0;
-                let wf_y = 102.0 + extra_count as f32 * extra_h;
-                for (i, (_, blocks)) in secondary.iter().enumerate() {
-                    for &(start, end) in blocks {
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(
-                                    px(ms_to_x(start)),
-                                    origin.y + px(101.0 + i as f32 * extra_h),
-                                ),
-                                size(
-                                    px((ms_to_x(end) - ms_to_x(start)).max(2.0)),
-                                    px(extra_h - 2.0),
-                                ),
-                            ),
-                            t.accent.opacity(0.45),
-                        ));
-                    }
-                }
+                let ruler_h = tracks::RULER;
+                let wf_y = ruler_h + painted.len() as f32 * tracks::HEIGHT;
                 let wf_h = (h - wf_y - 6.0).max(24.0);
-
-                // Track lane dividers
-                for y in [ruler_h, t1_y + t1_h + 2.0, t2_y + t2_h + 3.0] {
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(origin.x, px(f32::from(origin.y) + y)),
-                            size(bounds.size.width, px(1.0)),
-                        ),
-                        if t.is_dark {
-                            rgb(0x323232)
-                        } else {
-                            rgb(0xd8d8d8)
-                        },
-                    ));
+                for (row,(lane,blocks)) in painted.iter().enumerate() {
+                    let y = origin.y + px(ruler_h + row as f32 * tracks::HEIGHT);
+                    let focus = *lane==focus_lane;
+                    let color = if lane.linked() { t.success } else {t.accent};
+                    if focus {
+                        window.paint_quad(fill(Bounds::new(point(origin.x,y),size(bounds.size.width,px(tracks::HEIGHT))),color.opacity(0.055)));
+                    }
+                    window.paint_quad(fill(Bounds::new(point(origin.x,y),size(bounds.size.width,px(1.))),t.border_subtle));
+                    for &(start,end) in blocks {
+                        let x=ms_to_x(start);
+                        let bw=(ms_to_x(end)-x).max(6.);
+                        if x+bw < ox+visible_start || x>ox+visible_start+viewport {continue;}
+                        let selected = lane.other().is_none() && sel_paint.is_some_and(|pair| pair==(start,end));
+                        let emphasized = selected && focus;
+                        window.paint_quad(quad(Bounds::new(point(px(x),y+px(3.)),size(px(bw),px(33.))),
+                            px(4.), color.opacity(if emphasized {0.34} else if selected {0.23} else {0.12}),
+                            px(if emphasized {1.5}else{1.}),color.opacity(if emphasized {1.}else{0.58}),BorderStyle::Solid));
+                        if bw>=14. && focus && !lane.linked() {
+                            for grip in [x+2.,x+bw-5.] {
+                                window.paint_quad(fill(Bounds::new(point(px(grip),y+px(10.)),size(px(3.),px(19.))),
+                                    t.text_primary.opacity(if emphasized {0.95}else{0.45})));
+                            }
+                        }
+                    }
                 }
 
                 // Ruler ticks (scaled cleanly with zoom so ticks stay crisp)
@@ -894,80 +877,6 @@ impl Render for SubtitleEditorWindow {
                             rgb(0x4a4a4a)
                         },
                     ));
-                }
-
-                // Track 1 (Original Subtitles) & Track 2 (Translated Subtitles) blocks with trim grips
-                for (idx, seg) in segs_paint.iter().enumerate() {
-                    let x1 = ms_to_x(seg.start_ms);
-                    let x2 = ms_to_x(seg.end_ms).max(x1 + 6.0);
-                    let bw = x2 - x1;
-                    let is_sel = sel_paint == Some(idx);
-
-                    window.paint_quad(quad(
-                        Bounds::new(
-                            point(px(x1), px(f32::from(origin.y) + t1_y)),
-                            size(px(bw), px(t1_h)),
-                        ),
-                        px(4.0),
-                        if is_sel {
-                            rgba(0x22d3ee5c)
-                        } else {
-                            rgba(0x3b82f644)
-                        },
-                        px(if is_sel { 1.5 } else { 1.0 }),
-                        if is_sel { rgb(0x22d3ee) } else { rgb(0x60a5fa) },
-                        BorderStyle::Solid,
-                    ));
-
-                    // Visible left/right edge trim handles for selected or wide cues
-                    if bw >= 10.0 {
-                        let grip_col = if is_sel {
-                            rgb(0xffffff)
-                        } else {
-                            rgba(0xffffff66)
-                        };
-                        let gw = if is_sel { 4.0 } else { 2.5 };
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(px(x1 + 2.0), px(f32::from(origin.y) + t1_y + 7.0)),
-                                size(px(gw), px(t1_h - 14.0)),
-                            ),
-                            grip_col,
-                        ));
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(px(x2 - 2.0 - gw), px(f32::from(origin.y) + t1_y + 7.0)),
-                                size(px(gw), px(t1_h - 14.0)),
-                            ),
-                            grip_col,
-                        ));
-                    }
-
-                    if seg
-                        .translated_text
-                        .as_deref()
-                        .is_some_and(|s| !s.is_empty())
-                    {
-                        window.paint_quad(quad(
-                            Bounds::new(
-                                point(px(x1), px(f32::from(origin.y) + t2_y)),
-                                size(px(bw), px(t2_h)),
-                            ),
-                            px(4.0),
-                            if is_sel {
-                                rgba(0x4ade804c)
-                            } else {
-                                rgba(0x22c55e30)
-                            },
-                            px(if is_sel { 1.5 } else { 1.0 }),
-                            if is_sel {
-                                rgb(0x4ade80)
-                            } else {
-                                rgba(0x4ade8088)
-                            },
-                            BorderStyle::Solid,
-                        ));
-                    }
                 }
 
                 // Track 3: GPU Audio Waveform peaks
@@ -1019,6 +928,7 @@ impl Render for SubtitleEditorWindow {
                 cx.listener(|a, _, w, cx| w.focus(&a.focus, cx)),
             )
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key=="escape" && this.video.menu.take().is_some(){cx.notify();return;}
                 if this.editing_duration && e.keystroke.key=="escape" {
                     this.editing_duration=false;
                     this.refresh_inputs(cx);
@@ -1176,6 +1086,7 @@ impl Render for SubtitleEditorWindow {
                                     .flex_col()
                                     .gap(px(10.0))
                                     .child(self.video.stage(t, video::Stage {
+                                        fullscreen: None,
                                         name: media_name,
                                         pos: playhead_ms,
                                         duration: duration_ms,
@@ -1358,31 +1269,9 @@ impl Render for SubtitleEditorWindow {
                                             .text_color(t.text_secondary)
                                             .child("Tracks"),
                                     )
-                                    .child(self.track_header(
-                                        t,
-                                        Lane::Subtitle,
-                                        transcript.track_name.clone(),
-                                        39.,
-                                        cx,
-                                    ))
-                                    .child(self.track_header(
-                                        t,
-                                        Lane::Translation,
-                                        transcript.translation_name.clone(),
-                                        39.,
-                                        cx,
-                                    ))
-                                    .children(transcript.other_tracks.iter().enumerate().map(
-                                        |(i, tr)| {
-                                            self.track_header(
-                                                t,
-                                                Lane::Other(i),
-                                                tr.name.clone(),
-                                                extra_h,
-                                                cx,
-                                            )
-                                        },
-                                    ))
+                                    .children(rows.iter().map(|&lane| {
+                                        self.track_header(t,lane,lane.name(&transcript),tracks::HEIGHT,cx)
+                                    }))
                                     .child(self.track_header(t, Lane::Audio, audio_label, 0., cx)),
                             )
                             // Interactive Zoomable/Scrollable GPU Canvas Track Area
@@ -1422,8 +1311,7 @@ impl Render for SubtitleEditorWindow {
                                                     move |this, e: &MouseDownEvent, w, cx| {
                                                         this.timeline_menu(
                                                             e.position,
-                                                            extra_h,
-                                                            extra_count,
+                                                            &menu_rows,
                                                             w,
                                                             cx,
                                                         );
@@ -1460,24 +1348,30 @@ impl Render for SubtitleEditorWindow {
                                                         let target_ms =
                                                             (rel * dur as f32).round() as u64;
 
-                                                        if local_y >= 23. {
-                                                            let lane = Lane::at(
-                                                                local_y,
-                                                                extra_h,
-                                                                extra_count,
-                                                            );
-                                                            if let Lane::Other(i) = lane {
-                                                                this.activate(i, cx);
+                                                        let hit_lane = tracks::at(local_y,&click_rows);
+                                                        if let Some(lane) = hit_lane {
+                                                            if lane.other().is_some() {
+                                                                this.track_action(lane,"focus",cx);
+                                                            }
+                                                            this.lane = lane.active();
+                                                        }
+                                                        // Translations share the parent timing. A click selects
+                                                        // the paired line, without accidentally trimming its source.
+                                                        if hit_lane.is_some_and(Lane::linked) {
+                                                            let idx = this.state.lock().editor.transcript.segments.iter()
+                                                                .position(|seg|seg.start_ms<=target_ms && target_ms<seg.end_ms);
+                                                            if let Some(idx)=idx {
+                                                                this.select_cue_opt_seek(idx,true,cx);
+                                                                window.focus(&this.tl_input.read(cx).focus_handle(cx),cx);
                                                                 return;
                                                             }
-                                                            this.lane = lane;
                                                         }
                                                         let drag = {
                                                             let s = this.state.lock();
                                                             hit_test(
                                                                 &s.editor.transcript.segments,
                                                                 local_x,
-                                                                local_y,
+                                                                if hit_lane.is_some_and(|l|l.active()==Lane::Subtitle) {40.} else {0.},
                                                                 w,
                                                                 dur,
                                                                 target_ms,
@@ -1522,6 +1416,7 @@ impl Render for SubtitleEditorWindow {
                     )
             })
             .child(self.workspace_switch(t, cx))
+            .when_some(self.video.menu, |el,pos|el.child(self.preview_controls(t,pos,window.viewport_size(),false,cx)))
             .when_some(self.confirm.clone(), |d, c| {
                 d.child(self.confirm_sheet(t, c, cx))
             })
@@ -1646,16 +1541,15 @@ fn timeline_labels(
                 .child(text),
         );
     }
-    for seg in &tr.segments {
+    for (row,lane) in tracks::rows(tr,false).into_iter().enumerate() {
+        for seg in lane.segments(tr) {
         let start = seg.start_ms as f32 * scale;
         let w = (seg.duration_ms() as f32 * scale).max(6.);
         if start > scroll + viewport || start + w < scroll {
             continue;
         }
-        for (y, value) in [
-            (26., Some(seg.text.as_str())),
-            (64., seg.translated_text.as_deref()),
-        ] {
+            let y=tracks::RULER+row as f32*tracks::HEIGHT+3.;
+            let value = if lane.linked() {seg.translated_text.as_deref()} else {Some(seg.text.as_str())};
             let Some(value) = value else { continue };
             if w > 32. {
                 labels.push(
@@ -1670,6 +1564,7 @@ fn timeline_labels(
                         .child(value.replace(['\n', '\r'], " ")),
                 );
             }
+            if lane.linked() {continue;}
             for x in [start, start + w - (w * 0.3).min(8.)] {
                 labels.push(
                     div()

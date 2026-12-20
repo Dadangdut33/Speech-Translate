@@ -1632,7 +1632,6 @@ pub struct VideoPreviewConfig {
     pub hide_captions: bool,
     pub hide_video: bool,
     pub dimming: u8,
-    pub show_opacity: bool,
     pub caption_backdrop: bool,
     pub show_stats: bool,
 }
@@ -1645,7 +1644,6 @@ impl Default for VideoPreviewConfig {
             hide_captions: false,
             hide_video: false,
             dimming: 0,
-            show_opacity: false,
             caption_backdrop: true,
             show_stats: false,
         }

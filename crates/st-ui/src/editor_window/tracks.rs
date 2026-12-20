@@ -6,24 +6,85 @@ pub(super) enum Lane {
     Subtitle,
     Translation,
     Other(usize),
+    OtherTranslation(usize),
     Audio,
 }
 
+pub(super) const HEIGHT: f32 = 39.;
+pub(super) const RULER: f32 = 23.;
+
 impl Lane {
-    pub(super) fn at(y: f32, h: f32, count: usize) -> Self {
-        if y < 62. {
-            Self::Subtitle
-        } else if y < 101. {
-            Self::Translation
-        } else {
-            let index = ((y - 101.) / h) as usize;
-            if index < count {
-                Self::Other(index)
-            } else {
-                Self::Audio
-            }
+    pub(super) fn linked(self) -> bool {
+        matches!(self, Self::Translation | Self::OtherTranslation(_))
+    }
+    pub(super) fn other(self) -> Option<usize> {
+        match self {
+            Self::Other(i) | Self::OtherTranslation(i) => Some(i),
+            _ => None,
         }
     }
+    pub(super) fn active(self) -> Self {
+        if self.linked() {
+            Self::Translation
+        } else if self == Self::Audio {
+            Self::Audio
+        } else {
+            Self::Subtitle
+        }
+    }
+    pub(super) fn segments(self, tr: &Transcript) -> &[Segment] {
+        self.other()
+            .and_then(|i| tr.other_tracks.get(i))
+            .map_or(&tr.segments, |t| &t.segments)
+    }
+    pub(super) fn name(self, tr: &Transcript) -> String {
+        let (main, translation) = self
+            .other()
+            .and_then(|i| tr.other_tracks.get(i))
+            .map_or((&tr.track_name, &tr.translation_name), |t| {
+                (&t.name, &t.translation_name)
+            });
+        if self.linked() {
+            translation.clone()
+        } else {
+            main.clone()
+        }
+    }
+}
+
+pub(super) fn rows(tr: &Transcript, include_empty: bool) -> Vec<Lane> {
+    let mut rows = Vec::new();
+    let active = tr.track_index();
+    for pos in 0..=tr.other_tracks.len() {
+        let i = pos.saturating_sub(usize::from(pos > active));
+        let (main, linked) = if pos == active {
+            (Lane::Subtitle, Lane::Translation)
+        } else {
+            (Lane::Other(i), Lane::OtherTranslation(i))
+        };
+        rows.push(main);
+        if (include_empty && pos == active)
+            || main.segments(tr).iter().any(|s| {
+                s.translated_text
+                    .as_ref()
+                    .is_some_and(|t| !t.trim().is_empty())
+            })
+        {
+            rows.push(linked);
+        }
+    }
+    rows
+}
+
+pub(super) fn at(y: f32, rows: &[Lane]) -> Option<Lane> {
+    if y < RULER {
+        return None;
+    }
+    Some(
+        rows.get(((y - RULER) / HEIGHT) as usize)
+            .copied()
+            .unwrap_or(Lane::Audio),
+    )
 }
 
 pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
@@ -38,7 +99,7 @@ pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
         ed.changed();
         return;
     }
-    if let Lane::Other(i) = lane
+    if let Some(i) = lane.other()
         && i >= ed.transcript.other_tracks.len()
     {
         return;
@@ -47,7 +108,13 @@ pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
         return;
     }
     if action != "focus" && action != "manage" {
-        if action == "extract" && !ed.transcript.segments.iter().any(|s| s.translated_text.as_deref().is_some_and(|x| !x.trim().is_empty())) {
+        if action == "extract"
+            && !lane.segments(&ed.transcript).iter().any(|s| {
+                s.translated_text
+                    .as_deref()
+                    .is_some_and(|x| !x.trim().is_empty())
+            })
+        {
             ed.message = "Add a translation before copying this track.".into();
             ed.changed();
             return;
@@ -55,16 +122,22 @@ pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
         ed.push_undo();
     }
     let tr = &mut ed.transcript;
-    if let Lane::Other(i) = lane {
+    if let Some(i) = lane.other() {
+        if matches!(action, "focus" | "manage")
+            && !ed.checkpoint.as_ref().is_some_and(|saved| saved != tr)
+        {
+            ed.checkpoint = None;
+        }
         tr.activate_track(i);
     }
     match action {
         "remove" => {
-            tr.activate_track(0);
-            tr.other_tracks.remove(0);
+            tr.remove_active_track();
         }
         "copy-track" => {
+            let name = tr.translation_name.clone();
             tr.add_track(format!("{} copy", tr.track_name), tr.segments.clone());
+            tr.translation_name = name;
         }
         "new-track" => tr.add_track(format!("Track {}", tr.other_tracks.len() + 2), vec![]),
         "extract" => {
@@ -118,7 +191,9 @@ impl SubtitleEditorWindow {
         }
         self.lane = match lane {
             Lane::Audio => Lane::Audio,
-            Lane::Translation if action != "extract" => Lane::Translation,
+            Lane::Translation | Lane::OtherTranslation(_) if action != "extract" => {
+                Lane::Translation
+            }
             _ => Lane::Subtitle,
         };
         if action == "attach" {
@@ -159,6 +234,10 @@ impl SubtitleEditorWindow {
             .items_center()
             .gap(px(6.))
             .px(px(8.))
+            .when(lane.linked(), |d| {
+                d.pl(px(20.))
+                    .child(fluent_icon("translate", 13., t.text_secondary))
+            })
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |d| d.bg(t.bg_control_hover))
@@ -190,7 +269,7 @@ impl SubtitleEditorWindow {
             )
             .on_click(cx.listener(move |a, _, w, cx| {
                 match lane {
-                    Lane::Other(i) => a.activate(i, cx),
+                    Lane::Other(_) | Lane::OtherTranslation(_) => a.track_action(lane, "focus", cx),
                     Lane::Audio => {
                         a.lane = lane;
                         a.panel = Panel::Tracks;
@@ -234,7 +313,7 @@ impl SubtitleEditorWindow {
                 for (i, label) in ed.streams.iter().enumerate() {
                     add(&format!("audio-{i}"), label, i == ed.audio_index);
                 }
-            } else if lane == Lane::Translation {
+            } else if lane.linked() {
                 add("focus", "Focus translation", self.lane == lane);
                 add("manage", "Manage translation…", false);
                 add("extract", "Copy to independent track", false);
@@ -360,6 +439,22 @@ impl SubtitleEditorWindow {
 mod tests {
     use super::{EditorState, Lane, Segment, edit_track};
     #[test]
+    fn selection_keeps_siblings_and_linked_rows_in_order() {
+        let mut tr = super::Transcript::default();
+        tr.add_track("A".into(), vec![]);
+        tr.add_track("B".into(), vec![]);
+        for idx in [0, 1, 0, 0, 1] {
+            tr.activate_track(idx);
+            let names = super::rows(&tr, false)
+                .into_iter()
+                .map(|row| row.name(&tr))
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["Original", "A", "B"]);
+        }
+        tr.remove_active_track();
+        assert_eq!(tr.other_tracks.len(), 1);
+    }
+    #[test]
     fn translated_copy_and_audio_focus() {
         let mut ed = EditorState::default();
         let mut seg = Segment::new(120, 630, "one");
@@ -371,8 +466,13 @@ mod tests {
         assert_eq!(ed.transcript.track_name, "Original · Spanish");
         assert_eq!(ed.transcript.other_tracks[0].translation_name, "Spanish");
         assert_eq!(ed.transcript.other_tracks[0].segments[0].text, "one");
-        assert_eq!(Lane::at(105., 20., 1), Lane::Other(0));
-        assert_eq!(Lane::at(124., 20., 1), Lane::Audio);
+        let lanes = super::rows(&ed.transcript, false);
+        assert_eq!(
+            lanes,
+            [Lane::Other(0), Lane::OtherTranslation(0), Lane::Subtitle]
+        );
+        assert_eq!(super::at(75., &lanes), Some(Lane::OtherTranslation(0)));
+        assert_eq!(super::at(144., &lanes), Some(Lane::Audio));
         edit_track(&mut ed, Lane::Audio, "mute");
         assert!(ed.muted);
         assert!(ed.undo());
