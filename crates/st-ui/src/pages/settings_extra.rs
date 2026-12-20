@@ -601,7 +601,7 @@ pub fn render_performance_settings(
                                     false,
                                     ActionGuard::ready("Refresh process RAM & CPU metrics now"),
                                     cx.listener(|this, _, _, cx| {
-                                        this.state.lock().refresh_hardware();
+                                        crate::AppState::refresh_hardware(&this.state);
                                         cx.notify();
                                     }),
                                 ))
@@ -613,7 +613,7 @@ pub fn render_performance_settings(
                                         ActionGuard::ready("Trim unused working-set RAM from the main process"),
                                         cx.listener(|this, _, _, cx| {
                                             trim_current_process_memory();
-                                            this.state.lock().refresh_hardware();
+                                            crate::AppState::refresh_hardware(&this.state);
                                             cx.notify();
                                         }),
                                     )

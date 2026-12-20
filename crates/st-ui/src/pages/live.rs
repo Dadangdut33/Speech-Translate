@@ -1216,7 +1216,7 @@ pub fn render_transcribe_page(
                     false,
                     ActionGuard::ready("Refresh audio devices, languages cache, GPU telemetry & models"),
                     cx.listener(|this, _, _, cx| {
-                        this.state.lock().refresh_hardware();
+                        crate::AppState::refresh_hardware(&this.state);
                         this.refresh_dynamic_languages_cache();
                         cx.notify();
                     }),

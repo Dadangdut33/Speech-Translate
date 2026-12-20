@@ -3764,7 +3764,7 @@ fn render_hardware_debug(
                             fluent_btn(t, false)
                                 .id("hw-refresh")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.lock().refresh_hardware();
+                                    crate::AppState::refresh_hardware(&this.state);
                                     cx.notify();
                                 }))
                                 .child(fluent_icon("refresh", 12.0, t.text_primary))

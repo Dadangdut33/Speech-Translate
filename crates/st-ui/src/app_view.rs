@@ -649,8 +649,7 @@ impl SpeechTranslateApp {
                                             {
                                                 let mut s = st_ev.lock();
                                                 s.flush_dirty_save();
-                                                s.monitor_handle.take();
-                                                s.is_monitoring = false;
+                                                s.change_audio_device(|_| {});
                                                 s.quitting = true;
                                             }
                                             st_asr::stop_whisper_server();
@@ -1614,40 +1613,27 @@ impl SpeechTranslateApp {
     }
 
     pub fn restart_audio_monitor_if_active(&mut self, cx: &mut Context<Self>) {
-        let should_restart = {
-            let s = self.state.lock();
-            s.is_monitoring && !s.is_recording
-        };
-        if !should_restart {
-            return;
+        if self.state.lock().is_monitoring {
+            self.start_audio_monitor(cx);
         }
-        {
-            let mut s = self.state.lock();
-            s.monitor_handle.take();
-            s.is_monitoring = false;
-        }
-        self.toggle_audio_monitor(cx);
     }
 
     pub fn toggle_audio_monitor(&mut self, cx: &mut Context<Self>) {
-        {
-            let mut s = self.state.lock();
-            if s.is_recording {
-                s.set_notice(
-                    InfoSeverity::Info,
-                    "dB meter is already live during active recording.",
-                );
-                cx.notify();
-                return;
-            }
-            if s.is_monitoring {
-                s.monitor_handle.take();
-                s.is_monitoring = false;
-                cx.notify();
-                return;
-            }
+        let mut s = self.state.lock();
+        if s.is_recording {
+            s.set_notice(InfoSeverity::Info, "The level meter is already active during recording.");
+        } else if s.is_monitoring {
+            s.change_audio_device(|_| {});
+        } else {
+            drop(s);
+            self.start_audio_monitor(cx);
+            return;
         }
+        drop(s);
+        cx.notify();
+    }
 
+    fn start_audio_monitor(&mut self, cx: &mut Context<Self>) {
         let (mode, pref_dev, loopback, vad_cfg, pp_cfg) = {
             let s = self.state.lock();
             let (mode, dev) = if let Some((ov_mode, ref ov_dev)) = s.meter_source_override {
@@ -1667,18 +1653,30 @@ impl SpeechTranslateApp {
             (mode, dev, s.config.audio.preferred_loopback_device.clone(), vad_cfg, asr.preprocessing.clone())
         };
 
-        match AudioCaptureHandle::start_monitor(mode, pref_dev.as_deref(), loopback.as_deref(), vad_cfg, pp_cfg) {
-            Ok(handle) => {
-                let mut s = self.state.lock();
-                s.monitor_handle = Some(handle);
-                s.is_monitoring = true;
-            }
-            Err(e) => {
-                self.state
-                    .lock()
-                    .set_notice(InfoSeverity::Warning, format!("Meter unavailable: {e}"));
-            }
+        let state = self.state.clone();
+        let mut s = self.state.lock();
+        if s.is_recording {
+            return;
         }
+        s.change_audio_device(move |cancel| {
+            let result = AudioCaptureHandle::start_monitor(
+                mode, pref_dev.as_deref(), loopback.as_deref(), vad_cfg, pp_cfg,
+            );
+            let mut s = state.lock();
+            if cancel.is_cancelled() || s.quitting {
+                return;
+            }
+            match result {
+                Ok(handle) => s.monitor_handle = Some(handle),
+                Err(e) => {
+                    s.is_monitoring = false;
+                    s.set_notice(InfoSeverity::Warning, format!("Meter unavailable: {e}"));
+                }
+            }
+            s.notify_ui();
+        });
+        s.is_monitoring = true;
+        drop(s);
         cx.notify();
     }
 
@@ -1707,12 +1705,8 @@ impl SpeechTranslateApp {
         let already_recording = self.state.lock().is_recording;
         if already_recording {
             let mut s = self.state.lock();
-            if let Some(h) = s.capture_handle.take() {
-                h.flush_remaining();
-            }
-            if let Some(tok) = s.recording_cancel.take() {
-                tok.cancel();
-            }
+            let started = s.capture_handle.is_some();
+            s.change_audio_device(|_| {});
             if let Some(sid) = s.active_history_session_id.take() {
                 s.end_history_session(&sid);
             }
@@ -1722,9 +1716,13 @@ impl SpeechTranslateApp {
             s.partial(None, None, false);
             s.live_stage = None;
             s.live_queue_depth = 0;
-            s.play_sound("capture_stop");
-            tracing::info!("Live capture stopped");
-            s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
+            if started {
+                s.play_sound("capture_stop");
+                tracing::info!("Live capture stopped");
+                s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
+            } else {
+                s.set_notice(InfoSeverity::Info, "Capture cancelled.");
+            }
             drop(s);
             cx.notify();
             return;
@@ -1773,158 +1771,171 @@ impl SpeechTranslateApp {
             )
         };
 
-        // Ensure isolated ASR worker process is warm and tracked in Performance telemetry
-        {
-            let mut s = self.state.lock();
-            s.monitor_handle.take();
-            s.is_monitoring = false;
-            let _ = s
-                .worker_manager
-                .ensure_worker(WorkerRole::Asr, asr_label, &rt_dir, &asr_model_id);
-        }
-
-        let merge_both = self.state.lock().config.merge_both_inputs;
-        match AudioCaptureHandle::start(
-            mode,
-            pref_dev.as_deref(),
-            loopback.as_deref(),
-            vad_cfg,
-            pp_cfg,
-            (stream_on, stream_ms),
-            merge_both,
-        ) {
-            Ok((handle, mut seg_rx)) => {
-                let dev_name = handle.device_name.clone();
-                let cancel = CancellationToken::new();
-                let init_reset_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
-                {
-                    let mut s = self.state.lock();
-                    // Automatically clear current live boxes on every new live task start
-                    s.clear_live_subtitles();
-                    s.capture_handle = Some(handle);
-                    s.recording_cancel = Some(cancel.clone());
-                    s.is_recording = true;
-                    let translate = s.config.enable_translate;
-                    s.log_event("INFO", "capture", &format!("Started {mode:?} · translation {translate} · streaming {stream_on}"));
-                    s.is_paused = false;
-                    s.live_queue_depth = 0;
-                    s.live_stage = Some(if asr_model_path.is_some() {
-                        "Loading Whisper model into GPU/memory...".into()
-                    } else {
-                        "Listening...".into()
-                    });
-                    let kind = match mode {
-                        AudioCaptureMode::Microphone => "live_mic",
-                        AudioCaptureMode::SystemLoopback => "live_speaker",
-                        AudioCaptureMode::Both => "live_both",
-                    };
-                    let title = format!(
-                        "{} · {}",
-                        if mode == AudioCaptureMode::Both {
-                            "Mic + Speaker"
-                        } else if mode == AudioCaptureMode::Microphone {
-                            "Live Mic"
-                        } else {
-                            "System Audio"
-                        },
-                        chrono::Local::now().format("%b %d, %H:%M")
-                    );
-                    let diar_on = s.effective_diarization();
-                    let sid = s.start_history_session(kind, title, None, diar_on);
-                    s.active_history_session_id = Some(sid);
-                    s.play_sound("capture_start");
-                    s.set_notice(
-                        InfoSeverity::Success,
-                        format!("Listening on '{dev_name}' ({mode:?})"),
-                    );
-                }
-
-                // Pre-warm persistent whisper-server immediately so utterances transcribe in ~100-250ms
-                let st_warm = Arc::clone(&self.state);
-                if let Some(mpath) = asr_model_path {
-                    let rt_dir_w = rt_dir.clone();
-                    rt.spawn(async move {
-                        match st_asr::warm_whisper_server(
-                            &mpath,
-                            &rt_dir_w,
-                            rt_mode,
-                            prefer_gpu,
-                            cpu_threads,
-                        )
-                        .await
-                        {
-                            Ok(dev) => {
-                                let mut s = st_warm.lock();
-                                if s.is_recording {
-                                    s.live_stage = Some(format!("Listening · Model warm ({dev})"));
-                                    s.notify_ui();
-                                }
-                            }
-                            Err(e) => {
-                                let mut s = st_warm.lock();
-                                if s.is_recording {
-                                    s.live_stage = Some("Listening (CLI fallback)".into());
-                                    s.push_log("WARN", "st_asr::whisper", format!("Warm server unavailable: {e}"));
-                                    s.notify_ui();
-                                }
-                            }
+        let state = self.state.clone();
+        let mut s = self.state.lock();
+        let merge_both = s.config.merge_both_inputs;
+        // A second press can cancel startup, even while a device is opening.
+        s.is_recording = true;
+        s.is_paused = false;
+        s.live_stage = Some("Opening audio devices…".into());
+        s.change_audio_device(move |cancel| {
+            match AudioCaptureHandle::start(
+                mode,
+                pref_dev.as_deref(),
+                loopback.as_deref(),
+                vad_cfg,
+                pp_cfg,
+                (stream_on, stream_ms),
+                merge_both,
+            ) {
+                Ok((handle, mut seg_rx)) => {
+                    let dev_name = handle.device_name.clone();
+                    let init_reset_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
+                    {
+                        let mut s = state.lock();
+                        if cancel.is_cancelled() || s.quitting {
+                            return;
                         }
-                    });
-                }
-
-                let state_worker = Arc::clone(&self.state);
-                rt.spawn(async move {
-                    let mut diarizer = OnlineSpeakerClusterer::new(
-                        diar_cfg.similarity_threshold,
-                        diar_cfg.max_speakers,
-                    );
-                    let mut loopback_diarizer = OnlineSpeakerClusterer::new(
-                        diar_cfg.similarity_threshold,
-                        diar_cfg.max_speakers,
-                    );
-                    let mut seen_reset_gen = init_reset_gen;
-                    loop {
-                        tokio::select! {
-                            _ = cancel.cancelled() => break,
-                            maybe_seg = seg_rx.recv() => {
-                                let Some(first) = maybe_seg else { break };
-                                for captured in pending_speech(first, &mut seg_rx) {
-                                    if cancel.is_cancelled() {
-                                        break;
-                                    }
-                                    let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
-                                    if cur_gen != seen_reset_gen {
-                                        diarizer.reset();
-                                        loopback_diarizer.reset();
-                                        seen_reset_gen = cur_gen;
-                                    }
-                                    if captured.is_partial {
-                                        process_live_partial(&state_worker, captured).await;
-                                    } else {
-                                        let clusterer = if captured.input_source == Some(AudioCaptureMode::SystemLoopback) {
-                                            &mut loopback_diarizer
-                                        } else {
-                                            &mut diarizer
-                                        };
-                                        process_live_segment(&state_worker, clusterer, captured).await;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let mut s = state_worker.lock();
-                    if !s.is_recording {
-                        s.live_stage = None;
+                        handle.set_paused(s.is_paused);
+                        let _ = s.worker_manager.ensure_worker(
+                            WorkerRole::Asr, asr_label, &rt_dir, &asr_model_id,
+                        );
+                        s.clear_live_subtitles();
+                        s.capture_handle = Some(handle);
+                        let translate = s.config.enable_translate;
+                        s.log_event("INFO", "capture", &format!("Started {mode:?} · translation {translate} · streaming {stream_on}"));
                         s.live_queue_depth = 0;
+                        s.live_stage = Some(if s.is_paused {
+                            "Paused".into()
+                        } else if asr_model_path.is_some() {
+                            "Loading Whisper model into GPU/memory...".into()
+                        } else {
+                            "Listening...".into()
+                        });
+                        let kind = match mode {
+                            AudioCaptureMode::Microphone => "live_mic",
+                            AudioCaptureMode::SystemLoopback => "live_speaker",
+                            AudioCaptureMode::Both => "live_both",
+                        };
+                        let title = format!(
+                            "{} · {}",
+                            if mode == AudioCaptureMode::Both {
+                                "Mic + Speaker"
+                            } else if mode == AudioCaptureMode::Microphone {
+                                "Live Mic"
+                            } else {
+                                "System Audio"
+                            },
+                            chrono::Local::now().format("%b %d, %H:%M")
+                        );
+                        let diar_on = s.effective_diarization();
+                        let sid = s.start_history_session(kind, title, None, diar_on);
+                        s.active_history_session_id = Some(sid);
                         s.notify_ui();
+                        s.play_sound("capture_start");
+                        s.set_notice(
+                            InfoSeverity::Success,
+                            format!("Listening on '{dev_name}' ({mode:?})"),
+                        );
                     }
-                });
+
+                    // Warm-up and the first utterance share the same managed server.
+                    let st_warm = Arc::clone(&state);
+                    if let Some(mpath) = asr_model_path {
+                        let rt_dir_w = rt_dir.clone();
+                        let warm_cancel = cancel.clone();
+                        rt.spawn(async move {
+                            match st_asr::warm_whisper_server(
+                                &mpath,
+                                &rt_dir_w,
+                                rt_mode,
+                                prefer_gpu,
+                                cpu_threads,
+                            )
+                            .await
+                            {
+                                Ok(dev) => {
+                                    let mut s = st_warm.lock();
+                                    if !warm_cancel.is_cancelled() && !s.is_paused && s.live_queue_depth == 0 {
+                                        s.live_stage = Some(format!("Listening · Model warm ({dev})"));
+                                        s.notify_ui();
+                                    }
+                                }
+                                Err(e) => {
+                                    let mut s = st_warm.lock();
+                                    if !warm_cancel.is_cancelled() && !s.is_paused && s.live_queue_depth == 0 {
+                                        s.live_stage = Some("Listening (CLI fallback)".into());
+                                        s.push_log("WARN", "st_asr::whisper", format!("Warm server unavailable: {e}"));
+                                        s.notify_ui();
+                                    }
+                                }
+                            }
+                        });
+                    }
+
+                    let state_worker = Arc::clone(&state);
+                    rt.spawn(async move {
+                        let mut diarizer = OnlineSpeakerClusterer::new(
+                            diar_cfg.similarity_threshold,
+                            diar_cfg.max_speakers,
+                        );
+                        let mut loopback_diarizer = OnlineSpeakerClusterer::new(
+                            diar_cfg.similarity_threshold,
+                            diar_cfg.max_speakers,
+                        );
+                        let mut seen_reset_gen = init_reset_gen;
+                        loop {
+                            tokio::select! {
+                                _ = cancel.cancelled() => break,
+                                maybe_seg = seg_rx.recv() => {
+                                    let Some(first) = maybe_seg else { break };
+                                    for captured in pending_speech(first, &mut seg_rx) {
+                                        if cancel.is_cancelled() {
+                                            break;
+                                        }
+                                        let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
+                                        if cur_gen != seen_reset_gen {
+                                            diarizer.reset();
+                                            loopback_diarizer.reset();
+                                            seen_reset_gen = cur_gen;
+                                        }
+                                        if captured.is_partial {
+                                            process_live_partial(&state_worker, captured, &cancel).await;
+                                        } else {
+                                            let clusterer = if captured.input_source == Some(AudioCaptureMode::SystemLoopback) {
+                                                &mut loopback_diarizer
+                                            } else {
+                                                &mut diarizer
+                                            };
+                                            process_live_segment(&state_worker, clusterer, captured, &cancel).await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let mut s = state_worker.lock();
+                        if !s.is_recording {
+                            s.live_stage = None;
+                            s.live_queue_depth = 0;
+                            s.notify_ui();
+                        }
+                    });
+                }
+                Err(e) => {
+                    let mut s = state.lock();
+                    if cancel.is_cancelled() || s.quitting {
+                        return;
+                    }
+                    s.is_recording = false;
+                    s.is_paused = false;
+                    s.live_stage = None;
+                    s.dictation.disarm();
+                    s.set_notice(InfoSeverity::Error, format!("Audio capture error: {e}"));
+                    s.notify_ui();
+                }
             }
-            Err(e) => {
-                tracing::warn!(?mode, "Failed to start capture");
-                self.state.lock().set_notice(InfoSeverity::Error, format!("Audio capture error: {e}"));
-            }
-        }
+        });
+        drop(s);
         cx.notify();
     }
 
@@ -2785,6 +2796,7 @@ pub(crate) fn pending_speech(
 async fn process_live_partial(
     state: &Arc<Mutex<AppState>>,
     captured: st_audio::CapturedSegment,
+    cancel: &CancellationToken,
 ) {
     let (
         spec,
@@ -2801,7 +2813,7 @@ async fn process_live_partial(
         rt_mode,
     ) = {
         let mut s = state.lock();
-        if !s.is_recording || s.is_paused || !s.config.true_live_streaming {
+        if cancel.is_cancelled() || !s.is_recording || s.is_paused || !s.config.true_live_streaming {
             return;
         }
         let mut asr_prof = s.profiles.active_asr().clone();
@@ -2895,7 +2907,7 @@ async fn process_live_partial(
         }
         let text = combined.join(" ");
         let mut s = state.lock();
-        if !s.is_recording || s.is_paused {
+        if cancel.is_cancelled() || !s.is_recording || s.is_paused {
             return;
         }
         s.live_last_inference_ms = Some(out.inference_ms);
@@ -2914,6 +2926,7 @@ async fn process_live_segment(
     state: &Arc<Mutex<AppState>>,
     diarizer: &mut OnlineSpeakerClusterer,
     captured: st_audio::CapturedSegment,
+    cancel: &CancellationToken,
 ) {
     let dictation = state.lock().dictation.clone();
     let initial_destination = dictation.destination_at_start().await;
@@ -2939,6 +2952,9 @@ async fn process_live_segment(
         rt_mode,
     ) = {
         let mut s = state.lock();
+        if cancel.is_cancelled() {
+            return;
+        }
         s.live_queue_depth += 1;
         s.live_stage = Some("Transcribing speech...".into());
         s.notify_ui();
@@ -3077,6 +3093,9 @@ async fn process_live_segment(
             }
             if segments.is_empty() {
                 let mut s = state.lock();
+                if cancel.is_cancelled() {
+                    return;
+                }
                 s.partial(captured.input_source, None, req.translate_to_english);
                 s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
                 s.live_last_inference_ms = Some(out.inference_ms);
@@ -3090,6 +3109,9 @@ async fn process_live_segment(
             if enable_translate && tl_profile.kind != TranslatorKind::WhisperNativeToEnglish {
                 {
                     let mut s = state.lock();
+                    if cancel.is_cancelled() {
+                        return;
+                    }
                     s.live_stage = Some(format!("Translating -> {}...", target_lang.to_uppercase()));
                     s.notify_ui();
                 }
@@ -3121,6 +3143,9 @@ async fn process_live_segment(
             let mut speak_batch = Vec::new();
             {
                 let mut s = state.lock();
+                if cancel.is_cancelled() {
+                    return;
+                }
                 s.partial(captured.input_source, None, req.translate_to_english);
                 s.live_last_inference_ms = Some(out.inference_ms);
                 s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
@@ -3223,6 +3248,9 @@ async fn process_live_segment(
                         .unwrap_or_else(|| "System Default Output".into());
                     {
                         let mut s = state.lock();
+                        if cancel.is_cancelled() {
+                            return;
+                        }
                         s.last_s2s_status = format!("Speaking via {} -> {dest_name}", tts_profile.voice);
                         s.last_s2s_spoken = Some(combined.clone());
                         s.notify_ui();
@@ -3237,6 +3265,9 @@ async fn process_live_segment(
                     )
                     .await;
                     let mut s = state.lock();
+                    if cancel.is_cancelled() {
+                        return;
+                    }
                     s.last_s2s_status = match res {
                         Ok(_) => format!("Spoke to {dest_name}"),
                         Err(e) => format!("TTS error: {e}"),
@@ -3244,6 +3275,9 @@ async fn process_live_segment(
                     s.notify_ui();
                 } else {
                     let mut s = state.lock();
+                    if cancel.is_cancelled() {
+                        return;
+                    }
                     s.last_s2s_status = "No TTS voice model ready — configure in Settings -> TTS / S2S".into();
                     s.notify_ui();
                 }
@@ -3251,6 +3285,9 @@ async fn process_live_segment(
         }
         Err(e) => {
             let mut s = state.lock();
+            if cancel.is_cancelled() {
+                return;
+            }
             s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
             if s.is_recording {
                 s.partial(captured.input_source, None, req.translate_to_english);

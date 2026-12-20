@@ -136,3 +136,47 @@ fn split_queue_keeps_finals_and_latest_prediction_for_each_input() {
         .collect();
     assert_eq!(times, [3, 5, 4]);
 }
+
+#[tokio::test]
+async fn rapid_stop_and_restart_serialize_audio_device_changes() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+    let path = std::env::temp_dir().join(format!("st-transition-{}", uuid::Uuid::new_v4()));
+    let state = AppState::init_in_dir(tokio::runtime::Handle::current(), Some(path.clone()));
+    let (opened, started) = oneshot::channel();
+    let (resume, blocked) = mpsc::channel();
+    let (done, finished) = oneshot::channel();
+    let (order, events) = mpsc::channel();
+    let first = order.clone();
+    let ui = std::thread::current().id();
+    state.lock().change_audio_device(move |cancel| {
+        assert_ne!(std::thread::current().id(), ui);
+        opened.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(cancel.is_cancelled());
+        first.send("closed").unwrap();
+    });
+    started.await.unwrap();
+    let stale = order.clone();
+    state
+        .lock()
+        .change_audio_device(move |_| stale.send("stale").unwrap());
+    state.lock().change_audio_device(move |cancel| {
+        assert!(!cancel.is_cancelled());
+        order.send("reopened").unwrap();
+        done.send(()).unwrap();
+    });
+    assert!(events.try_recv().is_err());
+    resume.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), finished)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        ["closed", "reopened"]
+    );
+    drop(state);
+    let _ = std::fs::remove_dir_all(path);
+}

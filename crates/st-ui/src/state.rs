@@ -524,7 +524,8 @@ pub struct AppState {
     pub audio_devices: Vec<AudioDeviceInfo>,
     pub capture_handle: Option<AudioCaptureHandle>,
     pub monitor_handle: Option<AudioCaptureHandle>,
-    pub recording_cancel: Option<CancellationToken>,
+    device_cancel: CancellationToken,
+    device_task: Option<tokio::task::JoinHandle<()>>,
     pub(crate) dictation: crate::dictation::Dictation,
     pub is_recording: bool,
     pub is_paused: bool,
@@ -747,7 +748,12 @@ impl AppState {
         let perf_snapshot = worker_manager.sample_now(&config.performance);
         let mut telemetry = HardwareTelemetry::new();
         let telemetry_snapshot = telemetry.snapshot();
-        let audio_devices = list_audio_devices();
+        // Isolated states (headless tests) do not enumerate the user's devices.
+        let audio_devices = if base_dir_override.is_some() {
+            Vec::new()
+        } else {
+            list_audio_devices()
+        };
         let (subtitle_broadcast, _) = broadcast::channel(64);
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
 
@@ -798,7 +804,8 @@ impl AppState {
             audio_devices,
             capture_handle: None,
             monitor_handle: None,
-            recording_cancel: None,
+            device_cancel: CancellationToken::new(),
+            device_task: None,
             dictation: Default::default(),
             is_recording: false,
             is_paused: false,
@@ -2092,12 +2099,59 @@ impl AppState {
         self.notify_ui();
     }
 
-    pub fn refresh_hardware(&mut self) {
-        self.telemetry_snapshot = self.telemetry.snapshot();
-        self.audio_devices = list_audio_devices();
-        self.refresh_runtime_packs();
-        self.perf_snapshot = self.worker_manager.sample_now(&self.config.performance);
-        self.notify_ui();
+    /// CPAL may pump Windows messages during endpoint discovery, start and teardown.
+    /// Sequence transitions on the blocking pool, never inside a GPUI event or render.
+    pub(crate) fn change_audio_device(
+        &mut self,
+        open: impl FnOnce(CancellationToken) + Send + 'static,
+    ) {
+        self.device_cancel.cancel();
+        self.device_cancel = CancellationToken::new();
+        let cancel = self.device_cancel.clone();
+        let previous = self.device_task.take();
+        let old_capture = self.capture_handle.take();
+        let old_meter = self.monitor_handle.take();
+        self.is_monitoring = false;
+        self.device_task = Some(self.tokio_rt.spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            let result = tokio::task::spawn_blocking(move || {
+                drop((old_capture, old_meter));
+                if !cancel.is_cancelled() {
+                    open(cancel);
+                }
+            }).await;
+            if let Err(error) = result {
+                tracing::error!(%error, "Audio device change failed");
+            }
+        }));
+    }
+
+    pub fn refresh_hardware(state: &Arc<Mutex<Self>>) {
+        let state = state.clone();
+        let (rt, dir, mode) = {
+            let s = state.lock();
+            (s.tokio_rt.clone(), s.paths.runtimes_dir.clone(), s.config.runtime_resolution_mode)
+        };
+        rt.spawn_blocking(move || {
+            let devices = list_audio_devices();
+            let packs = inspect_runtime_packs_full(
+                &dir, mode, st_asr::WHISPER_CPP_ENABLED, st_asr::ONNX_ENABLED,
+            );
+            let mut s = state.lock();
+            if s.quitting {
+                return;
+            }
+            if s.paths.runtimes_dir == dir && s.config.runtime_resolution_mode == mode {
+                s.runtime_packs = packs;
+            }
+            s.audio_devices = devices;
+            s.telemetry_snapshot = s.telemetry.snapshot();
+            let policy = s.config.performance.clone();
+            s.perf_snapshot = s.worker_manager.sample_now(&policy);
+            s.notify_ui();
+        });
     }
 
     pub fn asr_readiness_reason(&self) -> Option<String> {
