@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use rtrb::RingBuffer;
 use st_core::{AudioCaptureMode, VadConfig, VoicePreprocessingConfig};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use thiserror::Error;
@@ -28,6 +28,8 @@ pub enum CaptureError {
 pub struct AudioCaptureMetrics {
     /// Mic and loopback RMS before attenuation or mixing.
     pub input_db: Option<[f32; 2]>,
+    /// Recoverable discontinuities after the first audio packet on either input.
+    pub discontinuities: u32,
     pub raw_rms_db: f32,
     pub rms_db: f32,
     pub peak_db: f32,
@@ -46,6 +48,7 @@ impl Default for AudioCaptureMetrics {
     fn default() -> Self {
         Self {
             input_db: None,
+            discontinuities: 0,
             raw_rms_db: -90.0,
             rms_db: -90.0,
             peak_db: -90.0,
@@ -211,6 +214,8 @@ impl AudioCaptureHandle {
                 );
                 let mut raw_buf = Vec::with_capacity(4096);
                 let mut was_paused = false;
+                let mut gaps_since_warning = 0_u32;
+                let mut last_warning = None;
                 while running_w.load(Ordering::Relaxed) {
                     if let Some((pp, vad)) = live_cfg_w.lock().take() {
                         if let Some(other) = &mut secondary {
@@ -255,6 +260,24 @@ impl AudioCaptureHandle {
                     };
                     let streaming = *streaming_cfg_w.lock();
                     let mut metrics = *metrics_w.lock();
+                    let gaps = source.health.take_gaps().saturating_add(
+                        second.as_ref().map_or(0, |input| input.health.take_gaps()),
+                    );
+                    metrics.discontinuities = metrics.discontinuities.saturating_add(gaps);
+                    gaps_since_warning = gaps_since_warning.saturating_add(gaps);
+                    if gaps_since_warning > 0
+                        && last_warning.is_none_or(|time: std::time::Instant| {
+                            time.elapsed() >= Duration::from_secs(5)
+                        })
+                    {
+                        tracing::warn!(
+                            ?mode,
+                            gaps = gaps_since_warning,
+                            "Audio input interrupted, continuing capture"
+                        );
+                        last_warning = Some(std::time::Instant::now());
+                        gaps_since_warning = 0;
+                    }
                     metrics.input_db = levels;
                     metrics.is_paused = paused;
                     primary.process(&mut pcm, streaming, &mut metrics);
@@ -425,7 +448,28 @@ impl Channel {
     }
 }
 
+// WASAPI may flag a discontinuity on the first loopback packet, before
+// there are any samples to lose. Keep real gaps observable off the callback.
+#[derive(Default)]
+struct StreamHealth {
+    received_audio: AtomicBool,
+    gaps: AtomicU32,
+}
+
+impl StreamHealth {
+    fn discontinuity(&self) {
+        if self.received_audio.load(Ordering::Relaxed) {
+            self.gaps.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn take_gaps(&self) -> u32 {
+        self.gaps.swap(0, Ordering::Relaxed)
+    }
+}
+
 struct Source {
+    health: Arc<StreamHealth>,
     rate: u32,
     consumer: rtrb::Consumer<f32>,
 }
@@ -484,6 +528,13 @@ fn open_source(
 
     let sample_format = supported_config.sample_format();
     let stream_config: StreamConfig = supported_config.into();
+    // In WASAPI shared mode this increases queue capacity without changing
+    // the device callback period. Leave headroom for startup scheduling jitter.
+    #[cfg(target_os = "windows")]
+    let stream_config = StreamConfig {
+        buffer_size: cpal::BufferSize::Fixed((stream_config.sample_rate / 12).max(1)),
+        ..stream_config
+    };
     let in_sr = stream_config.sample_rate;
     let in_ch = (stream_config.channels as usize).max(1);
 
@@ -493,7 +544,16 @@ fn open_source(
     let (mut producer, consumer) = RingBuffer::<f32>::new(capacity);
 
     let inv_ch = 1.0 / in_ch as f32;
-    let err_fn = |err| tracing::error!("Audio capture stream error: {err}");
+    let health = Arc::new(StreamHealth::default());
+    let error_health = health.clone();
+    let packet_health = health.clone();
+    let err_fn = move |err: cpal::Error| {
+        if err.kind() == cpal::ErrorKind::Xrun {
+            error_health.discontinuity();
+        } else {
+            tracing::error!(?mode, "Audio capture stream error: {err}");
+        }
+    };
 
     // Zero-allocation, lock-free real-time audio callbacks!
     let stream = match sample_format {
@@ -501,6 +561,9 @@ fn open_source(
             .build_input_stream(
                 stream_config,
                 move |data: &[f32], _| {
+                    if !data.is_empty() {
+                        packet_health.received_audio.store(true, Ordering::Relaxed);
+                    }
                     for frame in data.chunks_exact(in_ch) {
                         let mut sum = 0.0f32;
                         for &s in frame {
@@ -518,6 +581,9 @@ fn open_source(
                 stream_config,
                 move |data: &[i16], _| {
                     let scale = inv_ch / i16::MAX as f32;
+                    if !data.is_empty() {
+                        packet_health.received_audio.store(true, Ordering::Relaxed);
+                    }
                     for frame in data.chunks_exact(in_ch) {
                         let mut sum = 0.0f32;
                         for &s in frame {
@@ -535,6 +601,9 @@ fn open_source(
                 stream_config,
                 move |data: &[u16], _| {
                     let scale = inv_ch / 32768.0;
+                    if !data.is_empty() {
+                        packet_health.received_audio.store(true, Ordering::Relaxed);
+                    }
                     for frame in data.chunks_exact(in_ch) {
                         let mut sum = 0.0f32;
                         for &s in frame {
@@ -557,6 +626,7 @@ fn open_source(
     Ok((
         stream,
         Source {
+            health,
             rate: in_sr,
             consumer,
         },
@@ -677,7 +747,11 @@ mod mixer_tests {
         for _ in 0..n {
             tx.push(value).unwrap();
         }
-        Source { rate, consumer }
+        Source {
+            rate,
+            consumer,
+            health: Arc::default(),
+        }
     }
 
     #[test]
@@ -712,6 +786,18 @@ mod mixer_tests {
         assert!(a.pcm_16khz.iter().all(|v| *v >= 0.));
         assert!(b.pcm_16khz.iter().all(|v| *v <= 0.));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn initial_discontinuity_is_not_dropped_audio() {
+        let health = StreamHealth::default();
+        health.discontinuity();
+        assert_eq!(health.take_gaps(), 0);
+        health.received_audio.store(true, Ordering::Relaxed);
+        health.discontinuity();
+        health.discontinuity();
+        assert_eq!(health.take_gaps(), 2);
+        assert_eq!(health.take_gaps(), 0);
     }
 
     #[test]
