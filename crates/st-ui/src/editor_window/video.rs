@@ -470,7 +470,11 @@ impl Preview {
             layer = layer.size_full();
         }
         if let Some(seg) = cue.filter(|_| !self.settings.hide_captions) {
-            layer = layer.child(SubtitleEditorWindow::caption_preview(seg, caption_width));
+            layer = layer.child(SubtitleEditorWindow::caption_preview(
+                seg,
+                caption_width,
+                self.settings.caption_backdrop,
+            ));
         }
         viewer = viewer.child(layer);
         if self.settings.show_stats

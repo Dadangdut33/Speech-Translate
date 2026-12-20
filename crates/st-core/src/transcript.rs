@@ -58,6 +58,10 @@ pub struct CueStyle {
     pub italic: bool,
     pub underline: bool,
     pub outline: u8,
+    #[serde(default)]
+    pub outline_color: u32,
+    #[serde(default)]
+    pub shadow_color: u32,
     pub shadow: u8,
 }
 
@@ -71,7 +75,9 @@ impl Default for CueStyle {
             bold: false,
             italic: false,
             underline: false,
-            outline: 2,
+            outline: 3,
+            outline_color: 0,
+            shadow_color: 0,
             shadow: 1,
         }
     }

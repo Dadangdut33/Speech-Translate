@@ -1152,7 +1152,15 @@ impl SubtitleEditorWindow {
                 .child(
                     div()
                         .text_color(t.text_secondary)
-                        .child("ASS keeps cue styling. JSON keeps editable styles and all tracks."),
+                        .flex().flex_col().gap(px(4.))
+                        .when(formats.contains(&ExportFormat::Ass), |d| d.child("ASS · Font, size, emphasis, colors, outline, shadow and position"))
+                        .when(formats.contains(&ExportFormat::Vtt), |d| d.child("VTT · Bold, italic, underline and placement. Other styles are omitted."))
+                        .when(formats.contains(&ExportFormat::Json), |d| d.child("JSON · All editable tracks, timing and cue styles"))
+                        .when(formats.iter().any(|f| !matches!(f, ExportFormat::Ass | ExportFormat::Vtt | ExportFormat::Json)), |d| {
+                            let names = formats.iter().filter(|f| !matches!(f, ExportFormat::Ass | ExportFormat::Vtt | ExportFormat::Json))
+                                .map(|f| f.extension().to_uppercase()).collect::<Vec<_>>().join(", ");
+                            d.child(div().text_color(t.warning).child(format!("{names} · Cue styling will be omitted")))
+                        }),
                 )
                 .child(section_label(t, "CAPTIONS"))
                 .children(

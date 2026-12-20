@@ -169,9 +169,22 @@ fn render_vtt(transcript: &Transcript, opts: &ExportOptions) -> String {
         if text.trim().is_empty() {
             continue;
         }
+        let mut text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let mut position = String::new();
+        if let Some(style) = &seg.style {
+            for (on, tag) in [(style.bold, "b"), (style.italic, "i"), (style.underline, "u")] {
+                if on {
+                    text = format!("<{tag}>{text}</{tag}>");
+                }
+            }
+            let n = usize::from(style.alignment.clamp(1, 9) - 1);
+            let align = ["left", "center", "right"][n % 3];
+            let line = ["95%,end", "50%,center", "5%,start"][n / 3];
+            position = format!(" line:{line} align:{align}");
+        }
         let _ = writeln!(
             out,
-            "{} --> {}\n{}\n",
+            "{} --> {}{position}\n{}\n",
             fmt_vtt_ts(seg.start_ms),
             fmt_vtt_ts(seg.end_ms),
             text
@@ -225,8 +238,10 @@ fn render_ass(transcript: &Transcript, opts: &ExportOptions) -> String {
                 .take(100)
                 .collect();
             let bgr = (c.color & 0xffffff).swap_bytes() >> 8;
+            let outline = (c.outline_color & 0xffffff).swap_bytes() >> 8;
+            let shadow = (c.shadow_color & 0xffffff).swap_bytes() >> 8;
             let tags = format!(
-                r"{{\fn{}\fs{}\an{}\1c&H{bgr:06X}&\b{}\i{}\u{}\bord{}\shad{}}}",
+                r"{{\fn{}\fs{}\an{}\1c&H{bgr:06X}&\3c&H{outline:06X}&\4c&H{shadow:06X}&\b{}\i{}\u{}\bord{}\shad{}}}",
                 font.trim(),
                 c.size.clamp(8, 240),
                 c.alignment.clamp(1, 9),
@@ -369,6 +384,7 @@ pub fn split_long_segments(segments: &[Segment], max_chars: usize) -> Vec<Segmen
             let mut sub = Segment::new(cursor, end, chunk.clone());
             sub.speaker_id = seg.speaker_id.clone();
             sub.confidence = seg.confidence;
+            sub.style = seg.style.clone();
             out.push(sub);
             cursor = end;
         }
@@ -403,7 +419,36 @@ pub fn import_srt(raw: &str, title: impl Into<String>) -> Transcript {
 /// Parse a `.vtt` file into a `Transcript` for the Subtitle Editor.
 pub fn import_vtt(raw: &str, title: impl Into<String>) -> Transcript {
     let stripped = raw.trim_start_matches('\u{feff}').trim_start_matches("WEBVTT");
-    import_srt(stripped, title)
+    let mut tr = import_srt(stripped, title);
+    let normalized = stripped.replace("\r\n","\n");
+    let timings = normalized.split("\n\n").filter_map(|block| {
+        block.lines().take(2).find(|line| parse_ts_range(line).is_some())
+    });
+    for (seg,timing) in tr.segments.iter_mut().zip(timings) {
+        let mut style = crate::transcript::CueStyle::default();
+        let mut styled = false;
+        for setting in timing.split_whitespace() {
+            if let Some(align) = setting.strip_prefix("align:") {
+                let row = if timing.contains("line:5%,start") {6}
+                    else if timing.contains("line:50%,center") {3} else {0};
+                style.alignment = row + match align { "left" | "start" => 1, "right" | "end" => 3, _ => 2 };
+                styled = true;
+            }
+        }
+        for _ in 0..3 {
+            for (tag,flag) in [("b",&mut style.bold),("i",&mut style.italic),("u",&mut style.underline)] {
+                if let Some(inner) = seg.text.strip_prefix(&format!("<{tag}>"))
+                    .and_then(|v| v.strip_suffix(&format!("</{tag}>"))) {
+                    seg.text = inner.to_owned();
+                    *flag = true;
+                    styled = true;
+                }
+            }
+        }
+        seg.text = seg.text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+        seg.style = styled.then_some(style);
+    }
+    tr
 }
 
 fn parse_ts_range(line: &str) -> Option<(u64, u64)> {
@@ -442,6 +487,8 @@ mod tests {
         seg.style = Some(crate::transcript::CueStyle {
             alignment: 9,
             color: 0xfe9032,
+            outline_color: 0x112233,
+            shadow_color: 0xff00aa,
             bold: true,
             ..Default::default()
         });
@@ -450,9 +497,17 @@ mod tests {
         let opts = ExportOptions::default();
         let json = export_transcript(&t, ExportFormat::Json, &opts).unwrap();
         let restored = Transcript::from_json_compat(&json).unwrap();
+        let vtt = export_transcript(&restored, ExportFormat::Vtt, &opts).unwrap();
+        assert!(vtt.contains("line:5%,start align:right"));
+        assert!(vtt.contains("<b>"));
+        let imported = import_vtt(&vtt,"Demo");
+        let style = imported.segments[0].style.as_ref().unwrap();
+        assert!(style.bold);
+        assert_eq!(style.alignment,9);
+        assert_eq!(imported.segments[0].text, restored.segments[0].text);
         let ass = export_transcript(&restored, ExportFormat::Ass, &opts).unwrap();
         assert_eq!(
-            ass.matches(r"{\fnSegoe UI\fs48\an9\1c&H3290FE&\b1\i0\u0\bord2\shad1}")
+            ass.matches(r"{\fnSegoe UI\fs48\an9\1c&H3290FE&\3c&H332211&\4c&HAA00FF&\b1\i0\u0\bord3\shad1}")
                 .count(),
             2
         );

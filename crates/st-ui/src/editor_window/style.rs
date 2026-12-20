@@ -24,10 +24,12 @@ fn update_style(ed: &mut EditorState, style: Option<CueStyle>, all: bool) {
 }
 
 impl SubtitleEditorWindow {
-    pub(super) fn caption_preview(seg: &Segment, width: f32) -> Div {
+    pub(super) fn caption_preview(seg: &Segment, width: f32, backdrop: bool) -> Div {
         let style = seg.style.clone().unwrap_or_default();
         let anchor = style.alignment.clamp(1, 9) - 1;
-        let size = (style.size.clamp(8, 240) as f32 * width / 1920.).max(8.);
+        // Keep text legible on a small monitor while retaining proportional sizes.
+        let scale = (width / 1920.).max(0.34);
+        let size = (style.size.clamp(8, 240) as f32 * scale).max(12.);
         let content = if let Some(tl) = &seg.translated_text {
             format!("{}\n{tl}", seg.text)
         } else {
@@ -46,21 +48,38 @@ impl SubtitleEditorWindow {
                 .when(anchor % 3 == 2, |d| d.text_right())
                 .child(content.clone())
         };
-        let mut caption = div().relative().max_w_full();
-        let shadow = style.shadow.min(16) as f32 * width / 1920.;
+        let mut caption = div().relative().w_full();
+        let shadow = style.shadow.min(16) as f32 * scale;
         if shadow > 0. {
             caption = caption.child(
-                text(rgba(0x00000090))
+                text(rgba((style.shadow_color << 8) | 0x99))
                     .absolute()
                     .w_full()
-                    .left(px(shadow))
-                    .top(px(shadow)),
+                    .left(px(shadow.max(1.)))
+                    .top(px(shadow.max(1.))),
             );
         }
-        let stroke = style.outline.min(16) as f32 * width / 1920.;
+        let stroke = style.outline.min(16) as f32 * scale;
         if stroke > 0. {
-            for (x, y) in [(-stroke, 0.), (stroke, 0.), (0., -stroke), (0., stroke)] {
-                caption = caption.child(text(rgb(0)).absolute().w_full().left(px(x)).top(px(y)));
+            let stroke = stroke.max(1.);
+            let d = stroke * 0.707;
+            for (x, y) in [
+                (-stroke, 0.),
+                (stroke, 0.),
+                (0., -stroke),
+                (0., stroke),
+                (-d, -d),
+                (-d, d),
+                (d, -d),
+                (d, d),
+            ] {
+                caption = caption.child(
+                    text(rgb(style.outline_color & 0xffffff))
+                        .absolute()
+                        .w_full()
+                        .left(px(x))
+                        .top(px(y)),
+                );
             }
         }
         div()
@@ -69,13 +88,21 @@ impl SubtitleEditorWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .p(px(5.))
+            .px(px(30. * scale))
+            .py(px(40. * scale))
             .when(anchor < 3, |d| d.justify_end())
             .when((3..6).contains(&anchor), |d| d.justify_center())
             .when(anchor % 3 == 1, |d| d.items_center())
             .when(anchor % 3 == 2, |d| d.items_end())
             .when(anchor.is_multiple_of(3), |d| d.items_start())
-            .child(caption.child(text(rgb(style.color & 0xffffff))))
+            .child(
+                div()
+                    .w_full()
+                    .when(backdrop, |d| {
+                        d.bg(rgba(0x000000ba)).px(px(8.)).py(px(4.)).rounded(px(4.))
+                    })
+                    .child(caption.child(text(rgb(style.color & 0xffffff)))),
+            )
     }
 
     fn change_style(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut CueStyle)) {
@@ -229,6 +256,18 @@ impl SubtitleEditorWindow {
                 }),
             );
         content.child(row().child(section_label(t,"CUE STYLE")).child(div().text_color(t.accent).child(format!("{}    ·    Cue {}",tr.track_name,i+1))))
+            .child(row().child(section_label(t,"PRESETS")).children(["Classic","High contrast","Cinema","Karaoke"].into_iter().map(|preset|{
+                fluent_btn(t,false).id(preset).child(preset).on_click(cx.listener(move |a,_,_,cx| a.change_style(cx,|style|{
+                    let alignment=style.alignment;
+                    *style=CueStyle{alignment,..Default::default()};
+                    match preset {
+                        "High contrast"=>{style.size=62;style.bold=true;style.outline=5;style.shadow=3;}
+                        "Cinema"=>{style.font="Georgia".into();style.size=54;style.shadow=3;style.color=0xfff1ce;}
+                        "Karaoke"=>{style.bold=true;style.size=60;style.color=0xffdf51;style.outline=4;style.outline_color=0x23243a;}
+                        _=>{}
+                    }
+                })))
+            })))
             .child(group_box(t).bg(t.bg_input).flex().flex_col().gap(px(12.))
                 .child(row()
                     .child(font_picker)
@@ -237,12 +276,18 @@ impl SubtitleEditorWindow {
                             "Bold"=>style.bold = !on,"Italic"=>style.italic = !on,_=>style.underline = !on,
                         })))
                     })))
-                .child(row().child(div().w(px(82.)).text_color(t.text_secondary).child("Text color"))
-                    .children([0xffffff,0xffdf51,0xff9c57,0xff8baf,0xc5adff,0x75dfff,0x77edbd,0x141414].into_iter().map(|color|{
-                        div().id(("caption-color",color as usize)).size(px(24.)).rounded_full().border_2()
-                            .border_color(if c.color==color{t.accent}else{t.border_control}).bg(rgb(color)).cursor_pointer()
-                            .on_click(cx.listener(move|a,_,_,cx|a.change_style(cx,|style|style.color=color)))
-                    }))))
+                .children([("Text",c.color),("Outline",c.outline_color),("Shadow",c.shadow_color)].into_iter().map(|(label,selected)| {
+                    row().child(div().w(px(82.)).text_color(t.text_secondary).child(label))
+                        .children([0x000000,0x23243a,0xffffff,0xffdf51,0xff9c57,0xff8baf,0xc5adff,0x75dfff,0x77edbd].into_iter().map(|color|{
+                            div().id(SharedString::from(format!("style-{label}-{color}"))).size(px(22.)).rounded_full().border_2()
+                                .flex().items_center().justify_center()
+                                .border_color(if selected==color{t.accent}else{t.border_control}).bg(rgb(color)).cursor_pointer()
+                                .when(selected==color,|el|el.child(fluent_icon("check",13.,rgb(if color<0x303030{0xffffff}else{0}))))
+                                .on_click(cx.listener(move|a,_,_,cx|a.change_style(cx,|style|match label {
+                                    "Text"=>style.color=color,"Outline"=>style.outline_color=color,_=>style.shadow_color=color
+                                })))
+                        }))
+                })))
             .child(row().gap(px(30.)).child(div().flex().flex_col().gap(px(10.)).child(section_label(t,"POSITION")).child(grid))
                 .child(div().flex().flex_col().gap(px(8.)).child(section_label(t,"APPEARANCE"))
                     .child(line("Size",c.size,8,240,2,cx)).child(line("Outline",c.outline as u16,0,16,1,cx)).child(line("Shadow",c.shadow as u16,0,16,1,cx))))
@@ -252,6 +297,6 @@ impl SubtitleEditorWindow {
             }))).child(fluent_btn(t,false).id("copy-style").child("Apply style to track").on_click(cx.listener(move|a,_,_,cx|{
                 update_style(&mut a.state.lock().editor,Some(c.clone()),true);cx.notify();
             }))))
-            .child(div().text_color(t.text_secondary).child("Style applies to both lines. Save to Hub or JSON to keep editing. Choose ASS in Deliver for styled subtitles."))
+            .child(div().text_color(t.text_secondary).child("Style applies to both linked lines. ASS keeps the full style. WebVTT keeps emphasis and placement. JSON retains editable tracks. SRT, LRC, TXT, CSV and TSV omit styles. Video opacity and caption background affect only the preview."))
     }
 }
