@@ -33,5 +33,6 @@ open.workspace = true
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi"] }
 
 [dev-dependencies]
+http = "1"
 gpui = { version = "0.3.0", features = ["test-support"] }
 uuid.workspace = true

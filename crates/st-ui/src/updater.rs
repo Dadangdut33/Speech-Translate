@@ -156,18 +156,28 @@ async fn download(state: &Shared, u: &UpdaterState, path: &Path) -> Result<(), &
         .download_url
         .as_ref()
         .ok_or("No installer for this platform.")?;
-    let total = u.bytes_total.ok_or("Missing installer size.")?;
     let io = "Couldn't write the installer. Check disk space and cache permissions.";
     fs::create_dir_all(path.parent().ok_or(io)?)
         .await
         .map_err(|_| io)?;
-    let partial = path.with_extension("part");
-    let mut response = client()?
+    let response = client()?
         .get(url)
         .send()
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|_| "Download failed. Retry or open the release page.")?;
+    receive(state, u, path, response).await
+}
+
+async fn receive(
+    state: &Shared,
+    u: &UpdaterState,
+    path: &Path,
+    mut response: reqwest::Response,
+) -> Result<(), &'static str> {
+    let io = "Couldn't write the installer. Check disk space and cache permissions.";
+    let total = u.bytes_total.ok_or("Missing installer size.")?;
+    let partial = path.with_extension("part");
     let start = Instant::now();
     let mut last = start;
     let mut done = 0;
@@ -243,21 +253,24 @@ impl SpeechTranslateApp {
             s.log_event("INFO", "updater", "Checking GitHub Releases");
             (s.tokio_rt.clone(), s.paths.cache_dir.clone())
         };
-        rt.spawn(async move{
-            let result=check(cache).await;
-            let mut s=state.lock();
-            match result{
-                Ok(u)=>{
-                    s.log_event("INFO","updater",&u.status_text);
-                    if !manual && let Some(v)=&u.latest_version{
-                        s.set_notice(InfoSeverity::Info,format!("Speech Translate v{v} available. See About for release notes and update options."));
+        rt.spawn(async move {
+            let result = check(cache).await;
+            let mut s = state.lock();
+            match result {
+                Ok(u) => {
+                    s.log_event("INFO", "updater", &u.status_text);
+                    if let Some(v) = u.latest_version.as_deref().filter(|_| !manual) {
+                        s.set_notice(
+                            InfoSeverity::Info,
+                            format!("Speech Translate v{v} available. See About for release notes and update options."),
+                        );
                     }
-                    s.updater=u;
+                    s.updater = u;
                 }
-                Err(err)=>{
-                    s.updater.checking=false;
-                    s.updater.status_text=err.into();
-                    s.log_event("WARN","updater",err);
+                Err(err) => {
+                    s.updater.checking = false;
+                    s.updater.status_text = err.into();
+                    s.log_event("WARN", "updater", err);
                 }
             }
             s.notify_ui();
@@ -335,6 +348,64 @@ impl SpeechTranslateApp {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[gpui::test]
+    fn progress_and_upgrade_require_explicit_action(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = AppState::init_in_dir(rt.handle().clone(), Some(dir.clone()));
+        let fixture = state.clone();
+        state.lock().config.animations.enabled = false;
+        let (app, view) = cx.add_window_view(move |_, cx| {
+            let mut app = SpeechTranslateApp::new_headless(fixture, cx);
+            app.active_page = crate::NavPage::About;
+            app
+        });
+        let mut u = UpdaterState {
+            update_available: true,
+            latest_version: Some("3.0.0".into()),
+            release_notes: "First change\nSecond change".into(),
+            downloading: true,
+            bytes_total: Some(3),
+            digest: Some(hex::encode(Sha256::digest(b"abc"))),
+            download_url: Some("https://example.invalid/".into()),
+            ..Default::default()
+        };
+        let path = cached(&dir, &u).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        state.lock().updater = u.clone();
+        app.update(view, |_, cx| cx.notify());
+        view.refresh().unwrap();
+        assert!(view.debug_bounds("download-update").is_some());
+        let response = |bytes: &'static str| reqwest::Response::from(http::Response::new(bytes));
+        let partial = path.with_extension("part");
+        assert!(
+            rt.block_on(receive(&state, &u, &path, response("bad")))
+                .is_err()
+        );
+        assert!(!path.exists());
+        rt.block_on(receive(&state, &u, &path, response("abc")))
+            .unwrap();
+        assert_eq!(state.lock().updater.bytes_done, 3);
+        assert!(!partial.exists());
+        ready(&mut u);
+        {
+            let mut s = state.lock();
+            s.updater = u;
+            s.batch_running = true;
+            assert!(s.upgrade_blocker().is_some());
+        }
+        app.update(view, |_, cx| cx.notify());
+        view.refresh().unwrap();
+        let pos = view.debug_bounds("upgrade-now").unwrap().center();
+        view.simulate_click(pos, Default::default());
+        assert!(!state.lock().updater.installing);
+        assert!(!state.lock().quitting);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn release_selection_and_installer_cache() {
         let digest = hex::encode(Sha256::digest(b"abc"));

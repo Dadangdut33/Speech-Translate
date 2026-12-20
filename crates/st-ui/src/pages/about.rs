@@ -346,6 +346,7 @@ pub fn render_about_page(
                                 this.run_update(upgrade);
                                 cx.notify();
                             }))
+                        .debug_selector(move || if upgrade { "upgrade-now".into() } else { "download-update".into() })
                         .child(if upd.installing {"Starting setup…"} else if upgrade {"Upgrade now"} else if upd.downloading {"Downloading…"} else {"Download update"})))
                     .child(fluent_btn(t,upd.download_url.is_none()).id("upd-open-rel")
                         .on_click(move |_,_,cx| cx.open_url(&url))
