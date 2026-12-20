@@ -62,7 +62,13 @@ pub fn format_recorded_keystroke(ev: &KeyDownEvent) -> Option<String> {
     if ev.keystroke.modifiers.platform {
         parts.push("super".into());
     }
-    parts.push(key_raw);
+    parts.push(match key_raw.as_str() {
+        "return" => "enter".into(),
+        "page-up" => "pageup".into(),
+        "page-down" => "pagedown".into(),
+        "+" => "equal".into(),
+        _ => key_raw,
+    });
     Some(parts.join("+"))
 }
 
@@ -984,6 +990,13 @@ impl Render for HotkeyTaskEditorWindow {
                         return;
                     }
                     if let Some(combo) = format_recorded_keystroke(ev) {
+                        if st_hotkeys::parse_hotkey(&combo).is_err() {
+                            this.state.lock().set_notice(
+                                InfoSeverity::Warning,
+                                "Unsupported shortcut. Try another key or press Escape.",
+                            );
+                            return;
+                        }
                         this.recording_hotkey = false;
                         this.draft.lock().hotkey = combo.clone();
                         this.hotkey_input.update(cx, |i, cx| i.set_value(combo, cx));

@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 pub struct SpeechTranslateApp {
     pub pending_capture: Option<AudioCaptureMode>,
     pub(crate) capture_focus: FocusHandle,
+    pub(crate) recorder_focus: FocusHandle,
     pub(crate) capture_scroll: ScrollHandle,
     pub(crate) skip_capture_review: bool,
     pub state: Arc<Mutex<AppState>>,
@@ -130,7 +131,7 @@ impl SpeechTranslateApp {
         start_services: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (shortcut_cfg, ipc_cfg, rt, sub_rx, ui_rx, init_asr, init_tl, init_prx, check_upd_on_start) = {
+        let (ipc_cfg, rt, sub_rx, ui_rx, init_asr, init_tl, init_prx, check_upd_on_start) = {
             let mut s = state.lock();
             let c = s.config.clone();
             let asr = s.profiles.active_asr().clone();
@@ -143,7 +144,6 @@ impl SpeechTranslateApp {
                 .cloned()
                 .unwrap_or_default();
             (
-                c.shortcuts.clone(),
                 c.ipc.clone(),
                 s.tokio_rt.clone(),
                 s.subtitle_broadcast.subscribe(),
@@ -346,7 +346,19 @@ impl SpeechTranslateApp {
         });
 
         let hotkeys = if start_services {
-            HotkeyService::new(&shortcut_cfg).ok()
+            match HotkeyService::new() {
+                Ok(service) => Some(service),
+                Err(err) => {
+                    tracing::warn!(%err, "Global shortcuts unavailable");
+                    if state.lock().config.shortcuts.enabled {
+                        state.lock().set_notice(
+                            InfoSeverity::Warning,
+                            "Global shortcuts are unavailable on this desktop.",
+                        );
+                    }
+                    None
+                }
+            }
         } else {
             None
         };
@@ -472,7 +484,20 @@ impl SpeechTranslateApp {
                                 }
 
                                 let mut actions = Vec::new();
-                                if let Some(hk) = &this.hotkeys {
+                                if let Some(hk) = &mut this.hotkeys {
+                                    let change = {
+                                        let s = this.state.lock();
+                                        let suspend = s.recording_hotkey_id.is_some() || s.hotkey_editor_win.is_some();
+                                        hk.needs_sync(&s.config.shortcuts, suspend)
+                                            .then(|| (s.config.shortcuts.clone(), suspend))
+                                    };
+                                    if let Some((cfg, suspend)) = change
+                                        && let changes = hk.sync(cfg, suspend)
+                                        && !changes.is_empty()
+                                    {
+                                        dirty = true;
+                                        this.state.lock().set_notice(InfoSeverity::Warning, format!("Shortcut unavailable or already assigned · {}", changes.join(", ")));
+                                    }
                                     while let Some(action) = hk.poll_action() {
                                         actions.push(action);
                                     }
@@ -662,12 +687,13 @@ impl SpeechTranslateApp {
                 .detach();
             }
         } else {
-            let _ = (shortcut_cfg, ipc_cfg, rt, sub_rx, ui_rx);
+            let _ = (ipc_cfg, rt, sub_rx, ui_rx);
         }
 
         let app = Self {
             pending_capture: None,
             capture_focus: cx.focus_handle(),
+            recorder_focus: cx.focus_handle(),
             capture_scroll: ScrollHandle::new(),
             skip_capture_review: false,
             state,
@@ -1510,10 +1536,34 @@ impl SpeechTranslateApp {
 
     fn handle_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
         match action {
+            HotkeyAction::ToggleMic => self.request_capture(AudioCaptureMode::Microphone, cx),
+            HotkeyAction::ToggleSpeaker => self.request_capture(AudioCaptureMode::SystemLoopback, cx),
+            HotkeyAction::OpenEditor => SubtitleEditorWindow::open(self.state.clone(), cx),
+            HotkeyAction::ShowMain => {
+                let _ = self.state.lock().ui_tx.send(UiEvent::ShowMainWindow);
+            }
+            HotkeyAction::Custom(id) => self.run_custom_task(&id, cx),
+            HotkeyAction::CopyOriginal | HotkeyAction::CopyTranslation => {
+                let text = self
+                    .state
+                    .lock()
+                    .live_transcript
+                    .segments
+                    .last()
+                    .and_then(|seg| {
+                        if action == HotkeyAction::CopyOriginal {
+                            Some(seg.text.clone())
+                        } else {
+                            seg.translated_text.clone()
+                        }
+                    });
+                if let Some(text) = text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
             HotkeyAction::ToggleRecord => self.toggle_live_recording(cx),
             HotkeyAction::ToggleOverlay => {
-                let mode = self.state.lock().config.overlay_mode;
-                SubtitleOverlayWindow::open(self.state.clone(), mode, cx);
+                let _ = self.state.lock().ui_tx.send(UiEvent::ToggleOverlay);
             }
             HotkeyAction::ToggleQuickControl => {
                 QuickControlWindow::toggle(self.state.clone(), cx);
@@ -2087,6 +2137,15 @@ impl Render for SpeechTranslateApp {
             NavPage::Settings => pages::settings::render_settings_page(self, t, cx),
         };
 
+        {
+            let mut s = self.state.lock();
+            if self.active_page != NavPage::Settings
+                || s.settings_section != SettingsSection::Hotkeys
+                || s.hotkey_editor_win.is_some()
+            {
+                s.recording_hotkey_id = None;
+            }
+        }
         let review = pages::batch::review_modal(self, t, cx);
         let capture_review = self.pending_capture.map(|mode| {
             if !self.capture_focus.is_focused(window) {
@@ -2104,6 +2163,7 @@ impl Render for SpeechTranslateApp {
             .text_color(t.text_primary)
             .flex()
             .flex_col()
+            .track_focus(&self.recorder_focus)
             // Click-outside anywhere in window dismisses any open floating dropdown
             .on_mouse_down(
                 MouseButton::Left,
@@ -2147,10 +2207,13 @@ impl Render for SpeechTranslateApp {
                 }),
             )
             // Global keyboard handling: inline Hotkey Recorder + Escape dismisses modals/dropdowns
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 let rec_id = this.state.lock().recording_hotkey_id.clone();
                 if let Some(target_id) = rec_id {
                     cx.stop_propagation();
+                    if ev.is_held {
+                        return;
+                    }
                     if ev.keystroke.key.eq_ignore_ascii_case("escape") {
                         this.state.lock().recording_hotkey_id = None;
                         cx.notify();
@@ -2160,6 +2223,13 @@ impl Render for SpeechTranslateApp {
                         crate::task_editor_window::format_recorded_keystroke(ev)
                     {
                         let mut s = this.state.lock();
+                        if st_hotkeys::parse_hotkey(&combo).is_err() {
+                            s.set_notice(
+                                InfoSeverity::Warning,
+                                "Unsupported shortcut. Try another key or press Escape.",
+                            );
+                            return;
+                        }
                         if let Some(entry) = s
                             .config
                             .shortcuts
@@ -2171,10 +2241,12 @@ impl Render for SpeechTranslateApp {
                         }
                         s.recording_hotkey_id = None;
                         s.save_all();
+                        drop(s);
                         cx.notify();
                     }
-                    return;
                 }
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key.eq_ignore_ascii_case("escape") {
                     let mut s = this.state.lock();
                     let changed = this.review.take().is_some() || s.open_dropdown.is_some()

@@ -5157,9 +5157,10 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         .child(
                             fluent_btn(t, is_recording)
                                 .id(SharedString::from(format!("hk-rec-{abs_idx}")))
+                                .debug_selector(move || format!("hk-rec-{abs_idx}"))
                                 .h(px(28.0))
                                 .px(px(8.0))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, win, cx| {
                                     let mut s = this.state.lock();
                                     if s.recording_hotkey_id.as_deref() == Some(eid_rec.as_str()) {
                                         s.recording_hotkey_id = None;
@@ -5167,6 +5168,9 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                         s.recording_hotkey_id = Some(eid_rec.clone());
                                         s.selected_hotkey_id = Some(eid_rec.clone());
                                     }
+                                    drop(s);
+                                    win.focus(&this.recorder_focus, cx);
+                                    cx.stop_propagation();
                                     cx.notify();
                                 }))
                                 .child(if is_recording { "Stop" } else { "Record" }),
@@ -5382,7 +5386,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child(format!("Active global shortcuts: {active_count}")),
+                                .child(format!("{active_count} shortcuts selected · {}", if hk.enabled { "Global shortcuts on" } else { "Global shortcuts off" })),
                         ),
                 )
                 .child(

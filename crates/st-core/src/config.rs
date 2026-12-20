@@ -1262,7 +1262,7 @@ impl Default for OverlayConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShortcutConfig {
     pub enabled: bool,
     pub toggle_record: String,
