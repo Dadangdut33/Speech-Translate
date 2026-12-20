@@ -73,7 +73,7 @@ pub fn render_transcribe_page(
         metrics,
         meter_source_name,
         meter_src_opts,
-        meter_is_loopback,
+        meter_mode,
     ) = {
         let s = app.state.lock();
         let active_h = s.capture_handle.as_ref().or(s.monitor_handle.as_ref());
@@ -196,7 +196,7 @@ pub fn render_transcribe_page(
             m,
             meter_src,
             meter_opts,
-            eff_meter_mode == AudioCaptureMode::SystemLoopback,
+            if s.is_recording { s.config.capture_mode } else { eff_meter_mode },
         )
     };
 
@@ -1715,10 +1715,10 @@ pub fn render_transcribe_page(
                                             t.text_muted,
                                         ))
                                         .child(fluent_icon(
-                                            if meter_is_loopback {
-                                                "speaker"
-                                            } else {
-                                                "mic"
+                                            match meter_mode {
+                                                AudioCaptureMode::Both => "mic-speaker",
+                                                AudioCaptureMode::SystemLoopback => "speaker",
+                                                AudioCaptureMode::Microphone => "mic",
                                             },
                                             12.0,
                                             if meter_active { t.accent } else { t.text_secondary },

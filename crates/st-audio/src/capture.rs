@@ -101,9 +101,7 @@ impl AudioCaptureHandle {
             loopback,
             vad_cfg,
             preprocess_cfg,
-            streaming_enabled,
-            streaming_interval_ms,
-            false,
+            Some((streaming_enabled, streaming_interval_ms)),
         )
     }
 
@@ -122,9 +120,7 @@ impl AudioCaptureHandle {
             loopback,
             vad_cfg,
             preprocess_cfg,
-            false,
-            850,
-            true,
+            None,
         )?;
         Ok(handle)
     }
@@ -135,10 +131,10 @@ impl AudioCaptureHandle {
         loopback: Option<&str>,
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
-        streaming_enabled: bool,
-        streaming_interval_ms: u32,
-        monitor_only: bool,
+        live_streaming: Option<(bool, u32)>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
+        let monitor_only = live_streaming.is_none();
+        let (streaming_enabled, streaming_interval_ms) = live_streaming.unwrap_or((false, 850));
         let mixed = mode == AudioCaptureMode::Both;
         let first = if mixed {
             AudioCaptureMode::Microphone

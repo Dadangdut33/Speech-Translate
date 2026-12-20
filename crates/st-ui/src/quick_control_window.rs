@@ -55,7 +55,7 @@ impl QuickControlWindow {
         }
 
         let topmost = state.lock().config.quick_control_always_on_top;
-        let bounds = Bounds::centered(None, size(px(368.0), px(136.0)), cx);
+        let bounds = Bounds::centered(None, size(px(405.0), px(136.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
