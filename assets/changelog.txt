@@ -1,0 +1,15 @@
+# Changelog
+
+[V2.0.0-alpha.1 Live dictation, media projects and a new subtitle editor]
+- Capture your microphone, system audio or both at once.
+- Dictate transcripts or translations into another app, or copy each result to the clipboard.
+- Rename speakers during live transcription and customize the floating subtitles.
+- Choose local or cloud speech engines and manage model downloads in Settings.
+- Organize media in the Hub and choose languages, tasks and export formats for each file in a batch.
+- Edit multiple subtitle tracks alongside a fullscreen video preview. Keep translations in sync or copy them to an independent track.
+- Review release notes in About and download verified upgrades for installed Windows copies.
+
+[V1.3.10 Python desktop app]
+- Transcribe speech from a microphone, system audio or media files with Whisper.
+- Translate speech and display floating captions.
+- Export transcripts and timed subtitles.

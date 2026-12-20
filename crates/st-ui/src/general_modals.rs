@@ -14,36 +14,30 @@ struct ReleaseEntry {
     version: &'static str,
     title: &'static str,
     is_latest: bool,
-    bullets: &'static [&'static str],
+    bullets: Vec<&'static str>,
 }
 
-const CHANGELOG_RELEASES: &[ReleaseEntry] = &[
-    ReleaseEntry {
-        version: "v2.0.0-alpha.1",
-        title: "Rust + GPUI Fluent Rebuild, Managed Runtimes & Hub",
-        is_latest: true,
-        bullets: &[
-            "Rebuilt the desktop interface in Rust and GPUI with Windows 11 Fluent Dark and Light themes, smooth animations, and collapsible navigation",
-            "Added persistent warm whisper-server execution so local GPU/CPU live transcription stays loaded in memory without per-utterance cold starts",
-            "Added managed external runtime packs (whisper.cpp CPU/CUDA, ONNX Runtime CPU/GPU) with folder configuration, import, verify, uninstall, and terminal setup console",
-            "Added Hub for organizing media, choosing batch tasks and output formats per file, and opening projects in the multi-track Subtitle Editor",
-            "Added session-grouped nested History with a searchable Detail modal and export to all subtitle formats (SRT, VTT, ASS, LRC, TXT, CSV, TSV, JSON)",
-            "Added live Speaker Diarization chips with inline renaming and cluster reset, clearer Speech-to-Speech signal flow, and an ASR-Only toggle button",
-            "Added independent Subtitle Overlay settings for Combined, Separate Captured, and Separate Translated modes with auto-compact toolbars, YouTube style shadow removal, and Left/Center/Right text alignment",
-            "Added Text Processing cleanup, rolling disk logging, administrator/startup integration, Changelog Viewer, and a 7-step Onboarding wizard",
-        ],
-    },
-    ReleaseEntry {
-        version: "v1.4.x",
-        title: "Legacy Python Release Line",
-        is_latest: false,
-        bullets: &[
-            "Supported OpenAI Whisper models for live microphone, system audio loopback, and audio/video file transcription",
-            "Integrated free web translation engines, LibreTranslate, and configurable floating subtitle windows",
-            "Provided basic SRT/VTT/TXT export, hallucination filtering, and global hotkey bindings",
-        ],
-    },
-];
+// The release workflow reads the same [V<version> <title>] sections.
+static CHANGELOG_RELEASES: std::sync::LazyLock<Vec<ReleaseEntry>> =
+    std::sync::LazyLock::new(|| {
+        let mut entries: Vec<ReleaseEntry> = Vec::new();
+        for line in include_str!("../../../assets/changelog.txt").lines().map(str::trim) {
+            if let Some(heading) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let (version, title) = heading.split_once(' ').unwrap_or((heading, "Release"));
+                entries.push(ReleaseEntry {
+                    version,
+                    title: title.trim(),
+                    is_latest: entries.is_empty(),
+                    bullets: Vec::new(),
+                });
+            } else if let Some(text) = line.strip_prefix("- ")
+                && let Some(entry) = entries.last_mut()
+            {
+                entry.bullets.push(text);
+            }
+        }
+        entries
+    });
 
 /// Single-instance Release Timeline & Changelog modal modeled after Screen Translate.
 pub struct ChangelogWindow {
@@ -118,9 +112,9 @@ impl Render for ChangelogWindow {
         apply_fluent_window_backdrop(window, t.is_dark, mica);
 
         let mut timeline = div().flex().flex_col().gap(px(14.0)).pr(px(14.0));
-        for rel in CHANGELOG_RELEASES {
+        for rel in CHANGELOG_RELEASES.iter() {
             let mut bullet_list = div().flex().flex_col().gap(px(5.0));
-            for b in rel.bullets {
+            for b in &rel.bullets {
                 bullet_list = bullet_list.child(
                     div()
                         .flex()
@@ -216,7 +210,7 @@ impl Render for ChangelogWindow {
                                                     .child(rel.title),
                                             ),
                                     )
-                                    .when(rel.version.trim_start_matches('v') == crate::VERSION, |d| {
+                                    .when(rel.version.trim_start_matches(['v', 'V']) == crate::VERSION, |d| {
                                         d.child(badge(t.success_bg, t.success, "Installed"))
                                     }),
                             )
