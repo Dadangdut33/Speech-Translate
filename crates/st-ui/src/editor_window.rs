@@ -14,6 +14,7 @@ mod studio;
 mod style;
 mod timecode;
 mod tracks;
+mod video;
 use st_core::{
     ExportFormat, ExportOptions, Segment, Transcript, export_transcript_to_file, import_srt,
     import_vtt, subtitle::fmt_srt_ts,
@@ -73,6 +74,7 @@ pub struct SubtitleEditorWindow {
     duration_scrub: Option<timecode::Scrub>,
     duration_input: Entity<FluentTextInput>,
     shift_input: Entity<FluentTextInput>,
+    video: video::Preview,
     delivery: Delivery,
     _subs: Vec<Subscription>,
 }
@@ -254,7 +256,11 @@ impl SubtitleEditorWindow {
                                     if changed {
                                         this.refresh_inputs(cx);
                                     }
-                                    if running || changed || this.delivery.needs_refresh() {
+                                    if running
+                                        || changed
+                                        || this.video.pending()
+                                        || this.delivery.needs_refresh()
+                                    {
                                         cx.notify();
                                     }
                                 })
@@ -297,6 +303,7 @@ impl SubtitleEditorWindow {
                         duration_input,
                         shift_input: cx
                             .new(|cx| FluentTextInput::new("250", "Offset in ms", false, cx)),
+                        video: video::Preview::default(),
                         delivery: Delivery::default(),
                         _subs: subs,
                     }
@@ -511,7 +518,19 @@ impl Render for SubtitleEditorWindow {
         for input in [&self.duration_input, &self.track_input, &self.shift_input] {
             input.update(cx, |i, _| i.set_theme_mode(theme_mode));
         }
-        if self.state.lock().editor.home {
+        let home = self.state.lock().editor.home;
+        let source = transcript
+            .media_path
+            .as_deref()
+            .filter(|_| !home && self.panel != Panel::Deliver);
+        if let Some(ms) = self.video.update(source, playhead_ms, window) {
+            let mut s = self.state.lock();
+            s.editor.video_duration_ms = ms;
+            s.editor.duration_ms = s.editor.duration_ms.max(ms);
+            drop(s);
+            cx.notify();
+        }
+        if home {
             return self.home_page(t, cx).into_any_element();
         }
         if self.confirm.is_some() && !self.focus.is_focused(window) {
@@ -565,7 +584,7 @@ impl Render for SubtitleEditorWindow {
                     .iter()
                     .find(|seg| playhead_ms >= seg.start_ms && playhead_ms < seg.end_ms)
             })
-            .or_else(|| selected_cue.filter(|_| !is_playing));
+            .or_else(|| selected_cue.filter(|_| !is_playing && source.is_none()));
 
         // Dense Fluent Cue Table (Right pane)
         let mut table_rows = div().flex().flex_col();
@@ -1119,39 +1138,7 @@ impl Render for SubtitleEditorWindow {
                                     .flex()
                                     .flex_col()
                                     .gap(px(10.0))
-                                    // Cinema Preview Viewport with Burned-In Subtitle Preview
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h(px(68.0))
-                                            .rounded(px(6.0))
-                                            .bg(rgb(0x111111))
-                                            .border_1()
-                                            .border_color(t.border_subtle)
-                                            .p(px(16.0))
-                                            .flex()
-                                            .flex_col()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .text_size(px(11.0))
-                                                    .text_color(t.text_muted)
-                                                    .child(media_name.unwrap_or_else(|| {
-                                                        "Subtitle preview".into()
-                                                    }))
-                                                    .child(format!(
-                                                        "{} / {}",
-                                                        fmt_srt_ts(playhead_ms),
-                                                        fmt_srt_ts(duration_ms)
-                                                    )),
-                                            )
-                                            .when_some(active_cue, |d, cue| {
-                                                d.child(Self::caption_preview(cue, preview_width))
-                                            }),
-                                    )
+                                    .child(self.video.stage(t,media_name,playhead_ms,duration_ms,active_cue,preview_width))
                                     .child(self.transport_bar(t, is_playing, audio_loaded, cx))
                                     // Selected Cue Inspector
                                     .child(

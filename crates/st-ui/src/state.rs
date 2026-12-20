@@ -369,6 +369,7 @@ pub struct EditorState {
     pub undo_stack: Vec<Transcript>,
     pub redo_stack: Vec<Transcript>,
     pub player: AudioPlayer,
+    pub video_duration_ms: u64,
     pub audio_loaded: bool,
     pub muted: bool,
     pub timeline_zoom: f32,
@@ -398,6 +399,7 @@ impl Default for EditorState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             player: AudioPlayer::new(),
+            video_duration_ms: 0,
             audio_loaded: false,
             muted: false,
             timeline_zoom: 1.0,
@@ -1465,6 +1467,7 @@ impl AppState {
         self.editor.playhead_ms = 0;
         self.editor.audio_loaded = false;
         self.editor.waveform_peaks.clear();
+        tr.media_path = sess.media_path.clone();
         self.editor.transcript = tr;
         self.active_editor_project_id = None;
         true
@@ -1674,47 +1677,85 @@ impl AppState {
         if let Some(path)=path{Self::attach_audio(state,PathBuf::from(path),0);}
     }
 
-    pub fn attach_audio(state: Arc<Mutex<Self>>,path:PathBuf,index:usize){
-        let request=Arc::new(());
-        let device={
-            let mut s=state.lock();
-            s.editor.audio_request=Some(request.clone());
-            s.editor.message="Loading audio...".into();
+    pub fn attach_audio(state: Arc<Mutex<Self>>, path: PathBuf, index: usize) {
+        let request = Arc::new(());
+        let device = {
+            let mut s = state.lock();
+            let media = path.display().to_string();
+            let ed = &mut s.editor;
+            if ed.transcript.media_path.as_ref() != Some(&media) {
+                // Video must be available even if there is no audio stream or device.
+                ed.remember_saved();
+                ed.transcript.media_path = Some(media);
+                ed.media_filename = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                ed.clock = None;
+                ed.player.pause();
+                ed.player = AudioPlayer::new();
+                ed.audio_loaded = false;
+                ed.audio_index = 0;
+                ed.streams.clear();
+                ed.waveform_peaks.clear();
+                ed.video_duration_ms = 0;
+                ed.duration_ms = ed.transcript.timeline_end().saturating_add(1000);
+            }
+            s.editor.audio_request = Some(request.clone());
+            s.editor.message = "Loading audio...".into();
             s.editor.changed();
             s.config.audio.preferred_output_device.clone()
         };
-        std::thread::spawn(move||{
-            let streams=st_audio::audio_streams(&path);
-            let result=if streams.len()>1 || index>0 {
-                st_audio::decode_audio_stream(&path,index)
-            }else{st_audio::decode_file_to_16khz_mono(&path)};
-            let mut player=AudioPlayer::new();
-            let loaded=result.map(|dec|{
-                let ready=player.load_pcm(&dec.pcm_16khz,dec.sample_rate,device.as_deref());
-                (dec,ready)
-            });
-            let mut s=state.lock();
-            let ed=&mut s.editor;
-            if !ed.audio_request.as_ref().is_some_and(|r|Arc::ptr_eq(r,&request)){return;}
-            match loaded {
-                Ok((dec,ready))=>{
-                    ed.player.pause();
-                    ed.clock=None;
-                    ed.audio_loaded=ready.is_ok();
-                    ed.message=ready.err().unwrap_or_default();
-                    ed.player=player;
-                    ed.streams=streams;
-                    ed.audio_index=index;
-                    ed.media_filename=path.file_name().map(|n|n.to_string_lossy().into_owned());
-                    let media = path.display().to_string();
-                    if ed.transcript.media_path.as_ref() != Some(&media) {
-                        ed.remember_saved();
-                        ed.transcript.media_path = Some(media);
-                    }
-                    ed.waveform_peaks=dec.peaks;
-                    ed.duration_ms=dec.duration_ms.max(1000);
+        std::thread::spawn(move || {
+            let probed = st_audio::decode::probe_audio_streams(&path);
+            if probed.as_ref().is_some_and(Vec::is_empty) {
+                let mut s = state.lock();
+                let ed = &mut s.editor;
+                if ed
+                    .audio_request
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(r, &request))
+                {
+                    ed.message = "No audio stream. Previewing silently.".into();
+                    ed.changed();
+                    s.notify_ui();
                 }
-                Err(e)=>ed.message=format!("Audio unavailable: {e}"),
+                return;
+            }
+            let streams = probed.unwrap_or_default();
+            let result = if streams.len() > 1 || index > 0 {
+                st_audio::decode_audio_stream(&path, index)
+            } else {
+                st_audio::decode_file_to_16khz_mono(&path)
+            };
+            let mut player = AudioPlayer::new();
+            let loaded = result.map(|dec| {
+                let ready = player.load_pcm(&dec.pcm_16khz, dec.sample_rate, device.as_deref());
+                (dec, ready)
+            });
+            let mut s = state.lock();
+            let ed = &mut s.editor;
+            if !ed
+                .audio_request
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &request))
+            {
+                return;
+            }
+            match loaded {
+                Ok((dec, ready)) => {
+                    ed.player.pause();
+                    ed.audio_loaded = ready.is_ok();
+                    ed.message = ready.err().unwrap_or_default();
+                    ed.player = player;
+                    if ed.clock.is_some() && ed.audio_loaded && !ed.muted {
+                        ed.player.seek_ms(ed.playhead_ms);
+                        ed.player.play();
+                    }
+                    ed.streams = streams;
+                    ed.audio_index = index;
+                    ed.media_filename = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    ed.waveform_peaks = dec.peaks;
+                    ed.duration_ms = dec.duration_ms.max(ed.video_duration_ms).max(1000);
+                }
+                Err(e) => ed.message = format!("Audio unavailable: {e}"),
             }
             ed.changed();
             s.notify_ui();

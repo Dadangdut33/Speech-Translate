@@ -50,6 +50,12 @@ pub fn decode_file_to_16khz_mono(path: &Path) -> Result<DecodedAudio, DecodeErro
 }
 
 pub fn audio_streams(path: &Path) -> Vec<String> {
+    probe_audio_streams(path).unwrap_or_default()
+}
+
+/// A successful probe with zero streams means the video is silent.
+/// A failed probe still allows native audio decoding.
+pub fn probe_audio_streams(path: &Path) -> Option<Vec<String>> {
     let mut cmd = Command::new("ffprobe");
     #[cfg(target_os = "windows")]
     {
@@ -70,27 +76,29 @@ pub fn audio_streams(path: &Path) -> Vec<String> {
         .arg(path)
         .output()
     else {
-        return vec![];
+        return None;
     };
     if !out.status.success() {
-        return vec![];
+        return None;
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|line| {
-            line.split(',')
-                .next()
-                .is_some_and(|v| v.parse::<usize>().is_ok())
-        })
-        .enumerate()
-        .map(|(i, line)| {
-            format!(
-                "A{} · {}",
-                i + 1,
-                line.split(',').skip(1).collect::<Vec<_>>().join(" · ")
-            )
-        })
-        .collect()
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| {
+                line.split(',')
+                    .next()
+                    .is_some_and(|v| v.parse::<usize>().is_ok())
+            })
+            .enumerate()
+            .map(|(i, line)| {
+                format!(
+                    "A{} · {}",
+                    i + 1,
+                    line.split(',').skip(1).collect::<Vec<_>>().join(" · ")
+                )
+            })
+            .collect(),
+    )
 }
 
 pub fn decode_audio_stream(path: &Path, index: usize) -> Result<DecodedAudio, DecodeError> {

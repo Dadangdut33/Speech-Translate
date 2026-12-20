@@ -6423,6 +6423,7 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "chrono",
  "gpui",
+ "image",
  "open",
  "parking_lot",
  "raw-window-handle",

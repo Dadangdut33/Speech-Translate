@@ -111,6 +111,8 @@ impl SubtitleEditorWindow {
             if let Some(saved) = ed.checkpoint.take() {
                 if saved.media_path != ed.transcript.media_path {
                     ed.audio_loaded = false;
+                    ed.video_duration_ms = 0;
+                    ed.duration_ms = saved.timeline_end().saturating_add(1000);
                     ed.streams.clear();
                     ed.media_filename = None;
                     ed.waveform_peaks.clear();

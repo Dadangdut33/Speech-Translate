@@ -304,6 +304,11 @@ impl SubtitleEditorWindow {
             }
             s.editor.selected_index = (!s.editor.transcript.segments.is_empty()).then_some(0);
             s.editor.changed();
+            let media = s.editor.transcript.media_path.clone();
+            drop(s);
+            if new && let Some(path) = media {
+                AppState::attach_audio(st, path.into(), 0);
+            }
         });
     }
 
