@@ -63,7 +63,7 @@ pub(super) fn rows(tr: &Transcript, include_empty: bool) -> Vec<Lane> {
             (Lane::Other(i), Lane::OtherTranslation(i))
         };
         rows.push(main);
-        if (include_empty && pos == active)
+        if include_empty
             || main.segments(tr).iter().any(|s| {
                 s.translated_text
                     .as_ref()
@@ -450,6 +450,17 @@ mod tests {
                 .map(|row| row.name(&tr))
                 .collect::<Vec<_>>();
             assert_eq!(names, ["Original", "A", "B"]);
+            let managed = super::rows(&tr, true);
+            assert_eq!(managed.len(), 6);
+            assert!(
+                managed
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|pair| !pair[0].linked()
+                        && pair[1].linked()
+                        && pair[0].other() == pair[1].other())
+            );
         }
         tr.remove_active_track();
         assert_eq!(tr.other_tracks.len(), 1);

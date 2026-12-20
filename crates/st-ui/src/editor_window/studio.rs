@@ -873,7 +873,6 @@ impl SubtitleEditorWindow {
                 ed.transcript.segments.iter().position(|seg| {
                     seg.start_ms <= time
                         && time < seg.end_ms
-
                 })
             } else {
                 None
@@ -894,7 +893,14 @@ impl SubtitleEditorWindow {
     ) {
         let st = self.state.clone();
         let mut options = Vec::new();
-        if let Some(i) = idx {
+        if self.lane.linked() {
+            if let Some(i) = idx {
+                let s = st.lock();
+                if s.editor.transcript.segments.get(i).is_some_and(|seg| seg.translated_text.is_some()) {
+                    options.push(DropdownOption::simple("clear-translation", "Clear translation", false));
+                }
+            }
+        } else if let Some(i) = idx {
             let s = st.lock();
             let ed = &s.editor;
             if let Some(seg) = ed.transcript.segments.get(i) {
@@ -1267,7 +1273,7 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
             ed.changed();
             return;
         }
-        "align" | "delete" | "split" | "merge" | "duplicate" if index.is_none() => {
+        "clear-translation" | "align" | "delete" | "split" | "merge" | "duplicate" if index.is_none() => {
             ed.message = "Select a cue first.".into();
             ed.changed();
             return;
@@ -1338,6 +1344,9 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
                 tr.segments.insert(i + 1, seg);
                 ed.selected_index = Some(i + 1);
             }
+        }
+        "clear-translation" => {
+            tr.segments[i].translated_text = None;
         }
         "delete" => {
             tr.segments.remove(i);
@@ -1449,6 +1458,16 @@ mod tests {
                     .unwrap();
                 cx.refresh().unwrap();
             }
+        }
+        {
+            let mut s = st.lock();
+            let ed = &mut s.editor;
+            let original = ed.transcript.clone();
+            apply(ed, "clear-translation", None);
+            assert!(ed.transcript.segments[0].translated_text.is_none());
+            assert_eq!(ed.transcript.segments[0].text, "Sample");
+            ed.undo();
+            assert_eq!(ed.transcript, original);
         }
         let window = st.lock().editor_win.unwrap();
         handle
