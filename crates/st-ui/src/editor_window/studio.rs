@@ -99,7 +99,7 @@ impl Delivery {
 
 impl SubtitleEditorWindow {
     pub(super) fn refresh_inputs(&mut self, cx: &mut Context<Self>) {
-        let (idx, name, a, b) = {
+        let (idx, name, a, b, duration) = {
             let s = self.state.lock();
             let ed = &s.editor;
             self.revision = ed.revision;
@@ -112,11 +112,13 @@ impl SubtitleEditorWindow {
                 seg.map(|s| s.text.clone()).unwrap_or_default(),
                 seg.and_then(|s| s.translated_text.clone())
                     .unwrap_or_default(),
+                seg.map(|s| s.duration_ms().to_string()).unwrap_or_default(),
             )
         };
         self.cue_page = idx.unwrap_or(0) / 100;
         for (input, value) in [
             (&self.track_input, name),
+            (&self.duration_input, duration),
             (&self.text_input, a),
             (&self.tl_input, b),
         ] {
@@ -542,7 +544,7 @@ impl SubtitleEditorWindow {
                         "undo",
                         "undo",
                         false,
-                        ActionGuard::check(undo, "Undo", "No edits to undo"),
+                        ActionGuard::check(undo, "Undo  ·  Ctrl/Cmd+Z", "No edits to undo"),
                         cx.listener(|a, _, _, cx| {
                             a.state.lock().editor.undo();
                             a.refresh_inputs(cx);
@@ -554,7 +556,7 @@ impl SubtitleEditorWindow {
                         "redo",
                         "redo",
                         false,
-                        ActionGuard::check(redo, "Redo", "No edits to redo"),
+                        ActionGuard::check(redo, "Redo  ·  Ctrl/Cmd+Shift+Z", "No edits to redo"),
                         cx.listener(|a, _, _, cx| {
                             a.state.lock().editor.redo();
                             a.refresh_inputs(cx);
@@ -1131,6 +1133,16 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
             ed.changed();
             return;
         }
+        "duration" if !offset.is_some_and(|n| n >= 100) || index.is_none() => {
+            ed.message = "Select a cue and enter a duration of 100 ms or more.".into();
+            ed.changed();
+            return;
+        }
+        "merge" if index.is_none_or(|i| i + 1 >= ed.transcript.segments.len()) => {
+            ed.message = "Select a cue with a following cue to merge.".into();
+            ed.changed();
+            return;
+        }
         "earlier" | "later" if offset.is_none() => {
             ed.message = "Enter a positive offset in milliseconds.".into();
             ed.changed();
@@ -1162,6 +1174,7 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
     let tr = &mut ed.transcript;
     let i = index.unwrap_or(0);
     match action {
+        "duration" => tr.segments[i].end_ms = tr.segments[i].start_ms.saturating_add(u64::from(offset.unwrap_or_default())),
         "in" => tr.segments[i].start_ms = pos,
         "out" => tr.segments[i].end_ms = pos,
         "earlier" | "later" => {
@@ -1186,9 +1199,14 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
             }
         }
         "insert" => {
-            tr.segments.push(Segment::new(pos, pos + 2000, "New cue"));
+            let end = tr.segments.iter().map(|seg| seg.start_ms)
+                .filter(|&t| t >= pos.saturating_add(100)).min()
+                .unwrap_or(u64::MAX).min(pos.saturating_add(2000));
+            let cue = Segment::new(pos, end, "New cue");
+            let id = cue.id;
+            tr.segments.push(cue);
             tr.sort_by_time();
-            ed.selected_index = tr.segments.iter().rposition(|s| s.start_ms == pos);
+            ed.selected_index = tr.segments.iter().position(|s| s.id == id);
         }
         "align" | "duplicate" => {
             let mut seg = tr.segments[i].clone();
@@ -1352,9 +1370,29 @@ mod tests {
             })
             .unwrap();
         cx.refresh().unwrap();
-        assert!(st.lock().editor.timeline_zoom > 1.0);
+        assert_eq!(st.lock().editor.timeline_zoom, 1.2);
         cx.simulate_keystrokes(window, "ctrl-0");
         assert_eq!(st.lock().editor.timeline_zoom, 1.);
+        st.lock().editor.playhead_ms = 300;
+        cx.simulate_keystrokes(window, "ctrl-b");
+        assert_eq!(st.lock().editor.transcript.segments[1].start_ms, 300);
+        cx.simulate_keystrokes(window, "ctrl-m");
+        assert_eq!(st.lock().editor.transcript.segments.len(), 1);
+        cx.simulate_keystrokes(window, "ctrl-z");
+        assert_eq!(st.lock().editor.transcript.segments.len(), 2);
+        cx.simulate_keystrokes(window, "ctrl-y");
+        assert_eq!(st.lock().editor.transcript.segments.len(), 1);
+        handle.update(cx, |a, _, cx| {
+            a.set_duration("1379", cx);
+            assert_eq!(st.lock().editor.transcript.segments[0].end_ms, 1479);
+            assert_eq!(a.snap_ms(301, 0, 2000, 300, &[Segment::new(301, 400, "Other")]), (300, Some(300)));
+            let mut s = st.lock();
+            let ed = &mut s.editor;
+            ed.playhead_ms = 100;
+            apply(ed, "insert", None);
+            let seg = &ed.transcript.segments[ed.selected_index.unwrap()];
+            assert_eq!((seg.start_ms, seg.text.as_str()), (100, "New cue"));
+        }).unwrap();
         let delivery = Delivery::default();
         delivery.queue.lock().jobs.push(Job {
             transcript: st.lock().editor.transcript.clone(),
