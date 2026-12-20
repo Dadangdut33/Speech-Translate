@@ -308,7 +308,7 @@ pub fn render_transcribe_page(
             div()
                 .text_xs()
                 .text_color(t.text_muted)
-                .child("Start Mic or Speaker capture to transcribe speech here..."),
+                .child("Choose the microphone, speaker or Both to start transcription."),
         );
         tl_content = tl_content.child(
             div()
@@ -1034,7 +1034,7 @@ pub fn render_transcribe_page(
                         } else {
                             "Pause live capture without ending session"
                         },
-                        "Start Mic or Speaker capture first to pause",
+                        "Start transcription before pausing",
                     ),
                     cx.listener(|this, _, _, cx| {
                         this.toggle_live_pause(cx);

@@ -136,6 +136,36 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             vcx.refresh().expect("render settings section");
         }
 
+        app_view.update(vcx, |app, cx| {
+            app.state.lock().filter_profiles_tab = true;
+            app.navigate_to_settings_section(SettingsSection::HallucinationFilters, cx);
+        });
+        vcx.refresh().expect("render filter assignments");
+        state.lock().filter_profiles_tab = false;
+
+        let previous_mode = state.lock().config.capture_mode;
+        for mode in [
+            st_core::AudioCaptureMode::Both,
+            st_core::AudioCaptureMode::Microphone,
+            st_core::AudioCaptureMode::SystemLoopback,
+        ] {
+            app_view.update(vcx, |app, cx| {
+                app.navigate_to_page(NavPage::Transcribe, cx);
+                app.state.lock().config.confirm_transcription = true;
+                app.request_capture(mode, cx);
+                assert_eq!(app.pending_capture, Some(mode));
+            });
+            vcx.refresh().expect("render transcription review");
+            vcx.simulate_keystrokes("escape");
+            app_view.update(vcx, |app, _| {
+                assert!(app.pending_capture.is_none());
+                let s = app.state.lock();
+                assert!(!s.is_recording);
+                assert_eq!(s.config.capture_mode, previous_mode);
+            });
+        }
+        state.lock().config.confirm_transcription = false;
+
         // 3. Sweep all Speech & ASR provider tabs
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);

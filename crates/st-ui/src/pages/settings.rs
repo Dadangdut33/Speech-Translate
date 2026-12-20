@@ -3888,7 +3888,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         .child(setting_card(
             t,
             "shield",
-            "Hallucination & Repetition Filter",
+            "Filters",
             "Filter silence hallucinations using per-model filter packs and deduplicate looped phrases.",
             div()
                 .flex()
@@ -3904,7 +3904,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                 cx,
                             );
                         }))
-                        .child("Manage Packs"),
+                        .child("Manage filters"),
                 )
                 .child(
                     div()
@@ -4086,6 +4086,23 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         }))
                         .child("H+"),
                 ),
+        ))
+        .child(setting_card(
+            t,
+            "mic-speaker",
+            "Confirm before transcription",
+            "Review devices, languages and processing options when starting from Transcribe, Quick Control or the overlay. Hotkeys and IPC start immediately.",
+            div()
+                .id("gen-confirm-capture")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    {
+                        let mut s = this.state.lock();
+                        s.config.confirm_transcription = !s.config.confirm_transcription;
+                        s.mark_save_dirty();
+                    }
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.confirm_transcription)),
         ))
         .child(setting_card(
             t,

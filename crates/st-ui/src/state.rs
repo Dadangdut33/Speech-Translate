@@ -1218,13 +1218,19 @@ impl AppState {
         false
     }
 
-    /// Pushes updated per-profile preprocessing/VAD parameters straight into any live
-    /// capture or monitor stream so threshold & noise removal changes apply instantly.
-    pub fn sync_live_audio_preprocessing(&self) {
+    pub fn live_vad_config(&self) -> st_core::VadConfig {
         let asr = self.profiles.active_asr();
         let mut vad_cfg = asr.preprocessing.to_live_vad_config(self.effective_vad());
         vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.clamp(2, 6);
         vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(180, 1500);
+        vad_cfg
+    }
+
+    /// Pushes updated per-profile preprocessing/VAD parameters straight into any live
+    /// capture or monitor stream so threshold & noise removal changes apply instantly.
+    pub fn sync_live_audio_preprocessing(&self) {
+        let asr = self.profiles.active_asr();
+        let vad_cfg = self.live_vad_config();
         if let Some(h) = &self.capture_handle {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg.clone());
             h.update_streaming(self.config.true_live_streaming, self.config.streaming_interval_ms);

@@ -1,5 +1,6 @@
 pub mod anim;
 pub mod app_view;
+mod capture_review;
 pub mod dropdown_window;
 pub mod editor_window;
 pub mod fluent;

@@ -364,7 +364,7 @@ impl Render for QuickControlWindow {
                                                     metrics.rms_db, metrics.noise_floor_db
                                                 )
                                             } else {
-                                                format!("Gate {:.0} dB · Click Mic, Speaker, or Meter", threshold_db)
+                                                format!("Gate {:.0} dB · Choose Mic, Speaker, Both or Meter", threshold_db)
                                             }),
                                     ),
                             )

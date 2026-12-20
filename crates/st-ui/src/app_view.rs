@@ -36,6 +36,10 @@ use tokio_util::sync::CancellationToken;
 /// - Live 1-second worker RAM/CPU telemetry & auto-unload tick
 /// - ShareX-style Custom Task executor & multi-pack Hallucination Filtering
 pub struct SpeechTranslateApp {
+    pub pending_capture: Option<AudioCaptureMode>,
+    pub(crate) capture_focus: FocusHandle,
+    pub(crate) capture_scroll: ScrollHandle,
+    pub(crate) skip_capture_review: bool,
     pub state: Arc<Mutex<AppState>>,
     pub active_page: NavPage,
     pub nav_collapsed: bool,
@@ -645,6 +649,10 @@ impl SpeechTranslateApp {
         }
 
         let app = Self {
+            pending_capture: None,
+            capture_focus: cx.focus_handle(),
+            capture_scroll: ScrollHandle::new(),
+            skip_capture_review: false,
             state,
             active_page: NavPage::Transcribe,
             nav_collapsed: true,
@@ -1850,13 +1858,25 @@ impl SpeechTranslateApp {
     pub fn request_capture(&mut self, mode: AudioCaptureMode, cx: &mut Context<Self>) {
         {
             let mut s = self.state.lock();
-            if s.is_recording && s.config.capture_mode != mode { return; }
+            if self.pending_capture.is_some() || (s.is_recording && s.config.capture_mode != mode) {
+                return;
+            }
+            if !s.is_recording && s.config.confirm_transcription {
+                self.pending_capture = Some(mode);
+                self.skip_capture_review = false;
+                self.capture_scroll.set_offset(point(px(0.), px(0.)));
+                let _ = s.ui_tx.send(UiEvent::ShowMainWindow);
+                drop(s);
+                cx.notify();
+                return;
+            }
             s.config.capture_mode = mode;
         }
         self.toggle_live_recording(cx);
     }
 
     pub fn toggle_live_recording(&mut self, cx: &mut Context<Self>) {
+        self.pending_capture = None;
         let already_recording = self.state.lock().is_recording;
         if already_recording {
             let mut s = self.state.lock();
@@ -1895,10 +1915,7 @@ impl SpeechTranslateApp {
                 AudioCaptureMode::SystemLoopback => s.config.audio.preferred_loopback_device.clone(),
             };
             let asr = s.profiles.active_asr();
-            let mut vad_cfg = asr.preprocessing.to_live_vad_config(s.effective_vad());
-            // Keep live mode snappy instead of waiting up to 12s before flushing speech!
-            vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.clamp(2, 6);
-            vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(180, 1500);
+            let vad_cfg = s.live_vad_config();
             let pp_cfg = asr.preprocessing.clone();
             let model_path = s
                 .registry
@@ -2271,6 +2288,12 @@ impl Render for SpeechTranslateApp {
         };
 
         let review = pages::batch::review_modal(self, t, cx);
+        let capture_review = self.pending_capture.map(|mode| {
+            if !self.capture_focus.is_focused(window) {
+                window.focus(&self.capture_focus, cx);
+            }
+            self.capture_review(t, mode, window, cx).into_any_element()
+        });
         let is_settings = self.active_page == NavPage::Settings;
         let show_top_pill = self.active_page.top_slot_index().is_some();
 
@@ -2814,6 +2837,7 @@ impl Render for SpeechTranslateApp {
                         ),
                 )
             })
+            .when_some(capture_review, |d, card| d.child(card))
     }
 }
 
