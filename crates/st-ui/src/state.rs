@@ -657,6 +657,26 @@ pub struct AppState {
 }
 
 impl AppState {
+    // Only close windows opened automatically. A manual dismissal lasts until
+    // the main window returns or the current recording ends.
+    pub fn auto_pip_action(&mut self, hidden: bool) -> Option<bool> {
+        let eligible =
+            hidden && self.is_recording && self.config.auto_pip_quick_control && !self.quitting;
+        if !eligible {
+            self.auto_pip_dismissed_this_hide = false;
+            if std::mem::take(&mut self.auto_pip_shown) && self.quick_control_win.is_some() {
+                return Some(false);
+            }
+        } else if !self.auto_pip_dismissed_this_hide
+            && self.quick_control_win.is_none()
+            && !self.auto_pip_shown
+        {
+            self.auto_pip_shown = true;
+            return Some(true);
+        }
+        None
+    }
+
     pub fn init(tokio_rt: tokio::runtime::Handle) -> Arc<Mutex<Self>> {
         Self::init_in_dir(tokio_rt, None)
     }

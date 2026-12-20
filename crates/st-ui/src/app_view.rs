@@ -556,29 +556,7 @@ impl SpeechTranslateApp {
                                     .ok();
                                 if let Some((vis, is_min)) = win_state {
                                     let hidden_or_min = !vis || is_min;
-                                    let action = {
-                                        let mut s = st_pip.lock();
-                                        if hidden_or_min {
-                                            if s.config.auto_pip_quick_control
-                                                && !s.quitting
-                                                && !s.auto_pip_dismissed_this_hide
-                                                && s.quick_control_win.is_none()
-                                            {
-                                                s.auto_pip_shown = true;
-                                                Some(true)
-                                            } else {
-                                                None
-                                            }
-                                        } else {
-                                            s.auto_pip_dismissed_this_hide = false;
-                                            if s.auto_pip_shown && s.quick_control_win.is_some() {
-                                                s.auto_pip_shown = false;
-                                                Some(false)
-                                            } else {
-                                                None
-                                            }
-                                        }
-                                    };
+                                    let action = st_pip.lock().auto_pip_action(hidden_or_min);
                                     match action {
                                         Some(true) => QuickControlWindow::open(st_pip.clone(), app),
                                         Some(false) => QuickControlWindow::close(&st_pip, app),

@@ -188,13 +188,9 @@ fn main() -> anyhow::Result<()> {
                                     s.save_all();
                                 }
                             }
-                            let (close_to_tray, quitting, auto_pip) = {
+                            let (close_to_tray, quitting) = {
                                 let s = st_close.lock();
-                                (
-                                    s.config.close_to_tray,
-                                    s.quitting,
-                                    s.config.auto_pip_quick_control,
-                                )
+                                (s.config.close_to_tray, s.quitting)
                             };
                             if !close_to_tray
                                 && !quitting
@@ -211,13 +207,7 @@ fn main() -> anyhow::Result<()> {
                                             "Speech Translate is still running in the system tray.",
                                         );
                                     }
-                                    if auto_pip && s.quick_control_win.is_none() {
-                                        s.auto_pip_shown = true;
-                                        s.auto_pip_dismissed_this_hide = false;
-                                        true
-                                    } else {
-                                        false
-                                    }
+                                    s.auto_pip_action(true) == Some(true)
                                 };
                                 st_ui::platform::hide_window_to_tray(win);
                                 if should_open_pip {

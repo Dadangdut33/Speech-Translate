@@ -4138,7 +4138,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
             t,
             "gauge",
             "Auto-show Quick Control (PIP)",
-            "Automatically pop up the floating Quick Control bar with live dB meter when the main window is minimized or closed to tray.",
+            "Show Quick Control while transcribing when the main window is minimized or hidden in the tray.",
             div()
                 .id("gen-auto-pip")
                 .cursor_pointer()

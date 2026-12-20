@@ -39,6 +39,11 @@ impl QuickControlWindow {
     pub fn toggle(state: Arc<Mutex<AppState>>, cx: &mut App) {
         let is_open = state.lock().quick_control_win.is_some();
         if is_open {
+            {
+                let mut s = state.lock();
+                s.auto_pip_shown = false;
+                s.auto_pip_dismissed_this_hide = true;
+            }
             Self::close(&state, cx);
         } else {
             Self::open(state, cx);
