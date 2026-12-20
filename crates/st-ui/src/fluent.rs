@@ -978,6 +978,25 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+// Popup entrance animation can temporarily make the track smaller than the
+// normal thumb minimum. Leave some travel even on these short tracks.
+fn scroll_thumb(track: f32, fraction: f32, minimum: f32) -> f32 {
+    let track = track.max(0.);
+    (track * fraction).max(minimum.min(track * 0.8)).min(track)
+}
+
+#[test]
+fn scroll_thumb_fits_short_popup_tracks() {
+    for minimum in [24., 28.] {
+        for track in [0., 1., 20., 24., 28., 100.] {
+            let thumb = scroll_thumb(track, 0.1, minimum);
+            assert!((0.0..=track).contains(&thumb));
+            if track > 0. { assert!(thumb < track); }
+        }
+        assert_eq!(scroll_thumb(100., 0.1, minimum), minimum);
+    }
+}
+
 fn apply_v_scroll_at(h: &ScrollHandle, ev_y: f32, grab_offset: Option<f32>) {
     let max_y = f32::from(h.max_offset().y);
     if max_y <= 1.0 {
@@ -987,7 +1006,7 @@ fn apply_v_scroll_at(h: &ScrollHandle, ev_y: f32, grab_offset: Option<f32>) {
     let view_h = f32::from(b.size.height).max(1.0);
     let track_h = (view_h - 16.0).max(20.0);
     let frac = (view_h / (view_h + max_y)).clamp(0.08, 1.0);
-    let thumb_h = (track_h * frac).clamp(24.0, track_h);
+    let thumb_h = scroll_thumb(track_h, frac, 24.0);
     let usable = (track_h - thumb_h).max(1.0);
     let top_y = f32::from(b.origin.y) + 4.0;
     let target_thumb_y = if let Some(grab) = grab_offset {
@@ -1009,7 +1028,7 @@ fn apply_h_scroll_at(h: &ScrollHandle, ev_x: f32, grab_offset: Option<f32>) {
     let view_w = f32::from(b.size.width).max(1.0);
     let track_w = (view_w - 16.0).max(20.0);
     let frac = (view_w / (view_w + max_x)).clamp(0.08, 1.0);
-    let thumb_w = (track_w * frac).clamp(28.0, track_w);
+    let thumb_w = scroll_thumb(track_w, frac, 28.0);
     let usable = (track_w - thumb_w).max(1.0);
     let left_x = f32::from(b.origin.x) + 4.0;
     let target_thumb_x = if let Some(grab) = grab_offset {
@@ -1080,7 +1099,7 @@ pub fn fluent_v_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
             let view_h = f32::from(b.size.height).max(1.0);
             let track_h = (view_h - 16.0).max(20.0);
             let frac = (view_h / (view_h + max_y)).clamp(0.08, 1.0);
-            let thumb_h = (track_h * frac).clamp(24.0, track_h);
+            let thumb_h = scroll_thumb(track_h, frac, 24.0);
             let cur_y = (-f32::from(h_down.offset().y)).clamp(0.0, max_y);
             let usable = (track_h - thumb_h).max(1.0);
             let top_y = f32::from(b.origin.y) + 4.0;
@@ -1117,7 +1136,7 @@ pub fn fluent_v_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
                     let track_h = f32::from(bounds.size.height).max(20.0);
                     let cur_y = (-f32::from(h_paint.offset().y)).clamp(0.0, max_y);
                     let frac = (view_h / (view_h + max_y)).clamp(0.08, 1.0);
-                    let thumb_h = (track_h * frac).clamp(24.0, track_h);
+                    let thumb_h = scroll_thumb(track_h, frac, 24.0);
                     let thumb_y = (cur_y / max_y) * (track_h - thumb_h);
 
                     window.paint_quad(PaintQuad {
@@ -1181,7 +1200,7 @@ pub fn fluent_h_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
             let view_w = f32::from(b.size.width).max(1.0);
             let track_w = (view_w - 16.0).max(20.0);
             let frac = (view_w / (view_w + max_x)).clamp(0.08, 1.0);
-            let thumb_w = (track_w * frac).clamp(28.0, track_w);
+            let thumb_w = scroll_thumb(track_w, frac, 28.0);
             let cur_x = (-f32::from(h_down.offset().x)).clamp(0.0, max_x);
             let usable = (track_w - thumb_w).max(1.0);
             let left_x = f32::from(b.origin.x) + 4.0;
@@ -1218,7 +1237,7 @@ pub fn fluent_h_scrollbar(t: FluentTheme, handle: &ScrollHandle) -> Div {
                     let track_w = f32::from(bounds.size.width).max(20.0);
                     let cur_x = (-f32::from(h_paint.offset().x)).clamp(0.0, max_x);
                     let frac = (view_w / (view_w + max_x)).clamp(0.08, 1.0);
-                    let thumb_w = (track_w * frac).clamp(28.0, track_w);
+                    let thumb_w = scroll_thumb(track_w, frac, 28.0);
                     let thumb_x = (cur_x / max_x) * (track_w - thumb_w);
 
                     window.paint_quad(PaintQuad {
