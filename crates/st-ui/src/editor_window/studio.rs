@@ -339,13 +339,8 @@ impl SubtitleEditorWindow {
     }
 
     pub(super) fn activate(&mut self, i: usize, cx: &mut Context<Self>) {
-        {
-            let mut s = self.state.lock();
-            let ed = &mut s.editor;
-            ed.transcript.activate_track(i);
-            ed.selected_index = (!ed.transcript.segments.is_empty()).then_some(0);
-            ed.changed();
-        }
+        tracks::edit_track(&mut self.state.lock().editor, Lane::Other(i), "focus");
+        self.lane = Lane::Subtitle;
         self.refresh_inputs(cx);
         cx.notify();
     }
@@ -442,21 +437,7 @@ impl SubtitleEditorWindow {
                                 .id("media")
                                 .child("Attach media...")
                                 .on_click(cx.listener(|a, _, _, _| {
-                                    let st = a.state.clone();
-                                    std::thread::spawn(move || {
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter(
-                                                "Media",
-                                                &[
-                                                    "mp4", "mkv", "webm", "mov", "avi", "mp3",
-                                                    "wav", "flac", "m4a", "ogg", "opus",
-                                                ],
-                                            )
-                                            .pick_file()
-                                        {
-                                            AppState::attach_audio(st, path, 0);
-                                        }
-                                    });
+                                    a.pick_media();
                                 })),
                         )
                         .child(
@@ -699,65 +680,98 @@ impl SubtitleEditorWindow {
                             cx.notify();
                         })),
                 )
-                .children([(false, "New track"), (true, "Duplicate")].into_iter().map(
-                    |(copy, label)| {
+                .children(
+                    [
+                        ("new-track", "New track"),
+                        ("copy-track", "Duplicate"),
+                        ("remove", "Remove…"),
+                    ]
+                    .into_iter()
+                    .filter(|(action, _)| *action != "remove" || has_tracks)
+                    .map(|(action, label)| {
                         fluent_btn(t, false)
-                            .id(label)
+                            .id(action)
                             .child(label)
                             .on_click(cx.listener(move |a, _, _, cx| {
-                                {
-                                    let mut s = a.state.lock();
-                                    let ed = &mut s.editor;
-                                    ed.push_undo();
-                                    let tr = &mut ed.transcript;
-                                    let segs = if copy { tr.segments.clone() } else { vec![] };
-                                    tr.add_track(
-                                        format!("Track {}", tr.other_tracks.len() + 2),
-                                        segs,
-                                    );
-                                    ed.selected_index = (!tr.segments.is_empty()).then_some(0);
-                                    ed.changed();
-                                }
-                                a.refresh_inputs(cx);
-                                cx.notify();
+                                a.track_action(Lane::Subtitle, action, cx)
                             }))
-                    },
-                ))
-                .when(has_tracks, |d| {
-                    d.child(
-                        fluent_btn(t, false)
-                            .id("remove-track")
-                            .child("Remove track")
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                {
-                                    let mut s = a.state.lock();
-                                    let ed = &mut s.editor;
-                                    ed.push_undo();
-                                    ed.transcript.activate_track(0);
-                                    ed.transcript.other_tracks.remove(0);
-                                    ed.selected_index = None;
-                                    ed.changed();
-                                }
-                                a.refresh_inputs(cx);
-                                cx.notify();
-                            })),
-                    )
-                });
-            content.child(section_label(t,"ACTIVE TRACK"))
+                    }),
+                );
+            content
+                .child(section_label(t, "ACTIVE TRACK"))
                 .child(controls)
-                .child(section_label(t,"SUBTITLE TRACKS"))
-                .children(std::iter::once((&tr.track_name,&tr.segments)).chain(tr.other_tracks.iter().map(|x|(&x.name,&x.segments))).enumerate()
-                .map(|(index,(name,segments))|{
-                    let end=segments.iter().map(|s|s.end_ms).max().unwrap_or(0);
-                    div().id(("select-track",index)).rounded(px(6.0)).bg(if index==0{t.bg_control}else{t.bg_input})
-                        .flex().items_center().gap(px(12.0)).p(px(12.0)).cursor_pointer().hover(move|d|d.bg(t.bg_control_hover))
-                        .child(fluent_icon(if index==0{"check"}else{"editor"},16.0,if index==0{t.accent}else{t.text_secondary}))
-                        .child(div().flex_1().min_w(px(0.0)).truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-                        .child(div().text_color(t.text_secondary).child(format!("{} cues    ·    {}",segments.len(),fmt_srt_ts(end))))
-                        .child(div().text_color(t.accent).child(if index==0{"Active"}else{"Activate"}))
-                        .on_click(cx.listener(move|a,_,_,cx|{if index>0{a.activate(index-1,cx);}}))
-                }))
-                .child(div().text_color(t.text_secondary).child("Each track has independent cue timings. Save to Hub or export JSON to keep all tracks."))
+                .child(section_label(t, "SUBTITLE TRACKS"))
+                .children(
+                    std::iter::once((&tr.track_name, &tr.segments))
+                        .chain(tr.other_tracks.iter().map(|x| (&x.name, &x.segments)))
+                        .enumerate()
+                        .map(|(index, (name, segments))| {
+                            let end = segments.iter().map(|s| s.end_ms).max().unwrap_or(0);
+                            div()
+                                .id(("select-track", index))
+                                .rounded(px(6.0))
+                                .bg(if index == 0 { t.bg_control } else { t.bg_input })
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .p(px(12.0))
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(t.bg_control_hover))
+                                .child(fluent_icon(
+                                    if index == 0 { "check" } else { "editor" },
+                                    16.0,
+                                    if index == 0 {
+                                        t.accent
+                                    } else {
+                                        t.text_secondary
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name.clone()),
+                                )
+                                .child(div().text_color(t.text_secondary).child(format!(
+                                    "{} cues    ·    {}",
+                                    segments.len(),
+                                    fmt_srt_ts(end)
+                                )))
+                                .child(div().text_color(t.accent).child(if index == 0 {
+                                    "Active"
+                                } else {
+                                    "Activate"
+                                }))
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    if index > 0 {
+                                        a.activate(index - 1, cx);
+                                    }
+                                }))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(t.text_secondary)
+                                .child("Translation shares the active track’s timing."),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("extract")
+                                .child("Copy to separate track")
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.track_action(Lane::Translation, "extract", cx)
+                                })),
+                        ),
+                )
+                .child(self.audio_rows(t, cx))
         } else {
             let (selected, pos) = {
                 let s = self.state.lock();
@@ -891,10 +905,26 @@ impl SubtitleEditorWindow {
             .child(fluent_v_scrollbar(t, &self.panel_scroll))
     }
 
-    pub(super) fn timeline_menu(&mut self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn timeline_menu(
+        &mut self,
+        pos: Point<Pixels>,
+        extra_h: f32,
+        count: usize,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(b) = *self.timeline_bounds.lock() else {
             return;
         };
+        let y = f32::from(pos.y - b.origin.y);
+        if y >= 23. {
+            let lane = Lane::at(y, extra_h, count);
+            if matches!(lane, Lane::Audio | Lane::Other(_)) {
+                self.track_menu(lane, pos, w, cx);
+                return;
+            }
+            self.lane = lane;
+        }
         let idx = {
             let mut s = self.state.lock();
             let ed = &mut s.editor;
@@ -961,6 +991,27 @@ impl SubtitleEditorWindow {
             options.push(DropdownOption::simple("fit", "Fit timeline", false));
             options.push(DropdownOption::simple("play", "Play / pause", false));
         }
+        let lane = self.lane;
+        let request = self.track_request.clone();
+        if lane == Lane::Translation {
+            options.push(DropdownOption::simple(
+                "extract",
+                "Copy translation to track",
+                false,
+            ));
+        } else {
+            options.push(DropdownOption::simple("manage", "Edit track…", false));
+            options.push(DropdownOption::simple(
+                "copy-track",
+                "Duplicate track",
+                false,
+            ));
+            options.push(DropdownOption::simple(
+                "new-track",
+                "New subtitle track",
+                false,
+            ));
+        }
         DropdownPopupWindow::open(
             st.clone(),
             DropdownRequest {
@@ -970,6 +1021,13 @@ impl SubtitleEditorWindow {
                 searchable: false,
                 options,
                 on_select: Arc::new(move |action| {
+                    if matches!(
+                        action.as_str(),
+                        "manage" | "copy-track" | "new-track" | "extract"
+                    ) {
+                        *request.lock() = Some((lane, action));
+                        return;
+                    }
                     let mut s = st.lock();
                     apply(&mut s.editor, &action, None);
                 }),

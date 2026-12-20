@@ -1,0 +1,366 @@
+use super::*;
+use crate::state::EditorState;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Lane {
+    Subtitle,
+    Translation,
+    Other(usize),
+    Audio,
+}
+
+impl Lane {
+    pub(super) fn at(y: f32, h: f32, count: usize) -> Self {
+        if y < 62. {
+            Self::Subtitle
+        } else if y < 101. {
+            Self::Translation
+        } else {
+            let index = ((y - 101.) / h) as usize;
+            if index < count {
+                Self::Other(index)
+            } else {
+                Self::Audio
+            }
+        }
+    }
+}
+
+pub(super) fn edit_track(ed: &mut EditorState, lane: Lane, action: &str) {
+    if action == "mute" {
+        ed.muted = !ed.muted;
+        if ed.muted {
+            ed.player.pause();
+        } else if ed.audio_loaded && ed.clock.is_some() {
+            ed.player.seek_ms(ed.playhead_ms);
+            ed.player.play();
+        }
+        ed.changed();
+        return;
+    }
+    if let Lane::Other(i) = lane {
+        if i >= ed.transcript.other_tracks.len() {
+            return;
+        }
+    }
+    if action == "remove" && ed.transcript.other_tracks.is_empty() {
+        return;
+    }
+    if action != "focus" && action != "manage" {
+        ed.push_undo();
+    }
+    let tr = &mut ed.transcript;
+    if let Lane::Other(i) = lane {
+        tr.activate_track(i);
+    }
+    match action {
+        "remove" => {
+            tr.activate_track(0);
+            tr.other_tracks.remove(0);
+        }
+        "copy-track" => {
+            tr.add_track(format!("{} copy", tr.track_name), tr.segments.clone());
+        }
+        "new-track" => tr.add_track(format!("Track {}", tr.other_tracks.len() + 2), vec![]),
+        "extract" => {
+            let segs = tr
+                .segments
+                .iter()
+                .filter_map(|s| {
+                    let mut c = s.clone();
+                    c.text = c.translated_text.take().filter(|s| !s.trim().is_empty())?;
+                    c.words.clear();
+                    Some(c)
+                })
+                .collect();
+            tr.add_track(format!("{} translation", tr.track_name), segs);
+        }
+        _ => {}
+    }
+    ed.selected_index = tr
+        .segments
+        .iter()
+        .position(|s| s.start_ms <= ed.playhead_ms && ed.playhead_ms < s.end_ms)
+        .or_else(|| (!tr.segments.is_empty()).then_some(0));
+    ed.changed();
+}
+
+impl SubtitleEditorWindow {
+    pub(super) fn pick_media(&self) {
+        let st = self.state.clone();
+        let id = st.lock().editor.transcript.id;
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter(
+                    "Media",
+                    &[
+                        "mp4", "mkv", "webm", "mov", "avi", "mp3", "wav", "flac", "m4a", "ogg",
+                        "opus",
+                    ],
+                )
+                .pick_file()
+                && st.lock().editor.transcript.id == id
+            {
+                AppState::attach_audio(st, path, 0);
+            }
+        });
+    }
+
+    pub(super) fn track_action(&mut self, lane: Lane, action: &str, cx: &mut Context<Self>) {
+        self.lane = match lane {
+            Lane::Audio => Lane::Audio,
+            Lane::Translation if action != "extract" => Lane::Translation,
+            _ => Lane::Subtitle,
+        };
+        if action == "attach" {
+            self.pick_media();
+        } else if let Some(index) = action
+            .strip_prefix("audio-")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            let path = self.state.lock().editor.transcript.media_path.clone();
+            if let Some(path) = path {
+                AppState::attach_audio(self.state.clone(), path.into(), index);
+            }
+        } else {
+            if action == "manage" {
+                self.panel = Panel::Tracks;
+            }
+            edit_track(&mut self.state.lock().editor, lane, action);
+            self.refresh_inputs(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn track_header(
+        &self,
+        t: FluentTheme,
+        lane: Lane,
+        label: String,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let selected = self.lane == lane;
+        div()
+            .id(SharedString::from(format!("lane-{lane:?}")))
+            .when(height > 0., |d| d.h(px(height)).flex_shrink_0())
+            .when(height == 0., |d| d.flex_1())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(move |d| d.bg(t.bg_control_hover))
+            .border_b_1()
+            .border_color(t.border_subtle)
+            .when(selected, |d| d.bg(t.accent.opacity(0.12)))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(relative(0.64))
+                    .rounded_full()
+                    .when(selected, |d| d.bg(t.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(if selected { t.accent } else { t.text_secondary })
+                    .child(label),
+            )
+            .when(selected, |d| d.child(fluent_icon("check", 12., t.accent)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                    a.track_menu(lane, e.position, w, cx)
+                }),
+            )
+            .on_click(cx.listener(move |a, _, w, cx| {
+                match lane {
+                    Lane::Other(i) => a.activate(i, cx),
+                    Lane::Audio => {
+                        a.lane = lane;
+                        a.panel = Panel::Tracks;
+                    }
+                    _ => {
+                        a.lane = lane;
+                    }
+                }
+                w.focus(&a.focus, cx);
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn track_menu(
+        &self,
+        lane: Lane,
+        pos: Point<Pixels>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut options = Vec::new();
+        {
+            let s = self.state.lock();
+            let ed = &s.editor;
+            let mut add =
+                |id: &str, name: &str, on: bool| options.push(DropdownOption::simple(id, name, on));
+            if lane == Lane::Audio {
+                add("attach", "Attach media…", false);
+                if ed.audio_loaded {
+                    add(
+                        "mute",
+                        if ed.muted {
+                            "Unmute playback"
+                        } else {
+                            "Mute playback"
+                        },
+                        false,
+                    );
+                }
+                for (i, label) in ed.streams.iter().enumerate() {
+                    add(&format!("audio-{i}"), label, i == ed.audio_index);
+                }
+            } else if lane == Lane::Translation {
+                add("extract", "Copy to independent track", false);
+            } else {
+                add("focus", "Focus track", lane == self.lane);
+                add("manage", "Rename in Tracks…", false);
+                add("copy-track", "Duplicate track", false);
+                add("new-track", "New subtitle track", false);
+                if !ed.transcript.other_tracks.is_empty() {
+                    add("remove", "Remove track…", false);
+                }
+            }
+        }
+        let pending = self.track_request.clone();
+        DropdownPopupWindow::open(
+            self.state.clone(),
+            DropdownRequest {
+                screen_origin: crate::dropdown_window::popup_at_pointer(w, pos),
+                width: 255.,
+                max_height: 300.,
+                searchable: false,
+                options,
+                on_select: Arc::new(move |id| *pending.lock() = Some((lane, id))),
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn audio_rows(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+        let (mut streams, index, muted, loaded, name) = {
+            let s = self.state.lock();
+            let ed = &s.editor;
+            (
+                ed.streams.clone(),
+                ed.audio_index,
+                ed.muted,
+                ed.audio_loaded,
+                ed.media_filename.clone(),
+            )
+        };
+        if streams.is_empty() && loaded {
+            streams.push(name.unwrap_or_else(|| "Audio".into()));
+        }
+        let total = streams.len();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(section_label(t, "AUDIO"))
+                    .child(div().flex_1())
+                    .child(
+                        fluent_btn(t, false)
+                            .id("attach-audio")
+                            .child("Attach media…")
+                            .on_click(cx.listener(|a, _, _, _| a.pick_media())),
+                    )
+                    .child(
+                        guarded_btn(
+                            t,
+                            "audio-mute",
+                            muted,
+                            ActionGuard::check(
+                                loaded,
+                                "Toggle audio playback",
+                                "Attach playable audio first",
+                            ),
+                            cx.listener(|a, _, _, cx| a.track_action(Lane::Audio, "mute", cx)),
+                        )
+                        .child(if muted { "Unmute" } else { "Mute" }),
+                    ),
+            )
+            .when(total == 0, |d| {
+                d.child(
+                    div()
+                        .text_color(t.text_secondary)
+                        .child("Attach audio or video to see its audio streams."),
+                )
+            })
+            .children(streams.into_iter().enumerate().map(|(i, label)| {
+                div()
+                    .id(("stream", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(5.))
+                    .p(px(10.))
+                    .bg(t.bg_input)
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(t.bg_control_hover))
+                    .child(fluent_icon(
+                        "waveform",
+                        16.,
+                        if i == index {
+                            t.accent
+                        } else {
+                            t.text_secondary
+                        },
+                    ))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                    .child(div().text_color(t.accent).child(if i != index {
+                        "Select"
+                    } else if muted {
+                        "Muted"
+                    } else {
+                        "Selected"
+                    }))
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.lane = Lane::Audio;
+                        if i != index {
+                            a.track_action(Lane::Audio, &format!("audio-{i}"), cx);
+                        }
+                        cx.notify();
+                    }))
+            }))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn translated_copy_and_audio_focus() {
+        let mut ed = EditorState::default();
+        let mut seg = Segment::new(120, 630, "one");
+        seg.translated_text = Some("uno".into());
+        ed.transcript.segments.push(seg);
+        edit_track(&mut ed, Lane::Translation, "extract");
+        assert_eq!(ed.transcript.segments[0].text, "uno");
+        assert_eq!(ed.transcript.other_tracks[0].segments[0].text, "one");
+        assert_eq!(Lane::at(105., 20., 1), Lane::Other(0));
+        assert_eq!(Lane::at(124., 20., 1), Lane::Audio);
+        edit_track(&mut ed, Lane::Audio, "mute");
+        assert!(ed.muted);
+        assert!(ed.undo());
+        assert_eq!(ed.transcript.segments[0].text, "one");
+        assert!(ed.transcript.other_tracks.is_empty());
+    }
+}

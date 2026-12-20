@@ -10,6 +10,7 @@ use gpui::*;
 use parking_lot::Mutex;
 mod studio;
 mod style;
+mod tracks;
 use st_core::{
     ExportFormat, ExportOptions, Segment, Transcript, export_transcript_to_file, import_srt,
     import_vtt, subtitle::fmt_srt_ts,
@@ -17,6 +18,7 @@ use st_core::{
 use std::sync::Arc;
 use std::time::Duration;
 use studio::{Delivery, Panel};
+use tracks::Lane;
 
 #[derive(Debug, Clone, Copy)]
 enum TimelineDrag {
@@ -51,6 +53,8 @@ pub struct SubtitleEditorWindow {
     snap_enabled: bool,
     snap_guide_ms: Option<u64>,
     focus: FocusHandle,
+    lane: Lane,
+    track_request: Arc<Mutex<Option<(Lane, String)>>>,
     panel: Panel,
     previous_panel: Panel,
     preview_width: f32,
@@ -197,6 +201,10 @@ impl SubtitleEditorWindow {
                                 .await;
                             let ok = weak
                                 .update(cx, |this, cx| {
+                                    let request = this.track_request.lock().take();
+                                    if let Some((lane, action)) = request {
+                                        this.track_action(lane, &action, cx);
+                                    }
                                     let (running, changed) = {
                                         let mut s = this.state.lock();
                                         let ed = &mut s.editor;
@@ -235,6 +243,8 @@ impl SubtitleEditorWindow {
                         snap_enabled: true,
                         snap_guide_ms: None,
                         focus,
+                        lane: Lane::Subtitle,
+                        track_request: Default::default(),
                         panel: Panel::Edit,
                         previous_panel: Panel::Edit,
                         preview_width: 520.0,
@@ -401,6 +411,7 @@ impl SubtitleEditorWindow {
     }
 
     fn select_cue(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.lane = Lane::Subtitle;
         self.select_cue_opt_seek(idx, true, cx);
     }
 }
@@ -443,6 +454,12 @@ impl Render for SubtitleEditorWindow {
             )
         };
 
+        if self.tl_input.read(cx).focus_handle(cx).is_focused(window) {
+            self.lane = Lane::Translation;
+        }
+        if self.text_input.read(cx).focus_handle(cx).is_focused(window) {
+            self.lane = Lane::Subtitle;
+        }
         let t = FluentTheme::from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
         self.text_input
@@ -460,7 +477,17 @@ impl Render for SubtitleEditorWindow {
         let vh = f32::from(window.viewport_size().height);
         let preview_width = self.preview_width.clamp(365.0, (vw - 425.0).max(365.0));
         let timeline_height = self.timeline_height.clamp(184.0, (vh - 466.0).max(184.0));
-        let name = transcript.track_name.clone();
+        let audio_label = {
+            let s = self.state.lock();
+            let ed = &s.editor;
+            if ed.muted {
+                format!("A{} · Muted", ed.audio_index + 1)
+            } else if !ed.audio_loaded && ed.waveform_peaks.is_empty() {
+                "Audio · Empty".into()
+            } else {
+                format!("A{} · Waveform", ed.audio_index + 1)
+            }
+        };
         let secondary = transcript
             .other_tracks
             .iter()
@@ -576,6 +603,7 @@ impl Render for SubtitleEditorWindow {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                            this.lane = Lane::Subtitle;
                             this.select_cue_opt_seek(idx, false, cx);
                             this.context_menu(Some(idx), e.position, w, cx);
                         }),
@@ -1211,60 +1239,32 @@ impl Render for SubtitleEditorWindow {
                                             .text_color(t.text_secondary)
                                             .child("Tracks"),
                                     )
-                                    .child(
-                                        div()
-                                            .h(px(38.0))
-                                            .px(px(10.0))
-                                            .border_b_1()
-                                            .border_color(t.border_subtle)
-                                            .flex()
-                                            .items_center()
-                                            .text_xs()
-                                            .text_color(t.text_secondary)
-                                            .truncate()
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .h(px(36.0))
-                                            .px(px(10.0))
-                                            .border_b_1()
-                                            .border_color(t.border_subtle)
-                                            .flex()
-                                            .items_center()
-                                            .text_xs()
-                                            .text_color(t.accent)
-                                            .child("Translation"),
-                                    )
+                                    .child(self.track_header(
+                                        t,
+                                        Lane::Subtitle,
+                                        transcript.track_name.clone(),
+                                        39.,
+                                        cx,
+                                    ))
+                                    .child(self.track_header(
+                                        t,
+                                        Lane::Translation,
+                                        "Translation".into(),
+                                        39.,
+                                        cx,
+                                    ))
                                     .children(transcript.other_tracks.iter().enumerate().map(
                                         |(i, tr)| {
-                                            div()
-                                                .id(("track", i))
-                                                .h(px(extra_h))
-                                                .overflow_hidden()
-                                                .text_xs()
-                                                .px(px(8.0))
-                                                .cursor_pointer()
-                                                .hover(move |d| d.bg(t.bg_control_hover))
-                                                .child(tr.name.clone())
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.activate(i, cx);
-                                                }))
+                                            self.track_header(
+                                                t,
+                                                Lane::Other(i),
+                                                tr.name.clone(),
+                                                extra_h,
+                                                cx,
+                                            )
                                         },
                                     ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .px(px(10.0))
-                                            .flex()
-                                            .items_center()
-                                            .text_xs()
-                                            .text_color(t.text_muted)
-                                            .child(format!(
-                                                "A{} · Waveform",
-                                                self.state.lock().editor.audio_index + 1
-                                            )),
-                                    ),
+                                    .child(self.track_header(t, Lane::Audio, audio_label, 0., cx)),
                             )
                             // Interactive Zoomable/Scrollable GPU Canvas Track Area
                             .child(
@@ -1299,9 +1299,17 @@ impl Render for SubtitleEditorWindow {
                                             ))
                                             .on_mouse_down(
                                                 MouseButton::Right,
-                                                cx.listener(|this, e: &MouseDownEvent, w, cx| {
-                                                    this.timeline_menu(e.position, w, cx);
-                                                }),
+                                                cx.listener(
+                                                    move |this, e: &MouseDownEvent, w, cx| {
+                                                        this.timeline_menu(
+                                                            e.position,
+                                                            extra_h,
+                                                            extra_count,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ),
                                             )
                                             .size_full()
                                             .overflow_x_scroll()
@@ -1333,18 +1341,17 @@ impl Render for SubtitleEditorWindow {
                                                         let target_ms =
                                                             (rel * dur as f32).round() as u64;
 
-                                                        // Check hit on S1 (26..60) or S2 (64..96) cue lanes for move / trim
-                                                        if local_y >= 101.0
-                                                            && local_y
-                                                                < 101.0
-                                                                    + extra_h * extra_count as f32
-                                                        {
-                                                            this.activate(
-                                                                ((local_y - 101.0) / extra_h)
-                                                                    as usize,
-                                                                cx,
+                                                        if local_y >= 23. {
+                                                            let lane = Lane::at(
+                                                                local_y,
+                                                                extra_h,
+                                                                extra_count,
                                                             );
-                                                            return;
+                                                            if let Lane::Other(i) = lane {
+                                                                this.activate(i, cx);
+                                                                return;
+                                                            }
+                                                            this.lane = lane;
                                                         }
                                                         let drag = {
                                                             let s = this.state.lock();

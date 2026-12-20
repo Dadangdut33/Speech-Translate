@@ -359,6 +359,7 @@ pub struct EditorState {
     pub redo_stack: Vec<Transcript>,
     pub player: AudioPlayer,
     pub audio_loaded: bool,
+    pub muted: bool,
     pub timeline_zoom: f32,
 }
 
@@ -382,6 +383,7 @@ impl Default for EditorState {
             redo_stack: Vec::new(),
             player: AudioPlayer::new(),
             audio_loaded: false,
+            muted: false,
             timeline_zoom: 1.0,
         }
     }
@@ -396,7 +398,7 @@ impl EditorState {
         if self.playhead_ms>=self.duration_ms{self.playhead_ms=0;}
         self.duration_ms=self.duration_ms.max(1000);
         self.clock=Some(std::time::Instant::now());
-        if self.audio_loaded{
+        if self.audio_loaded && !self.muted{
             self.player.seek_ms(self.playhead_ms);
             self.player.play();
         }
