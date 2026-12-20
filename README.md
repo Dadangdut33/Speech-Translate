@@ -20,7 +20,7 @@
   - **Cloud & Remote**: Groq, OpenAI, Deepgram, AssemblyAI, and **Custom OpenAI-Compatible URLs** (Google Colab / self-hosted WhisperX, `#79`).
 - **Expanded Translators**: Google, **DeepL (Free/Pro)** (`#74`, `#86`), **Yandex** (`#74`), LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI / Gemini / Claude / Ollama), and Offline ONNX NMT.
 - **Hub and Batch Process** let you drop files into either view, edit titles and tags, and choose tasks and output formats per media file. Originals stay in place unless you choose to work from a copy.
-- **Subtitle Editor** supports silent playback, independent subtitle tracks, timing tools and a resizable waveform timeline. Press Space to play or pause and S to stop. Use Left and Right to step 100 ms, or hold Shift to jump between cues. Drag either cue edge or press I and O to set the selected cue’s start and end at the playhead. Hold Ctrl (Cmd on macOS) while scrolling over the timeline to zoom around the pointer, or use the modifier with `+`, `-` or `0` to zoom in, zoom out or fit. Install `ffprobe` and `ffmpeg` on your PATH to switch audio streams.
+- **Subtitle Editor** supports silent playback, independent subtitle tracks, timing tools and a resizable waveform timeline. Press Space to play or pause and S to stop. Use Left and Right to step 100 ms, or hold Shift to jump between cues. Drag either cue edge or press I and O to set the selected cue’s start and end at the playhead. Hold Ctrl (Cmd on macOS) while scrolling over the timeline to zoom around the pointer, or use the modifier with `+`, `-` or `0` to zoom in, zoom out or fit. Install `ffmpeg` and `ffprobe` on your PATH for video preview and audio stream selection.
 - **Deliver** queues snapshots of the active track in SRT, VTT, ASS, LRC, TXT, CSV, TSV or JSON. Choose JSON or Save to Hub to retain all tracks.
 - **Cross-Platform Audio & OPUS**: Native Windows WASAPI loopback (`#87`), Linux PipeWire/PulseAudio `.monitor`, macOS CoreAudio, strict 512-sample framed VAD (`#96`), and native/FFmpeg `.opus` & video decoding (`#70`).
 - **Hardware Telemetry (`#81`)**: Live status bar pill and Telemetry page showing active GPU/VRAM/Compute utilization and real-time RTF speed.
@@ -35,7 +35,7 @@ crates/
 ├── st-core       # Canonical Transcript, Transparent ModelSpec, Profiles, Config, Filters, Subtitles I/O
 ├── st-models     # Curated + User Model Registry, Resumable SHA-256 Downloader, GPU/VRAM Telemetry
 ├── st-audio      # CPAL Mic & Loopback Capture, 512-sample VAD, Symphonia+OPUS Decoder, Playback
-├── st-asr        # whisper.cpp (whisper-rs), ONNX Multi-Model ASR, Cloud ASR, Online Diarizer
+├── st-asr        # whisper.cpp runtime integration, ONNX Multi-Model ASR, Cloud ASR, Online Diarizer
 ├── st-translate  # Google, DeepL, Yandex, LibreTranslate, MyMemory, LLM & Offline NMT
 ├── st-tts        # Kokoro-82M, Piper, Cloud TTS & Speech-to-Speech Routing
 ├── st-ipc        # Local Socket JSON-RPC 2.0 Server/Client + OBS Browser Source SSE Bridge
@@ -53,11 +53,8 @@ crates/
 # Run the Fluent GPUI desktop app (base fast dev build)
 cargo run -p st-app
 
-# Build with native whisper.cpp + Vulkan GPU acceleration (Windows/Linux)
-cargo run -p st-app --features whisper-vulkan
-
-# Build with native whisper.cpp + Metal GPU acceleration (macOS)
-cargo run -p st-app --features whisper-metal
+# Build the desktop app, companion CLI and worker together
+cargo build -p st-app -p st-cli -p st-worker
 
 # Run unit tests across the workspace
 cargo test --workspace --lib
@@ -68,3 +65,13 @@ cargo run -p st-cli -- clear-subtitles
 cargo run -p st-cli -- profile list
 cargo run -p st-cli -- model list
 ```
+
+### Local whisper.cpp setup
+
+The default desktop build uses external whisper.cpp executables. You can change or update the runtime without rebuilding the app.
+
+1. Open **Settings → Performance → Managed Model Runtimes** and install the appropriate CPU or GPU runtime pack for your platform. If you already have a system installation, select the system runtime mode and make sure `whisper-cli` is on your PATH.
+2. Download a compatible GGML model and select it in the transcription settings. The runtime and model are separate downloads.
+3. Choose the device in your ASR profile. When available, the app uses `whisper-server` to keep the model loaded between requests. It can fall back to `whisper-cli`.
+
+The optional Cargo features `whisper-vulkan`, `whisper-cuda` and `whisper-metal` compile an embedded backend for developers. Leave them off for the managed runtime workflow.
