@@ -141,6 +141,8 @@ struct Decoder {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
+        // Close the pipe first so a decoder behind a launcher also sees EOF.
+        drop(self.child.stdout.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -617,6 +619,15 @@ mod tests {
         }
         drop(tx);
         worker.join().unwrap().unwrap();
-        std::fs::remove_file(path).unwrap();
+        // A Windows PATH shim can exit just before its FFmpeg child releases
+        // the input. Retry sharing violations only, with a bounded deadline.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while let Err(err) = std::fs::remove_file(&path) {
+            assert!(
+                cfg!(windows) && err.raw_os_error() == Some(32) && Instant::now() < deadline,
+                "could not remove preview fixture: {err}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
