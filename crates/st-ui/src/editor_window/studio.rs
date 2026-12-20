@@ -1516,6 +1516,12 @@ mod tests {
             assert_eq!(st.lock().editor.undo_stack.len(), undo + 1);
             cx.simulate_keystrokes(window, "ctrl-z");
             assert_eq!(st.lock().editor.transcript.segments[0].duration_ms(), 350);
+            let code = view.debug_bounds("duration-milliseconds").unwrap().center();
+            view.simulate_mouse_down(code, Left, Default::default());
+            view.simulate_mouse_up(code, Left, Default::default());
+            view.simulate_keystrokes("1 3 7 9 enter");
+            assert_eq!(st.lock().editor.transcript.segments[0].duration_ms(), 1379);
+            cx.simulate_keystrokes(window, "ctrl-z");
             let slider = view.debug_bounds("timeline-zoom").unwrap();
             let mut pointer = slider.center();
             view.simulate_mouse_down(pointer, Left, Default::default());

@@ -1531,7 +1531,9 @@ pub fn handle_slider_drag_move(ev: &MouseMoveEvent, window: &mut Window, cx: &mu
     let Some(drag) = active else {
         return false;
     };
-    if drag.window.window_id() != window.window_handle().window_id() { return false; }
+    if drag.window.window_id() != window.window_handle().window_id() {
+        return false;
+    }
     if ev.pressed_button != Some(MouseButton::Left) {
         ACTIVE_SLIDER_DRAG.with(|c| *c.borrow_mut() = None);
         return false;
