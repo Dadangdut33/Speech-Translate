@@ -216,7 +216,21 @@ fn render_ass(transcript: &Transcript, opts: &ExportOptions) -> String {
             .as_deref()
             .map(|id| transcript.speaker_display_name(id))
             .unwrap_or_default();
-        let text = segment_display_text(transcript, seg, opts).replace('\n', "\\N");
+        let mut text = segment_display_text(transcript, seg, opts).replace('\n', "\\N");
+        if let Some(c) = &seg.style {
+            let font: String = c.font.chars()
+                .filter(|ch| !ch.is_control() && !matches!(ch, '{' | '}' | '\\'))
+                .take(100)
+                .collect();
+            let bgr = (c.color & 0xffffff).swap_bytes() >> 8;
+            let tags = format!(
+                r"{{\fn{}\fs{}\an{}\1c&H{bgr:06X}&\b{}\i{}\u{}\bord{}\shad{}}}",
+                font.trim(), c.size.clamp(8, 240), c.alignment.clamp(1, 9),
+                c.bold as u8, c.italic as u8, c.underline as u8,
+                c.outline.min(16), c.shadow.min(16)
+            );
+            text.insert_str(0, &tags);
+        }
         let _ = writeln!(
             out,
             "Dialogue: 0,{},{},{},{},0,0,0,,{}",
@@ -413,6 +427,23 @@ fn parse_ts(token: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cue_style_survives_split_and_project_roundtrip() {
+        let mut t = Transcript::new("Demo", "en");
+        let mut seg = Segment::new(0, 2000, "One two");
+        seg.style = Some(crate::transcript::CueStyle {
+            alignment: 9, color: 0xfe9032, bold: true, ..Default::default()
+        });
+        t.segments.push(seg);
+        assert!(t.split_segment(0, 900));
+        let opts = ExportOptions::default();
+        let json = export_transcript(&t, ExportFormat::Json, &opts).unwrap();
+        let restored = Transcript::from_json_compat(&json).unwrap();
+        let ass = export_transcript(&restored, ExportFormat::Ass, &opts).unwrap();
+        assert_eq!(ass.matches(r"{\fnSegoe UI\fs48\an9\1c&H3290FE&\b1\i0\u0\bord2\shad1}").count(), 2);
+        assert!(!export_transcript(&restored, ExportFormat::Srt, &opts).unwrap().contains(r"\fn"));
+    }
 
     #[test]
     fn srt_vtt_lrc_roundtrip() {

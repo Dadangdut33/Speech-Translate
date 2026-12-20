@@ -45,9 +45,43 @@ pub struct Word {
     pub speaker_id: Option<String>,
 }
 
+/// Presentation overrides for a cue on the 1920 × 1080 ASS script canvas.
+/// The alignment values follow ASS (numeric keypad positions).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CueStyle {
+    pub font: String,
+    pub size: u16,
+    pub alignment: u8,
+    pub color: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub outline: u8,
+    pub shadow: u8,
+}
+
+impl Default for CueStyle {
+    fn default() -> Self {
+        Self {
+            font: "Segoe UI".into(),
+            size: 48,
+            alignment: 2,
+            color: 0xffffff,
+            bold: false,
+            italic: false,
+            underline: false,
+            outline: 2,
+            shadow: 1,
+        }
+    }
+}
+
 /// A single timed subtitle / transcription segment with optional translation and speaker tag.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Segment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<CueStyle>,
     pub id: Uuid,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -71,6 +105,7 @@ impl Segment {
     pub fn new(start_ms: u64, end_ms: u64, text: impl Into<String>) -> Self {
         Self {
             id: Uuid::new_v4(),
+            style: None,
             start_ms,
             end_ms: end_ms.max(start_ms),
             text: text.into(),
@@ -244,6 +279,7 @@ impl Transcript {
             seg.words.into_iter().partition(|w| w.end_ms <= split_at_ms);
 
         let left = Segment {
+            style: seg.style.clone(),
             id: seg.id,
             start_ms: seg.start_ms,
             end_ms: split_at_ms,
@@ -254,6 +290,7 @@ impl Transcript {
             words: left_words,
         };
         let right = Segment {
+            style: seg.style,
             id: Uuid::new_v4(),
             start_ms: split_at_ms,
             end_ms: seg.end_ms,
