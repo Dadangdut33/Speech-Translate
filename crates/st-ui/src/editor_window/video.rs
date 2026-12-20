@@ -477,29 +477,19 @@ impl Preview {
             ));
         }
         viewer = viewer.child(layer);
-        if self.settings.show_stats
+        let title = if self.settings.show_stats
             && let Some(frame) = &self.frame
         {
             let size = frame.size(0);
-            viewer = viewer.child(
-                div()
-                    .absolute()
-                    .bottom(px(6.))
-                    .left(px(6.))
-                    .bg(rgba(0x000000c0))
-                    .px(px(7.))
-                    .py(px(3.))
-                    .rounded(px(4.))
-                    .text_xs()
-                    .text_color(rgb(0xffffff))
-                    .child(format!(
-                        "{} × {}  ·  {:.2} fps target",
-                        size.width.0,
-                        size.height.0,
-                        self.fps.unwrap_or(20.)
-                    )),
-            );
-        }
+            format!(
+                "{} × {}  ·  {:.2} fps target",
+                size.width.0,
+                size.height.0,
+                self.fps.unwrap_or(20.)
+            )
+        } else {
+            name.unwrap_or_else(|| "Subtitle preview".into())
+        };
         if let Some(label) = busy.or_else(|| self.loading_label()) {
             viewer = viewer.child(
                 div()
@@ -540,13 +530,7 @@ impl Preview {
                     .items_center()
                     .text_size(px(11.))
                     .text_color(rgb(0xcccccc))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .child(name.unwrap_or_else(|| "Subtitle preview".into())),
-                    )
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(title))
                     .child(format!("{} / {}", fmt_srt_ts(pos), fmt_srt_ts(duration)))
                     .child(
                         div()

@@ -211,13 +211,13 @@ fn render_ass(transcript: &Transcript, opts: &ExportOptions) -> String {
     let mut out = String::from(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nScaledBorderAndShadow: yes\n\n\
          [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-         Style: Default,Segoe UI,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,30,30,40,1\n",
+         Style: Default,Segoe UI,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,1,2,30,30,40,1\n",
     );
     for sp in &transcript.speakers {
         let bgr = hex_rgb_to_ass_bgr(&sp.color_hex);
         let _ = writeln!(
             out,
-            "Style: {},Segoe UI,48,&H00{bgr},&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,30,30,40,1",
+            "Style: {},Segoe UI,48,&H00{bgr},&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,1,2,30,30,40,1",
             sp.id
         );
     }

@@ -1624,7 +1624,7 @@ fn default_win_height() -> f32 {
     760.0
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoPreviewConfig {
     pub quality: PreviewQuality,
@@ -1635,6 +1635,21 @@ pub struct VideoPreviewConfig {
     pub show_opacity: bool,
     pub caption_backdrop: bool,
     pub show_stats: bool,
+}
+
+impl Default for VideoPreviewConfig {
+    fn default() -> Self {
+        Self {
+            quality: PreviewQuality::default(),
+            rate: PreviewRate::default(),
+            hide_captions: false,
+            hide_video: false,
+            dimming: 0,
+            show_opacity: false,
+            caption_backdrop: true,
+            show_stats: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
