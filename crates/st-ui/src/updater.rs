@@ -56,7 +56,20 @@ fn select(list: &[Value], current: &Version, installed: bool) -> UpdaterState {
     u.update_available = true;
     u.latest_version = Some(ver.to_string());
     u.release_url = format!("https://github.com/{REPO}/releases/tag/{tag}");
-    u.release_notes = r["body"].as_str().unwrap_or_default().trim().to_owned();
+    // The generated release body continues with platform download tables and shell commands.
+    // About already has native update controls. Preserve the full body of legacy releases.
+    let body = r["body"].as_str().unwrap_or_default();
+    u.release_notes = match body.split_once("<!-- end-highlights -->") {
+        Some((changes, _)) => changes
+            .lines()
+            .filter(|line| !line.starts_with("## What's new in "))
+            .map(|line| line.strip_prefix("### ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => body.to_owned(),
+    }
+    .trim()
+    .to_owned();
     u.status_text =
         format!("Version {ver} is available. Open the release page to update this installation.");
     if installed
@@ -412,7 +425,7 @@ mod tests {
         let releases = json!([
             {"tag_name":"v3.0.0","draft":true},
             {"tag_name":"v2.1.0-beta.1","draft":false},
-            {"tag_name":"2.0.9","draft":false},
+            {"tag_name":"2.0.9","draft":false,"body":"## What's new in 2.0.9\n### Faster playback\n- Improved seeking\n<!-- end-highlights -->\n## Downloads"},
             {"tag_name":"v2.0.10","draft":false,"body":"Changes","assets":[
                 {"name":SETUP,"state":"uploaded","size":3,"digest":format!("sha256:{digest}")}]}
         ]);
@@ -421,6 +434,10 @@ mod tests {
         let u = select(list, &version, true);
         assert_eq!(u.latest_version.as_deref(), Some("2.0.10"));
         assert_eq!(u.release_notes, "Changes");
+        assert_eq!(
+            select(&list[2..3], &version, true).release_notes,
+            "Faster playback\n- Improved seeking"
+        );
         assert!(select(list, &version, false).download_url.is_none());
         assert!(!select(list, &Version::new(2, 0, 10), true).update_available);
         assert_eq!(

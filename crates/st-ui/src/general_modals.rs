@@ -21,7 +21,10 @@ struct ReleaseEntry {
 static CHANGELOG_RELEASES: std::sync::LazyLock<Vec<ReleaseEntry>> =
     std::sync::LazyLock::new(|| {
         let mut entries: Vec<ReleaseEntry> = Vec::new();
-        for line in include_str!("../../../assets/changelog.txt").lines().map(str::trim) {
+        for line in include_str!("../../../assets/changelog.txt")
+            .lines()
+            .map(str::trim)
+        {
             if let Some(heading) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
                 let (version, title) = heading.split_once(' ').unwrap_or((heading, "Release"));
                 entries.push(ReleaseEntry {
