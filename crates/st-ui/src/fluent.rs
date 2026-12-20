@@ -985,7 +985,8 @@ fn scroll_thumb(track: f32, fraction: f32, minimum: f32) -> f32 {
     (track * fraction).max(minimum.min(track * 0.8)).min(track)
 }
 
-#[test]
+#[cfg(test)]
+#[::core::prelude::v1::test]
 fn scroll_thumb_fits_short_popup_tracks() {
     for minimum in [24., 28.] {
         for track in [0., 1., 20., 24., 28., 100.] {
