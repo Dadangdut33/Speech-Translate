@@ -3,7 +3,7 @@ use gpui::AnyWindowHandle;
 use parking_lot::Mutex;
 use st_audio::{AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devices, play_sound_cue};
 use st_core::{
-    AppConfig, AppDatabase, AppPaths, AsrBackendTab, CustomTask, HallucinationFilter,
+    AppConfig, AppDatabase, AppPaths, AsrBackendTab, CustomTask,
     HallucinationFilterPack, HistoryEntry, HistorySession, LanguageCache, MediaProject,
     MediaProjectStatus, OverlayStyleKey, OverlayToolbarItem, ProfileStore, Segment, Transcript,
     TranslatorTab,
@@ -510,7 +510,6 @@ pub struct AppState {
     pub perf_snapshot: PerformanceSnapshot,
     pub telemetry: HardwareTelemetry,
     pub telemetry_snapshot: TelemetrySnapshot,
-    pub hallucination_filter: HallucinationFilter,
     pub hallucination_packs: Vec<HallucinationFilterPack>,
     pub overlay_toolbar: Vec<OverlayToolbarItem>,
     pub custom_tasks: Vec<CustomTask>,
@@ -593,6 +592,7 @@ pub struct AppState {
     pub hotkey_editor_win: Option<AnyWindowHandle>,
     pub custom_tasks_win: Option<AnyWindowHandle>,
     // Table pagination cursors (every table is paginated!)
+    pub filter_profiles_tab: bool,
     pub hal_page: usize,
     pub key_override_page: usize,
     pub model_lang_page: usize,
@@ -762,7 +762,6 @@ impl AppState {
             perf_snapshot,
             telemetry,
             telemetry_snapshot,
-            hallucination_filter: HallucinationFilter::default_builtin(),
             hallucination_packs,
             overlay_toolbar,
             custom_tasks,
@@ -843,6 +842,7 @@ impl AppState {
             repo_activity_win: None,
             hotkey_editor_win: None,
             custom_tasks_win: None,
+            filter_profiles_tab: false,
             hal_page: 0,
             key_override_page: 0,
             model_lang_page: 0,

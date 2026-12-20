@@ -759,7 +759,7 @@ fn start_batch(app: &SpeechTranslateApp) {
             tl_p,
             cfg,
             s.registry.clone(),
-            s.hallucination_filter.clone(),
+            s.hallucination_packs.clone(),
             s.tokio_rt.clone(),
             cancel,
         )

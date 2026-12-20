@@ -514,7 +514,10 @@ impl AppDatabase {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut packs = Vec::new();
         for raw in rows {
-            if let Ok(p) = serde_json::from_str::<HallucinationFilterPack>(&raw?) {
+            if let Ok(mut p) = serde_json::from_str::<HallucinationFilterPack>(&raw?) {
+                if p.id == "base-filter" && p.name == "Base Filter" {
+                    p.name = "Whisper Hallucination Filters".into();
+                }
                 packs.push(p);
             }
         }

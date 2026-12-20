@@ -56,7 +56,7 @@ fn default_rule_enabled() -> bool {
 }
 
 /// A named, user-modifiable filter list with optional customizable tags.
-/// By default, ships with the real `Base Filter` parsed from `assets/base_hallucination_filter.json`.
+/// By default, ships with the real `Whisper Hallucination Filters` parsed from `assets/base_hallucination_filter.json`.
 /// Users can edit rules, add/remove tags, create additional custom filters, and assign one or more
 /// filters to any ASR model / profile.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -88,7 +88,7 @@ fn default_punct() -> String {
 }
 
 impl HallucinationFilterPack {
-    /// Builds the default `Base Filter` directly from `assets/base_hallucination_filter.json`.
+    /// Builds the default `Whisper Hallucination Filters` directly from `assets/base_hallucination_filter.json`.
     pub fn default_base_pack() -> Self {
         let mut rules = Vec::new();
         if let Ok(map) =
@@ -118,7 +118,7 @@ impl HallucinationFilterPack {
         }
         Self {
             id: "base-filter".into(),
-            name: "Base Filter".into(),
+            name: "Whisper Hallucination Filters".into(),
             description: "Built-in base hallucination filter loaded from base_hallucination_filter.json.".into(),
             tags: vec!["base".into()],
             enabled: true,
@@ -344,7 +344,7 @@ pub fn is_hallucination_in_packs(
         return true;
     }
     for pack in packs {
-        if !active_pack_ids.is_empty() && !active_pack_ids.iter().any(|id| id == &pack.id) {
+        if !active_pack_ids.iter().any(|id| id == &pack.id) {
             continue;
         }
         if pack.matches(lang, text) {
@@ -548,6 +548,7 @@ mod tests {
         assert!(packs[0].languages().len() > 30);
         let active = vec!["base-filter".into()];
         assert!(is_hallucination_in_packs(&packs, &active, "af", "[Muziek]"));
+        assert!(!is_hallucination_in_packs(&packs, &[], "af", "[Muziek]"));
         assert!(!is_hallucination_in_packs(&packs, &active, "en", "Let's deploy the Rust build."));
     }
 }

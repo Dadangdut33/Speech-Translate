@@ -90,7 +90,7 @@ pub fn render_settings_page(
         .when(show_labels, |d| d.child(section_label(t, "SPEECH & MODELS")))
         .child(settings_nav_item(t, section, SettingsSection::SpeechAsr, "waveform", "Speech & ASR", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::KeyOverrides, "sliders", "Key Overrides", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::HallucinationFilters, "shield", "Hallucination Filters", show_labels, cx))
+        .child(settings_nav_item(t, section, SettingsSection::HallucinationFilters, "shield", "Filters", show_labels, cx))
         .when(show_labels, |d| d.child(section_label(t, "TRANSLATION & TTS")))
         .child(settings_nav_item(t, section, SettingsSection::Translation, "translate", "Translation", show_labels, cx))
         .child(settings_nav_item(t, section, SettingsSection::TtsS2s, "headphones", "TTS / S2S", show_labels, cx))

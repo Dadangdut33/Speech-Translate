@@ -848,6 +848,97 @@ pub fn render_hallucination_filters_settings(
         )
     };
 
+    let profiles_tab = app.state.lock().filter_profiles_tab;
+    let header = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(setting_card(
+            t,
+            "shield",
+            "Filters",
+            "Suppress matching phrases in live and batch transcripts. Choose lists for each speech profile in Profiles.",
+            div()
+                .id("hal-global-toggle")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.enable_hallucination_filter = !s.config.enable_hallucination_filter;
+                    s.save_all();
+                    drop(s);
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, global_on)),
+        ))
+        .child(div().flex().gap(px(8.)).children([(false,"Filter lists"),(true,"Profiles")].into_iter().map(|(profiles,label)|{
+            pivot_tab(t,label,profiles_tab==profiles).id(("filters-tab",profiles as usize))
+                .on_click(cx.listener(move|a,_,_,cx|{
+                    let cfg={let mut s=a.state.lock();s.filter_profiles_tab=profiles;s.config.animations.clone()};
+                    a.animator.trigger_tab_switch(&cfg);
+                    cx.notify();
+                }))
+        })));
+    if profiles_tab {
+        // Per-Model / Profile Multi-Filter Assignment Matrix
+        let mut assign_rows = div().flex().flex_col().gap(px(8.0));
+        for prof in &asr_profiles {
+            let prof_id = prof.id.clone();
+            let mut checks = div().flex().items_center().gap(px(10.0)).flex_wrap();
+            for pk in &packs {
+                let pk_id = pk.id.clone();
+                let prof_id_c = prof_id.clone();
+                let attached = prof.hallucination_pack_ids.iter().any(|x| x == &pk_id);
+                checks = checks.child(
+                    div()
+                        .id(SharedString::from(format!("hal-map-{prof_id_c}-{pk_id}")))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            if let Some(ap) =
+                                s.profiles.asr_profiles.iter_mut().find(|p| p.id == prof_id_c)
+                            {
+                                if let Some(pos) =
+                                    ap.hallucination_pack_ids.iter().position(|x| x == &pk_id)
+                                {
+                                    ap.hallucination_pack_ids.remove(pos);
+                                } else {
+                                    ap.hallucination_pack_ids.push(pk_id.clone());
+                                }
+                                s.save_all();
+                            }
+                            drop(s);
+                            cx.notify();
+                        }))
+                        .child(fluent_checkbox(t, attached, pk.name.clone())),
+                );
+            }
+            assign_rows = assign_rows.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(5.0))
+                    .bg(t.bg_input)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(prof.dropdown_label()),
+                    )
+                    .child(div().text_xs().text_color(t.text_secondary).child(format!("{}  ·  {} lists selected",prof.model_id,packs.iter().filter(|p|prof.hallucination_pack_ids.contains(&p.id)).count())))
+                    .child(checks),
+            );
+        }
+
+        return header.child(group_box(t).flex().flex_col().gap(px(10.))
+            .child(section_label(t,"SPEECH PROFILES"))
+            .child(div().text_xs().text_color(t.text_secondary).child(if global_on {
+                "Select one or more lists per profile. Clear every check to leave a profile unfiltered."
+            }else{"Filters are off. Your assignments will apply when you turn filters back on."}))
+            .child(assign_rows));
+    }
     let selected_pack = packs
         .iter()
         .find(|p| p.id == sel_pack_id)
@@ -882,7 +973,7 @@ pub fn render_hallucination_filters_settings(
         !selected_pack.builtin && packs.len() > 1,
         "Delete this custom filter list",
         if selected_pack.builtin {
-            "The Base Filter cannot be deleted (you can edit its rules or disable it)"
+            "The built-in Whisper list can be edited or disabled."
         } else {
             "Cannot delete the last remaining filter list"
         },
@@ -1061,82 +1152,12 @@ pub fn render_hallucination_filters_settings(
         );
     }
 
-    // Per-Model / Profile Multi-Filter Assignment Matrix
-    let mut assign_rows = div().flex().flex_col().gap(px(8.0));
-    for prof in &asr_profiles {
-        let prof_id = prof.id.clone();
-        let mut checks = div().flex().items_center().gap(px(10.0)).flex_wrap();
-        for pk in &packs {
-            let pk_id = pk.id.clone();
-            let prof_id_c = prof_id.clone();
-            let attached = prof.hallucination_pack_ids.iter().any(|x| x == &pk_id);
-            checks = checks.child(
-                div()
-                    .id(SharedString::from(format!("hal-map-{prof_id_c}-{pk_id}")))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        if let Some(ap) =
-                            s.profiles.asr_profiles.iter_mut().find(|p| p.id == prof_id_c)
-                        {
-                            if let Some(pos) =
-                                ap.hallucination_pack_ids.iter().position(|x| x == &pk_id)
-                            {
-                                ap.hallucination_pack_ids.remove(pos);
-                            } else {
-                                ap.hallucination_pack_ids.push(pk_id.clone());
-                            }
-                            s.save_all();
-                        }
-                        cx.notify();
-                    }))
-                    .child(fluent_checkbox(t, attached, pk.name.clone())),
-            );
-        }
-        assign_rows = assign_rows.child(
-            div()
-                .p(px(10.0))
-                .rounded(px(5.0))
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child(prof.dropdown_label()),
-                )
-                .child(checks),
-        );
-    }
-
     let sel_pid_add = sel_pid.clone();
     let sel_pid_del = sel_pid.clone();
     let sel_pid_exp = sel_pid.clone();
     let sel_pid_tag = sel_pid.clone();
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(setting_card(
-            t,
-            "shield",
-            "Hallucination Filter",
-            "Loaded from base_hallucination_filter.json by default. Customize rules, add your own tags/lists, and assign one or more lists to each ASR model.",
-            div()
-                .id("hal-global-toggle")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.enable_hallucination_filter = !s.config.enable_hallucination_filter;
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(fluent_switch(t, global_on)),
-        ))
+    header
         .child(
             group_box(t)
                 .flex()
@@ -1244,6 +1265,9 @@ pub fn render_hallucination_filters_settings(
                                         cx.listener(move |this, _, _, cx| {
                                             let mut s = this.state.lock();
                                             s.hallucination_packs.retain(|p| p.id != sel_pid_del);
+                                            for profile in &mut s.profiles.asr_profiles {
+                                                profile.hallucination_pack_ids.retain(|id|id!=&sel_pid_del);
+                                            }
                                             if let Some(first) = s.hallucination_packs.first() {
                                                 s.selected_hallucination_pack_id = first.id.clone();
                                             }
@@ -1498,21 +1522,7 @@ pub fn render_hallucination_filters_settings(
                         ),
                 ),
         )
-        // Per-Model / Profile Multi-Filter Assignment Card
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child("Apply Filter Lists per ASR Profile"),
-                )
-                .child(assign_rows),
-        )
+
 }
 
 // ---------------------------------------------------------------------------

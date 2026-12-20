@@ -2,7 +2,7 @@ use crate::diarization::OnlineSpeakerClusterer;
 use crate::{AsrError, AsrRequest, transcribe_with_spec};
 use st_audio::{DecodedAudio, decode_file_to_16khz_mono, segment_decoded_audio};
 use st_core::{
-    AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilter, HallucinationFilterConfig,
+    AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilterPack, is_hallucination_in_packs,
     ModelSource, Transcript, TranslatorKind, TranslatorProfile, export_transcript_to_file,
     remove_repetitions,
 };
@@ -35,7 +35,7 @@ pub async fn process_media_file(
     translator_profile: &TranslatorProfile,
     config: &AppConfig,
     registry: &ModelRegistry,
-    filter: &HallucinationFilter,
+    packs: &[HallucinationFilterPack],
     cancel: CancellationToken,
     progress_tx: Option<mpsc::UnboundedSender<BatchProgress>>,
 ) -> Result<BatchFileResult, AsrError> {
@@ -161,11 +161,9 @@ pub async fn process_media_file(
     }
 
     if config.enable_hallucination_filter {
-        let fcfg = HallucinationFilterConfig::default();
-        let lang = config.source_language.clone();
-        transcript
-            .segments
-            .retain(|s| !filter.is_hallucination(&lang, &s.text, &fcfg));
+        transcript.segments.retain(|s| {
+            !is_hallucination_in_packs(packs, &asr_profile.hallucination_pack_ids, &config.source_language, &s.text)
+        });
     }
     if config.enable_repetition_removal {
         transcript.segments = remove_repetitions(transcript.segments, 1);
