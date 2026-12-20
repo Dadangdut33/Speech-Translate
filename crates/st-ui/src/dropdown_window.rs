@@ -321,6 +321,7 @@ fn compute_ideal_popup_height(
 /// - Keyboard navigation (`Up` / `Down` / `Enter` / `Escape`) & search match count
 /// - Multi-monitor & mixed-DPI safe (including secondary monitors with negative X/Y)
 pub struct DropdownPopupWindow {
+    panel: Option<PopupPanel>,
     state: Arc<Mutex<AppState>>,
     options: Vec<DropdownOption>,
     searchable: bool,
@@ -339,7 +340,30 @@ pub struct DropdownPopupWindow {
     applied_physical_pos: bool,
 }
 
+type PopupPanel = fn(FluentTheme, &Arc<Mutex<AppState>>, &mut Context<DropdownPopupWindow>) -> Div;
+
 impl DropdownPopupWindow {
+    /// Use the same monitor-aware anchoring, focus and dismissal as other Fluent popups.
+    pub(crate) fn open_panel(
+        state: Arc<Mutex<AppState>>,
+        screen_origin: Point<Pixels>,
+        width: f32,
+        height: f32,
+        panel: PopupPanel,
+        cx: &mut App,
+    ) {
+        let anchor = PENDING_ANCHOR.with(|cell| cell.borrow_mut().take());
+        let request = DropdownRequest {
+            screen_origin,
+            width,
+            max_height: height,
+            searchable: false,
+            options: Vec::new(),
+            on_select: Arc::new(|_| {}),
+        };
+        cx.defer(move |cx| Self::open_now(state, request, anchor, Some(panel), cx));
+    }
+
     pub fn close(state: &Arc<Mutex<AppState>>, cx: &mut App) {
         let popup = state.lock().dropdown_popup_win.take();
         if let Some(h) = popup {
@@ -353,7 +377,7 @@ impl DropdownPopupWindow {
         // Defer window close/open/activate outside GPUI's `on_input` mutable `App` borrow
         // so synchronous Win32 `WM_ACTIVATE`/`WM_NCHITTEST` callbacks NEVER panic with `RefCell already borrowed`.
         cx.defer(move |cx| {
-            Self::open_now(state, req, anchor, cx);
+            Self::open_now(state, req, anchor, None, cx);
         });
     }
 
@@ -361,6 +385,7 @@ impl DropdownPopupWindow {
         state: Arc<Mutex<AppState>>,
         req: DropdownRequest,
         anchor: Option<PopupAnchorMeta>,
+        panel: Option<PopupPanel>,
         cx: &mut App,
     ) {
         Self::close(&state, cx);
@@ -376,7 +401,9 @@ impl DropdownPopupWindow {
             req.width,
             avail_monitor_w.min(680.0),
         );
-        let raw_h = if anchor.is_some_and(|a| a.trig_width_logical==0.0) {
+        let raw_h = if panel.is_some() {
+            req.max_height
+        } else if anchor.is_some_and(|a| a.trig_width_logical == 0.0) {
             // Rows are 16px high with 6px vertical padding, separated by 2px.
             // Win32 popup bounds include the lower non-client frame.
             let frame=if cfg!(target_os="windows"){10.0}else{0.0};
@@ -504,6 +531,7 @@ impl DropdownPopupWindow {
 
                 DropdownPopupWindow {
                     state: st,
+                    panel,
                     options: opts,
                     searchable,
                     search_input,
@@ -798,6 +826,30 @@ impl Render for DropdownPopupWindow {
                 )
             });
 
+        let card = if let Some(panel) = self.panel {
+            div()
+                .relative()
+                .w_full()
+                .h(px(reveal_h))
+                .opacity(anim_p)
+                .rounded(px(8.))
+                .bg(t.bg_popup)
+                .border_1()
+                .border_color(t.border_control)
+                .overflow_hidden()
+                .shadow_lg()
+                .child(
+                    div()
+                        .id("popup-panel")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .child(panel(t, &self.state, cx)),
+                )
+                .child(fluent_v_scrollbar(t, &self.scroll_handle))
+        } else {
+            card
+        };
         div()
             .id("ddwin-root")
             .track_focus(&self.focus_handle)
@@ -848,6 +900,7 @@ impl Render for DropdownPopupWindow {
                         let mut s = this.state.lock();
                         s.dropdown_popup_win = None;
                         s.notify_ui();
+                        drop(s);
                         crate::platform::hide_window_to_tray(win);
                         win.remove_window();
                     }

@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Dictation {
-    pub open: bool,
     pub armed: bool,
     translated: bool,
     clipboard: bool,
@@ -25,7 +24,6 @@ pub(crate) struct Dictation {
 impl Default for Dictation {
     fn default() -> Self {
         Self {
-            open: false,
             armed: false,
             translated: false,
             clipboard: !os::supports_typing(),
@@ -65,7 +63,6 @@ impl Dictation {
         let arm = action == "arm" && !self.armed;
         self.disarm();
         match action {
-            "toggle" => self.open = !self.open,
             "source" => self.translated = false,
             "translated" => self.translated = true,
             "type" => self.clipboard = false,
@@ -179,6 +176,10 @@ pub(crate) async fn deliver(
             Err(reason) => {
                 s.dictation.disarm();
                 s.dictation.error = Some(reason);
+                s.set_notice(
+                    crate::state::InfoSeverity::Warning,
+                    format!("Dictate stopped. {reason}"),
+                );
             }
         }
         s.notify_ui();
@@ -203,53 +204,124 @@ impl SpeechTranslateApp {
     }
 }
 
-pub(crate) fn power_button(t: FluentTheme, state: &Arc<Mutex<AppState>>) -> Stateful<Div> {
+pub(crate) fn controls(t: FluentTheme, state: &Arc<Mutex<AppState>>, compact: bool) -> Div {
+    use crate::dropdown_window::{
+        DropdownPopupWindow, popup_anchor_below_click, trigger_bounds_tracker,
+    };
     let (mode, translate) = {
         let s = state.lock();
         (s.dictation.clone(), s.config.enable_translate)
     };
-    let state = state.clone();
-    let tip = if mode.armed {
-        "Disable Dictate".to_owned()
-    } else {
-        format!("Enable Dictate · {}", mode.summary())
+    let st = state.clone();
+    let open = move |ev: &ClickEvent, w: &mut Window, cx: &mut App| {
+        let anchor = popup_anchor_below_click(w, ev.position(), 322.);
+        DropdownPopupWindow::open_panel(st.clone(), anchor, 322., 272., panel, cx);
     };
-    guarded_icon_btn(
-        t,
-        "dict-power",
-        "keyboard",
-        mode.armed,
-        ActionGuard::check(
-            mode.armed || !mode.translated || translate,
-            tip,
-            "Turn on translation or select transcript in Dictate options",
-        ),
-        move |_, _, _| {
-            let mut s = state.lock();
-            if s.dictation.armed || !s.dictation.translated || s.config.enable_translate {
-                s.dictation.change("arm");
-                s.dictation.open = s.dictation.armed;
-                s.notify_ui();
-            }
-        },
-    )
-    .debug_selector(|| "dict-power".into())
+    let state = state.clone();
+    let summary = mode.summary();
+    if compact {
+        return div().flex_shrink_0().child(
+            guarded_icon_btn(
+                t,
+                "qc-dictate",
+                "keyboard",
+                mode.armed,
+                ActionGuard::ready(format!("Dictate · {summary}")),
+                open,
+            )
+            .child(trigger_bounds_tracker())
+            .debug_selector(|| "qc-dictate".into()),
+        );
+    }
+    let active = mode.armed;
+    let color = if active {
+        t.accent_text
+    } else {
+        t.text_primary
+    };
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(px(6.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(if active { t.accent } else { t.border_control })
+        .bg(if active { t.accent } else { t.bg_control })
+        .child(
+            guarded_btn(
+                t,
+                "dict-power",
+                active,
+                ActionGuard::check(
+                    active || !mode.translated || translate,
+                    if active {
+                        format!("Disable Dictate · {summary}")
+                    } else {
+                        format!("Enable Dictate · {summary}")
+                    },
+                    "Enable translation or choose Transcript in Dictate options",
+                ),
+                move |_, _, cx| {
+                    {
+                        let mut s = state.lock();
+                        if s.dictation.armed || !s.dictation.translated || s.config.enable_translate
+                        {
+                            s.dictation.change("arm");
+                            s.notify_ui();
+                        }
+                    }
+                    cx.refresh_windows();
+                },
+            )
+            .debug_selector(|| "dict-power".into())
+            .border_0()
+            .rounded_none()
+            .h(px(30.))
+            .gap(px(6.))
+            .px(px(8.))
+            .child(fluent_icon("keyboard", 16., color))
+            .child(if active { "Dictate on" } else { "Dictate" }),
+        )
+        .child(div().h(px(16.)).w(px(1.)).bg(color.opacity(0.25)))
+        .child(
+            guarded_icon_btn(
+                t,
+                "tb-dictate",
+                "chevron-down",
+                active,
+                ActionGuard::ready("Dictate settings"),
+                open,
+            )
+            .child(trigger_bounds_tracker())
+            .debug_selector(|| "tb-dictate".into())
+            .border_0()
+            .rounded_none()
+            .w(px(26.))
+            .h(px(30.)),
+        )
 }
 
-pub(crate) fn panel(
+fn panel(
     t: FluentTheme,
-    mode: Dictation,
-    recording: bool,
-    translate: bool,
-    cx: &mut Context<SpeechTranslateApp>,
+    state: &Arc<Mutex<AppState>>,
+    _cx: &mut Context<crate::dropdown_window::DropdownPopupWindow>,
 ) -> Div {
+    let (mode, recording, translate) = {
+        let s = state.lock();
+        (
+            s.dictation.clone(),
+            s.is_recording,
+            s.config.enable_translate,
+        )
+    };
     let can_arm = !mode.translated || translate;
     let status = if let Some(error) = mode.error {
         error.into()
     } else if !can_arm {
         "Enable translation in the toolbar to dictate translated text.".to_owned()
     } else if !mode.armed {
-        "Choose an output and arm Dictate for this recording.".to_owned()
+        "Turn on Dictate to send each completed phrase during this recording.".to_owned()
     } else if !recording {
         "Start capture with Mic, Speaker or Both.".to_owned()
     } else if mode.clipboard {
@@ -265,115 +337,139 @@ pub(crate) fn panel(
     } else {
         "Click a text field in another app and start speaking. The first result locks the destination.".to_owned()
     };
-    let option = |id: &'static str, label: &'static str, on: bool, available: bool| {
-        guarded_btn(
-            t,
-            SharedString::from(format!("dict-{id}")),
-            false,
-            ActionGuard::check(
-                available && !mode.armed,
-                label,
-                if !available {
-                    "Typing requires a supported desktop. Use Copy here."
-                } else {
-                    "Disarm Dictate to change output"
-                },
-            ),
-            cx.listener(move |a, _, _, cx| {
-                a.state.lock().dictation.change(id);
-                cx.notify();
-            }),
-        )
-        .px(px(10.))
-        .h(px(26.))
-        .when(on, |el| {
-            el.bg(t.accent.opacity(0.12))
-                .border_1()
-                .border_color(t.accent.opacity(0.6))
-                .text_color(t.accent)
-                .opacity(1.)
-                .child(fluent_icon("check", 12., t.accent))
-        })
-        .child(label)
+    let action = |id: &'static str| {
+        let st = state.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            {
+                let mut s = st.lock();
+                if id == "arm" {
+                    if !s.dictation.armed && s.dictation.translated && !s.config.enable_translate {
+                        return;
+                    }
+                } else if s.dictation.armed {
+                    return;
+                }
+                s.dictation.change(id);
+                s.notify_ui();
+            }
+            cx.refresh_windows();
+        }
     };
+    let option =
+        |id: &'static str, label: &'static str, icon: &'static str, on: bool, available: bool| {
+            let enabled = available && !mode.armed;
+            guarded_btn(
+                t,
+                SharedString::from(format!("dict-{id}")),
+                false,
+                ActionGuard::check(
+                    enabled,
+                    label,
+                    if !available {
+                        "Typing is unavailable on this desktop"
+                    } else {
+                        "Turn off Dictate to change this setting"
+                    },
+                ),
+                action(id),
+            )
+            .debug_selector(move || format!("dict-{id}"))
+            .flex_1()
+            .h(px(32.))
+            .gap(px(6.))
+            .px(px(6.))
+            .when(on, |el| {
+                el.bg(t.accent.opacity(0.12))
+                    .border_color(t.accent)
+                    .text_color(t.accent)
+                    .opacity(1.)
+            })
+            .child(fluent_icon(
+                icon,
+                14.,
+                if on { t.accent } else { t.text_secondary },
+            ))
+            .child(label)
+        };
+    let pair = || div().flex().items_center().gap(px(6.)).w_full();
+    let label = |name: &'static str| div().text_xs().text_color(t.text_secondary).child(name);
     div()
-        .rounded(px(7.))
-        .bg(t.bg_card)
-        .border_1()
-        .border_color(if mode.armed {
-            t.accent
-        } else {
-            t.border_subtle
-        })
-        .px(px(12.))
-        .py(px(10.))
         .flex()
         .flex_col()
-        .gap(px(7.))
+        .p(px(14.))
+        .gap(px(8.))
         .text_xs()
+        .text_color(t.text_primary)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .flex_wrap()
+            pair()
                 .child(fluent_icon("keyboard", 17., t.accent))
                 .child(
                     div()
+                        .flex_1()
+                        .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .mr(px(6.))
                         .child("Dictate"),
                 )
-                .child(option("source", "Transcript", !mode.translated, true))
-                .child(option("translated", "Translation", mode.translated, true))
-                .child(div().h(px(18.)).w(px(1.)).bg(t.border_control))
-                .child(option(
-                    "type",
-                    "Type at cursor",
-                    !mode.clipboard,
-                    os::supports_typing(),
-                ))
-                .child(option("copy", "Copy", mode.clipboard, true))
-                .child(div().flex_1())
                 .child(
                     guarded_btn(
                         t,
                         "dict-arm",
-                        !mode.armed,
+                        false,
                         ActionGuard::check(
                             can_arm || mode.armed,
-                            "Toggle dictation for this session",
+                            "Toggle Dictate",
                             "Enable translation first",
                         ),
-                        cx.listener(|a, _, _, cx| {
-                            a.state.lock().dictation.change("arm");
-                            cx.notify();
-                        }),
+                        action("arm"),
                     )
                     .debug_selector(|| "dict-arm".into())
-                    .child(if mode.armed { "Disarm" } else { "Arm Dictate" }),
+                    .border_0()
+                    .h(px(28.))
+                    .px(px(5.))
+                    .gap(px(6.))
+                    .child(fluent_switch(t, mode.armed)),
                 ),
+        )
+        .child(div().h(px(1.)).bg(t.border_subtle))
+        .child(label("Use final text from"))
+        .child(
+            pair()
+                .child(option(
+                    "source",
+                    "Transcript",
+                    "mic",
+                    !mode.translated,
+                    true,
+                ))
+                .child(option(
+                    "translated",
+                    "Translation",
+                    "translate",
+                    mode.translated,
+                    true,
+                )),
+        )
+        .child(label("Send to"))
+        .child(
+            pair()
+                .child(option(
+                    "type",
+                    "Active field",
+                    "keyboard",
+                    !mode.clipboard,
+                    os::supports_typing(),
+                ))
+                .child(option("copy", "Clipboard", "copy", mode.clipboard, true)),
         )
         .child(
             div()
-                .flex()
-                .gap(px(7.))
-                .items_center()
-                .child(div().size(px(6.)).rounded_full().bg(if mode.armed {
-                    t.success
+                .text_color(if mode.error.is_some() || !can_arm {
+                    t.warning
                 } else {
-                    t.text_muted
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(if mode.error.is_some() {
-                            t.warning
-                        } else {
-                            t.text_secondary
-                        })
-                        .child(status),
-                ),
+                    t.text_secondary
+                })
+                .line_height(px(16.))
+                .child(status),
         )
 }
 
@@ -409,20 +505,28 @@ mod tests {
         for theme in [st_core::ThemeMode::Dark, st_core::ThemeMode::Light] {
             st.lock().config.theme = theme;
             view.refresh().unwrap();
-            for (button, opened, armed) in [
-                ("dict-power", true, true),
-                ("dict-power", false, false),
-                ("tb-dictate", true, false),
-                ("dict-arm", true, true),
-                ("tb-dictate", false, false),
-            ] {
-                let pos = view.debug_bounds(button).unwrap().center();
+            for armed in [true, false] {
+                let pos = view.debug_bounds("dict-power").unwrap().center();
                 view.simulate_click(pos, Default::default());
                 view.refresh().unwrap();
                 let s = st.lock();
-                assert_eq!((s.dictation.open, s.dictation.armed), (opened, armed));
+                assert_eq!(s.dictation.armed, armed);
                 assert!(!s.is_recording);
             }
+            let pos = view.debug_bounds("tb-dictate").unwrap().center();
+            view.simulate_click(pos, Default::default());
+            view.run_until_parked();
+            let popup = st.lock().dropdown_popup_win.unwrap();
+            let mut panel = gpui::VisualTestContext::from_window(popup, view);
+            panel.refresh().unwrap();
+            for id in ["dict-copy", "dict-arm", "dict-arm"] {
+                let pos = panel.debug_bounds(id).unwrap().center();
+                panel.simulate_click(pos, Default::default());
+                panel.refresh().unwrap();
+            }
+            assert!(!st.lock().dictation.armed);
+            assert!(st.lock().dictation.clipboard);
+            panel.simulate_keystrokes("escape");
         }
         let _ = std::fs::remove_dir_all(path);
     }

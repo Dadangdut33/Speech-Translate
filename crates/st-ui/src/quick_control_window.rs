@@ -1,4 +1,5 @@
 use crate::fluent::*;
+use crate::dropdown_window::{DropdownPopupWindow, DropdownRequest, popup_anchor_below_click, trigger_bounds_tracker};
 use crate::overlay::SubtitleOverlayWindow;
 use crate::platform::{
     apply_overlay_window_flags, begin_native_window_drag, focus_window_async, hide_window_to_tray,
@@ -60,7 +61,7 @@ impl QuickControlWindow {
         }
 
         let topmost = state.lock().config.quick_control_always_on_top;
-        let bounds = Bounds::centered(None, size(px(444.0), px(136.0)), cx);
+        let bounds = Bounds::centered(None, size(px(476.0), px(136.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -428,7 +429,34 @@ impl Render for QuickControlWindow {
                                     let _ = this.state.lock().ui_tx.send(UiEvent::CapturePressed(AudioCaptureMode::Both));
                                 }),
                             ))
-                            .child(crate::dictation::power_button(t, &self.state))
+                            .child(guarded_icon_btn(
+                                t,"qc-input","sliders",false,
+                                ActionGuard::check(!is_recording && !is_monitoring,"Choose microphone and speaker devices","Stop capture or monitoring to change inputs"),
+                                cx.listener(|this,ev:&ClickEvent,w,cx|{
+                                    let st = this.state.clone();
+                                    let (_, mut options) = st.lock().audio_device_dropdown(AudioCaptureMode::Both);
+                                    for opt in &mut options {
+                                        let kind = if opt.id.starts_with("mic:") { "Mic" } else { "Speaker" };
+                                        opt.label = format!("{kind} · {}", opt.label);
+                                    }
+                                    let anchor = popup_anchor_below_click(w, ev.position(), 340.);
+                                    DropdownPopupWindow::open(st.clone(), DropdownRequest {
+                                        screen_origin: anchor,
+                                        width: 340.,
+                                        max_height: 380.,
+                                        searchable: options.len() > 6,
+                                        options,
+                                        on_select: Arc::new(move |id| {
+                                            let mut s = st.lock();
+                                            if !s.is_recording && !s.is_monitoring {
+                                                s.set_preferred_audio_device(AudioCaptureMode::Both, &id);
+                                                s.notify_ui();
+                                            }
+                                        })
+                                    }, cx);
+                                }),
+                            ).child(trigger_bounds_tracker()).debug_selector(|| "qc-input".into()))
+                            .child(crate::dictation::controls(t,&self.state,true))
                             .child(guarded_icon_btn(
                                 t,
                                 "qc-pause",
