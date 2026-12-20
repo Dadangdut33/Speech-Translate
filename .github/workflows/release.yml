@@ -3,11 +3,11 @@ name: Release (Windows / Linux / macOS)
 on:
   push:
     tags:
-      - "v2.*"
+      - "v[0-9]*"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-release:
@@ -25,12 +25,24 @@ jobs:
             target_name: linux-x64
             bin_ext: ""
             archive_ext: "tar.gz"
-          - os: macos-14
+          - os: macos-latest
             target_name: macos-arm64
             bin_ext: ""
             archive_ext: "tar.gz"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set application version from release tag
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]]; then
+              echo "Expected a semantic version tag such as v2.0.0 or v2.0.0-beta.1" >&2
+              exit 1
+            fi
+            echo "ST_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          fi
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -83,15 +95,34 @@ jobs:
             tar -C dist -czf "dist/speech-translate-${{ matrix.target_name }}.tar.gz" "speech-translate-${{ matrix.target_name }}"
           fi
 
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:ST_RELEASE_VERSION
+          if (!$version) { $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version }
+          if (!(Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup --yes --no-progress
+            $env:Path += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          iscc "/DAppVersion=$version" packaging/windows/speech_translate.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - uses: actions/upload-artifact@v4
         with:
           name: speech-translate-${{ matrix.target_name }}
-          path: dist/speech-translate-${{ matrix.target_name }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*-setup.exe
 
-  publish:
+  draft:
+    permissions:
+      contents: write
     needs: build-release
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -103,5 +134,7 @@ jobs:
           sha256sum * > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
+          draft: true
+          fail_on_unmatched_files: true
           files: release-assets/*
           generate_release_notes: true
