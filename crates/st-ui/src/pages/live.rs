@@ -653,21 +653,6 @@ pub fn render_transcribe_page(
     let top_weight = split_ratio;
     let bot_weight = (1.0 - split_ratio).max(0.20);
     let dragging_split = app.dragging_split;
-    let drawer_open = app.live_drawer_hovered || app.live_drawer_pinned || editing_speaker_id.is_some();
-    let target = if drawer_open { 1.0 } else { 0.0 };
-    if app.animator.live_drawer.target() != target {
-        let duration = {
-            let s = app.state.lock();
-            let cfg = &s.config.animations;
-            if cfg.sidebar_motion {
-                cfg.duration_ms(185.0)
-            } else {
-                0.0
-            }
-        };
-        app.animator.live_drawer.animate_to(target, duration);
-        cx.notify();
-    }
     let reveal = app.animator.live_drawer.value();
     let drawer_pinned = app.live_drawer_pinned;
 
@@ -764,6 +749,11 @@ pub fn render_transcribe_page(
 
     let side_drawer = div()
         .id("live-features-drawer")
+        .debug_selector(|| "live-features-drawer".into())
+        .absolute()
+        .top_0()
+        .right_0()
+        .occlude()
         .flex_shrink_0()
         .h_full()
         .w(px(36.0 + 228.0 * reveal))
@@ -778,7 +768,7 @@ pub fn render_transcribe_page(
                 cx.notify();
             }
         }))
-        .child(if reveal < 0.12 {
+        .child(if reveal <= 0.001 {
             div()
                 .size_full()
                 .py(px(8.0))
@@ -797,10 +787,11 @@ pub fn render_transcribe_page(
         } else {
             div()
                 .id("live-drawer-scroll")
+                .track_scroll(&app.live_drawer_scroll)
                 .w(px(262.0))
                 .h_full()
                 .flex_shrink_0()
-                .opacity(reveal)
+                .opacity((reveal * 2.).min(1.))
                 .p(px(9.0))
                 .flex()
                 .flex_col()
@@ -985,7 +976,8 @@ pub fn render_transcribe_page(
                         )
                 })
                 .into_any_element()
-        });
+        })
+        .when(reveal > 0.99, |d| d.child(fluent_v_scrollbar(t, &app.live_drawer_scroll)));
 
     div()
         .size_full()
@@ -1534,9 +1526,9 @@ pub fn render_transcribe_page(
                     ),
             )
         })
-        // Main center row: transcript panes + hoverable right-edge Live Features drawer
+        // Float on hover to avoid rewrapping every line of the transcript on every frame.
         .child(
-            div()
+            div().relative().pr(px(if drawer_pinned {272.} else {44.}))
                 .flex_1()
                 .min_h(px(0.0))
                 .flex()

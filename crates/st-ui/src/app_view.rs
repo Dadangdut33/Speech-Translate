@@ -110,6 +110,7 @@ pub struct SpeechTranslateApp {
     pub live_orig_scroll_handle: ScrollHandle,
     pub live_tl_scroll_handle: ScrollHandle,
     pub live_last_scroll_sig: (usize, usize, usize),
+    pub live_drawer_scroll: ScrollHandle,
     pub live_drawer_hovered: bool,
     pub live_drawer_pinned: bool,
     pub runtime_log_last_len: usize,
@@ -741,6 +742,7 @@ impl SpeechTranslateApp {
             live_orig_scroll_handle: ScrollHandle::new(),
             live_tl_scroll_handle: ScrollHandle::new(),
             live_last_scroll_sig: (0, 0, 0),
+            live_drawer_scroll: ScrollHandle::new(),
             live_drawer_hovered: false,
             live_drawer_pinned: false,
             runtime_log_last_len: 0,
@@ -758,6 +760,7 @@ impl SpeechTranslateApp {
             s.config.animations.clone()
         };
         if self.active_page != page {
+            self.live_drawer_hovered = false;
             self.active_page = page;
             self.animator
                 .trigger_page_switch(page.top_slot_index(), &anim_cfg);
@@ -2044,6 +2047,21 @@ impl Render for SpeechTranslateApp {
             }
         }
 
+        // Start the drawer tween before deciding whether to schedule another frame.
+        if self.active_page == NavPage::Transcribe {
+            let open = self.live_drawer_hovered
+                || self.live_drawer_pinned
+                || self.state.lock().editing_speaker_id.is_some();
+            let target = if open { 1. } else { 0. };
+            if self.animator.live_drawer.target() != target {
+                let duration = if anim_cfg.sidebar_motion {
+                    anim_cfg.duration_ms(if open { 145. } else { 120. })
+                } else {
+                    0.
+                };
+                self.animator.live_drawer.animate_to(target, duration);
+            }
+        }
         // Request next animation frame only while any tween is actively interpolating (0% idle CPU!)
         if self.animator.any_running() {
             window.request_animation_frame();
