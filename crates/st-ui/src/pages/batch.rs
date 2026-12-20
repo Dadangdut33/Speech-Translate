@@ -747,6 +747,7 @@ fn start_batch(app: &SpeechTranslateApp) {
             .filter(|(_, i)| i.transcript.is_none())
             .map(|(idx, i)| (idx, i.path.clone(), i.options.clone(), i.project_id.clone()))
             .collect();
+        s.log_event("INFO", "batch", &format!("Processing {} queued files", list.len()));
         let asr_p = s.profiles.active_asr().clone();
         let mut cfg = s.config.clone();
         if let Some(dir) = &s.batch_output {
@@ -922,6 +923,13 @@ fn start_batch(app: &SpeechTranslateApp) {
             );
         } else if !failed {
             s.play_sound("batch_complete");
+        }
+        if cancel.is_cancelled() {
+            tracing::info!("Batch cancelled");
+        } else if failed {
+            s.log_event("WARN", "batch", "Batch finished with errors");
+        } else {
+            s.log_event("INFO", "batch", "Batch complete");
         }
         s.batch_running = false;
         s.batch_cancel = None;

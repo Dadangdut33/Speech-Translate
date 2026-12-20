@@ -1826,6 +1826,13 @@ impl AppState {
                 Err(e) => ed.message = format!("Audio unavailable: {e}"),
             }
             ed.changed();
+            let ready = ed.audio_loaded;
+            let streams = ed.streams.len();
+            if ready {
+                s.log_event("INFO", "editor", &format!("Audio ready · {streams} streams"));
+            } else {
+                s.log_event("WARN", "editor", "Audio unavailable. Using the subtitle playback clock.");
+            }
             s.notify_ui();
         });
     }

@@ -352,6 +352,16 @@ impl SpeechTranslateApp {
         };
 
         if start_services {
+            {
+                let mut s = state.lock();
+                let devices = s.audio_devices.len();
+                s.log_event("INFO", "startup", &format!(
+                    "Speech Translate v{} on {} · {} audio devices · IPC {} · OBS {}",
+                    crate::VERSION, std::env::consts::OS, devices,
+                    if ipc_cfg.enabled { "enabled" } else { "disabled" },
+                    if ipc_cfg.enable_obs_http_bridge { "enabled" } else { "disabled" }
+                ));
+            }
             // Cross-platform IPC server & optional OBS caption bridge (with live diagnostics!)
             let state_ipc = Arc::clone(&state);
             let ipc_debug = state.lock().ipc_debug.clone();
@@ -362,10 +372,15 @@ impl SpeechTranslateApp {
                 let dbg_ipc = ipc_debug.clone();
                 rt.spawn(async move {
                     if let Ok(mut rx) = start_ipc_server_with_debug(&sock, cancel_clone, Some(dbg_ipc)).await {
+                        state_ipc.lock().log_event("INFO", "ipc", "Local command listener started");
                         while let Some(call) = rx.recv().await {
                             let resp = handle_ipc_command(&state_ipc, call.command);
                             let _ = call.reply_tx.send(resp);
                         }
+                    } else {
+                        let mut s = state_ipc.lock();
+                        s.log_event("ERROR", "ipc", "Failed to start the local command listener");
+                        s.notify_ui();
                     }
                 });
             }
@@ -1678,7 +1693,9 @@ impl SpeechTranslateApp {
             s.live_stage = None;
             s.live_queue_depth = 0;
             s.play_sound("capture_stop");
+            tracing::info!("Live capture stopped");
             s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
+            drop(s);
             cx.notify();
             return;
         }
@@ -1756,6 +1773,8 @@ impl SpeechTranslateApp {
                     s.capture_handle = Some(handle);
                     s.recording_cancel = Some(cancel.clone());
                     s.is_recording = true;
+                    let translate = s.config.enable_translate;
+                    s.log_event("INFO", "capture", &format!("Started {mode:?} · translation {translate} · streaming {stream_on}"));
                     s.is_paused = false;
                     s.live_queue_depth = 0;
                     s.live_stage = Some(if asr_model_path.is_some() {
@@ -1865,9 +1884,8 @@ impl SpeechTranslateApp {
                 });
             }
             Err(e) => {
-                self.state
-                    .lock()
-                    .set_notice(InfoSeverity::Error, format!("Audio capture error: {e}"));
+                tracing::warn!(?mode, "Failed to start capture");
+                self.state.lock().set_notice(InfoSeverity::Error, format!("Audio capture error: {e}"));
             }
         }
         cx.notify();

@@ -39,7 +39,7 @@ fn main() -> anyhow::Result<()> {
     let level_str = startup_cfg.logging.log_level.to_lowercase();
     let filter_spec = if startup_cfg.logging.suppress_third_party {
         format!(
-            "warn,speech_translate={level_str},st_core={level_str},st_audio={level_str},st_asr={level_str},st_models={level_str},st_translate={level_str},st_tts={level_str},st_ui={level_str}"
+            "warn,speech_translate={level_str},st_core={level_str},st_audio={level_str},st_asr={level_str},st_models={level_str},st_translate={level_str},st_tts={level_str},st_ui={level_str},st_ipc={level_str},st_hotkeys={level_str}"
         )
     } else {
         level_str
@@ -47,6 +47,7 @@ fn main() -> anyhow::Result<()> {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(filter_spec));
 
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
     if startup_cfg.logging.write_to_disk {
         let _ = std::fs::create_dir_all(&logs_dir);
         prune_old_logs(&logs_dir, startup_cfg.logging.rotation_days);
@@ -62,13 +63,14 @@ fn main() -> anyhow::Result<()> {
             tracing_subscriber::fmt()
                 .with_env_filter(env_filter)
                 .with_ansi(false)
-                .with_writer(std::sync::Mutex::new(file))
+                .with_writer(std::sync::Mutex::new(file).and(std::io::stderr))
                 .init();
         } else {
-            tracing_subscriber::fmt().with_env_filter(env_filter).init();
+            tracing_subscriber::fmt().with_env_filter(env_filter).with_writer(std::io::stderr).init();
+            tracing::warn!("Could not open log file. Using standard error.");
         }
     } else {
-        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+        tracing_subscriber::fmt().with_env_filter(env_filter).with_writer(std::io::stderr).init();
     }
 
     let start_minimized = std::env::args().any(|a| a == "--minimized");
