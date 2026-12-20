@@ -203,6 +203,39 @@ impl SpeechTranslateApp {
     }
 }
 
+pub(crate) fn power_button(t: FluentTheme, state: &Arc<Mutex<AppState>>) -> Stateful<Div> {
+    let (mode, translate) = {
+        let s = state.lock();
+        (s.dictation.clone(), s.config.enable_translate)
+    };
+    let state = state.clone();
+    let tip = if mode.armed {
+        "Disable Dictate".to_owned()
+    } else {
+        format!("Enable Dictate · {}", mode.summary())
+    };
+    guarded_icon_btn(
+        t,
+        "dict-power",
+        "keyboard",
+        mode.armed,
+        ActionGuard::check(
+            mode.armed || !mode.translated || translate,
+            tip,
+            "Turn on translation or select transcript in Dictate options",
+        ),
+        move |_, _, _| {
+            let mut s = state.lock();
+            if s.dictation.armed || !s.dictation.translated || s.config.enable_translate {
+                s.dictation.change("arm");
+                s.dictation.open = s.dictation.armed;
+                s.notify_ui();
+            }
+        },
+    )
+    .debug_selector(|| "dict-power".into())
+}
+
 pub(crate) fn panel(
     t: FluentTheme,
     mode: Dictation,
@@ -377,6 +410,8 @@ mod tests {
             st.lock().config.theme = theme;
             view.refresh().unwrap();
             for (button, opened, armed) in [
+                ("dict-power", true, true),
+                ("dict-power", false, false),
                 ("tb-dictate", true, false),
                 ("dict-arm", true, true),
                 ("tb-dictate", false, false),

@@ -1013,6 +1013,15 @@ pub fn render_transcribe_page(
                             .child(fluent_icon(if active {"stop"} else {icon},15.,color))
                             .child(if active && mode == AudioCaptureMode::Both {"Stop both"} else if active {"Stop"} else {label})
                     })))
+                .child(div().flex().items_center().flex_shrink_0().gap(px(2.))
+                    .child(crate::dictation::power_button(t, &app.state))
+                    .child(guarded_btn(t,"tb-dictate",dictation.open,
+                        ActionGuard::ready(if dictation.open {"Close and disarm Dictate"} else {"Dictate options · output and destination"}),
+                        cx.listener(|a,_,_,cx|{a.state.lock().dictation.change("toggle");cx.notify();}))
+                        .h(px(32.)).px(px(6.)).gap(px(4.))
+                        .debug_selector(|| "tb-dictate".into())
+                        .child(if dictation.armed {"Dictate on"}else{"Dictate"})
+                        .child(fluent_icon("chevron-down",12.,if dictation.open{t.accent_text}else{t.text_secondary}))))
                 .child(guarded_icon_btn(
                     t,
                     "tb-pause",
@@ -1089,13 +1098,6 @@ pub fn render_transcribe_page(
                         cx.notify();
                     }),
                 ))
-                .child(guarded_btn(t,"tb-dictate",dictation.open,
-                    ActionGuard::ready(if dictation.open {"Close and disarm Dictate"} else {"Type finalized speech in another app or copy it"}),
-                    cx.listener(|a,_,_,cx|{a.state.lock().dictation.change("toggle");cx.notify();}))
-                    .h(px(32.)).px(px(8.)).flex_shrink_0()
-                    .child(fluent_icon("keyboard",16.,if dictation.open{t.accent_text}else{t.text_primary}))
-                    .debug_selector(|| "tb-dictate".into())
-                    .child(if dictation.armed {"Armed"}else{"Dictate"}))
                 .child(guarded_icon_btn(
                     t,
                     "tb-settings",

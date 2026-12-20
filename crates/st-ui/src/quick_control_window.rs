@@ -55,7 +55,7 @@ impl QuickControlWindow {
         }
 
         let topmost = state.lock().config.quick_control_always_on_top;
-        let bounds = Bounds::centered(None, size(px(405.0), px(136.0)), cx);
+        let bounds = Bounds::centered(None, size(px(444.0), px(136.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -412,6 +412,7 @@ impl Render for QuickControlWindow {
                                     let _ = this.state.lock().ui_tx.send(UiEvent::CapturePressed(AudioCaptureMode::Both));
                                 }),
                             ))
+                            .child(crate::dictation::power_button(t, &self.state))
                             .child(guarded_icon_btn(
                                 t,
                                 "qc-pause",
