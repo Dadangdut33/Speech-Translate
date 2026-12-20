@@ -107,6 +107,10 @@ impl SubtitleEditorWindow {
     }
 
     pub(super) fn track_action(&mut self, lane: Lane, action: &str, cx: &mut Context<Self>) {
+        if action == "remove" {
+            self.prompt(Confirm::Remove(lane), cx);
+            return;
+        }
         self.lane = match lane {
             Lane::Audio => Lane::Audio,
             Lane::Translation if action != "extract" => Lane::Translation,
@@ -345,7 +349,7 @@ impl SubtitleEditorWindow {
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{EditorState, Lane, Segment, edit_track};
     #[test]
     fn translated_copy_and_audio_focus() {
         let mut ed = EditorState::default();

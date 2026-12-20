@@ -341,7 +341,17 @@ pub struct PendingConfirm {
     pub on_confirm: Arc<dyn Fn(&mut AppState) + Send + Sync>,
 }
 
+#[derive(Clone)]
+pub enum EditorSource {
+    Hub(String),
+    History(String),
+}
+
 pub struct EditorState {
+    pub checkpoint: Option<Transcript>,
+    pub pending_open: Option<EditorSource>,
+    pub saving: bool,
+    pub close_requested: bool,
     pub clock: Option<std::time::Instant>,
     pub streams: Vec<String>,
     pub audio_index: usize,
@@ -366,6 +376,10 @@ pub struct EditorState {
 impl Default for EditorState {
     fn default() -> Self {
         Self {
+            checkpoint: None,
+            pending_open: None,
+            saving: false,
+            close_requested: false,
             clock: None,
             streams: vec![],
             audio_index: 0,
@@ -426,7 +440,18 @@ impl EditorState {
         self.selected_index=self.selected_index.filter(|&i| i<self.transcript.segments.len());
     }
 
+    pub fn dirty(&self) -> bool {
+        self.checkpoint.as_ref().is_some_and(|tr| tr != &self.transcript)
+    }
+
+    pub fn remember_saved(&mut self) {
+        if self.checkpoint.is_none() {
+            self.checkpoint = Some(self.transcript.clone());
+        }
+    }
+
     pub fn push_undo(&mut self) {
+        self.remember_saved();
         self.undo_stack.push(self.transcript.clone());
         if self.undo_stack.len() > 50 {
             self.undo_stack.remove(0);
@@ -436,6 +461,7 @@ impl EditorState {
 
     pub fn undo(&mut self) -> bool {
         if let Some(prev) = self.undo_stack.pop() {
+            self.remember_saved();
             self.redo_stack.push(self.transcript.clone());
             self.transcript = prev;self.changed();
             true
@@ -446,6 +472,7 @@ impl EditorState {
 
     pub fn redo(&mut self) -> bool {
         if let Some(next) = self.redo_stack.pop() {
+            self.remember_saved();
             self.undo_stack.push(self.transcript.clone());
             self.transcript = next;self.changed();
             true
@@ -1369,7 +1396,17 @@ impl AppState {
         }
     }
 
+    fn defer_editor_open(&mut self, source: EditorSource) -> bool {
+        if self.editor.saving || self.editor.dirty() {
+            self.editor.pending_open = Some(source);
+            let _ = self.ui_tx.send(UiEvent::OpenSubtitleEditor);
+            return true;
+        }
+        false
+    }
+
     pub fn load_history_session_into_editor(&mut self, session_id: &str) -> bool {
+        if self.defer_editor_open(EditorSource::History(session_id.into())) {return false;}
         let grouped = self.grouped_history_sessions();
         let Some((sess, entries)) = grouped.into_iter().find(|(s, _)| s.id == session_id) else {
             return false;
@@ -1437,6 +1474,10 @@ impl AppState {
         if let Some(db) = &self.db {
             let _ = db.upsert_media_project(&project);
         }
+        self.update_project_list(project);
+    }
+
+    fn update_project_list(&mut self, project: MediaProject) {
         if let Some(existing) = self.media_projects.iter_mut().find(|p| p.id == project.id) {
             *existing = project;
         } else {
@@ -1535,6 +1576,7 @@ impl AppState {
     }
 
     pub fn open_media_project_in_editor(&mut self, project_id: &str) -> bool {
+        if self.defer_editor_open(EditorSource::Hub(project_id.into())) {return false;}
         let Some(mut proj) = self
             .media_projects
             .iter()
@@ -1644,7 +1686,11 @@ impl AppState {
                     ed.streams=streams;
                     ed.audio_index=index;
                     ed.media_filename=path.file_name().map(|n|n.to_string_lossy().into_owned());
-                    ed.transcript.media_path=Some(path.display().to_string());
+                    let media = path.display().to_string();
+                    if ed.transcript.media_path.as_ref() != Some(&media) {
+                        ed.remember_saved();
+                        ed.transcript.media_path=Some(media);
+                    }
                     ed.waveform_peaks=dec.peaks;
                     ed.duration_ms=dec.duration_ms.max(1000);
                 }
@@ -1655,26 +1701,50 @@ impl AppState {
         });
     }
 
-    pub fn sync_editor_to_active_project(&mut self) -> bool {
-        let Some(pid) = self.active_editor_project_id.clone() else {
-            return false;
+    /// Called on a worker. Keep serialization and project file writes outside the UI lock.
+    pub fn save_editor_snapshot(state: &Arc<Mutex<Self>>, tr: &Transcript) -> Result<(), String> {
+        let (previous, dir, duration) = {
+            let s = state.lock();
+            let previous = s.active_editor_project_id.as_ref().map(|id| {
+                s.media_projects.iter().find(|p| &p.id == id).cloned()
+                    .ok_or_else(|| "Project no longer exists.".to_owned())
+            }).transpose()?;
+            (previous, s.paths.exports_dir.join("projects"), s.editor.duration_ms)
         };
-        let Some(mut proj) = self.media_projects.iter().find(|p| p.id == pid).cloned() else {
-            return false;
-        };
-        let tr = self.editor.transcript.clone();
-        let Some(jp)=&proj.subtitle_json_path else{return false;};
-        let Ok(raw)=serde_json::to_string_pretty(&tr) else{return false;};
-        let temp=PathBuf::from(jp).with_extension("json.tmp");
-        if std::fs::write(&temp,raw).and_then(|_|std::fs::rename(temp,jp)).is_err(){return false;}
-        proj.media_path=tr.media_path.clone();
-        proj.cue_count = tr.segments.len();
-        proj.speaker_count = tr.speakers.len();
-        proj.diarized = !tr.speakers.is_empty();
-        proj.duration_ms = self.editor.duration_ms;
-        proj.updated_at = chrono::Utc::now().to_rfc3339();
-        self.save_media_project(proj);
-        true
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut project = previous.unwrap_or_else(|| MediaProject {
+            id: format!("proj-{}", Transcript::new("", "").id.simple()),
+            title: tr.title.clone(),
+            source_lang: tr.source_language.clone(),
+            target_lang: tr.target_language.clone(),
+            media_path: None, subtitle_json_path: None, exported_paths: vec![],
+            asr_engine: "Editor".into(), translator: tr.translator_id.clone(),
+            diarized: false, speaker_count: 0, cue_count: 0, duration_ms: 0,
+            favorite: false, status: MediaProjectStatus::Unreviewed,
+            tags: vec![], notes: String::new(), created_at: now.clone(),
+            updated_at: now.clone(), last_opened_at: None,
+        });
+        let dest = dir.join(format!("{}.json", project.id));
+        let temp = dest.with_extension("json.tmp");
+        let raw = serde_json::to_vec_pretty(tr).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(&temp,raw))
+            .and_then(|_| std::fs::rename(&temp,&dest))
+            .map_err(|e| e.to_string())?;
+        project.subtitle_json_path = Some(dest.display().to_string());
+        project.media_path = tr.media_path.clone();
+        project.cue_count = tr.segments.len();
+        project.speaker_count = tr.speakers.len();
+        project.diarized = !tr.speakers.is_empty();
+        project.duration_ms = duration;
+        project.updated_at = now;
+        let mut s = state.lock();
+        s.db.as_ref().ok_or("Hub database unavailable.")?
+            .upsert_media_project(&project).map_err(|e| e.to_string())?;
+        s.active_editor_project_id = Some(project.id.clone());
+        s.update_project_list(project);
+        s.notify_ui();
+        Ok(())
     }
 
     pub fn delete_history_entry(&mut self, id: i64) {

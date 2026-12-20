@@ -101,6 +101,7 @@ impl Delivery {
 
 impl SubtitleEditorWindow {
     pub(super) fn refresh_inputs(&mut self, cx: &mut Context<Self>) {
+        self.typing = None;
         let (idx, name, a, b, duration) = {
             let s = self.state.lock();
             let ed = &s.editor;
@@ -345,37 +346,6 @@ impl SubtitleEditorWindow {
         cx.notify();
     }
 
-    fn save(&self) {
-        let st = self.state.clone();
-        std::thread::spawn(move || {
-            let mut s = st.lock();
-            if s.active_editor_project_id.is_none() {
-                let tr = s.editor.transcript.clone();
-                let dur = s.editor.duration_ms;
-                let p = s.create_and_save_media_project_from_transcript(
-                    tr.title.clone(),
-                    tr.media_path.clone(),
-                    vec![],
-                    &tr,
-                    dur,
-                    !tr.speakers.is_empty(),
-                    "Editor".into(),
-                    tr.translator_id.clone(),
-                );
-                s.active_editor_project_id = Some(p.id);
-            }
-            let ok = s.sync_editor_to_active_project();
-            s.editor.message = if ok {
-                "Saved to Hub"
-            } else {
-                "Save failed. Check the projects folder."
-            }
-            .into();
-            s.editor.changed();
-            s.notify_ui();
-        });
-    }
-
     pub(super) fn commands(
         &mut self,
         t: FluentTheme,
@@ -390,7 +360,11 @@ impl SubtitleEditorWindow {
                 ed.streams.clone(),
                 ed.audio_index,
                 ed.message.clone(),
-                ed.transcript.title.clone(),
+                if ed.dirty() {
+                    format!("{} *", ed.transcript.title)
+                } else {
+                    ed.transcript.title.clone()
+                },
             )
         };
         let bar = div()
@@ -413,15 +387,7 @@ impl SubtitleEditorWindow {
                         "library",
                         false,
                         ActionGuard::ready("Editor home"),
-                        cx.listener(|a, _, _, cx| {
-                            {
-                                let mut s = a.state.lock();
-                                s.editor.home = true;
-                                s.editor.clock = None;
-                                s.editor.player.pause();
-                            }
-                            cx.notify();
-                        }),
+                        cx.listener(|a, _, _, cx| a.prompt(Confirm::Home, cx)),
                     ))
                     .child(
                         div()
@@ -545,7 +511,7 @@ impl SubtitleEditorWindow {
                         fluent_btn(t, false)
                             .id("save-hub")
                             .child("Save to Hub")
-                            .on_click(cx.listener(|a, _, _, _| a.save())),
+                            .on_click(cx.listener(|a, _, _, cx| a.prompt(Confirm::Save, cx))),
                     ),
             );
 
@@ -1527,6 +1493,35 @@ mod tests {
                 assert_eq!((seg.start_ms, seg.text.as_str()), (100, "New cue"));
             })
             .unwrap();
+        assert!(st.lock().editor.dirty());
+        cx.simulate_keystrokes(window, "ctrl-s");
+        handle
+            .update(cx, |a, _, _| assert!(a.confirm.is_some()))
+            .unwrap();
+        cx.simulate_keystrokes(window, "escape");
+        handle
+            .update(cx, |a, _, _| assert!(a.confirm.is_none()))
+            .unwrap();
+        assert!(st.lock().editor.dirty());
+        let exports = st.lock().paths.exports_dir.clone();
+        let invalid_dir = dir.join("invalid");
+        std::fs::write(&invalid_dir, b"file").unwrap();
+        st.lock().paths.exports_dir = invalid_dir;
+        for failed in [true, false] {
+            if !failed {
+                st.lock().paths.exports_dir = exports.clone();
+            }
+            cx.simulate_keystrokes(window, "ctrl-s");
+            handle.update(cx, |a, w, cx| a.accept(w, cx)).unwrap();
+            cx.run_until_parked();
+            assert!(!st.lock().editor.saving);
+            assert_eq!(st.lock().editor.dirty(), failed);
+            assert_eq!(st.lock().active_editor_project_id.is_none(), failed);
+        }
+        let id = st.lock().active_editor_project_id.clone().unwrap();
+        let before = st.lock().editor.transcript.clone();
+        assert!(st.lock().open_media_project_in_editor(&id));
+        assert_eq!(st.lock().editor.transcript, before);
         let delivery = Delivery::default();
         delivery.queue.lock().jobs.push(Job {
             transcript: st.lock().editor.transcript.clone(),

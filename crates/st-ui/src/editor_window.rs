@@ -8,6 +8,8 @@ use crate::text_input::{FluentTextInput, TextInputEvent};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
+mod confirm;
+use confirm::Confirm;
 mod studio;
 mod style;
 mod tracks;
@@ -53,6 +55,8 @@ pub struct SubtitleEditorWindow {
     snap_enabled: bool,
     snap_guide_ms: Option<u64>,
     focus: FocusHandle,
+    confirm: Option<Confirm>,
+    typing: Option<(usize, bool, u64)>,
     lane: Lane,
     track_request: Arc<Mutex<Option<(Lane, String)>>>,
     panel: Panel,
@@ -117,6 +121,18 @@ impl SubtitleEditorWindow {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
+                    let close = state_clone.clone();
+                    window.on_window_should_close(cx, move |_, _| {
+                        let mut s = close.lock();
+                        if s.editor.saving {
+                            return false;
+                        }
+                        if !s.editor.dirty() {
+                            return true;
+                        }
+                        s.editor.close_requested = true;
+                        false
+                    });
                     let st_close = Arc::clone(&state_clone);
                     cx.on_release(move |_, _| {
                         let mut s = st_close.lock();
@@ -160,38 +176,40 @@ impl SubtitleEditorWindow {
                             }
                         },
                     ));
-                    subs.push(cx.subscribe(
-                        &text_input,
-                        |this: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
-                            let (TextInputEvent::Changed(v) | TextInputEvent::Submit(v)) = ev;
-                            let mut s = this.state.lock();
-                            if let Some(i) = s.editor.selected_index {
-                                if let Some(seg) = s.editor.transcript.segments.get_mut(i) {
+                    for (input, translated) in [(&text_input, false), (&tl_input, true)] {
+                        subs.push(cx.subscribe(
+                            input,
+                            move |this: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                                let TextInputEvent::Changed(v) = ev else {
+                                    return;
+                                };
+                                if this.confirm.is_some() {
+                                    return;
+                                }
+                                let mut s = this.state.lock();
+                                let ed = &mut s.editor;
+                                let Some(i) = ed
+                                    .selected_index
+                                    .filter(|&i| i < ed.transcript.segments.len())
+                                else {
+                                    return;
+                                };
+                                let key = (i, translated, ed.revision);
+                                if this.typing != Some(key) {
+                                    ed.push_undo();
+                                    this.typing = Some(key);
+                                }
+                                let seg = &mut ed.transcript.segments[i];
+                                if translated {
+                                    seg.translated_text = (!v.trim().is_empty()).then(|| v.clone());
+                                } else {
                                     seg.text = v.clone();
                                 }
-                            }
-                            drop(s);
-                            cx.notify();
-                        },
-                    ));
-                    subs.push(cx.subscribe(
-                        &tl_input,
-                        |this: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
-                            let (TextInputEvent::Changed(v) | TextInputEvent::Submit(v)) = ev;
-                            let mut s = this.state.lock();
-                            if let Some(i) = s.editor.selected_index {
-                                if let Some(seg) = s.editor.transcript.segments.get_mut(i) {
-                                    seg.translated_text = if v.trim().is_empty() {
-                                        None
-                                    } else {
-                                        Some(v.clone())
-                                    };
-                                }
-                            }
-                            drop(s);
-                            cx.notify();
-                        },
-                    ));
+                                drop(s);
+                                cx.notify();
+                            },
+                        ));
+                    }
 
                     // Smooth playhead animation while audio is playing
                     cx.spawn(async move |weak, cx| {
@@ -201,6 +219,7 @@ impl SubtitleEditorWindow {
                                 .await;
                             let ok = weak
                                 .update(cx, |this, cx| {
+                                    this.poll_prompts(cx);
                                     let request = this.track_request.lock().take();
                                     if let Some((lane, action)) = request {
                                         this.track_action(lane, &action, cx);
@@ -243,6 +262,8 @@ impl SubtitleEditorWindow {
                         snap_enabled: true,
                         snap_guide_ms: None,
                         focus,
+                        confirm: None,
+                        typing: None,
                         lane: Lane::Subtitle,
                         track_request: Default::default(),
                         panel: Panel::Edit,
@@ -472,6 +493,9 @@ impl Render for SubtitleEditorWindow {
         }
         if self.state.lock().editor.home {
             return self.home_page(t, cx).into_any_element();
+        }
+        if self.confirm.is_some() && !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
         }
         let vw = f32::from(window.viewport_size().width);
         let vh = f32::from(window.viewport_size().height);
@@ -909,12 +933,29 @@ impl Render for SubtitleEditorWindow {
 
         div()
             .id("nle-root")
+            .relative()
             .track_focus(&self.focus)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|a, _, w, cx| w.focus(&a.focus, cx)),
             )
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this.confirm.is_some() {
+                    if e.keystroke.key == "escape" && !matches!(this.confirm, Some(Confirm::Saving))
+                    {
+                        this.confirm = None;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if (e.keystroke.modifiers.control || e.keystroke.modifiers.platform)
+                    && e.keystroke.key == "s"
+                {
+                    this.prompt(Confirm::Save, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.panel == Panel::Deliver || !this.focus.is_focused(w) {
                     return;
                 }
@@ -1402,6 +1443,9 @@ impl Render for SubtitleEditorWindow {
                     )
             })
             .child(self.workspace_switch(t, cx))
+            .when_some(self.confirm.clone(), |d, c| {
+                d.child(self.confirm_sheet(t, c, cx))
+            })
             .into_any_element()
     }
 }
