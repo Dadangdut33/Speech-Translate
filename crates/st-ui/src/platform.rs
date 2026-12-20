@@ -761,3 +761,5 @@ pub fn get_window_screen_rect_logical(window: &Window) -> Option<(f32, f32, f32,
         ))
     }
 }
+
+pub(crate) mod dictation;

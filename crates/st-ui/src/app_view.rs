@@ -418,6 +418,7 @@ impl SpeechTranslateApp {
                                 for ev in events {
                                     match ev {
                                         UiEvent::Refresh => {}
+                                        UiEvent::CopyDictation(ticket, text) => this.copy_dictation(ticket,text,cx),
                                         UiEvent::CapturePressed(mode) => this.request_capture(mode, cx),
                                         UiEvent::RecordToggle => this.toggle_live_recording(cx),
                                         UiEvent::RecordPauseToggle => this.toggle_live_pause(cx),
@@ -1777,6 +1778,7 @@ impl SpeechTranslateApp {
             h.set_paused(next);
         }
         if next {
+            s.dictation.disarm();
             s.live_stage = Some("Paused — click Resume to continue".into());
             s.set_notice(InfoSeverity::Info, "Live capture paused.");
         } else {
@@ -1889,6 +1891,7 @@ impl SpeechTranslateApp {
             if let Some(sid) = s.active_history_session_id.take() {
                 s.end_history_session(&sid);
             }
+            s.dictation.disarm();
             s.is_recording = false;
             s.is_paused = false;
             s.live_partial_text = None;
@@ -3024,6 +3027,8 @@ async fn process_live_segment(
     diarizer: &mut OnlineSpeakerClusterer,
     captured: st_audio::CapturedSegment,
 ) {
+    let dictation = state.lock().dictation.clone();
+    let initial_destination = dictation.destination_at_start().await;
     let (
         spec,
         registry,
@@ -3216,6 +3221,9 @@ async fn process_live_segment(
                 }
             }
 
+            let dictation_output = dictation.ticket().map(|ticket| {
+                (ticket, dictation.text(&segments, req.translate_to_english, enable_translate))
+            });
             let mut speak_batch = Vec::new();
             {
                 let mut s = state.lock();
@@ -3300,6 +3308,9 @@ async fn process_live_segment(
                 s.notify_ui();
             }
 
+            if let Some((ticket, text)) = dictation_output {
+                crate::dictation::deliver(state, ticket, initial_destination, text).await;
+            }
             if s2s_cfg.enabled && !speak_batch.is_empty() {
                 if let Some(tts_model) = tts_spec {
                     let combined = speak_batch.join(" ");

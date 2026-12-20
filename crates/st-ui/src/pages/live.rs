@@ -264,6 +264,7 @@ pub fn render_transcribe_page(
     let src_count = src_opts.len();
     let tgt_count = tgt_opts.len();
 
+    let dictation = app.state.lock().dictation.clone();
     // ---- Action Guards ----
     let [mic_guard, spk_guard, both_guard] = capture_guards;
 
@@ -308,7 +309,7 @@ pub fn render_transcribe_page(
             div()
                 .text_xs()
                 .text_color(t.text_muted)
-                .child("Choose the microphone, speaker or Both to start transcription."),
+                .child(if is_recording { "Waiting for speech…" } else { "Choose the microphone, speaker or Both to start transcription." }),
         );
         tl_content = tl_content.child(
             div()
@@ -997,31 +998,21 @@ pub fn render_transcribe_page(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(guarded_icon_btn(
-                    t,
-                    "tb-mic",
-                    "mic",
-                    is_recording && capture_mode == AudioCaptureMode::Microphone,
-                    mic_guard,
-                    cx.listener(|this, _, _, cx| {
-                        this.request_capture(AudioCaptureMode::Microphone, cx);
-                    }),
-                ))
-                .child(guarded_icon_btn(
-                    t,
-                    "tb-spk",
-                    "speaker",
-                    is_recording && capture_mode == AudioCaptureMode::SystemLoopback,
-                    spk_guard,
-                    cx.listener(|this, _, _, cx| {
-                        this.request_capture(AudioCaptureMode::SystemLoopback, cx);
-                    }),
-                ))
-                .child(guarded_btn(t, "tb-both", is_recording && capture_mode == AudioCaptureMode::Both,
-                    both_guard, cx.listener(|this, _, _, cx| this.request_capture(AudioCaptureMode::Both, cx)))
-                    .h(px(32.)).flex_shrink_0().gap(px(5.))
-                    .child(fluent_icon("mic-speaker", 16., if is_recording && capture_mode == AudioCaptureMode::Both { t.accent_text } else { t.text_primary }))
-                    .child(if is_recording && capture_mode == AudioCaptureMode::Both { "Stop" } else { "Both" }))
+                .child(div().flex().items_center().flex_shrink_0().bg(t.bg_input).rounded(px(7.))
+                    .border_1().border_color(t.border_subtle).p(px(2.)).gap(px(2.))
+                    .children([
+                        ("tb-mic","mic","Mic",AudioCaptureMode::Microphone,mic_guard),
+                        ("tb-spk","speaker","Speaker",AudioCaptureMode::SystemLoopback,spk_guard),
+                        ("tb-both","mic-speaker","Both",AudioCaptureMode::Both,both_guard),
+                    ].into_iter().map(|(id,icon,label,mode,guard)| {
+                        let active=is_recording && capture_mode==mode;
+                        let color=if active {t.accent_text} else if guard.enabled {t.text_primary} else {t.text_muted};
+                        guarded_btn(t,id,active,guard,cx.listener(move |a,_,_,cx|a.request_capture(mode,cx)))
+                            .h(px(28.)).px(px(8.)).gap(px(5.)).border_0()
+                            .when(!active,|el|el.bg(gpui::transparent_black()))
+                            .child(fluent_icon(if active {"stop"} else {icon},15.,color))
+                            .child(if active && mode == AudioCaptureMode::Both {"Stop both"} else if active {"Stop"} else {label})
+                    })))
                 .child(guarded_icon_btn(
                     t,
                     "tb-pause",
@@ -1098,6 +1089,13 @@ pub fn render_transcribe_page(
                         cx.notify();
                     }),
                 ))
+                .child(guarded_btn(t,"tb-dictate",dictation.open,
+                    ActionGuard::ready(if dictation.open {"Close and disarm Dictate"} else {"Type finalized speech in another app or copy it"}),
+                    cx.listener(|a,_,_,cx|{a.state.lock().dictation.change("toggle");cx.notify();}))
+                    .h(px(32.)).px(px(8.)).flex_shrink_0()
+                    .child(fluent_icon("keyboard",16.,if dictation.open{t.accent_text}else{t.text_primary}))
+                    .debug_selector(|| "tb-dictate".into())
+                    .child(if dictation.armed {"Armed"}else{"Dictate"}))
                 .child(guarded_icon_btn(
                     t,
                     "tb-settings",
@@ -1462,6 +1460,7 @@ pub fn render_transcribe_page(
                         ),
                 ),
         )
+        .when(dictation.open, |el|el.child(crate::dictation::panel(t,dictation,is_recording,enable_translate,cx)))
         .when(is_recording || live_stage.is_some(), |d| {
             let stage_txt = live_stage
                 .clone()

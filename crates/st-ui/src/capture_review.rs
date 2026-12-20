@@ -172,6 +172,11 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode) -> Div {
         .child(inputs)
         .child(processing)
         .child(features);
+    if s.dictation.armed {
+        body = body.child(div().text_color(t.accent).child(format!(
+            "Dictate · {} after each final result", s.dictation.summary()
+        )));
+    }
     if mode != Mode::Microphone && cfg.s2s.enabled {
         body = body.child(div().text_color(t.warning).child("Speech output can be captured again. Use a different playback device to avoid feedback."));
     }
