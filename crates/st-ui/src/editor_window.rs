@@ -231,11 +231,12 @@ impl SubtitleEditorWindow {
                         ));
                     }
 
-                    // Smooth playhead animation while audio is playing
+                    // Poll more frequently only for active original-rate playback.
                     cx.spawn(async move |weak, cx| {
+                        let mut interval = 50;
                         loop {
                             cx.background_executor()
-                                .timer(Duration::from_millis(50))
+                                .timer(Duration::from_millis(interval))
                                 .await;
                             let ok = weak
                                 .update(cx, |this, cx| {
@@ -253,6 +254,7 @@ impl SubtitleEditorWindow {
                                         (playing, ed.revision != this.revision,
                                             (busy && s.config.animations.enabled) || s.config.video_preview != this.video.settings)
                                     };
+                                    interval = if running && this.video.settings.rate == st_core::config::PreviewRate::Original { 8 } else { 50 };
                                     if running && this.drag_mode.is_none() {
                                         this.follow_playhead();
                                     }
@@ -599,6 +601,27 @@ impl Render for SubtitleEditorWindow {
             })
             .or_else(|| selected_cue.filter(|_| !is_playing && source.is_none()));
 
+        if window.is_fullscreen() && self.panel != Panel::Deliver {
+            return div().size_full().relative().flex().flex_col().bg(rgb(0x101010)).track_focus(&self.focus)
+                .on_mouse_move(|ev,w,cx| { handle_slider_drag_move(ev,w,cx); })
+                .on_mouse_up(MouseButton::Left, |_,_,_| {end_slider_drag();})
+                .on_key_down(cx.listener(|a,ev:&KeyDownEvent,w,cx|{
+                    if a.confirm.is_some() || ev.is_held { return; }
+                    match ev.keystroke.key.as_str() {
+                        "f11" | "escape" => a.toggle_preview(w,cx),
+                        "space" => a.transport("play",cx),
+                        "s" => a.transport("stop",cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(self.video.stage(t, video::Stage {
+                    name:media_name,pos:playhead_ms,duration:duration_ms,cue:active_cue,width:vw,busy,animated,
+                },cx).on_mouse_down(MouseButton::Right,cx.listener(|a,e:&MouseDownEvent,w,cx| a.preview_menu(e.position,w,cx))))
+                .child(div().bg(t.bg_card).text_color(t.text_primary).p(px(6.)).child(self.transport_bar(t,is_playing,audio_loaded,cx)))
+                .when_some(self.confirm.clone(), |d,c|d.child(self.confirm_sheet(t,c,cx)))
+                .into_any_element();
+        }
         // Dense Fluent Cue Table (Right pane)
         let mut table_rows = div().flex().flex_col();
         if transcript.segments.is_empty() {
@@ -1050,6 +1073,7 @@ impl Render for SubtitleEditorWindow {
                     }
                 } else if !k.modifiers.alt {
                     match k.key.as_str() {
+                        "f11" if !e.is_held && this.panel != Panel::Deliver => this.toggle_preview(w,cx),
                         "space" if !e.is_held => this.transport("play", cx),
                         "s" | "escape" => this.transport("stop", cx),
                         "home" => this.transport("home", cx),

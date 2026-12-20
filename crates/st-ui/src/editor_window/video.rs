@@ -10,12 +10,23 @@ use std::{
 
 use st_core::config::{PreviewQuality, PreviewRate, VideoPreviewConfig as Settings};
 
-fn step(rate: PreviewRate) -> u64 {
+fn rate_fps(rate: PreviewRate, original: f64) -> f64 {
     match rate {
-        PreviewRate::Five => 200,
-        PreviewRate::Ten => 100,
-        PreviewRate::Twenty => 50,
+        PreviewRate::Five => 5.,
+        PreviewRate::Ten => 10.,
+        PreviewRate::Twenty => 20.,
+        PreviewRate::Original => original,
     }
+}
+
+fn parse_rate(text: &str) -> Option<f64> {
+    let (n, d) = text.split_once('/')?;
+    let fps = n.parse::<f64>().ok()? / d.parse::<f64>().ok()?;
+    (fps.is_finite() && (0.01..=1000.).contains(&fps)).then_some(fps)
+}
+
+fn frame_at(position: u64, fps: f64) -> u64 {
+    (position as f64 * fps / 1000.).floor() as u64
 }
 
 pub(super) fn loading(t: FluentTheme, label: &'static str, animated: bool) -> Div {
@@ -74,6 +85,7 @@ fn command(program: &str) -> Command {
 
 #[derive(Clone, Copy)]
 struct VideoInfo {
+    fps: f64,
     width: u32,
     height: u32,
     duration: u64,
@@ -84,7 +96,7 @@ fn probe(path: &Path, quality: PreviewQuality) -> Result<VideoInfo, &'static str
         return Err("Video file missing. Attach the media again.");
     }
     let out=command("ffprobe").args(["-v","error","-select_streams","V:0","-show_entries",
-        "stream=width,height,sample_aspect_ratio,duration:stream_side_data=rotation:format=duration","-of","json"])
+        "stream=width,height,avg_frame_rate,r_frame_rate,sample_aspect_ratio,duration:stream_side_data=rotation:format=duration","-of","json"])
         .arg(path).output().map_err(|_|"Media tools missing. Restore the media-tools folder or install FFmpeg.")?;
     let data: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|_| "Could not read this video.")?;
@@ -99,7 +111,7 @@ fn probe(path: &Path, quality: PreviewQuality) -> Result<VideoInfo, &'static str
         .filter(|v| v.is_finite() && *v > 0.)
         .unwrap_or(1.);
     let mut ratio = w as f64 * sar / h.max(1) as f64;
-    if stream["side_data_list"]
+    let rotated = stream["side_data_list"]
         .as_array()
         .into_iter()
         .flatten()
@@ -107,11 +119,25 @@ fn probe(path: &Path, quality: PreviewQuality) -> Result<VideoInfo, &'static str
             s["rotation"]
                 .as_i64()
                 .is_some_and(|r| r.rem_euclid(180) == 90)
-        })
-    {
+        });
+    if rotated {
         ratio = ratio.recip();
     }
+    let fps = ["avg_frame_rate", "r_frame_rate"]
+        .iter()
+        .find_map(|key| parse_rate(stream[*key].as_str()?))
+        .unwrap_or(20.);
     let (w, h) = match quality {
+        PreviewQuality::Original => {
+            if w == 0 || h == 0 || w.saturating_mul(h) > 40_000_000 || w.max(h) > 16384 {
+                return Err("Original resolution is too large. Choose a smaller preview.");
+            }
+            if rotated {
+                (h as f64, w as f64)
+            } else {
+                (w as f64, h as f64)
+            }
+        }
         PreviewQuality::Draft => (480., 270.),
         PreviewQuality::Balanced => (800., 450.),
         PreviewQuality::High => (1280., 720.),
@@ -128,6 +154,7 @@ fn probe(path: &Path, quality: PreviewQuality) -> Result<VideoInfo, &'static str
         })
         .unwrap_or_default();
     Ok(VideoInfo {
+        fps,
         width,
         height,
         duration: (duration * 1000.) as u64,
@@ -149,12 +176,10 @@ impl Drop for Decoder {
 }
 
 impl Decoder {
-    fn open(path: &Path, info: VideoInfo, index: u64, step_ms: u64) -> Result<Self, &'static str> {
+    fn open(path: &Path, info: VideoInfo, index: u64, fps: f64) -> Result<Self, &'static str> {
         let filter = format!(
             "fps={}:round=up,scale={}:{}:flags=fast_bilinear,setsar=1",
-            1000 / step_ms,
-            info.width,
-            info.height
+            fps, info.width, info.height
         );
         let child = command("ffmpeg")
             .args([
@@ -164,7 +189,7 @@ impl Decoder {
                 "-threads",
                 "2",
                 "-ss",
-                &format!("{:.3}", index as f64 * step_ms as f64 / 1000.),
+                &format!("{:.3}", index as f64 / fps),
                 "-i",
             ])
             .arg(path)
@@ -194,6 +219,7 @@ struct Output {
     frame: Option<Arc<RenderImage>>,
     status: Option<&'static str>,
     duration: Option<u64>,
+    fps: Option<f64>,
 }
 
 fn decode(
@@ -203,8 +229,12 @@ fn decode(
     out: &Mutex<Output>,
 ) -> Result<(), &'static str> {
     let info = probe(path, settings.quality)?;
-    let step_ms = step(settings.rate);
-    out.lock().duration = Some(info.duration);
+    let fps = rate_fps(settings.rate, info.fps);
+    {
+        let mut output = out.lock();
+        output.duration = Some(info.duration);
+        output.fps = Some(fps);
+    }
     let mut decoder: Option<Decoder> = None;
     let mut last = None;
     loop {
@@ -222,8 +252,10 @@ fn decode(
         for newer in rx.try_iter() {
             index = newer;
         }
+        index = frame_at(index, fps);
         if info.duration > 0 {
-            index = index.min(info.duration.saturating_sub(step_ms) / step_ms);
+            index =
+                index.min(((info.duration as f64 * fps / 1000.).round() as u64).saturating_sub(1));
         }
         if last == Some(index) {
             continue;
@@ -235,7 +267,7 @@ fn decode(
             .is_none_or(|d| index < d.next || index - d.next > 12)
         {
             drop(decoder.take());
-            decoder = Some(Decoder::open(path, info, index, step_ms)?);
+            decoder = Some(Decoder::open(path, info, index, fps)?);
         }
         if let Some(frame) = decoder.as_mut().and_then(|d| d.frame(info, index)) {
             let mut output = out.lock();
@@ -290,6 +322,7 @@ pub(super) struct Stage<'a> {
 #[derive(Default)]
 pub(super) struct Preview {
     pub(super) settings: Settings,
+    fps: Option<f64>,
     worker: Option<Worker>,
     frame: Option<Arc<RenderImage>>,
     status: &'static str,
@@ -339,6 +372,7 @@ impl Preview {
             self.settings.quality != settings.quality || self.settings.rate != settings.rate;
         self.settings = settings;
         if restart || self.worker.as_ref().map(|w| w.path.as_str()) != source {
+            self.fps = None;
             self.worker = source.map(|path| Worker::new(path.to_owned(), settings));
             if let Some(old) = self.frame.take() {
                 let _ = window.drop_image(old);
@@ -350,12 +384,16 @@ impl Preview {
             };
         }
         let worker = self.worker.as_mut()?;
-        let index = position / step(settings.rate);
+        let index = frame_at(position, self.fps.unwrap_or(20.));
         if worker.last_request != Some(index) {
-            let _ = worker.request.send(index);
+            let _ = worker.request.send(position);
             worker.last_request = Some(index);
         }
         let output = std::mem::take(&mut *worker.output.lock());
+        if output.fps.is_some() {
+            self.fps = output.fps;
+            worker.last_request = None;
+        }
         if let Some(status) = output.status {
             self.status = status;
         }
@@ -421,7 +459,12 @@ impl Preview {
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .object_fit(ObjectFit::Contain),
+                    .object_fit(ObjectFit::Contain)
+                    .opacity(if self.settings.hide_video {
+                        0.
+                    } else {
+                        1. - self.settings.dimming.min(100) as f32 / 100.
+                    }),
             );
         } else {
             layer = layer.size_full();
@@ -446,10 +489,10 @@ impl Preview {
                     .text_xs()
                     .text_color(rgb(0xffffff))
                     .child(format!(
-                        "{} × {}  ·  {} fps target",
+                        "{} × {}  ·  {:.2} fps target",
                         size.width.0,
                         size.height.0,
-                        1000 / step(self.settings.rate)
+                        self.fps.unwrap_or(20.)
                     )),
             );
         }
@@ -503,6 +546,16 @@ impl Preview {
                     .child(format!("{} / {}", fmt_srt_ts(pos), fmt_srt_ts(duration)))
                     .child(
                         div()
+                            .id("preview-fullscreen")
+                            .p(px(4.))
+                            .cursor_pointer()
+                            .rounded(px(3.))
+                            .hover(|s| s.bg(rgba(0xffffff22)))
+                            .child(fluent_icon("fullscreen", 14., rgb(0xcccccc)))
+                            .on_click(cx.listener(|a, _, w, cx| a.toggle_preview(w, cx))),
+                    )
+                    .child(
+                        div()
                             .id("video-settings")
                             .cursor_pointer()
                             .p(px(4.))
@@ -518,9 +571,46 @@ impl Preview {
                     ),
             )
             .child(viewer)
+            .when(self.settings.show_opacity, |d| {
+                let opacity = 100 - self.settings.dimming.min(100);
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .h(px(30.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .bg(t.bg_card)
+                        .text_color(t.text_secondary)
+                        .child("Video opacity")
+                        .child(div().flex_1().child(fluent_slider(
+                            "preview-opacity",
+                            t,
+                            opacity as f32 / 100.,
+                            cx.listener(|a, val: &f32, _, cx| {
+                                {
+                                    let mut s = a.state.lock();
+                                    s.config.video_preview.dimming =
+                                        100 - (val.clamp(0., 1.) * 100.).round() as u8;
+                                    s.config.video_preview.hide_video = false;
+                                    s.mark_save_dirty();
+                                }
+                                cx.notify();
+                            }),
+                        )))
+                        .child(div().w(px(38.)).text_right().child(format!("{opacity}%"))),
+                )
+            })
     }
 }
 impl SubtitleEditorWindow {
+    pub(super) fn toggle_preview(&self, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.focus, cx);
+        w.defer(cx, |w, _| w.toggle_fullscreen());
+    }
+
     pub(super) fn preview_menu(&self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
         let cfg = self.video.settings;
         let state = self.state.clone();
@@ -540,12 +630,29 @@ impl SubtitleEditorWindow {
                 "High · up to 1280 × 720",
                 cfg.quality == PreviewQuality::High,
             ),
+            (
+                "original",
+                "Original resolution",
+                cfg.quality == PreviewQuality::Original,
+            ),
+            (
+                "native",
+                "Original frame rate",
+                cfg.rate == PreviewRate::Original,
+            ),
             ("five", "Playback · 5 fps", cfg.rate == PreviewRate::Five),
             ("ten", "Playback · 10 fps", cfg.rate == PreviewRate::Ten),
             (
                 "twenty",
                 "Playback · 20 fps",
                 cfg.rate == PreviewRate::Twenty,
+            ),
+            ("video", "Show video", !cfg.hide_video),
+            ("opacity", "Video opacity slider", cfg.show_opacity),
+            (
+                "backdrop",
+                "Caption background · preview only",
+                cfg.caption_backdrop,
             ),
             ("captions", "Show subtitles", !cfg.hide_captions),
             ("stats", "Show preview resolution and rate", cfg.show_stats),
@@ -558,13 +665,18 @@ impl SubtitleEditorWindow {
             DropdownRequest {
                 screen_origin: crate::dropdown_window::popup_at_pointer(w, pos),
                 width: 272.,
-                max_height: 320.,
+                max_height: 450.,
                 searchable: false,
                 options,
                 on_select: Arc::new(move |id| {
                     let mut s = state.lock();
                     let cfg = &mut s.config.video_preview;
                     match id.as_str() {
+                        "original" => cfg.quality = PreviewQuality::Original,
+                        "native" => cfg.rate = PreviewRate::Original,
+                        "video" => cfg.hide_video = !cfg.hide_video,
+                        "opacity" => cfg.show_opacity = !cfg.show_opacity,
+                        "backdrop" => cfg.caption_backdrop = !cfg.caption_backdrop,
                         "draft" => cfg.quality = PreviewQuality::Draft,
                         "balanced" => cfg.quality = PreviewQuality::Balanced,
                         "high" => cfg.quality = PreviewQuality::High,
@@ -609,6 +721,16 @@ mod tests {
         assert!(result.status.success());
         let info = probe(&path, Default::default()).unwrap();
         assert_eq!((info.width, info.height, info.duration), (800, 450, 1000));
+        let original = probe(&path, super::PreviewQuality::Original).unwrap();
+        assert_eq!(
+            (original.width, original.height, original.fps),
+            (160, 90, 20.)
+        );
+        assert_eq!(
+            super::frame_at(1001, super::parse_rate("30000/1001").unwrap()),
+            30
+        );
+        assert_eq!(super::parse_rate("0/0"), None);
         let draft = probe(&path, super::PreviewQuality::Draft).unwrap();
         assert_eq!((draft.width, draft.height), (480, 270));
         assert_eq!(st_audio::decode::probe_audio_streams(&path), Some(vec![]));
@@ -617,7 +739,7 @@ mod tests {
         let sink = output.clone();
         let file = path.clone();
         let worker = std::thread::spawn(move || decode(&file, Default::default(), rx, &sink));
-        for (index, red) in [(0, true), (1, true), (11, false), (0, true)] {
+        for (index, red) in [(0, true), (50, true), (550, false), (0, true)] {
             tx.send(index).unwrap();
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {

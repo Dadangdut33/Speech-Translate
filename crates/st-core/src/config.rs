@@ -1630,11 +1630,16 @@ pub struct VideoPreviewConfig {
     pub quality: PreviewQuality,
     pub rate: PreviewRate,
     pub hide_captions: bool,
+    pub hide_video: bool,
+    pub dimming: u8,
+    pub show_opacity: bool,
+    pub caption_backdrop: bool,
     pub show_stats: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PreviewQuality {
+    Original,
     Draft,
     #[default]
     Balanced,
@@ -1643,6 +1648,7 @@ pub enum PreviewQuality {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PreviewRate {
+    Original,
     Five,
     Ten,
     #[default]
