@@ -19,18 +19,25 @@ jobs:
         include:
           - os: windows-latest
             target_name: windows-x64
+            wheel_platform: win_amd64
             bin_ext: ".exe"
             archive_ext: "zip"
           - os: ubuntu-latest
             target_name: linux-x64
+            wheel_platform: linux_x86_64
             bin_ext: ""
             archive_ext: "tar.gz"
           - os: macos-latest
             target_name: macos-arm64
+            wheel_platform: macosx_14_0_arm64
             bin_ext: ""
             archive_ext: "tar.gz"
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Set application version from release tag
         shell: bash
@@ -41,7 +48,12 @@ jobs:
               echo "Expected a semantic version tag such as v2.0.0 or v2.0.0-beta.1" >&2
               exit 1
             fi
-            echo "ST_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          else
+            VERSION=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          fi
+          echo "ST_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
           fi
 
       - name: Install Linux dependencies
@@ -77,7 +89,7 @@ jobs:
 
       - name: Build release binaries
         run: |
-          cargo build --release -p st-app -p st-cli -p st-worker
+          cargo build --locked --release -p st-app -p st-cli -p st-worker
 
       - name: Stage portable bundle
         shell: bash
@@ -87,7 +99,8 @@ jobs:
           cp "target/release/speech-translate${{ matrix.bin_ext }}" "$STAGE/"
           cp "target/release/stctl${{ matrix.bin_ext }}" "$STAGE/"
           cp "target/release/st-worker${{ matrix.bin_ext }}" "$STAGE/"
-          cp -r assets/* "$STAGE/assets/" || true
+          cp -r assets/. "$STAGE/assets/"
+          test -s "$STAGE/assets/changelog.txt"
           cp LICENSE "$STAGE/"
           if [ "${{ matrix.archive_ext }}" = "zip" ]; then
             (cd dist && 7z a "speech-translate-${{ matrix.target_name }}.zip" "speech-translate-${{ matrix.target_name }}")
@@ -95,12 +108,19 @@ jobs:
             tar -C dist -czf "dist/speech-translate-${{ matrix.target_name }}.tar.gz" "speech-translate-${{ matrix.target_name }}"
           fi
 
+      - name: Package and smoke-test the native Python wheel
+        shell: bash
+        run: |
+          python -m pip install "wheel==0.48.0" "packaging>=24"
+          python scripts/build_wheel.py "dist/speech-translate-${{ matrix.target_name }}" "$ST_RELEASE_VERSION" "${{ matrix.wheel_platform }}" dist
+          python -m pip install --no-deps dist/*.whl
+          stctl --help
+
       - name: Build Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = $env:ST_RELEASE_VERSION
-          if (!$version) { $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version }
           if (!(Get-Command iscc -ErrorAction SilentlyContinue)) {
             choco install innosetup --yes --no-progress
             $env:Path += ";$env:ProgramFiles\Inno Setup 7;${env:ProgramFiles(x86)}\Inno Setup 6"
@@ -113,6 +133,7 @@ jobs:
           name: speech-translate-${{ matrix.target_name }}
           if-no-files-found: error
           path: |
+            dist/*.whl
             dist/*.zip
             dist/*.tar.gz
             dist/*-setup.exe
@@ -124,17 +145,24 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
-          path: release-assets
+          path: dist
           merge-multiple: true
-      - name: Generate SHA256SUMS
-        run: |
-          cd release-assets
-          sha256sum * > SHA256SUMS.txt
+      - name: Generate draft notes, installation commands and checksums
+        run: python scripts/generate_release_notes.py "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" dist release-assets
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
+          name: ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
-          files: release-assets/*
-          generate_release_notes: true
+          files: release-assets/assets/*
+          body_path: release-assets/release-notes.md

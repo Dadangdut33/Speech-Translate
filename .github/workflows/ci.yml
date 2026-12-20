@@ -36,6 +36,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Test draft release generator
+        if: runner.os == 'Linux'
+        run: python3 -B -m unittest discover -s scripts
+
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
