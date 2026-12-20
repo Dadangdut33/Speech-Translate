@@ -103,7 +103,7 @@ jobs:
           if (!$version) { $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version }
           if (!(Get-Command iscc -ErrorAction SilentlyContinue)) {
             choco install innosetup --yes --no-progress
-            $env:Path += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+            $env:Path += ";$env:ProgramFiles\Inno Setup 7;${env:ProgramFiles(x86)}\Inno Setup 6"
           }
           iscc "/DAppVersion=$version" packaging/windows/speech_translate.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
