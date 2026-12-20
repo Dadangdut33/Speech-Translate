@@ -89,6 +89,12 @@ st-ipc = { path = "crates/st-ipc" }
 st-hotkeys = { path = "crates/st-hotkeys" }
 st-ui = { path = "crates/st-ui" }
 
+# GPUI probes the optional Windows Graphics Tools SDK under debug_assertions.
+# Use the normal D3D11 device in dev builds even on machines without that SDK.
+# To debug DirectX, enable this override with --config 'profile.dev.package.gpui_renderer_d3d11.debug-assertions=true'.
+[profile.dev.package.gpui_renderer_d3d11]
+debug-assertions = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
