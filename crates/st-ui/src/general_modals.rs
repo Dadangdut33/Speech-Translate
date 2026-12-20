@@ -216,8 +216,8 @@ impl Render for ChangelogWindow {
                                                     .child(rel.title),
                                             ),
                                     )
-                                    .when(rel.is_latest, |d| {
-                                        d.child(badge(t.success_bg, t.success, "Latest"))
+                                    .when(rel.version.trim_start_matches('v') == crate::VERSION, |d| {
+                                        d.child(badge(t.success_bg, t.success, "Installed"))
                                     }),
                             )
                             .child(bullet_list),
@@ -265,7 +265,7 @@ impl Render for ChangelogWindow {
                                     .child("Version history, new features, and fixes across Speech Translate releases."),
                             ),
                     )
-                    .child(badge(t.bg_control, t.text_secondary, "v2.0.0-alpha.1")),
+                    .child(badge(t.bg_control, t.text_secondary, format!("v{}", crate::VERSION))),
             )
             .child(
                 div()

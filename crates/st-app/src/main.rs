@@ -66,11 +66,17 @@ fn main() -> anyhow::Result<()> {
                 .with_writer(std::sync::Mutex::new(file).and(std::io::stderr))
                 .init();
         } else {
-            tracing_subscriber::fmt().with_env_filter(env_filter).with_writer(std::io::stderr).init();
+            tracing_subscriber::fmt()
+                .with_env_filter(env_filter)
+                .with_writer(std::io::stderr)
+                .init();
             tracing::warn!("Could not open log file. Using standard error.");
         }
     } else {
-        tracing_subscriber::fmt().with_env_filter(env_filter).with_writer(std::io::stderr).init();
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .with_writer(std::io::stderr)
+            .init();
     }
 
     let start_minimized = std::env::args().any(|a| a == "--minimized");

@@ -744,8 +744,8 @@ impl AppState {
             level: "INFO".into(),
             target: "st_app::init".into(),
             message: format!(
-                "Speech Translate v2.0.0 ready · Base: {} · DB: {} · {}",
-                paths.base_dir.display(),
+                "Speech Translate v{} ready · DB: {} · {}",
+                crate::VERSION,
                 if db.is_some() { "SQLite OK" } else { "JSON fallback" },
                 telemetry_snapshot.status_pill_text()
             ),
