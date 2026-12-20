@@ -181,6 +181,9 @@ fn main() -> anyhow::Result<()> {
                                     s.config.auto_pip_quick_control,
                                 )
                             };
+                            if !close_to_tray && !quitting && st_close.lock().defer_quit_for_editor() {
+                                return false;
+                            }
                             if close_to_tray && !quitting {
                                 let should_open_pip = {
                                     let mut s = st_close.lock();

@@ -352,6 +352,7 @@ pub struct EditorState {
     pub pending_open: Option<EditorSource>,
     pub saving: bool,
     pub close_requested: bool,
+    pub quit_requested: bool,
     pub clock: Option<std::time::Instant>,
     pub streams: Vec<String>,
     pub audio_index: usize,
@@ -380,6 +381,7 @@ impl Default for EditorState {
             pending_open: None,
             saving: false,
             close_requested: false,
+            quit_requested: false,
             clock: None,
             streams: vec![],
             audio_index: 0,
@@ -1394,6 +1396,16 @@ impl AppState {
         if self.history_modal_session_id.as_deref() == Some(session_id) {
             self.history_modal_session_id = None;
         }
+    }
+
+    pub fn defer_quit_for_editor(&mut self) -> bool {
+        if !self.editor.dirty() && !self.editor.saving {
+            return false;
+        }
+        self.editor.home = false;
+        self.editor.quit_requested = true;
+        let _ = self.ui_tx.send(UiEvent::OpenSubtitleEditor);
+        true
     }
 
     fn defer_editor_open(&mut self, source: EditorSource) -> bool {

@@ -6,6 +6,7 @@ pub(super) enum Confirm {
     Save,
     Home,
     Close,
+    Quit,
     Switch(EditorSource),
     Remove(Lane),
     Saving,
@@ -39,7 +40,9 @@ impl SubtitleEditorWindow {
         }
         let action = {
             let mut s = self.state.lock();
-            if std::mem::take(&mut s.editor.close_requested) {
+            if std::mem::take(&mut s.editor.quit_requested) {
+                Some(Confirm::Quit)
+            } else if std::mem::take(&mut s.editor.close_requested) {
                 Some(Confirm::Close)
             } else {
                 s.editor.pending_open.take().map(Confirm::Switch)
@@ -53,6 +56,9 @@ impl SubtitleEditorWindow {
     fn finish(&mut self, action: Confirm, w: &mut Window, cx: &mut Context<Self>) {
         self.confirm = None;
         match action {
+            Confirm::Quit => {
+                let _ = self.state.lock().ui_tx.send(crate::state::UiEvent::QuitApp);
+            }
             Confirm::Close => {
                 w.remove_window();
                 return;
@@ -205,6 +211,11 @@ impl SubtitleEditorWindow {
                 "Save your changes to Hub before switching projects?",
                 "Save and switch",
             ),
+            Confirm::Quit => (
+                "Quit Speech Translate?",
+                "Save your subtitle edits to Hub before quitting?",
+                "Save and quit",
+            ),
             Confirm::Close => (
                 "Close Subtitle Editor?",
                 "Save your changes to Hub before closing?",
@@ -221,7 +232,10 @@ impl SubtitleEditorWindow {
                 "",
             ),
         };
-        let discard = matches!(action, Confirm::Close | Confirm::Switch(_) | Confirm::Home);
+        let discard = matches!(
+            action,
+            Confirm::Quit | Confirm::Close | Confirm::Switch(_) | Confirm::Home
+        );
         div()
             .id("editor-confirm")
             .absolute()

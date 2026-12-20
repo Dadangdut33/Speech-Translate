@@ -592,6 +592,9 @@ impl SpeechTranslateApp {
                                             }
                                         }
                                         UiEvent::QuitApp => {
+                                            if st_ev.lock().defer_quit_for_editor() {
+                                                return;
+                                            }
                                             let h = st_ev.lock().main_window_handle;
                                             if let Some(win_h) = h {
                                                 let _ = win_h.update(app, |_, win, _| {
