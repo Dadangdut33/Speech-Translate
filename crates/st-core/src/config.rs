@@ -1653,7 +1653,7 @@ pub enum PreviewRate {
 pub struct AppConfig {
     #[serde(default)]
     pub video_preview: VideoPreviewConfig,
-    #[serde(default)]
+    #[serde(default = "default_true_cfg")]
     pub confirm_transcription: bool,
     pub config_version: u32,
     pub theme: ThemeMode,
@@ -1783,7 +1783,7 @@ impl Default for AppConfig {
         Self {
             config_version: 2,
             video_preview: Default::default(),
-            confirm_transcription: false,
+            confirm_transcription: true,
             theme: ThemeMode::Dark,
             accent_color_hex: "#22D3EE".into(),
             enable_mica_backdrop: true,
