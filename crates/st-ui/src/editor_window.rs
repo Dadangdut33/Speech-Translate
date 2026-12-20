@@ -1895,7 +1895,7 @@ impl SubtitleEditorWindow {
                     a.zoom_to(2_f32.powf(*v * 7.), None);
                     cx.notify();
                 }),
-            )))
+            ).debug_selector(|| "timeline-zoom".into())))
             .child(
                 fluent_btn(t, false)
                     .id("fit")

@@ -1507,6 +1507,7 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
 
 #[derive(Clone)]
 struct ActiveSliderDrag {
+    window: AnyWindowHandle,
     bounds: std::sync::Arc<parking_lot::Mutex<Option<Bounds<Pixels>>>>,
     on_change: std::sync::Arc<dyn Fn(&f32, &mut Window, &mut App) + 'static>,
 }
@@ -1530,14 +1531,20 @@ pub fn handle_slider_drag_move(ev: &MouseMoveEvent, window: &mut Window, cx: &mu
     let Some(drag) = active else {
         return false;
     };
+    if drag.window.window_id() != window.window_handle().window_id() { return false; }
     if ev.pressed_button != Some(MouseButton::Left) {
         ACTIVE_SLIDER_DRAG.with(|c| *c.borrow_mut() = None);
         return false;
     }
-    if let Some(v) = slider_value_at(*drag.bounds.lock(), ev.position.x) {
-        (drag.on_change)(&v, window, cx);
+    let value = slider_value_at(*drag.bounds.lock(), ev.position.x);
+    if let Some(v) = value {
+        // The root mouse listener may already hold the entity that owns on_change.
+        // Release that lease before dispatching another GPUI listener.
+        window.defer(cx, move |window, cx| {
+            (drag.on_change)(&v, window, cx);
+            window.refresh();
+        });
     }
-    window.refresh();
     true
 }
 
@@ -1560,11 +1567,9 @@ pub fn fluent_slider(
     let b_paint = std::sync::Arc::clone(&bounds_slot);
     let b_down = std::sync::Arc::clone(&bounds_slot);
     let b_drag = std::sync::Arc::clone(&bounds_slot);
-    let b_move = std::sync::Arc::clone(&bounds_slot);
     let cb: std::sync::Arc<dyn Fn(&f32, &mut Window, &mut App) + 'static> =
         std::sync::Arc::new(on_change);
     let cb_drag = std::sync::Arc::clone(&cb);
-    let cb_move = std::sync::Arc::clone(&cb);
 
     let rail_bg = if t.is_dark {
         rgba(0xffffff26)
@@ -1589,19 +1594,13 @@ pub fn fluent_slider(
             cx.stop_propagation();
             ACTIVE_SLIDER_DRAG.with(|c| {
                 *c.borrow_mut() = Some(ActiveSliderDrag {
+                    window: win.window_handle(),
                     bounds: std::sync::Arc::clone(&b_drag),
                     on_change: std::sync::Arc::clone(&cb_drag),
                 });
             });
             if let Some(v) = slider_value_at(*b_down.lock(), ev.position.x) {
                 cb(&v, win, cx);
-            }
-        })
-        .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
-            if ev.pressed_button == Some(MouseButton::Left) {
-                if let Some(v) = slider_value_at(*b_move.lock(), ev.position.x) {
-                    cb_move(&v, win, cx);
-                }
             }
         })
         .child(

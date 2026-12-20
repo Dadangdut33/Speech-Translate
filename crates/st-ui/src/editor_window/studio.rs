@@ -1497,6 +1497,26 @@ mod tests {
         assert!(st.lock().editor.playhead_ms >= 100);
         cx.simulate_keystrokes(window, "s");
         assert_eq!(st.lock().editor.playhead_ms, 0);
+        // Drag across the rail, then outside it with the left button down. The root
+        // move listener used to re-enter the editor entity and abort on Windows.
+        {
+            use gpui::{MouseButton::Left, VisualTestContext, px};
+            let mut view = VisualTestContext::from_window(window, cx);
+            let slider = view.debug_bounds("timeline-zoom").unwrap();
+            let mut pointer = slider.center();
+            view.simulate_mouse_down(pointer, Left, Default::default());
+            let start = st.lock().editor.timeline_zoom;
+            pointer.x += px(15.);
+            view.simulate_mouse_move(pointer, Left, Default::default());
+            let middle = st.lock().editor.timeline_zoom;
+            assert!(middle > start);
+            pointer.x += px(20.);
+            pointer.y += px(38.);
+            view.simulate_mouse_move(pointer, Left, Default::default());
+            view.simulate_mouse_up(pointer, Left, Default::default());
+            assert!(st.lock().editor.timeline_zoom > middle);
+        }
+        cx.simulate_keystrokes(window,"ctrl-0");
         let position = handle
             .update(cx, |a, _, _| a.timeline_scroll.bounds().center())
             .unwrap();
