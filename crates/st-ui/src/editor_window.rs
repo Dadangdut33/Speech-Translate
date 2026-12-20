@@ -243,12 +243,14 @@ impl SubtitleEditorWindow {
                                     if let Some((lane, action)) = request {
                                         this.track_action(lane, &action, cx);
                                     }
-                                    let (running, changed) = {
+                                    let (running, changed, repaint) = {
                                         let mut s = this.state.lock();
                                         let ed = &mut s.editor;
                                         let playing = ed.clock.is_some();
                                         ed.tick(std::time::Instant::now());
-                                        (playing, ed.revision != this.revision)
+                                        let busy = ed.audio_request.is_some() || ed.importing || this.video.loading_label().is_some();
+                                        (playing, ed.revision != this.revision,
+                                            (busy && s.config.animations.enabled) || s.config.video_preview != this.video.settings)
                                     };
                                     if running && this.drag_mode.is_none() {
                                         this.follow_playhead();
@@ -258,7 +260,7 @@ impl SubtitleEditorWindow {
                                     }
                                     if running
                                         || changed
-                                        || this.video.pending()
+                                        || repaint || this.video.pending()
                                         || this.delivery.needs_refresh()
                                     {
                                         cx.notify();
@@ -518,12 +520,18 @@ impl Render for SubtitleEditorWindow {
         for input in [&self.duration_input, &self.track_input, &self.shift_input] {
             input.update(cx, |i, _| i.set_theme_mode(theme_mode));
         }
-        let home = self.state.lock().editor.home;
+        let (home, preview, busy, animated) = {
+            let s = self.state.lock();
+            let busy = if s.editor.importing { Some("Reading subtitles…") }
+                else if s.editor.audio_request.is_some() { Some("Preparing audio and waveform…") }
+                else { None };
+            (s.editor.home, s.config.video_preview, busy, s.config.animations.enabled)
+        };
         let source = transcript
             .media_path
             .as_deref()
             .filter(|_| !home && self.panel != Panel::Deliver);
-        if let Some(ms) = self.video.update(source, playhead_ms, window) {
+        if let Some(ms) = self.video.update(preview, source, playhead_ms, window) {
             let mut s = self.state.lock();
             s.editor.video_duration_ms = ms;
             s.editor.duration_ms = s.editor.duration_ms.max(ms);
@@ -1138,7 +1146,10 @@ impl Render for SubtitleEditorWindow {
                                     .flex()
                                     .flex_col()
                                     .gap(px(10.0))
-                                    .child(self.video.stage(t,media_name,playhead_ms,duration_ms,active_cue,preview_width))
+                                    .child(self.video.stage(t,media_name,playhead_ms,duration_ms,active_cue,preview_width,busy,animated,cx)
+                                        .on_mouse_down(MouseButton::Right,cx.listener(|this, ev: &MouseDownEvent, w, cx| {
+                                            this.preview_menu(ev.position, w, cx);
+                                        })))
                                     .child(self.transport_bar(t, is_playing, audio_loaded, cx))
                                     // Selected Cue Inspector
                                     .child(

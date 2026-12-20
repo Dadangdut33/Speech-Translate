@@ -356,6 +356,7 @@ pub struct EditorState {
     pub clock: Option<std::time::Instant>,
     pub streams: Vec<String>,
     pub audio_index: usize,
+    pub importing: bool,
     pub audio_request: Option<Arc<()>>,
     pub message: String,
     pub revision: u64,
@@ -386,6 +387,7 @@ impl Default for EditorState {
             clock: None,
             streams: vec![],
             audio_index: 0,
+            importing: false,
             audio_request: None,
             message: String::new(),
             revision: 0,
@@ -1713,6 +1715,7 @@ impl AppState {
                     .as_ref()
                     .is_some_and(|r| Arc::ptr_eq(r, &request))
                 {
+                    ed.audio_request = None;
                     ed.message = "No audio stream. Previewing silently.".into();
                     ed.changed();
                     s.notify_ui();
@@ -1739,6 +1742,7 @@ impl AppState {
             {
                 return;
             }
+            ed.audio_request = None;
             match loaded {
                 Ok((dec, ready)) => {
                     ed.player.pause();

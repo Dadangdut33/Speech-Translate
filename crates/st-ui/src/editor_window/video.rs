@@ -8,7 +8,56 @@ use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
 };
 
-const STEP_MS: u64 = 50;
+use st_core::config::{PreviewQuality, PreviewRate, VideoPreviewConfig as Settings};
+
+fn step(rate: PreviewRate) -> u64 {
+    match rate {
+        PreviewRate::Five => 200,
+        PreviewRate::Ten => 100,
+        PreviewRate::Twenty => 50,
+    }
+}
+
+pub(super) fn loading(t: FluentTheme, label: &'static str, animated: bool) -> Div {
+    let offset = if animated {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let secs = START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f32();
+        0.36 * (1. - (secs * 4.).cos())
+    } else {
+        0.36
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(6.))
+        .bg(t.bg_popup)
+        .text_color(t.text_primary)
+        .text_xs()
+        .child(label)
+        .child(
+            div()
+                .relative()
+                .w(px(152.))
+                .h(px(3.))
+                .rounded_full()
+                .bg(t.border_control)
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(offset))
+                        .w(relative(0.28))
+                        .h_full()
+                        .rounded_full()
+                        .bg(t.accent),
+                ),
+        )
+}
 
 fn command(program: &str) -> Command {
     let mut cmd = st_audio::decode::media_command(program);
@@ -30,7 +79,7 @@ struct VideoInfo {
     duration: u64,
 }
 
-fn probe(path: &Path) -> Result<VideoInfo, &'static str> {
+fn probe(path: &Path, quality: PreviewQuality) -> Result<VideoInfo, &'static str> {
     if !path.is_file() {
         return Err("Video file missing. Attach the media again.");
     }
@@ -62,8 +111,13 @@ fn probe(path: &Path) -> Result<VideoInfo, &'static str> {
     {
         ratio = ratio.recip();
     }
-    let width = (450. * ratio).round().clamp(2., 800.) as u32;
-    let height = (800. / ratio).round().clamp(2., 450.) as u32;
+    let (w, h) = match quality {
+        PreviewQuality::Draft => (480., 270.),
+        PreviewQuality::Balanced => (800., 450.),
+        PreviewQuality::High => (1280., 720.),
+    };
+    let width = (h * ratio).round().clamp(2., w) as u32;
+    let height = (w / ratio).round().clamp(2., h) as u32;
     let duration = [&stream["duration"], &data["format"]["duration"]]
         .into_iter()
         .find_map(|v| {
@@ -93,10 +147,10 @@ impl Drop for Decoder {
 }
 
 impl Decoder {
-    fn open(path: &Path, info: VideoInfo, index: u64) -> Result<Self, &'static str> {
+    fn open(path: &Path, info: VideoInfo, index: u64, step_ms: u64) -> Result<Self, &'static str> {
         let filter = format!(
             "fps={}:round=up,scale={}:{}:flags=fast_bilinear,setsar=1",
-            1000 / STEP_MS,
+            1000 / step_ms,
             info.width,
             info.height
         );
@@ -108,7 +162,7 @@ impl Decoder {
                 "-threads",
                 "2",
                 "-ss",
-                &format!("{:.3}", index as f64 * STEP_MS as f64 / 1000.),
+                &format!("{:.3}", index as f64 * step_ms as f64 / 1000.),
                 "-i",
             ])
             .arg(path)
@@ -140,8 +194,14 @@ struct Output {
     duration: Option<u64>,
 }
 
-fn decode(path: &Path, rx: Receiver<u64>, out: &Mutex<Output>) -> Result<(), &'static str> {
-    let info = probe(path)?;
+fn decode(
+    path: &Path,
+    settings: Settings,
+    rx: Receiver<u64>,
+    out: &Mutex<Output>,
+) -> Result<(), &'static str> {
+    let info = probe(path, settings.quality)?;
+    let step_ms = step(settings.rate);
     out.lock().duration = Some(info.duration);
     let mut decoder: Option<Decoder> = None;
     let mut last = None;
@@ -161,7 +221,7 @@ fn decode(path: &Path, rx: Receiver<u64>, out: &Mutex<Output>) -> Result<(), &'s
             index = newer;
         }
         if info.duration > 0 {
-            index = index.min(info.duration.saturating_sub(STEP_MS) / STEP_MS);
+            index = index.min(info.duration.saturating_sub(step_ms) / step_ms);
         }
         if last == Some(index) {
             continue;
@@ -173,7 +233,7 @@ fn decode(path: &Path, rx: Receiver<u64>, out: &Mutex<Output>) -> Result<(), &'s
             .is_none_or(|d| index < d.next || index - d.next > 12)
         {
             drop(decoder.take());
-            decoder = Some(Decoder::open(path, info, index)?);
+            decoder = Some(Decoder::open(path, info, index, step_ms)?);
         }
         if let Some(frame) = decoder.as_mut().and_then(|d| d.frame(info, index)) {
             let mut output = out.lock();
@@ -196,13 +256,13 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(path: String) -> Self {
+    fn new(path: String, settings: Settings) -> Self {
         let (request, rx) = mpsc::channel();
         let output = Arc::new(Mutex::new(Output::default()));
         let shared = output.clone();
         let source = path.clone();
         std::thread::spawn(move || {
-            if let Err(message) = decode(Path::new(&source), rx, &shared) {
+            if let Err(message) = decode(Path::new(&source), settings, rx, &shared) {
                 shared.lock().status = Some(message);
             }
         });
@@ -217,6 +277,7 @@ impl Worker {
 
 #[derive(Default)]
 pub(super) struct Preview {
+    pub(super) settings: Settings,
     worker: Option<Worker>,
     frame: Option<Arc<RenderImage>>,
     status: &'static str,
@@ -224,6 +285,10 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    pub(super) fn loading_label(&self) -> Option<&'static str> {
+        (self.status == "Loading video…").then_some(self.status)
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.worker.as_ref().is_some_and(|worker| {
             let output = worker.output.lock();
@@ -233,6 +298,7 @@ impl Preview {
 
     pub(super) fn update(
         &mut self,
+        settings: Settings,
         source: Option<&str>,
         position: u64,
         window: &mut Window,
@@ -257,8 +323,11 @@ impl Preview {
                     )
                 })
         });
-        if self.worker.as_ref().map(|w| w.path.as_str()) != source {
-            self.worker = source.map(|path| Worker::new(path.to_owned()));
+        let restart =
+            self.settings.quality != settings.quality || self.settings.rate != settings.rate;
+        self.settings = settings;
+        if restart || self.worker.as_ref().map(|w| w.path.as_str()) != source {
+            self.worker = source.map(|path| Worker::new(path.to_owned(), settings));
             if let Some(old) = self.frame.take() {
                 let _ = window.drop_image(old);
             }
@@ -269,7 +338,7 @@ impl Preview {
             };
         }
         let worker = self.worker.as_mut()?;
-        let index = position / STEP_MS;
+        let index = position / step(settings.rate);
         if worker.last_request != Some(index) {
             let _ = worker.request.send(index);
             worker.last_request = Some(index);
@@ -294,6 +363,9 @@ impl Preview {
         duration: u64,
         cue: Option<&Segment>,
         width: f32,
+        busy: Option<&'static str>,
+        animated: bool,
+        cx: &mut Context<SubtitleEditorWindow>,
     ) -> Div {
         let bounds = self.bounds.clone();
         let mut viewer = div()
@@ -339,11 +411,41 @@ impl Preview {
         } else {
             layer = layer.size_full();
         }
-        if let Some(seg) = cue {
+        if let Some(seg) = cue.filter(|_| !self.settings.hide_captions) {
             layer = layer.child(SubtitleEditorWindow::caption_preview(seg, caption_width));
         }
         viewer = viewer.child(layer);
-        if !self.status.is_empty() {
+        if self.settings.show_stats
+            && let Some(frame) = &self.frame
+        {
+            let size = frame.size(0);
+            viewer = viewer.child(
+                div()
+                    .absolute()
+                    .bottom(px(6.))
+                    .left(px(6.))
+                    .bg(rgba(0x000000c0))
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .text_xs()
+                    .text_color(rgb(0xffffff))
+                    .child(format!(
+                        "{} × {}  ·  {} fps target",
+                        size.width.0,
+                        size.height.0,
+                        1000 / step(self.settings.rate)
+                    )),
+            );
+        }
+        if let Some(label) = busy.or_else(|| self.loading_label()) {
+            viewer = viewer.child(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .child(loading(t, label, animated)),
+            );
+        } else if !self.status.is_empty() {
             viewer = viewer.child(
                 div()
                     .absolute()
@@ -383,9 +485,87 @@ impl Preview {
                             .truncate()
                             .child(name.unwrap_or_else(|| "Subtitle preview".into())),
                     )
-                    .child(format!("{} / {}", fmt_srt_ts(pos), fmt_srt_ts(duration))),
+                    .child(format!("{} / {}", fmt_srt_ts(pos), fmt_srt_ts(duration)))
+                    .child(
+                        div()
+                            .id("video-settings")
+                            .cursor_pointer()
+                            .p(px(4.))
+                            .rounded(px(3.))
+                            .hover(|s| s.bg(rgba(0xffffff22)))
+                            .child(fluent_icon("settings", 14., rgb(0xcccccc)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                                    this.preview_menu(e.position, w, cx)
+                                }),
+                            ),
+                    ),
             )
             .child(viewer)
+    }
+}
+impl SubtitleEditorWindow {
+    pub(super) fn preview_menu(&self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
+        let cfg = self.video.settings;
+        let state = self.state.clone();
+        let options = [
+            (
+                "draft",
+                "Draft · up to 480 × 270",
+                cfg.quality == PreviewQuality::Draft,
+            ),
+            (
+                "balanced",
+                "Balanced · up to 800 × 450",
+                cfg.quality == PreviewQuality::Balanced,
+            ),
+            (
+                "high",
+                "High · up to 1280 × 720",
+                cfg.quality == PreviewQuality::High,
+            ),
+            ("five", "Playback · 5 fps", cfg.rate == PreviewRate::Five),
+            ("ten", "Playback · 10 fps", cfg.rate == PreviewRate::Ten),
+            (
+                "twenty",
+                "Playback · 20 fps",
+                cfg.rate == PreviewRate::Twenty,
+            ),
+            ("captions", "Show subtitles", !cfg.hide_captions),
+            ("stats", "Show preview resolution and rate", cfg.show_stats),
+        ]
+        .into_iter()
+        .map(|(id, name, on)| DropdownOption::simple(id, name, on))
+        .collect();
+        DropdownPopupWindow::open(
+            self.state.clone(),
+            DropdownRequest {
+                screen_origin: crate::dropdown_window::popup_at_pointer(w, pos),
+                width: 272.,
+                max_height: 320.,
+                searchable: false,
+                options,
+                on_select: Arc::new(move |id| {
+                    let mut s = state.lock();
+                    let cfg = &mut s.config.video_preview;
+                    match id.as_str() {
+                        "draft" => cfg.quality = PreviewQuality::Draft,
+                        "balanced" => cfg.quality = PreviewQuality::Balanced,
+                        "high" => cfg.quality = PreviewQuality::High,
+                        "five" => cfg.rate = PreviewRate::Five,
+                        "ten" => cfg.rate = PreviewRate::Ten,
+                        "twenty" => cfg.rate = PreviewRate::Twenty,
+                        "captions" => cfg.hide_captions = !cfg.hide_captions,
+                        "stats" => cfg.show_stats = !cfg.show_stats,
+                        _ => return,
+                    }
+                    s.mark_save_dirty();
+                    s.notify_ui();
+                }),
+            },
+            cx,
+        );
     }
 }
 #[cfg(test)]
@@ -412,14 +592,16 @@ mod tests {
             "color=c=red:s=160x90:d=0.5:r=20[a];color=c=blue:s=160x90:d=0.5:r=20[b];[a][b]concat=n=2:v=1:a=0",
             "-an","-c:v","mpeg4"]).arg(&path).output().unwrap();
         assert!(result.status.success());
-        let info = probe(&path).unwrap();
+        let info = probe(&path, Default::default()).unwrap();
         assert_eq!((info.width, info.height, info.duration), (800, 450, 1000));
+        let draft = probe(&path, super::PreviewQuality::Draft).unwrap();
+        assert_eq!((draft.width, draft.height), (480, 270));
         assert_eq!(st_audio::decode::probe_audio_streams(&path), Some(vec![]));
         let (tx, rx) = mpsc::channel();
         let output = Arc::new(Mutex::new(Output::default()));
         let sink = output.clone();
         let file = path.clone();
-        let worker = std::thread::spawn(move || decode(&file, rx, &sink));
+        let worker = std::thread::spawn(move || decode(&file, Default::default(), rx, &sink));
         for (index, red) in [(0, true), (1, true), (11, false), (0, true)] {
             tx.send(index).unwrap();
             let deadline = Instant::now() + Duration::from_secs(8);

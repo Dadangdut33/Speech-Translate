@@ -134,11 +134,11 @@ impl SubtitleEditorWindow {
     }
 
     pub(super) fn home_page(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
-        let (projects, title) = {
+        let (projects, title, importing, animated) = {
             let s = self.state.lock();
             (
                 s.media_projects.iter().take(6).cloned().collect::<Vec<_>>(),
-                s.editor.transcript.title.clone(),
+                s.editor.transcript.title.clone(), s.editor.importing, s.config.animations.enabled,
             )
         };
         div()
@@ -161,6 +161,12 @@ impl SubtitleEditorWindow {
                             .text_2xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Subtitle Editor"),
+                    )
+                    .when(importing, |el| {
+                        el.child(video::loading(t, "Reading subtitles…", animated))
+                    })
+                    .child(
+                        div().h(px(1.)).bg(t.border_subtle),
                     )
                     .child(
                         div().text_sm().text_color(t.text_secondary).child(
@@ -272,6 +278,14 @@ impl SubtitleEditorWindow {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            {
+                let mut s = st.lock();
+                if s.editor.transcript.id != expected || s.editor.importing {
+                    return;
+                }
+                s.editor.importing = true;
+                s.editor.changed();
+            }
             let tr = std::fs::read_to_string(&path).ok().and_then(|raw| {
                 match path.extension()?.to_str()?.to_lowercase().as_str() {
                     "json" => Transcript::from_json_compat(&raw).ok(),
@@ -283,6 +297,7 @@ impl SubtitleEditorWindow {
             if s.editor.transcript.id != expected {
                 return;
             }
+            s.editor.importing = false;
             let Some(tr) = tr else {
                 s.editor.message = "Unable to read subtitles.".into();
                 s.editor.changed();

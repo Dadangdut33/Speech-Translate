@@ -1623,8 +1623,35 @@ fn default_win_height() -> f32 {
     760.0
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoPreviewConfig {
+    pub quality: PreviewQuality,
+    pub rate: PreviewRate,
+    pub hide_captions: bool,
+    pub show_stats: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreviewQuality {
+    Draft,
+    #[default]
+    Balanced,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreviewRate {
+    Five,
+    Ten,
+    #[default]
+    Twenty,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub video_preview: VideoPreviewConfig,
     pub config_version: u32,
     pub theme: ThemeMode,
     pub accent_color_hex: String,
@@ -1752,6 +1779,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             config_version: 2,
+            video_preview: Default::default(),
             theme: ThemeMode::Dark,
             accent_color_hex: "#22D3EE".into(),
             enable_mica_backdrop: true,
