@@ -41,7 +41,50 @@ Download the [latest published release](https://github.com/Dadangdut33/Speech-Tr
 
 In **About**, select **Check for Updates** to see the latest release notes. Installed Windows builds offer **Download update** when GitHub provides a matching installer and SHA-256 digest. After verification, choose **Upgrade now** to run setup and restart the app. A subsequent check reuses the verified installer in the configured cache. On Linux, macOS, Windows portable builds or releases without a verifiable installer, choose **Open release page**. Stable builds skip prereleases.
 
-Maintainers can push a version tag such as `v2.1.0` or `v2.1.0-beta.1` to build the Windows x64 installer and portable Windows x64, Linux x64 and macOS ARM64 bundles. The release workflow creates a **draft** with generated notes and checksums. Review the notes and assets on GitHub before publishing.
+### Install with pipx or run with uvx
+
+Starting with the next v2 release, the [release notes](https://github.com/Dadangdut33/Speech-Translate/releases) include ready-to-copy commands for each platform. These use the wheel attached to that release. No Rust compiler or separate FFmpeg install is required. Python 3.9+ runs a small launcher for the native app.
+
+| System | Choose the wheel ending in |
+| --- | --- |
+| Windows x64 | `win_amd64.whl` |
+| Linux x64 with glibc | `linux_x86_64.whl` |
+| macOS 14+ on Apple silicon | `macosx_14_0_arm64.whl` |
+
+Copy the matching wheel link from the release, or download the wheel and use its local path. Replace `WHEEL_URL_OR_PATH` in one of the examples below.
+
+**Install once** with [pipx](https://pipx.pypa.io/stable/docs/).
+
+```sh
+pipx install "WHEEL_URL_OR_PATH"
+speech-translate
+stctl status
+```
+
+**Run on demand** with [uvx](https://docs.astral.sh/uv/guides/tools/).
+
+```sh
+uvx --from "WHEEL_URL_OR_PATH" speech-translate
+```
+
+For a persistent uv installation, use `uv tool install "WHEEL_URL_OR_PATH"`. To update, close the app and run the install command again with `--force` and the new wheel. For uvx, use the new release URL. The wheels are distributed on GitHub Releases.
+
+### Install from Git with Cargo
+
+With stable Rust and the [platform build dependencies](.github/workflows/release.yml) installed, [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-install.html) can build all three executables from the `v2` branch. Add Cargo’s bin directory to your PATH. For video preview, thumbnails and audio stream selection, make `ffmpeg` and `ffprobe` available on PATH.
+
+```sh
+cargo install --locked --git https://github.com/Dadangdut33/Speech-Translate.git --branch v2 st-app st-cli st-worker
+speech-translate
+```
+
+For a specific v2 release, replace `--branch v2` with the published tag, for example `--tag v2.1.0`. To uninstall, run `cargo uninstall st-app st-cli st-worker`.
+
+### Preparing a release
+
+1. Add a section at the top of [assets/changelog.txt](assets/changelog.txt) with a heading such as `[V2.1.0 Faster playback]` and one dash-prefixed bullet per user-visible change. Keep the workspace version and lockfile in sync for Cargo installs. Match the tag exactly, including prerelease suffixes. The app embeds this file for offline viewing and ships a copy in the assets folder.
+2. Push the corresponding tag, such as `v2.1.0` or `v2.1.0-beta.1`. The [release workflow](.github/workflows/release.yml) builds the Windows installer, portable archives and platform wheels.
+3. Review the **draft** before publishing. The [generator](scripts/generate_release_notes.py) uses the matching changelog section, or recent feature and fix summaries if it is missing. It adds a comparison link, installation commands, download sizes and SHA-256 checksums. The draft also includes the full changelog.
 
 ## Workspace Structure
 
