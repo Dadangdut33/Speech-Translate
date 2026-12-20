@@ -414,6 +414,7 @@ impl SpeechTranslateApp {
                                 for ev in events {
                                     match ev {
                                         UiEvent::Refresh => {}
+                                        UiEvent::CapturePressed(mode) => this.request_capture(mode, cx),
                                         UiEvent::RecordToggle => this.toggle_live_recording(cx),
                                         UiEvent::RecordPauseToggle => this.toggle_live_pause(cx),
                                         UiEvent::ToggleMonitor => this.toggle_audio_monitor(cx),
@@ -1509,8 +1510,8 @@ impl SpeechTranslateApp {
                     s.config.target_language = task.target_language.clone();
                 }
             }
-            if task.override_capture {
-                s.config.capture_mode = if task.capture_source == "speaker" {
+            if task.override_capture && !s.is_recording {
+                s.config.capture_mode = if task.capture_source == "both" { AudioCaptureMode::Both } else if task.capture_source == "speaker" {
                     AudioCaptureMode::SystemLoopback
                 } else {
                     AudioCaptureMode::Microphone
@@ -1591,14 +1592,14 @@ impl SpeechTranslateApp {
                     s.save_all();
                 }
                 CustomTaskStep::StartMicCapture => {
-                    self.state.lock().config.capture_mode = AudioCaptureMode::Microphone;
                     if !self.state.lock().is_recording {
+                        self.state.lock().config.capture_mode = AudioCaptureMode::Microphone;
                         self.toggle_live_recording(cx);
                     }
                 }
                 CustomTaskStep::StartSpeakerCapture => {
-                    self.state.lock().config.capture_mode = AudioCaptureMode::SystemLoopback;
                     if !self.state.lock().is_recording {
+                        self.state.lock().config.capture_mode = AudioCaptureMode::SystemLoopback;
                         self.toggle_live_recording(cx);
                     }
                 }
@@ -1737,9 +1738,11 @@ impl SpeechTranslateApp {
             }
             HotkeyAction::SwitchInputMode => {
                 let mut s = self.state.lock();
+                if s.is_recording { return; }
                 let next = match s.config.capture_mode {
                     AudioCaptureMode::Microphone => AudioCaptureMode::SystemLoopback,
-                    AudioCaptureMode::SystemLoopback => AudioCaptureMode::Microphone,
+                    AudioCaptureMode::SystemLoopback => AudioCaptureMode::Both,
+                    AudioCaptureMode::Both => AudioCaptureMode::Microphone,
                 };
                 s.config.capture_mode = next;
                 s.save_all();
@@ -1810,14 +1813,14 @@ impl SpeechTranslateApp {
             }
         }
 
-        let (mode, pref_dev, vad_cfg, pp_cfg) = {
+        let (mode, pref_dev, loopback, vad_cfg, pp_cfg) = {
             let s = self.state.lock();
             let (mode, dev) = if let Some((ov_mode, ref ov_dev)) = s.meter_source_override {
                 (ov_mode, Some(ov_dev.clone()))
             } else {
                 let m = s.config.capture_mode;
                 let d = match m {
-                    AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
+                    AudioCaptureMode::Both | AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
                     AudioCaptureMode::SystemLoopback => {
                         s.config.audio.preferred_loopback_device.clone()
                     }
@@ -1826,10 +1829,10 @@ impl SpeechTranslateApp {
             };
             let asr = s.profiles.active_asr();
             let vad_cfg = asr.preprocessing.to_live_vad_config(s.effective_vad());
-            (mode, dev, vad_cfg, asr.preprocessing.clone())
+            (mode, dev, s.config.audio.preferred_loopback_device.clone(), vad_cfg, asr.preprocessing.clone())
         };
 
-        match AudioCaptureHandle::start_monitor(mode, pref_dev.as_deref(), vad_cfg, pp_cfg) {
+        match AudioCaptureHandle::start_monitor(mode, pref_dev.as_deref(), loopback.as_deref(), vad_cfg, pp_cfg) {
             Ok(handle) => {
                 let mut s = self.state.lock();
                 s.monitor_handle = Some(handle);
@@ -1842,6 +1845,15 @@ impl SpeechTranslateApp {
             }
         }
         cx.notify();
+    }
+
+    pub fn request_capture(&mut self, mode: AudioCaptureMode, cx: &mut Context<Self>) {
+        {
+            let mut s = self.state.lock();
+            if s.is_recording && s.config.capture_mode != mode { return; }
+            s.config.capture_mode = mode;
+        }
+        self.toggle_live_recording(cx);
     }
 
     pub fn toggle_live_recording(&mut self, cx: &mut Context<Self>) {
@@ -1869,7 +1881,7 @@ impl SpeechTranslateApp {
             return;
         }
 
-        let (mode, pref_dev, vad_cfg, pp_cfg, stream_on, stream_ms, rt, asr_label, asr_model_id, asr_model_path, prefer_gpu, cpu_threads, rt_dir, rt_mode, diar_cfg, reset_gen_arc) = {
+        let (mode, pref_dev, loopback, vad_cfg, pp_cfg, stream_on, stream_ms, rt, asr_label, asr_model_id, asr_model_path, prefer_gpu, cpu_threads, rt_dir, rt_mode, diar_cfg, reset_gen_arc) = {
             let s = self.state.lock();
             let mode = s.config.capture_mode;
             if let Some(reason) = s.capture_readiness_reason(mode) {
@@ -1879,7 +1891,7 @@ impl SpeechTranslateApp {
                 return;
             }
             let dev = match mode {
-                AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
+                AudioCaptureMode::Both | AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
                 AudioCaptureMode::SystemLoopback => s.config.audio.preferred_loopback_device.clone(),
             };
             let asr = s.profiles.active_asr();
@@ -1897,6 +1909,7 @@ impl SpeechTranslateApp {
             (
                 mode,
                 dev,
+                s.config.audio.preferred_loopback_device.clone(),
                 vad_cfg,
                 pp_cfg,
                 s.config.true_live_streaming,
@@ -1927,6 +1940,7 @@ impl SpeechTranslateApp {
         match AudioCaptureHandle::start(
             mode,
             pref_dev.as_deref(),
+            loopback.as_deref(),
             vad_cfg,
             pp_cfg,
             stream_on,
@@ -1953,10 +1967,13 @@ impl SpeechTranslateApp {
                     let kind = match mode {
                         AudioCaptureMode::Microphone => "live_mic",
                         AudioCaptureMode::SystemLoopback => "live_speaker",
+                        AudioCaptureMode::Both => "live_both",
                     };
                     let title = format!(
                         "{} · {}",
-                        if mode == AudioCaptureMode::Microphone {
+                        if mode == AudioCaptureMode::Both {
+                            "Mic + Speaker"
+                        } else if mode == AudioCaptureMode::Microphone {
                             "Live Mic"
                         } else {
                             "System Audio"

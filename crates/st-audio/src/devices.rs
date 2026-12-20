@@ -32,11 +32,7 @@ pub fn list_audio_devices() -> Vec<AudioDeviceInfo> {
         for dev in inputs {
             let name = dev.to_string();
             let cfg = dev.default_input_config().ok();
-            let lower = name.to_lowercase();
-            let is_monitor = lower.contains("monitor")
-                || lower.contains("loopback")
-                || lower.contains("blackhole")
-                || lower.contains("stereo mix");
+            let is_monitor = is_monitor(&name);
             let kind = if is_monitor {
                 AudioDeviceKind::SystemLoopback
             } else {
@@ -82,4 +78,11 @@ pub fn list_audio_devices() -> Vec<AudioDeviceInfo> {
     }
 
     devices
+}
+
+pub(crate) fn is_monitor(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    ["monitor", "loopback", "blackhole", "stereo mix"]
+        .iter()
+        .any(|word| lower.contains(word))
 }

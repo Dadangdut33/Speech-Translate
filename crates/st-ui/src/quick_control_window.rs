@@ -129,6 +129,7 @@ impl Render for QuickControlWindow {
             let src = active_handle
                 .map(|h| h.device_name.clone())
                 .unwrap_or_else(|| match s.config.capture_mode {
+                    AudioCaptureMode::Both => "Mic + Speaker".into(),
                     AudioCaptureMode::Microphone => s
                         .config
                         .audio
@@ -167,6 +168,7 @@ impl Render for QuickControlWindow {
         }
 
         let t = FluentTheme::from_mode(theme_mode);
+        let [mic_guard, spk_guard, both_guard] = self.state.lock().capture_guards();
         let is_active = is_recording || is_monitoring;
         let (status_lbl, status_col) = audio_signal_status(
             metrics.rms_db,
@@ -180,7 +182,9 @@ impl Render for QuickControlWindow {
             "Paused".to_string()
         } else if is_recording {
             live_stage.unwrap_or_else(|| {
-                if capture_mode == AudioCaptureMode::Microphone {
+                if capture_mode == AudioCaptureMode::Both {
+                    "Listening · Mic + Speaker".into()
+                } else if capture_mode == AudioCaptureMode::Microphone {
                     "Listening · Mic".into()
                 } else {
                     "Listening · Speaker".into()
@@ -385,41 +389,27 @@ impl Render for QuickControlWindow {
                             .items_center()
                             .gap(px(5.0))
                             .child(guarded_icon_btn(
-                                t,
-                                "qc-mic",
-                                "mic",
+                                t, "qc-mic", "mic",
                                 is_recording && capture_mode == AudioCaptureMode::Microphone,
-                                ActionGuard::ready(
-                                    if is_recording && capture_mode == AudioCaptureMode::Microphone {
-                                        "Stop Microphone capture"
-                                    } else {
-                                        "Start Microphone capture"
-                                    },
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.capture_mode = AudioCaptureMode::Microphone;
-                                    let _ = s.ui_tx.send(UiEvent::RecordToggle);
-                                    cx.notify();
+                                mic_guard,
+                                cx.listener(|this, _, _, _| {
+                                    let _ = this.state.lock().ui_tx.send(UiEvent::CapturePressed(AudioCaptureMode::Microphone));
                                 }),
                             ))
                             .child(guarded_icon_btn(
-                                t,
-                                "qc-spk",
-                                "speaker",
+                                t, "qc-spk", "speaker",
                                 is_recording && capture_mode == AudioCaptureMode::SystemLoopback,
-                                ActionGuard::ready(
-                                    if is_recording && capture_mode == AudioCaptureMode::SystemLoopback {
-                                        "Stop System Audio capture"
-                                    } else {
-                                        "Start System Audio capture"
-                                    },
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.capture_mode = AudioCaptureMode::SystemLoopback;
-                                    let _ = s.ui_tx.send(UiEvent::RecordToggle);
-                                    cx.notify();
+                                spk_guard,
+                                cx.listener(|this, _, _, _| {
+                                    let _ = this.state.lock().ui_tx.send(UiEvent::CapturePressed(AudioCaptureMode::SystemLoopback));
+                                }),
+                            ))
+                            .child(guarded_icon_btn(
+                                t, "qc-both", "mic-speaker",
+                                is_recording && capture_mode == AudioCaptureMode::Both,
+                                both_guard,
+                                cx.listener(|this, _, _, _| {
+                                    let _ = this.state.lock().ui_tx.send(UiEvent::CapturePressed(AudioCaptureMode::Both));
                                 }),
                             ))
                             .child(guarded_icon_btn(

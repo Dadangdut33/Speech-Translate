@@ -73,7 +73,7 @@ pub struct CapturedSegment {
 /// allocations and ZERO mutex locks, pushing mono samples into a lock-free `rtrb` ring
 /// buffer drained by a dedicated worker thread.
 pub struct AudioCaptureHandle {
-    _stream: Stream,
+    _streams: Vec<Stream>,
     running: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     monitor_only: bool,
@@ -89,6 +89,7 @@ impl AudioCaptureHandle {
     pub fn start(
         mode: AudioCaptureMode,
         preferred_device_name: Option<&str>,
+        loopback: Option<&str>,
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
         streaming_enabled: bool,
@@ -97,6 +98,7 @@ impl AudioCaptureHandle {
         Self::start_inner(
             mode,
             preferred_device_name,
+            loopback,
             vad_cfg,
             preprocess_cfg,
             streaming_enabled,
@@ -110,12 +112,14 @@ impl AudioCaptureHandle {
     pub fn start_monitor(
         mode: AudioCaptureMode,
         preferred_device_name: Option<&str>,
+        loopback: Option<&str>,
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
     ) -> Result<Self, CaptureError> {
         let (handle, _rx) = Self::start_inner(
             mode,
             preferred_device_name,
+            loopback,
             vad_cfg,
             preprocess_cfg,
             false,
@@ -128,31 +132,43 @@ impl AudioCaptureHandle {
     fn start_inner(
         mode: AudioCaptureMode,
         preferred_device_name: Option<&str>,
+        loopback: Option<&str>,
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
         streaming_enabled: bool,
         streaming_interval_ms: u32,
         monitor_only: bool,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
-        let host = cpal::default_host();
-        let (device, supported_config) = select_device_and_config(&host, mode, preferred_device_name)?;
-        let device_name = device.to_string();
-
-        let sample_format = supported_config.sample_format();
-        let stream_config: StreamConfig = supported_config.into();
-        let in_sr = stream_config.sample_rate;
-        let in_ch = (stream_config.channels as usize).max(1);
-
+        let mixed = mode == AudioCaptureMode::Both;
+        let first = if mixed {
+            AudioCaptureMode::Microphone
+        } else {
+            mode
+        };
+        let (stream, mut source, mut device_name, channels) =
+            open_source(first, preferred_device_name)?;
+        let mut streams = vec![stream];
+        let mut second = if mixed {
+            let (other, speaker, name, _) =
+                open_source(AudioCaptureMode::SystemLoopback, loopback)?;
+            streams.push(other);
+            device_name = format!("{device_name} + {name}");
+            Some(speaker)
+        } else {
+            None
+        };
+        // Do not launch the worker until both endpoints have started successfully.
+        for stream in &streams {
+            stream
+                .play()
+                .map_err(|e| CaptureError::PlayStream(e.to_string()))?;
+        }
         let metrics = Arc::new(Mutex::new(AudioCaptureMetrics {
             is_monitoring: monitor_only,
-            device_sample_rate: in_sr,
-            device_channels: stream_config.channels,
+            device_sample_rate: source.rate,
+            device_channels: channels,
             ..Default::default()
         }));
-
-        // Lock-free SPSC ring buffer holding ~4 seconds of mono samples at device sample rate.
-        let capacity = (in_sr as usize * 4).max(16_384);
-        let (mut producer, mut consumer) = RingBuffer::<f32>::new(capacity);
 
         let (segment_tx, segment_rx) = mpsc::unbounded_channel();
         let running = Arc::new(AtomicBool::new(true));
@@ -200,17 +216,13 @@ impl AudioCaptureHandle {
                     }
                     was_paused = is_paused;
 
-                    let available = consumer.slots();
-                    if available > 0 {
-                        raw_buf.clear();
-                        let take = available.min(8192);
-                        if let Ok(chunk) = consumer.read_chunk(take) {
-                            let (s1, s2) = chunk.as_slices();
-                            raw_buf.extend_from_slice(s1);
-                            raw_buf.extend_from_slice(s2);
-                            chunk.commit_all();
-                        }
-                        let mut pcm_16k = linear_resample(&raw_buf, in_sr, TARGET_SAMPLE_RATE);
+                    let pcm = if let Some(speaker) = second.as_mut() {
+                        mixed_frame(&mut source, speaker, &mut raw_buf)
+                    } else {
+                        let n = source.consumer.slots().min(8192);
+                        (n > 0).then(|| source.read(n, &mut raw_buf))
+                    };
+                    if let Some(mut pcm_16k) = pcm {
                         let pp = preprocessor.process_in_place(&mut pcm_16k);
                         if !is_paused && !monitor_only {
                             let (vad_res, emitted) = segmenter.push_samples(&pcm_16k);
@@ -294,77 +306,9 @@ impl AudioCaptureHandle {
             })
             .map_err(|e| CaptureError::BuildStream(e.to_string()))?;
 
-        let inv_ch = 1.0 / in_ch as f32;
-        let err_fn = |err| tracing::error!("Audio capture stream error: {err}");
-
-        // Zero-allocation, lock-free real-time audio callbacks!
-        let stream = match sample_format {
-            SampleFormat::F32 => device
-                .build_input_stream(
-                    stream_config,
-                    move |data: &[f32], _| {
-                        for frame in data.chunks_exact(in_ch) {
-                            let mut sum = 0.0f32;
-                            for &s in frame {
-                                sum += s;
-                            }
-                            let _ = producer.push(sum * inv_ch);
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-                .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
-            SampleFormat::I16 => device
-                .build_input_stream(
-                    stream_config,
-                    move |data: &[i16], _| {
-                        let scale = inv_ch / i16::MAX as f32;
-                        for frame in data.chunks_exact(in_ch) {
-                            let mut sum = 0.0f32;
-                            for &s in frame {
-                                sum += s as f32;
-                            }
-                            let _ = producer.push(sum * scale);
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-                .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
-            SampleFormat::U16 => device
-                .build_input_stream(
-                    stream_config,
-                    move |data: &[u16], _| {
-                        let scale = inv_ch / 32768.0;
-                        for frame in data.chunks_exact(in_ch) {
-                            let mut sum = 0.0f32;
-                            for &s in frame {
-                                sum += s as f32 - 32768.0;
-                            }
-                            let _ = producer.push(sum * scale);
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-                .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
-            other => {
-                running.store(false, Ordering::Relaxed);
-                let _ = worker.join();
-                return Err(CaptureError::StreamConfig(format!(
-                    "Unsupported sample format {other:?}"
-                )));
-            }
-        };
-
-        stream
-            .play()
-            .map_err(|e| CaptureError::PlayStream(e.to_string()))?;
-
         Ok((
             Self {
-                _stream: stream,
+                _streams: streams,
                 running,
                 paused,
                 monitor_only,
@@ -396,7 +340,11 @@ impl AudioCaptureHandle {
         self.monitor_only
     }
 
-    pub fn update_preprocessing(&self, preprocess_cfg: VoicePreprocessingConfig, vad_cfg: VadConfig) {
+    pub fn update_preprocessing(
+        &self,
+        preprocess_cfg: VoicePreprocessingConfig,
+        vad_cfg: VadConfig,
+    ) {
         *self.live_cfg.lock() = Some((preprocess_cfg, vad_cfg));
     }
 
@@ -414,19 +362,168 @@ impl Drop for AudioCaptureHandle {
     }
 }
 
+struct Source {
+    rate: u32,
+    consumer: rtrb::Consumer<f32>,
+}
+
+impl Source {
+    fn read(&mut self, n: usize, scratch: &mut Vec<f32>) -> Vec<f32> {
+        scratch.clear();
+        if let Ok(chunk) = self.consumer.read_chunk(n) {
+            let (a, b) = chunk.as_slices();
+            scratch.extend_from_slice(a);
+            scratch.extend_from_slice(b);
+            chunk.commit_all();
+        }
+        linear_resample(scratch, self.rate, TARGET_SAMPLE_RATE)
+    }
+
+    fn frame_len(&self) -> usize {
+        (self.rate as usize / 100).max(1)
+    }
+}
+
+// Allow callback jitter, but keep the clock running when a loopback device
+// suspends callbacks during silence. Resample before mixing so two hardware
+// clocks feed one VAD, one set of timestamps and one recognition queue.
+fn mixed_frame(mic: &mut Source, speaker: &mut Source, scratch: &mut Vec<f32>) -> Option<Vec<f32>> {
+    let (m, s) = (mic.frame_len(), speaker.frame_len());
+    let (a, b) = (mic.consumer.slots(), speaker.consumer.slots());
+    if (a < m || b < s) && a < 5 * m && b < 5 * s {
+        return None;
+    }
+    let mut pcm = mic.read(m.min(a), scratch);
+    let other = speaker.read(s.min(b), scratch);
+    pcm.resize(TARGET_SAMPLE_RATE as usize / 100, 0.);
+    for (i, v) in pcm.iter_mut().enumerate() {
+        *v = ((*v + other.get(i).copied().unwrap_or_default()) * std::f32::consts::FRAC_1_SQRT_2)
+            .clamp(-1., 1.);
+    }
+    Some(pcm)
+}
+
+fn open_source(
+    mode: AudioCaptureMode,
+    preferred_device_name: Option<&str>,
+) -> Result<(Stream, Source, String, u16), CaptureError> {
+    let host = cpal::default_host();
+    let (device, supported_config) = select_device_and_config(&host, mode, preferred_device_name)?;
+    let device_name = device.to_string();
+
+    let sample_format = supported_config.sample_format();
+    let stream_config: StreamConfig = supported_config.into();
+    let in_sr = stream_config.sample_rate;
+    let in_ch = (stream_config.channels as usize).max(1);
+
+    let channels = stream_config.channels;
+    // Lock-free SPSC ring buffer holding ~4 seconds of mono samples at device sample rate.
+    let capacity = (in_sr as usize * 4).max(16_384);
+    let (mut producer, consumer) = RingBuffer::<f32>::new(capacity);
+
+    let inv_ch = 1.0 / in_ch as f32;
+    let err_fn = |err| tracing::error!("Audio capture stream error: {err}");
+
+    // Zero-allocation, lock-free real-time audio callbacks!
+    let stream = match sample_format {
+        SampleFormat::F32 => device
+            .build_input_stream(
+                stream_config,
+                move |data: &[f32], _| {
+                    for frame in data.chunks_exact(in_ch) {
+                        let mut sum = 0.0f32;
+                        for &s in frame {
+                            sum += s;
+                        }
+                        let _ = producer.push(sum * inv_ch);
+                    }
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
+        SampleFormat::I16 => device
+            .build_input_stream(
+                stream_config,
+                move |data: &[i16], _| {
+                    let scale = inv_ch / i16::MAX as f32;
+                    for frame in data.chunks_exact(in_ch) {
+                        let mut sum = 0.0f32;
+                        for &s in frame {
+                            sum += s as f32;
+                        }
+                        let _ = producer.push(sum * scale);
+                    }
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
+        SampleFormat::U16 => device
+            .build_input_stream(
+                stream_config,
+                move |data: &[u16], _| {
+                    let scale = inv_ch / 32768.0;
+                    for frame in data.chunks_exact(in_ch) {
+                        let mut sum = 0.0f32;
+                        for &s in frame {
+                            sum += s as f32 - 32768.0;
+                        }
+                        let _ = producer.push(sum * scale);
+                    }
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| CaptureError::BuildStream(e.to_string()))?,
+        other => {
+            return Err(CaptureError::StreamConfig(format!(
+                "Unsupported sample format {other:?}"
+            )));
+        }
+    };
+
+    Ok((
+        stream,
+        Source {
+            rate: in_sr,
+            consumer,
+        },
+        device_name,
+        channels,
+    ))
+}
+
 fn select_device_and_config(
     host: &cpal::Host,
     mode: AudioCaptureMode,
     preferred: Option<&str>,
 ) -> Result<(cpal::Device, cpal::SupportedStreamConfig), CaptureError> {
-    let clean_pref = preferred.map(|s| s.trim_end_matches(" (WASAPI Loopback)"));
+    let clean_pref = preferred.map(|s| {
+        s.strip_prefix("Microphone:")
+            .or_else(|| s.strip_prefix("SystemLoopback:"))
+            .unwrap_or(s)
+            .trim_end_matches(" (WASAPI Loopback)")
+    });
 
     match mode {
+        AudioCaptureMode::Both => Err(CaptureError::NoDevice(mode)),
         AudioCaptureMode::Microphone => {
-            let dev = clean_pref
-                .and_then(|name| host.input_devices().ok()?.find(|d| d.to_string() == name))
-                .or_else(|| host.default_input_device())
-                .ok_or(CaptureError::NoDevice(mode))?;
+            let dev = match clean_pref {
+                Some(name) => host
+                    .input_devices()
+                    .ok()
+                    .and_then(|mut ds| ds.find(|d| d.to_string() == name)),
+                None => host
+                    .default_input_device()
+                    .filter(|d| !crate::devices::is_monitor(&d.to_string()))
+                    .or_else(|| {
+                        host.input_devices()
+                            .ok()?
+                            .find(|d| !crate::devices::is_monitor(&d.to_string()))
+                    }),
+            }
+            .ok_or(CaptureError::NoDevice(mode))?;
             let cfg = dev
                 .default_input_config()
                 .map_err(|e| CaptureError::StreamConfig(e.to_string()))?;
@@ -435,10 +532,27 @@ fn select_device_and_config(
         AudioCaptureMode::SystemLoopback => {
             #[cfg(target_os = "windows")]
             {
-                let dev = clean_pref
-                    .and_then(|name| host.output_devices().ok()?.find(|d| d.to_string() == name))
-                    .or_else(|| host.default_output_device())
-                    .ok_or(CaptureError::NoDevice(mode))?;
+                if let Some(name) = clean_pref
+                    && !preferred.is_some_and(|n| n.ends_with(" (WASAPI Loopback)"))
+                    && crate::devices::is_monitor(name)
+                    && let Some(dev) = host
+                        .input_devices()
+                        .ok()
+                        .and_then(|mut ds| ds.find(|d| d.to_string() == name))
+                {
+                    let cfg = dev
+                        .default_input_config()
+                        .map_err(|e| CaptureError::StreamConfig(e.to_string()))?;
+                    return Ok((dev, cfg));
+                }
+                let dev = match clean_pref {
+                    Some(name) => host
+                        .output_devices()
+                        .ok()
+                        .and_then(|mut ds| ds.find(|d| d.to_string() == name)),
+                    None => host.default_output_device(),
+                }
+                .ok_or(CaptureError::NoDevice(mode))?;
                 let cfg = dev
                     .default_output_config()
                     .map_err(|e| CaptureError::StreamConfig(e.to_string()))?;
@@ -446,17 +560,16 @@ fn select_device_and_config(
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let dev = clean_pref
-                    .and_then(|name| host.input_devices().ok()?.find(|d| d.to_string() == name))
-                    .or_else(|| {
-                        host.input_devices().ok()?.find(|d| {
-                            let l = d.to_string().to_lowercase();
-                            l.contains("monitor")
-                                || l.contains("loopback")
-                                || l.contains("blackhole")
+                let dev = host
+                    .input_devices()
+                    .ok()
+                    .and_then(|mut inputs| {
+                        inputs.find(|d| {
+                            let name = d.to_string();
+                            clean_pref.is_none_or(|p| p == name)
+                                && crate::devices::is_monitor(&name)
                         })
                     })
-                    .or_else(|| host.default_input_device())
                     .ok_or(CaptureError::NoDevice(mode))?;
                 let cfg = dev
                     .default_input_config()
@@ -483,4 +596,37 @@ pub fn linear_resample(samples: &[f32], in_sr: u32, out_sr: u32) -> Vec<f32> {
         out.push(a + (b - a) * frac);
     }
     out
+}
+
+#[cfg(test)]
+mod mixer_tests {
+    use super::*;
+    fn source(rate: u32, n: usize, value: f32) -> Source {
+        let (mut tx, consumer) = RingBuffer::new(4096);
+        for _ in 0..n {
+            tx.push(value).unwrap();
+        }
+        Source { rate, consumer }
+    }
+
+    #[test]
+    fn different_rates_share_a_clock_and_limit_peaks() {
+        let mut mic = source(44100, 882, 0.75);
+        let mut spk = source(48000, 960, 0.75);
+        for _ in 0..2 {
+            let pcm = mixed_frame(&mut mic, &mut spk, &mut vec![]).unwrap();
+            assert_eq!(pcm.len(), 160);
+            assert!(pcm.iter().all(|v| *v == 1.0));
+        }
+        assert_eq!((mic.consumer.slots(), spk.consumer.slots()), (0, 0));
+    }
+
+    #[test]
+    fn silent_loopback_does_not_stall_or_duplicate_mic() {
+        let mut mic = source(48000, 2400, 0.5);
+        let mut spk = source(44100, 0, 0.);
+        let pcm = mixed_frame(&mut mic, &mut spk, &mut vec![]).unwrap();
+        assert!(pcm.iter().all(|v| (0.35..0.36).contains(v)));
+        assert!(mixed_frame(&mut mic, &mut spk, &mut vec![]).is_none());
+    }
 }

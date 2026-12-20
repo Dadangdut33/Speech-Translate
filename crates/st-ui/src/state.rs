@@ -317,6 +317,7 @@ pub enum UiEvent {
     Refresh,
     RecordStart,
     RecordStop,
+    CapturePressed(st_core::AudioCaptureMode),
     RecordToggle,
     RecordPauseToggle,
     ToggleMonitor,
@@ -979,6 +980,14 @@ impl AppState {
         use st_audio::AudioDeviceKind;
 
         let (kind, selected, default_label, icon) = match mode {
+            st_core::AudioCaptureMode::Both => {
+                let (_, mut mic) = self.audio_device_dropdown(st_core::AudioCaptureMode::Microphone);
+                let (_, mut speaker) = self.audio_device_dropdown(st_core::AudioCaptureMode::SystemLoopback);
+                for option in &mut mic { option.id.insert_str(0, "mic:"); }
+                for option in &mut speaker { option.id.insert_str(0, "speaker:"); }
+                mic.extend(speaker);
+                return ("Mic + Speaker".into(), mic);
+            }
             st_core::AudioCaptureMode::Microphone => (
                 AudioDeviceKind::Microphone,
                 self.config.audio.preferred_mic_device.as_deref(),
@@ -1021,6 +1030,14 @@ impl AppState {
             Some(value.to_string())
         };
         match mode {
+            st_core::AudioCaptureMode::Both => {
+                if let Some(name) = value.strip_prefix("mic:") {
+                    self.set_preferred_audio_device(st_core::AudioCaptureMode::Microphone, name);
+                } else if let Some(name) = value.strip_prefix("speaker:") {
+                    self.set_preferred_audio_device(st_core::AudioCaptureMode::SystemLoopback, name);
+                }
+                return;
+            }
             st_core::AudioCaptureMode::Microphone => {
                 self.config.audio.preferred_mic_device = val;
             }
@@ -2009,22 +2026,40 @@ impl AppState {
         None
     }
 
+    pub fn capture_guards(&self) -> [crate::fluent::ActionGuard; 3] {
+        use crate::fluent::ActionGuard;
+        use st_core::AudioCaptureMode as Mode;
+        [
+            (Mode::Microphone, "Transcribe microphone", "Stop microphone capture"),
+            (Mode::SystemLoopback, "Transcribe system audio", "Stop system audio capture"),
+            (Mode::Both, "Transcribe microphone and speaker together", "Stop both inputs"),
+        ].map(|(mode, start, stop)| {
+            if self.is_recording {
+                if self.config.capture_mode == mode { ActionGuard::ready(stop) }
+                else { ActionGuard::disabled("Stop the current recording before switching sources") }
+            } else if let Some(reason) = self.capture_readiness_reason(mode) {
+                ActionGuard::disabled(reason)
+            } else {
+                ActionGuard::ready(start)
+            }
+        })
+    }
+
     pub fn capture_readiness_reason(&self, mode: st_core::AudioCaptureMode) -> Option<String> {
         if let Some(asr_reason) = self.asr_readiness_reason() {
             return Some(asr_reason);
         }
-        let has_dev = match mode {
-            st_core::AudioCaptureMode::Microphone => self
-                .audio_devices
-                .iter()
-                .any(|d| d.kind == st_audio::AudioDeviceKind::Microphone),
-            st_core::AudioCaptureMode::SystemLoopback => self.audio_devices.iter().any(|d| {
-                d.kind == st_audio::AudioDeviceKind::SystemLoopback
-                    || d.kind == st_audio::AudioDeviceKind::Output
-            }),
-        };
-        if !has_dev {
-            return Some(format!("No audio device detected for {mode:?}. Click Refresh to rescan."));
+        use st_core::AudioCaptureMode as Mode;
+        use st_audio::AudioDeviceKind as Kind;
+        let available = |kind, preferred: Option<&str>| self.audio_devices.iter().any(|d| {
+            d.kind == kind && preferred.is_none_or(|p| p == d.name || p == d.id)
+        });
+        let cfg = &self.config.audio;
+        if mode != Mode::SystemLoopback && !available(Kind::Microphone, cfg.preferred_mic_device.as_deref()) {
+            return Some("Select an available microphone or refresh devices.".into());
+        }
+        if mode != Mode::Microphone && !available(Kind::SystemLoopback, cfg.preferred_loopback_device.as_deref()) {
+            return Some("Select a speaker loopback or monitor input and refresh devices.".into());
         }
         None
     }

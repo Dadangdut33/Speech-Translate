@@ -69,8 +69,7 @@ pub fn render_transcribe_page(
         diarize_overridden,
         any_rt_override,
         split_ratio,
-        mic_reason,
-        spk_reason,
+        capture_guards,
         metrics,
         meter_source_name,
         meter_src_opts,
@@ -93,6 +92,7 @@ pub fn render_transcribe_page(
                     name.clone()
                 } else {
                     match s.config.capture_mode {
+                        AudioCaptureMode::Both => "Mic + Speaker".into(),
                         AudioCaptureMode::Microphone => s
                             .config
                             .audio
@@ -192,8 +192,7 @@ pub fn render_transcribe_page(
             s.runtime_asr_overrides.enable_diarization.is_some(),
             s.runtime_asr_overrides.has_any(),
             s.config.transcribe_split_ratio.clamp(0.20, 0.80),
-            s.capture_readiness_reason(AudioCaptureMode::Microphone),
-            s.capture_readiness_reason(AudioCaptureMode::SystemLoopback),
+            s.capture_guards(),
             m,
             meter_src,
             meter_opts,
@@ -266,21 +265,7 @@ pub fn render_transcribe_page(
     let tgt_count = tgt_opts.len();
 
     // ---- Action Guards ----
-    let mic_guard = if is_recording && capture_mode == AudioCaptureMode::Microphone {
-        ActionGuard::ready("Stop Microphone capture")
-    } else if let Some(reason) = mic_reason {
-        ActionGuard::disabled(reason)
-    } else {
-        ActionGuard::ready("Start live Microphone transcription")
-    };
-
-    let spk_guard = if is_recording && capture_mode == AudioCaptureMode::SystemLoopback {
-        ActionGuard::ready("Stop System Audio capture")
-    } else if let Some(reason) = spk_reason {
-        ActionGuard::disabled(reason)
-    } else {
-        ActionGuard::ready("Start live System Audio transcription")
-    };
+    let [mic_guard, spk_guard, both_guard] = capture_guards;
 
     let clear_guard = ActionGuard::check(
         !segments.is_empty() || partial_text.is_some(),
@@ -1019,8 +1004,7 @@ pub fn render_transcribe_page(
                     is_recording && capture_mode == AudioCaptureMode::Microphone,
                     mic_guard,
                     cx.listener(|this, _, _, cx| {
-                        this.state.lock().config.capture_mode = AudioCaptureMode::Microphone;
-                        this.toggle_live_recording(cx);
+                        this.request_capture(AudioCaptureMode::Microphone, cx);
                     }),
                 ))
                 .child(guarded_icon_btn(
@@ -1030,10 +1014,14 @@ pub fn render_transcribe_page(
                     is_recording && capture_mode == AudioCaptureMode::SystemLoopback,
                     spk_guard,
                     cx.listener(|this, _, _, cx| {
-                        this.state.lock().config.capture_mode = AudioCaptureMode::SystemLoopback;
-                        this.toggle_live_recording(cx);
+                        this.request_capture(AudioCaptureMode::SystemLoopback, cx);
                     }),
                 ))
+                .child(guarded_btn(t, "tb-both", is_recording && capture_mode == AudioCaptureMode::Both,
+                    both_guard, cx.listener(|this, _, _, cx| this.request_capture(AudioCaptureMode::Both, cx)))
+                    .h(px(32.)).flex_shrink_0().gap(px(5.))
+                    .child(fluent_icon("mic-speaker", 16., if is_recording && capture_mode == AudioCaptureMode::Both { t.accent_text } else { t.text_primary }))
+                    .child(if is_recording && capture_mode == AudioCaptureMode::Both { "Stop" } else { "Both" }))
                 .child(guarded_icon_btn(
                     t,
                     "tb-pause",
@@ -1262,7 +1250,7 @@ pub fn render_transcribe_page(
                                     fluent_icon(
                                         "mic",
                                         13.0,
-                                        if capture_mode == AudioCaptureMode::Microphone {
+                                        if matches!(capture_mode, AudioCaptureMode::Microphone | AudioCaptureMode::Both) {
                                             t.accent
                                         } else {
                                             t.text_secondary
@@ -1318,7 +1306,7 @@ pub fn render_transcribe_page(
                                     fluent_icon(
                                         "speaker",
                                         13.0,
-                                        if capture_mode == AudioCaptureMode::SystemLoopback {
+                                        if matches!(capture_mode, AudioCaptureMode::SystemLoopback | AudioCaptureMode::Both) {
                                             t.accent
                                         } else {
                                             t.text_secondary

@@ -999,15 +999,18 @@ impl OverlayToolbarWindow {
             | OverlayToolbarAction::SourceLanguage
             | OverlayToolbarAction::TargetLanguage => {}
             OverlayToolbarAction::RunTask => {
-                let _ = self.state.lock().ui_tx.send(UiEvent::RecordToggle);
+                let s = self.state.lock();
+                let _ = s.ui_tx.send(UiEvent::CapturePressed(s.config.capture_mode));
             }
             OverlayToolbarAction::RecordMic => {
                 let mut s = self.state.lock();
+                if s.is_recording { return; }
                 s.config.capture_mode = AudioCaptureMode::Microphone;
                 s.save_all();
             }
             OverlayToolbarAction::RecordSpeaker => {
                 let mut s = self.state.lock();
+                if s.is_recording { return; }
                 s.config.capture_mode = AudioCaptureMode::SystemLoopback;
                 s.save_all();
             }
@@ -1383,7 +1386,9 @@ impl Render for OverlayToolbarWindow {
                     }
                     OverlayToolbarAction::AudioDevice => {
                         let opts = dev_opts.clone();
-                        let dev_icon = if capture_mode == AudioCaptureMode::Microphone {
+                        let dev_icon = if capture_mode == AudioCaptureMode::Both {
+                            "mic-speaker"
+                        } else if capture_mode == AudioCaptureMode::Microphone {
                             "mic"
                         } else {
                             "speaker"
@@ -1545,7 +1550,9 @@ impl Render for OverlayToolbarWindow {
                         };
                         let label_txt = match &it.action {
                             OverlayToolbarAction::RunTask => {
-                                if is_recording {
+                                if capture_mode == AudioCaptureMode::Both {
+                                    if is_recording { "Stop Both".into() } else { "Start Both".into() }
+                                } else if is_recording {
                                     if capture_mode == AudioCaptureMode::Microphone {
                                         "Stop Mic".into()
                                     } else {

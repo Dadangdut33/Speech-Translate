@@ -101,6 +101,7 @@ fn fmt_short_time(iso: &str) -> String {
 fn kind_meta(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "live_mic" => ("mic", "Live Microphone"),
+        "live_both" => ("mic-speaker", "Mic + Speaker"),
         "live_speaker" => ("speaker", "System Audio"),
         "batch" => ("batch", "Batch Process"),
         _ => ("history", "Session"),

@@ -368,6 +368,7 @@ pub enum AudioCaptureMode {
     #[default]
     Microphone,
     SystemLoopback,
+    Both,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

@@ -25,6 +25,7 @@ fn fmt_time_only(iso: &str) -> String {
 fn session_kind_meta(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "live_mic" => ("mic", "Live Mic"),
+        "live_both" => ("mic-speaker", "Mic + Speaker"),
         "live_speaker" => ("speaker", "System Audio"),
         "batch" => ("batch", "Batch"),
         _ => ("history", "Session"),
@@ -605,6 +606,7 @@ pub fn render_history_page(
                 .child(div().flex_1().min_w(px(220.0)).child(app.history_search_input.clone()))
                 .child(filter_chip("hf-all", "all", "All", cx))
                 .child(filter_chip("hf-mic", "live_mic", "Live Mic", cx))
+                .child(filter_chip("hf-both", "live_both", "Both", cx))
                 .child(filter_chip("hf-spk", "live_speaker", "System Audio", cx))
                 .child(filter_chip("hf-batch", "batch", "Batch", cx)),
         )
