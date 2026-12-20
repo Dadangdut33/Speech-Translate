@@ -197,7 +197,7 @@ impl SubtitleEditorWindow {
     ) -> Stateful<Div> {
         let (heading, body, primary) = match action {
             Confirm::Save => (
-                "Save to Hub?",
+                "Save changes?",
                 "Save all subtitle tracks, timing and cue styles to this project.",
                 "Save",
             ),

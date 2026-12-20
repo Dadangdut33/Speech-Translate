@@ -116,7 +116,8 @@ impl SubtitleEditorWindow {
                 seg.map(|s| s.text.clone()).unwrap_or_default(),
                 seg.and_then(|s| s.translated_text.clone())
                     .unwrap_or_default(),
-                seg.map(|s| s.duration_ms().to_string()).unwrap_or_default(),
+                seg.map(|s| st_core::subtitle::fmt_vtt_ts(s.duration_ms()))
+                    .unwrap_or_default(),
             )
         };
         self.cue_page = idx.unwrap_or(0) / 100;
@@ -511,7 +512,8 @@ impl SubtitleEditorWindow {
                     .child(
                         fluent_btn(t, false)
                             .id("save-hub")
-                            .child("Save to Hub")
+                            .child(fluent_icon("save", 15., t.text_primary))
+                            .child("Save")
                             .on_click(cx.listener(|a, _, _, cx| a.prompt(Confirm::Save, cx))),
                     ),
             )
@@ -1502,6 +1504,18 @@ mod tests {
         {
             use gpui::{MouseButton::Left, VisualTestContext, px};
             let mut view = VisualTestContext::from_window(window, cx);
+            let mut code = view.debug_bounds("duration-seconds").unwrap().center();
+            let undo = st.lock().editor.undo_stack.len();
+            view.simulate_mouse_down(code, Left, Default::default());
+            code.x += px(4.);
+            view.simulate_mouse_move(code, Left, Default::default());
+            code.x += px(4.);
+            view.simulate_mouse_move(code, Left, Default::default());
+            view.simulate_mouse_up(code, Left, Default::default());
+            assert_eq!(st.lock().editor.transcript.segments[0].duration_ms(), 2350);
+            assert_eq!(st.lock().editor.undo_stack.len(), undo + 1);
+            cx.simulate_keystrokes(window, "ctrl-z");
+            assert_eq!(st.lock().editor.transcript.segments[0].duration_ms(), 350);
             let slider = view.debug_bounds("timeline-zoom").unwrap();
             let mut pointer = slider.center();
             view.simulate_mouse_down(pointer, Left, Default::default());
@@ -1516,7 +1530,7 @@ mod tests {
             view.simulate_mouse_up(pointer, Left, Default::default());
             assert!(st.lock().editor.timeline_zoom > middle);
         }
-        cx.simulate_keystrokes(window,"ctrl-0");
+        cx.simulate_keystrokes(window, "ctrl-0");
         let position = handle
             .update(cx, |a, _, _| a.timeline_scroll.bounds().center())
             .unwrap();

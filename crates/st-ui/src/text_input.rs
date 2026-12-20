@@ -117,6 +117,12 @@ impl FluentTextInput {
         cx.notify();
     }
 
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection_anchor = Some(0);
+        self.cursor = self.char_len();
+        cx.notify();
+    }
+
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
     }

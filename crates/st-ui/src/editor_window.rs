@@ -12,6 +12,7 @@ mod confirm;
 use confirm::Confirm;
 mod studio;
 mod style;
+mod timecode;
 mod tracks;
 use st_core::{
     ExportFormat, ExportOptions, Segment, Transcript, export_transcript_to_file, import_srt,
@@ -68,6 +69,8 @@ pub struct SubtitleEditorWindow {
     revision: u64,
     cue_page: usize,
     track_input: Entity<FluentTextInput>,
+    editing_duration: bool,
+    duration_scrub: Option<timecode::Scrub>,
     duration_input: Entity<FluentTextInput>,
     shift_input: Entity<FluentTextInput>,
     delivery: Delivery,
@@ -167,13 +170,26 @@ impl SubtitleEditorWindow {
                         )
                     });
 
-                    let duration_input = cx.new(|cx| FluentTextInput::new("", "ms", false, cx));
+                    let duration_input =
+                        cx.new(|cx| FluentTextInput::new("", "00:00:00.000", false, cx));
                     let mut subs = Vec::new();
-                    subs.push(cx.subscribe(
+                    subs.push(cx.subscribe_in(
                         &duration_input,
-                        |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                        window,
+                        |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, w, cx| {
                             if let TextInputEvent::Submit(value) = ev {
                                 a.set_duration(value, cx);
+                                w.focus(&a.focus, cx);
+                            }
+                        },
+                    ));
+                    subs.push(cx.on_blur(
+                        &duration_input.read(cx).focus_handle(cx),
+                        window,
+                        |a: &mut SubtitleEditorWindow, _, cx| {
+                            if a.editing_duration {
+                                let value = a.duration_input.read(cx).value().to_owned();
+                                a.set_duration(&value, cx);
                             }
                         },
                     ));
@@ -276,6 +292,8 @@ impl SubtitleEditorWindow {
                         revision: u64::MAX,
                         cue_page: 0,
                         track_input: cx.new(|cx| FluentTextInput::new("", "Track name", false, cx)),
+                        editing_duration: false,
+                        duration_scrub: None,
                         duration_input,
                         shift_input: cx
                             .new(|cx| FluentTextInput::new("250", "Offset in ms", false, cx)),
@@ -946,6 +964,14 @@ impl Render for SubtitleEditorWindow {
                 cx.listener(|a, _, w, cx| w.focus(&a.focus, cx)),
             )
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this.editing_duration && e.keystroke.key=="escape" {
+                    this.editing_duration=false;
+                    this.refresh_inputs(cx);
+                    w.focus(&this.focus,cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if this.confirm.is_some() {
                     if e.keystroke.key == "escape" && !matches!(this.confirm, Some(Confirm::Saving))
                     {
@@ -1026,6 +1052,10 @@ impl Render for SubtitleEditorWindow {
                 if handle_slider_drag_move(ev, window, cx) {
                     return;
                 }
+                if this.duration_scrub.is_some(){
+                    this.scrub_duration(ev,cx);
+                    return;
+                }
                 if let Some(vertical) = this.resizing {
                     if !ev.dragging() {
                         this.resizing = None;
@@ -1053,7 +1083,8 @@ impl Render for SubtitleEditorWindow {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, w, cx| {
+                    this.finish_duration(w,cx);
                     this.resizing = None;
                     this.drag_pending = false;
                     end_slider_drag();
@@ -1757,6 +1788,7 @@ impl SubtitleEditorWindow {
                 [
                     ("prev", "chevrons-left", "Previous cue  ·  Shift+Left"),
                     ("back", "step-back", "Back 100 ms  ·  Left"),
+                    ("stop", "stop", "Stop and rewind  ·  S"),
                     (
                         "play",
                         if playing { "pause" } else { "play" },
@@ -1766,7 +1798,6 @@ impl SubtitleEditorWindow {
                             "Play  ·  Space"
                         },
                     ),
-                    ("stop", "stop", "Stop and rewind  ·  S"),
                     ("forward", "step-forward", "Forward 100 ms  ·  Right"),
                     ("next", "chevrons-right", "Next cue  ·  Shift+Right"),
                 ]
@@ -1787,16 +1818,6 @@ impl SubtitleEditorWindow {
             )
     }
 
-    fn set_duration(&mut self, value: &str, cx: &mut Context<Self>) {
-        studio::apply(
-            &mut self.state.lock().editor,
-            "duration",
-            value.trim().parse().ok(),
-        );
-        self.refresh_inputs(cx);
-        cx.notify();
-    }
-
     fn trim_controls(&self, t: FluentTheme, seg: Option<&Segment>, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
@@ -1805,23 +1826,7 @@ impl SubtitleEditorWindow {
             .text_xs()
             .flex_wrap()
             .child(div().text_color(t.text_secondary).child("Duration"))
-            .child(div().w(px(80.)).child(self.duration_input.clone()))
-            .child("ms")
-            .child(
-                guarded_btn(
-                    t,
-                    "duration-set",
-                    false,
-                    ActionGuard::check(seg.is_some(), "Set exact duration", "Select a cue first"),
-                    cx.listener(|a, _, w, cx| {
-                        let value = a.duration_input.read(cx).value().to_owned();
-                        a.set_duration(&value, cx);
-                        w.focus(&a.focus, cx);
-                    }),
-                )
-                .h(px(24.))
-                .child("Set"),
-            )
+            .child(self.duration_control(t, seg, cx))
             .child(div().flex_1())
             .children(
                 [
@@ -1886,16 +1891,21 @@ impl SubtitleEditorWindow {
                     .text_color(t.text_secondary)
                     .child(format!("{zoom:.1}×")),
             )
-            .child(div().flex().w(px(170.)).child(fluent_slider(
-                "timeline-zoom",
-                t,
-                zoom.log2() / 7.,
-                cx.listener(|a, v: &f32, w, cx| {
-                    w.focus(&a.focus, cx);
-                    a.zoom_to(2_f32.powf(*v * 7.), None);
-                    cx.notify();
-                }),
-            ).debug_selector(|| "timeline-zoom".into())))
+            .child(
+                div().flex().w(px(170.)).child(
+                    fluent_slider(
+                        "timeline-zoom",
+                        t,
+                        zoom.log2() / 7.,
+                        cx.listener(|a, v: &f32, w, cx| {
+                            w.focus(&a.focus, cx);
+                            a.zoom_to(2_f32.powf(*v * 7.), None);
+                            cx.notify();
+                        }),
+                    )
+                    .debug_selector(|| "timeline-zoom".into()),
+                ),
+            )
             .child(
                 fluent_btn(t, false)
                     .id("fit")
