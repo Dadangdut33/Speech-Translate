@@ -122,7 +122,7 @@ impl Render for QuickControlWindow {
             enable_translate,
             overlay_open,
             threshold_db,
-            metrics,
+            mut metrics,
             live_stage,
             src_name,
         ) = {
@@ -175,6 +175,9 @@ impl Render for QuickControlWindow {
         let t = FluentTheme::from_mode(theme_mode);
         let [mic_guard, spk_guard, both_guard] = self.state.lock().capture_guards();
         let is_active = is_recording || is_monitoring;
+        if !is_active && capture_mode == AudioCaptureMode::Both {
+            metrics.input_db = Some([-90.; 2]);
+        }
         let (status_lbl, status_col) = audio_signal_status(
             metrics.rms_db,
             metrics.noise_floor_db,
@@ -332,7 +335,9 @@ impl Render for QuickControlWindow {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(audio_db_meter_canvas(
+                    .child(if let Some(levels) = metrics.input_db {
+                        dual_input_meter(t, levels, threshold_db, is_paused, is_active, false)
+                    } else { audio_db_meter_canvas(
                         t,
                         metrics.rms_db,
                         metrics.peak_hold_db,
@@ -342,7 +347,7 @@ impl Render for QuickControlWindow {
                         is_paused,
                         is_active,
                         14.0,
-                    ))
+                    ) })
                     .child(
                         div()
                             .flex()
@@ -363,7 +368,13 @@ impl Render for QuickControlWindow {
                                     .child(
                                         div()
                                             .text_color(t.text_muted)
-                                            .child(if is_active {
+                                            .child(if metrics.input_db.is_some() {
+                                                if self.state.lock().config.merge_both_inputs {
+                                                    "Merged inputs".into()
+                                                } else {
+                                                    "Separate inputs".into()
+                                                }
+                                            } else if is_active {
                                                 format!(
                                                     "RMS {:.0} dB · Floor {:.0} dB",
                                                     metrics.rms_db, metrics.noise_floor_db

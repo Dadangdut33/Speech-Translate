@@ -1719,8 +1719,7 @@ impl SpeechTranslateApp {
             s.dictation.disarm();
             s.is_recording = false;
             s.is_paused = false;
-            s.live_partial_text = None;
-            s.live_partial_translated = None;
+            s.partial(None, None, false);
             s.live_stage = None;
             s.live_queue_depth = 0;
             s.play_sound("capture_stop");
@@ -1784,14 +1783,15 @@ impl SpeechTranslateApp {
                 .ensure_worker(WorkerRole::Asr, asr_label, &rt_dir, &asr_model_id);
         }
 
+        let merge_both = self.state.lock().config.merge_both_inputs;
         match AudioCaptureHandle::start(
             mode,
             pref_dev.as_deref(),
             loopback.as_deref(),
             vad_cfg,
             pp_cfg,
-            stream_on,
-            stream_ms,
+            (stream_on, stream_ms),
+            merge_both,
         ) {
             Ok((handle, mut seg_rx)) => {
                 let dev_name = handle.device_name.clone();
@@ -1878,30 +1878,36 @@ impl SpeechTranslateApp {
                         diar_cfg.similarity_threshold,
                         diar_cfg.max_speakers,
                     );
+                    let mut loopback_diarizer = OnlineSpeakerClusterer::new(
+                        diar_cfg.similarity_threshold,
+                        diar_cfg.max_speakers,
+                    );
                     let mut seen_reset_gen = init_reset_gen;
                     loop {
                         tokio::select! {
                             _ = cancel.cancelled() => break,
                             maybe_seg = seg_rx.recv() => {
-                                let Some(mut captured) = maybe_seg else { break };
-                                // Always prefer the latest streaming partial or finalized chunk so live predictions stay fresh.
-                                if captured.is_partial {
-                                    while let Ok(newer) = seg_rx.try_recv() {
-                                        captured = newer;
-                                        if !captured.is_partial {
-                                            break;
-                                        }
+                                let Some(first) = maybe_seg else { break };
+                                for captured in pending_speech(first, &mut seg_rx) {
+                                    if cancel.is_cancelled() {
+                                        break;
                                     }
-                                }
-                                let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
-                                if cur_gen != seen_reset_gen {
-                                    diarizer.reset();
-                                    seen_reset_gen = cur_gen;
-                                }
-                                if captured.is_partial {
-                                    process_live_partial(&state_worker, captured).await;
-                                } else {
-                                    process_live_segment(&state_worker, &mut diarizer, captured).await;
+                                    let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
+                                    if cur_gen != seen_reset_gen {
+                                        diarizer.reset();
+                                        loopback_diarizer.reset();
+                                        seen_reset_gen = cur_gen;
+                                    }
+                                    if captured.is_partial {
+                                        process_live_partial(&state_worker, captured).await;
+                                    } else {
+                                        let clusterer = if captured.input_source == Some(AudioCaptureMode::SystemLoopback) {
+                                            &mut loopback_diarizer
+                                        } else {
+                                            &mut diarizer
+                                        };
+                                        process_live_segment(&state_worker, clusterer, captured).await;
+                                    }
                                 }
                             }
                         }
@@ -2754,6 +2760,25 @@ pub fn build_translator_config_from_profile(
     cfg
 }
 
+/// Keep all finalized utterances and only the newest pending prediction per input.
+pub(crate) fn pending_speech(
+    first: st_audio::CapturedSegment,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<st_audio::CapturedSegment>,
+) -> impl Iterator<Item = st_audio::CapturedSegment> + use<> {
+    let mut ready = Vec::new();
+    let mut latest = [None, None];
+    for chunk in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+        let slot = usize::from(chunk.input_source == Some(AudioCaptureMode::SystemLoopback));
+        if chunk.is_partial {
+            latest[slot] = Some(chunk);
+        } else {
+            latest[slot] = None;
+            ready.push(chunk);
+        }
+    }
+    ready.into_iter().chain(latest.into_iter().flatten())
+}
+
 /// Runs a fast rolling hypothesis transcription on an in-progress utterance BEFORE silence ends it,
 /// updating `live_partial_text` (and `live_partial_translated` for native Whisper-to-EN) smoothly
 /// without duplicating history entries or triggering TTS/S2S early.
@@ -2875,12 +2900,10 @@ async fn process_live_partial(
         }
         s.live_last_inference_ms = Some(out.inference_ms);
         if text.is_empty() {
-            s.live_partial_text = None;
-            s.live_partial_translated = None;
+            s.partial(captured.input_source, None, whisper_tr);
             s.live_stage = Some("Listening...".into());
         } else {
-            s.live_partial_text = Some(text.clone());
-            s.live_partial_translated = if whisper_tr { Some(text) } else { None };
+            s.partial(captured.input_source, Some(text), whisper_tr);
             s.live_stage = Some(format!("Streaming · {} ms", out.inference_ms));
         }
         s.notify_ui();
@@ -3010,7 +3033,12 @@ async fn process_live_segment(
 
     let speaker_id = if asr_profile.enable_diarization {
         let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&captured.pcm_16khz);
-        Some(diarizer.assign(&sig))
+        let id = diarizer.assign(&sig);
+        Some(match captured.input_source {
+            Some(AudioCaptureMode::Microphone) => format!("mic-{id}"),
+            Some(AudioCaptureMode::SystemLoopback) => format!("system-{id}"),
+            _ => id,
+        })
     } else {
         None
     };
@@ -3049,6 +3077,7 @@ async fn process_live_segment(
             }
             if segments.is_empty() {
                 let mut s = state.lock();
+                s.partial(captured.input_source, None, req.translate_to_english);
                 s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
                 s.live_last_inference_ms = Some(out.inference_ms);
                 if s.is_recording {
@@ -3092,8 +3121,7 @@ async fn process_live_segment(
             let mut speak_batch = Vec::new();
             {
                 let mut s = state.lock();
-                s.live_partial_text = None;
-                s.live_partial_translated = None;
+                s.partial(captured.input_source, None, req.translate_to_english);
                 s.live_last_inference_ms = Some(out.inference_ms);
                 s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
                 s.live_stage = if s.is_recording {
@@ -3110,17 +3138,21 @@ async fn process_live_segment(
                 s.telemetry_snapshot = s.telemetry.snapshot();
 
                 for mut seg in segments {
-                    let mut speaker_lbl = String::new();
+                    seg.input_source = captured.input_source;
                     if let Some(ref sid) = speaker_id {
-                        let sp = s.live_transcript.ensure_speaker(sid);
-                        speaker_lbl = sp.display_name.clone();
+                        s.live_transcript.ensure_speaker(sid);
                         seg.speaker_id = Some(sid.clone());
                     }
+                    let speaker_lbl = s.live_transcript.segment_label(&seg);
                     let broadcast_line = seg
                         .translated_text
                         .clone()
                         .unwrap_or_else(|| seg.text.clone());
-                    let _ = s.subtitle_broadcast.send(broadcast_line.clone());
+                    let caption = match seg.input_label() {
+                        Some(input) => format!("{input} · {broadcast_line}"),
+                        None => broadcast_line.clone(),
+                    };
+                    let _ = s.subtitle_broadcast.send(caption);
                     if s2s_cfg.enabled {
                         let speak_text = match s2s_cfg.speak_source {
                             st_core::S2sSpeakSource::Original => seg.text.clone(),
@@ -3163,7 +3195,13 @@ async fn process_live_segment(
                         seg.translated_text.as_deref().unwrap_or(""),
                     );
 
-                    s.live_transcript.segments.push(seg);
+                    if seg.input_source.is_some() {
+                        let lines = &mut s.live_transcript.segments;
+                        let index = lines.partition_point(|prev| prev.start_ms <= seg.start_ms);
+                        lines.insert(index, seg);
+                    } else {
+                        s.live_transcript.segments.push(seg);
+                    }
                 }
                 s.play_sound(if enable_translate {
                     "translation_complete"
@@ -3215,6 +3253,7 @@ async fn process_live_segment(
             let mut s = state.lock();
             s.live_queue_depth = s.live_queue_depth.saturating_sub(1);
             if s.is_recording {
+                s.partial(captured.input_source, None, req.translate_to_english);
                 s.live_stage = Some("Listening (last chunk failed)".into());
             }
             s.set_notice(InfoSeverity::Warning, format!("ASR: {e}"));

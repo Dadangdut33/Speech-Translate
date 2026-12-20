@@ -229,7 +229,11 @@ impl SpeechTranslateApp {
             Mode::SystemLoopback => ("speaker", "Capture audio playing on your computer."),
             Mode::Both => (
                 "mic-speaker",
-                "Mix your microphone and system audio into one transcript.",
+                if self.state.lock().config.merge_both_inputs {
+                    "Mix microphone and system audio into one transcript."
+                } else {
+                    "Transcribe separately with Mic and Speaker labels."
+                },
             ),
         };
         let h = f32::from(window.viewport_size().height);

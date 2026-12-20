@@ -26,6 +26,8 @@ pub enum CaptureError {
 
 #[derive(Debug, Clone, Copy)]
 pub struct AudioCaptureMetrics {
+    /// Mic and loopback RMS before attenuation or mixing.
+    pub input_db: Option<[f32; 2]>,
     pub raw_rms_db: f32,
     pub rms_db: f32,
     pub peak_db: f32,
@@ -43,6 +45,7 @@ pub struct AudioCaptureMetrics {
 impl Default for AudioCaptureMetrics {
     fn default() -> Self {
         Self {
+            input_db: None,
             raw_rms_db: -90.0,
             rms_db: -90.0,
             peak_db: -90.0,
@@ -61,6 +64,7 @@ impl Default for AudioCaptureMetrics {
 
 #[derive(Debug, Clone)]
 pub struct CapturedSegment {
+    pub input_source: Option<AudioCaptureMode>,
     pub start_ms: u64,
     pub end_ms: u64,
     pub pcm_16khz: Vec<f32>,
@@ -92,8 +96,8 @@ impl AudioCaptureHandle {
         loopback: Option<&str>,
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
-        streaming_enabled: bool,
-        streaming_interval_ms: u32,
+        streaming: (bool, u32),
+        merge_both: bool,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
         Self::start_inner(
             mode,
@@ -101,7 +105,8 @@ impl AudioCaptureHandle {
             loopback,
             vad_cfg,
             preprocess_cfg,
-            Some((streaming_enabled, streaming_interval_ms)),
+            Some(streaming),
+            merge_both,
         )
     }
 
@@ -121,6 +126,7 @@ impl AudioCaptureHandle {
             vad_cfg,
             preprocess_cfg,
             None,
+            true,
         )?;
         Ok(handle)
     }
@@ -132,6 +138,7 @@ impl AudioCaptureHandle {
         vad_cfg: VadConfig,
         preprocess_cfg: VoicePreprocessingConfig,
         live_streaming: Option<(bool, u32)>,
+        merge_both: bool,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
         let monitor_only = live_streaming.is_none();
         let (streaming_enabled, streaming_interval_ms) = live_streaming.unwrap_or((false, 850));
@@ -161,6 +168,7 @@ impl AudioCaptureHandle {
         }
         let metrics = Arc::new(Mutex::new(AudioCaptureMetrics {
             is_monitoring: monitor_only,
+            input_db: mixed.then_some([-90.; 2]),
             device_sample_rate: source.rate,
             device_channels: channels,
             ..Default::default()
@@ -186,118 +194,86 @@ impl AudioCaptureHandle {
         let worker = std::thread::Builder::new()
             .name("st-audio-vad-worker".into())
             .spawn(move || {
-                let mut preprocessor = VoicePreprocessor::new(preprocess_cfg, TARGET_SAMPLE_RATE);
-                let mut cur_gate_db = vad_cfg.energy_gate_db;
-                let mut segmenter = SpeechSegmenter::new(vad_cfg);
+                let split = mixed && !merge_both;
+                let mut secondary = split.then(|| {
+                    Channel::new(
+                        preprocess_cfg.clone(),
+                        vad_cfg.clone(),
+                        Some(AudioCaptureMode::SystemLoopback),
+                        segment_tx.clone(),
+                    )
+                });
+                let mut primary = Channel::new(
+                    preprocess_cfg,
+                    vad_cfg,
+                    split.then_some(AudioCaptureMode::Microphone),
+                    segment_tx,
+                );
                 let mut raw_buf = Vec::with_capacity(4096);
                 let mut was_paused = false;
                 while running_w.load(Ordering::Relaxed) {
-                    if let Some((next_pp, next_vad)) = live_cfg_w.lock().take() {
-                        cur_gate_db = next_vad.energy_gate_db;
-                        preprocessor.update_config(next_pp);
-                        segmenter.update_config(next_vad);
+                    if let Some((pp, vad)) = live_cfg_w.lock().take() {
+                        if let Some(other) = &mut secondary {
+                            other.update(pp.clone(), vad.clone());
+                        }
+                        primary.update(pp, vad);
                     }
-                    let is_paused = paused_w.load(Ordering::Relaxed);
-                    if is_paused && !was_paused {
-                        if !monitor_only {
-                            if let Some((start_ms, end_ms, pcm_16khz)) = segmenter.flush() {
-                                let _ = segment_tx.send(CapturedSegment {
-                                    start_ms,
-                                    end_ms,
-                                    pcm_16khz,
-                                    is_partial: false,
-                                });
-                            }
+                    let paused = paused_w.load(Ordering::Relaxed);
+                    if (paused && !was_paused) || flush_w.swap(false, Ordering::Relaxed) {
+                        primary.flush();
+                        if let Some(other) = &mut secondary {
+                            other.flush();
                         }
                     }
-                    was_paused = is_paused;
-
-                    let pcm = if let Some(speaker) = second.as_mut() {
-                        mixed_frame(&mut source, speaker, &mut raw_buf)
+                    was_paused = paused;
+                    let mut levels = None;
+                    let mut other_pcm = None;
+                    let mut pcm = if let Some(speaker) = second.as_mut() {
+                        let Some((mut mic, speaker)) =
+                            paired_frame(&mut source, speaker, &mut raw_buf)
+                        else {
+                            std::thread::sleep(Duration::from_millis(4));
+                            continue;
+                        };
+                        levels = Some([
+                            crate::vad::compute_rms_db(&mic),
+                            crate::vad::compute_rms_db(&speaker),
+                        ]);
+                        if split {
+                            other_pcm = Some(speaker);
+                        } else {
+                            mix(&mut mic, &speaker);
+                        }
+                        mic
                     } else {
                         let n = source.consumer.slots().min(8192);
-                        (n > 0).then(|| source.read(n, &mut raw_buf))
+                        if n == 0 {
+                            std::thread::sleep(Duration::from_millis(8));
+                            continue;
+                        }
+                        source.read(n, &mut raw_buf)
                     };
-                    if let Some(mut pcm_16k) = pcm {
-                        let pp = preprocessor.process_in_place(&mut pcm_16k);
-                        if !is_paused && !monitor_only {
-                            let (vad_res, emitted) = segmenter.push_samples(&pcm_16k);
-                            let mut m = metrics_w.lock();
-                            m.raw_rms_db = pp.raw_rms_db;
-                            m.rms_db = pp.processed_rms_db;
-                            m.peak_db = pp.peak_db;
-                            m.peak_hold_db = pp.peak_hold_db;
-                            m.noise_floor_db = pp.noise_floor_db;
-                            m.gain_applied_db = pp.gain_applied_db;
-                            m.is_paused = false;
-                            m.is_monitoring = false;
-                            if let Some(v) = vad_res {
-                                m.speech_probability = v.speech_probability;
-                                m.is_speech = v.is_speech;
-                            }
-                            drop(m);
-                            for (start_ms, end_ms, pcm_16khz) in &emitted {
-                                let _ = segment_tx.send(CapturedSegment {
-                                    start_ms: *start_ms,
-                                    end_ms: *end_ms,
-                                    pcm_16khz: pcm_16khz.clone(),
-                                    is_partial: false,
-                                });
-                            }
-                            if emitted.is_empty() {
-                                let (stream_on, stream_ms) = *streaming_cfg_w.lock();
-                                if stream_on {
-                                    if let Some((start_ms, end_ms, pcm_16khz)) =
-                                        segmenter.take_partial_snapshot(420, stream_ms, 6)
-                                    {
-                                        let _ = segment_tx.send(CapturedSegment {
-                                            start_ms,
-                                            end_ms,
-                                            pcm_16khz,
-                                            is_partial: true,
-                                        });
-                                    }
-                                }
-                            }
-                        } else {
-                            let (vad_res, _) = segmenter.push_samples(&[]);
-                            let _ = vad_res;
-                            let mut m = metrics_w.lock();
-                            m.raw_rms_db = pp.raw_rms_db;
-                            m.rms_db = pp.processed_rms_db;
-                            m.peak_db = pp.peak_db;
-                            m.peak_hold_db = pp.peak_hold_db;
-                            m.noise_floor_db = pp.noise_floor_db;
-                            m.gain_applied_db = pp.gain_applied_db;
-                            m.is_paused = is_paused;
-                            m.is_monitoring = monitor_only;
-                            m.is_speech = !is_paused && pp.processed_rms_db >= cur_gate_db;
-                            m.speech_probability = if m.is_speech { 0.85 } else { 0.05 };
-                        }
-                    } else {
-                        std::thread::sleep(Duration::from_millis(8));
+                    let streaming = *streaming_cfg_w.lock();
+                    let mut metrics = *metrics_w.lock();
+                    metrics.input_db = levels;
+                    metrics.is_paused = paused;
+                    primary.process(&mut pcm, streaming, &mut metrics);
+                    if let (Some(other), Some(mut samples)) = (&mut secondary, other_pcm) {
+                        let mut second_metrics = metrics;
+                        other.process(&mut samples, streaming, &mut second_metrics);
+                        metrics.is_speech |= second_metrics.is_speech;
+                        metrics.speech_probability = metrics
+                            .speech_probability
+                            .max(second_metrics.speech_probability);
+                        metrics.rms_db = metrics.rms_db.max(second_metrics.rms_db);
+                        metrics.peak_hold_db =
+                            metrics.peak_hold_db.max(second_metrics.peak_hold_db);
                     }
-
-                    if !monitor_only && flush_w.swap(false, Ordering::Relaxed) {
-                        if let Some((start_ms, end_ms, pcm_16khz)) = segmenter.flush() {
-                            let _ = segment_tx.send(CapturedSegment {
-                                start_ms,
-                                end_ms,
-                                pcm_16khz,
-                                is_partial: false,
-                            });
-                        }
-                    }
+                    *metrics_w.lock() = metrics;
                 }
-                if !monitor_only {
-                    if let Some((start_ms, end_ms, pcm_16khz)) = segmenter.flush() {
-                        let _ = segment_tx.send(CapturedSegment {
-                            start_ms,
-                            end_ms,
-                            pcm_16khz,
-                            is_partial: false,
-                        });
-                    }
+                primary.flush();
+                if let Some(other) = &mut secondary {
+                    other.flush();
                 }
             })
             .map_err(|e| CaptureError::BuildStream(e.to_string()))?;
@@ -358,6 +334,97 @@ impl Drop for AudioCaptureHandle {
     }
 }
 
+// A split session advances two independent preprocessors and segmenters with
+// exactly the same number of samples, including silence on a suspended endpoint.
+struct Channel {
+    pp: VoicePreprocessor,
+    vad: SpeechSegmenter,
+    gate: f32,
+    speech: bool,
+    probability: f32,
+    input_source: Option<AudioCaptureMode>,
+    tx: mpsc::UnboundedSender<CapturedSegment>,
+}
+
+impl Channel {
+    fn new(
+        pp: VoicePreprocessingConfig,
+        vad: VadConfig,
+        input_source: Option<AudioCaptureMode>,
+        tx: mpsc::UnboundedSender<CapturedSegment>,
+    ) -> Self {
+        Self {
+            pp: VoicePreprocessor::new(pp, TARGET_SAMPLE_RATE),
+            gate: vad.energy_gate_db,
+            vad: SpeechSegmenter::new(vad),
+            speech: false,
+            probability: 0.,
+            input_source,
+            tx,
+        }
+    }
+
+    fn update(&mut self, pp: VoicePreprocessingConfig, vad: VadConfig) {
+        self.pp.update_config(pp);
+        self.gate = vad.energy_gate_db;
+        self.vad.update_config(vad);
+    }
+
+    fn emit(&self, (start_ms, end_ms, pcm_16khz): (u64, u64, Vec<f32>), is_partial: bool) {
+        let _ = self.tx.send(CapturedSegment {
+            input_source: self.input_source,
+            start_ms,
+            end_ms,
+            pcm_16khz,
+            is_partial,
+        });
+    }
+
+    fn flush(&mut self) {
+        if let Some(chunk) = self.vad.flush() {
+            self.emit(chunk, false);
+        }
+        self.speech = false;
+        self.probability = 0.;
+    }
+
+    fn process(
+        &mut self,
+        pcm: &mut [f32],
+        (stream, interval): (bool, u32),
+        m: &mut AudioCaptureMetrics,
+    ) {
+        let pp = self.pp.process_in_place(pcm);
+        m.raw_rms_db = pp.raw_rms_db;
+        m.rms_db = pp.processed_rms_db;
+        m.peak_db = pp.peak_db;
+        m.peak_hold_db = pp.peak_hold_db;
+        m.noise_floor_db = pp.noise_floor_db;
+        m.gain_applied_db = pp.gain_applied_db;
+        if m.is_paused || m.is_monitoring {
+            m.is_speech = !m.is_paused && m.rms_db >= self.gate;
+            m.speech_probability = if m.is_speech { 0.85 } else { 0.05 };
+            return;
+        }
+        let (result, emitted) = self.vad.push_samples(pcm);
+        if let Some(v) = result {
+            self.speech = v.is_speech;
+            self.probability = v.speech_probability;
+        }
+        m.is_speech = self.speech;
+        m.speech_probability = self.probability;
+        if emitted.is_empty()
+            && stream
+            && let Some(chunk) = self.vad.take_partial_snapshot(420, interval, 6)
+        {
+            self.emit(chunk, true);
+        }
+        for chunk in emitted {
+            self.emit(chunk, false);
+        }
+    }
+}
+
 struct Source {
     rate: u32,
     consumer: rtrb::Consumer<f32>,
@@ -382,21 +449,29 @@ impl Source {
 
 // Allow callback jitter, but keep the clock running when a loopback device
 // suspends callbacks during silence. Resample before mixing so two hardware
-// clocks feed one VAD, one set of timestamps and one recognition queue.
-fn mixed_frame(mic: &mut Source, speaker: &mut Source, scratch: &mut Vec<f32>) -> Option<Vec<f32>> {
+// clocks advance by the same 10 ms interval.
+fn paired_frame(
+    mic: &mut Source,
+    speaker: &mut Source,
+    scratch: &mut Vec<f32>,
+) -> Option<(Vec<f32>, Vec<f32>)> {
     let (m, s) = (mic.frame_len(), speaker.frame_len());
     let (a, b) = (mic.consumer.slots(), speaker.consumer.slots());
     if (a < m || b < s) && a < 5 * m && b < 5 * s {
         return None;
     }
     let mut pcm = mic.read(m.min(a), scratch);
-    let other = speaker.read(s.min(b), scratch);
+    let mut other = speaker.read(s.min(b), scratch);
     pcm.resize(TARGET_SAMPLE_RATE as usize / 100, 0.);
+    other.resize(pcm.len(), 0.);
+    Some((pcm, other))
+}
+
+fn mix(pcm: &mut [f32], other: &[f32]) {
     for (i, v) in pcm.iter_mut().enumerate() {
         *v = ((*v + other.get(i).copied().unwrap_or_default()) * std::f32::consts::FRAC_1_SQRT_2)
             .clamp(-1., 1.);
     }
-    Some(pcm)
 }
 
 fn open_source(
@@ -606,11 +681,46 @@ mod mixer_tests {
     }
 
     #[test]
+    fn split_channels_preserve_overlapping_speech_and_silence() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let new_channel = |mode| {
+            Channel::new(
+                VoicePreprocessingConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+                VadConfig::default(),
+                Some(mode),
+                tx.clone(),
+            )
+        };
+        let mut mic = new_channel(AudioCaptureMode::Microphone);
+        let mut speaker = new_channel(AudioCaptureMode::SystemLoopback);
+        for i in 0..300 {
+            let mut a = [if i < 90 { 0.25 } else { 0. }; 160];
+            let mut b = [if (50..160).contains(&i) { -0.5 } else { 0. }; 160];
+            mic.process(&mut a, (false, 850), &mut AudioCaptureMetrics::default());
+            speaker.process(&mut b, (false, 850), &mut AudioCaptureMetrics::default());
+        }
+        mic.flush();
+        speaker.flush();
+        let a = rx.try_recv().unwrap();
+        let b = rx.try_recv().unwrap();
+        assert_eq!(a.input_source, Some(AudioCaptureMode::Microphone));
+        assert_eq!(b.input_source, Some(AudioCaptureMode::SystemLoopback));
+        assert!(a.start_ms < b.start_ms && b.start_ms < a.end_ms);
+        assert!(a.pcm_16khz.iter().all(|v| *v >= 0.));
+        assert!(b.pcm_16khz.iter().all(|v| *v <= 0.));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn different_rates_share_a_clock_and_limit_peaks() {
         let mut mic = source(44100, 882, 0.75);
         let mut spk = source(48000, 960, 0.75);
         for _ in 0..2 {
-            let pcm = mixed_frame(&mut mic, &mut spk, &mut vec![]).unwrap();
+            let (mut pcm, other) = paired_frame(&mut mic, &mut spk, &mut vec![]).unwrap();
+            mix(&mut pcm, &other);
             assert_eq!(pcm.len(), 160);
             assert!(pcm.iter().all(|v| *v == 1.0));
         }
@@ -621,8 +731,9 @@ mod mixer_tests {
     fn silent_loopback_does_not_stall_or_duplicate_mic() {
         let mut mic = source(48000, 2400, 0.5);
         let mut spk = source(44100, 0, 0.);
-        let pcm = mixed_frame(&mut mic, &mut spk, &mut vec![]).unwrap();
+        let (mut pcm, other) = paired_frame(&mut mic, &mut spk, &mut vec![]).unwrap();
+        mix(&mut pcm, &other);
         assert!(pcm.iter().all(|v| (0.35..0.36).contains(v)));
-        assert!(mixed_frame(&mut mic, &mut spk, &mut vec![]).is_none());
+        assert!(paired_frame(&mut mic, &mut spk, &mut vec![]).is_none());
     }
 }

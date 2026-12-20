@@ -1739,6 +1739,8 @@ pub struct AppConfig {
     pub target_language: String,
     #[serde(default)]
     pub capture_mode: AudioCaptureMode,
+    #[serde(default = "default_true_sc")]
+    pub merge_both_inputs: bool,
     #[serde(default)]
     pub overlay_mode: OverlayMode,
     #[serde(default = "default_true_cfg")]
@@ -1839,6 +1841,7 @@ impl Default for AppConfig {
             source_language: "auto".into(),
             target_language: "en".into(),
             capture_mode: AudioCaptureMode::Microphone,
+            merge_both_inputs: true,
             overlay_mode: OverlayMode::Bilingual,
             enable_transcribe: true,
             enable_translate: true,

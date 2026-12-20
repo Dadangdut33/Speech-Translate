@@ -670,6 +670,9 @@ impl Render for SubtitleOverlayWindow {
                         SubtitleTextAlign::Center => d.items_center(),
                         SubtitleTextAlign::Right => d.items_end(),
                     });
+                if let Some(input) = seg.input_label() {
+                    row = row.child(badge(t.accent.opacity(0.18), t.accent, input));
+                }
                 if show_orig {
                     let mut tc_line = div()
                         .flex()

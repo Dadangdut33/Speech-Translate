@@ -531,6 +531,7 @@ pub struct AppState {
     pub is_monitoring: bool,
     pub dirty_save_at: Option<std::time::Instant>,
     pub live_transcript: Transcript,
+    split_partials: [Option<String>; 2],
     pub live_partial_text: Option<String>,
     pub live_partial_translated: Option<String>,
     pub meter_source_override: Option<(st_core::AudioCaptureMode, String)>,
@@ -804,6 +805,7 @@ impl AppState {
             is_monitoring: false,
             dirty_save_at: None,
             live_transcript: Transcript::new("Live Session", "auto"),
+            split_partials: [None, None],
             live_partial_text: None,
             live_partial_translated: None,
             meter_source_override: None,
@@ -2051,11 +2053,38 @@ impl AppState {
             .unwrap_or_else(|| self.profiles.active_asr().enable_diarization)
     }
 
+    pub(crate) fn partial(
+        &mut self,
+        input: Option<st_core::AudioCaptureMode>,
+        text: Option<String>,
+        translated: bool,
+    ) {
+        use st_core::AudioCaptureMode::*;
+        if let Some(mode) = input {
+            let index = usize::from(mode == SystemLoopback);
+            self.split_partials[index] = text;
+            let lines = ["Mic", "Speaker"]
+                .into_iter()
+                .zip(&self.split_partials)
+                .filter_map(|(name, text)| text.as_ref().map(|line| format!("{name} · {line}")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.live_partial_text = (!lines.is_empty()).then_some(lines);
+        } else {
+            self.split_partials = [None, None];
+            self.live_partial_text = text;
+        }
+        self.live_partial_translated = if translated {
+            self.live_partial_text.clone()
+        } else {
+            None
+        };
+    }
+
     pub fn clear_live_subtitles(&mut self) {
         self.live_transcript.segments.clear();
         self.live_transcript.speakers.clear();
-        self.live_partial_text = None;
-        self.live_partial_translated = None;
+        self.partial(None, None, false);
         self.editing_speaker_id = None;
         self.diarizer_reset_gen.fetch_add(1, Ordering::Relaxed);
         let _ = self.subtitle_broadcast.send(String::new());

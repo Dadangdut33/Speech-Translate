@@ -4211,8 +4211,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                             let mut s = this.state.lock();
                             s.config.true_live_streaming = !s.config.true_live_streaming;
                             if !s.config.true_live_streaming {
-                                s.live_partial_text = None;
-                                s.live_partial_translated = None;
+                                s.partial(None, None, false);
                             }
                             s.sync_live_audio_preprocessing();
                             s.save_all();
@@ -4804,12 +4803,35 @@ fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Cont
 }
 
 fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
-    let vad = app.state.lock().config.audio.vad.clone();
+    let (vad, merge, recording) = {
+        let s = app.state.lock();
+        (
+            s.config.audio.vad.clone(),
+            s.config.merge_both_inputs,
+            s.is_recording,
+        )
+    };
     div()
         .flex()
         .flex_col()
         .gap(px(8.0))
         .child(div().text_lg().font_weight(FontWeight::BOLD).child("Audio & VAD"))
+        .child(setting_card(t, "mic-speaker", "Merge inputs in Both mode",
+            if recording { "Stop capture to change how the two inputs are transcribed." }
+            else if merge { "Mix microphone and speaker audio into one transcript. Turn off to recognize them separately." }
+            else { "Label each line Mic or Speaker. Speaker identification runs separately for each input." },
+            div().id("merge-both").debug_selector(|| "merge-both".into())
+                .when(recording, |d| d.opacity(0.45))
+                .when(!recording, |d| d.cursor_pointer().on_click(cx.listener(|a,_,_,cx| {
+                    {
+                        let mut s = a.state.lock();
+                        if s.is_recording { return; }
+                        s.config.merge_both_inputs = !s.config.merge_both_inputs;
+                        s.mark_save_dirty();
+                    }
+                    cx.notify();
+                }))).child(fluent_switch(t,merge))))
+
         .child(setting_card(
             t,
             "mic",

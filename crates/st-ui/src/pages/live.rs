@@ -70,7 +70,7 @@ pub fn render_transcribe_page(
         any_rt_override,
         split_ratio,
         capture_guards,
-        metrics,
+        mut metrics,
         meter_source_name,
         meter_src_opts,
         meter_mode,
@@ -201,6 +201,9 @@ pub fn render_transcribe_page(
     };
 
     let meter_active = is_recording || is_monitoring;
+    if !meter_active && meter_mode == AudioCaptureMode::Both {
+        metrics.input_db = Some([-90.; 2]);
+    }
     let pp_cfg = active_asr.preprocessing.clone();
     let (meter_status_lbl, meter_status_col) = audio_signal_status(
         metrics.rms_db,
@@ -328,7 +331,11 @@ pub fn render_transcribe_page(
                 (name, col)
             });
 
-            let mut orig_row = div()
+            let source_badge = |row: Div| row.when_some(seg.input_label(), |d, name| {
+                let col = if name == "Mic" { t.accent } else { t.success };
+                d.child(badge(col.opacity(0.14), col, name))
+            });
+            let mut orig_row = source_badge(div())
                 .flex()
                 .items_start()
                 .gap(px(8.0))
@@ -349,7 +356,7 @@ pub fn render_transcribe_page(
             orig_content = orig_content.child(orig_row);
 
             if let Some(tl) = &seg.translated_text {
-                let mut tl_row = div()
+                let mut tl_row = source_badge(div())
                     .flex()
                     .items_start()
                     .gap(px(8.0))
@@ -848,8 +855,7 @@ pub fn render_transcribe_page(
                         let mut s = this.state.lock();
                         s.config.true_live_streaming = !s.config.true_live_streaming;
                         if !s.config.true_live_streaming {
-                            s.live_partial_text = None;
-                            s.live_partial_translated = None;
+                            s.partial(None, None, false);
                         }
                         s.sync_live_audio_preprocessing();
                         s.save_all();
@@ -1784,7 +1790,7 @@ pub fn render_transcribe_page(
                                     meter_status_col,
                                     meter_status_lbl,
                                 ))
-                                .when(!meter_expanded, |r| {
+                                .when(!meter_expanded && metrics.input_db.is_none(), |r| {
                                     r.child(
                                         div()
                                             .flex_1()
@@ -1814,7 +1820,9 @@ pub fn render_transcribe_page(
                                     div()
                                         .text_size(px(10.5))
                                         .text_color(t.text_muted)
-                                        .child(if meter_active {
+                                        .child(if metrics.input_db.is_some() {
+                                            if app.state.lock().config.merge_both_inputs { "Merged inputs".to_owned() } else { "Separate inputs".to_owned() }
+                                        } else if meter_active {
                                             format!(
                                                 "{:.0} dB · Floor {:.0} dB",
                                                 metrics.rms_db, metrics.noise_floor_db
@@ -1847,7 +1855,9 @@ pub fn render_transcribe_page(
                                 ),
                         ),
                 )
-                .when(meter_expanded, |d| {
+                .when_some(metrics.input_db, |d, levels| d.child(
+                    dual_input_meter(t, levels, pp_cfg.voice_threshold_db, is_paused, meter_active, meter_expanded)))
+                .when(meter_expanded && metrics.input_db.is_none(), |d| {
                     d.child(audio_db_meter_canvas(
                         t,
                         metrics.rms_db,

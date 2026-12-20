@@ -96,6 +96,9 @@ pub struct Segment {
     pub translated_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker_id: Option<String>,
+    /// Only set for separately recognized inputs in a dual-input session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<crate::AudioCaptureMode>,
     /// Mean confidence (`0.0..=1.0`) for visual confidence colorization.
     #[serde(default = "default_confidence")]
     pub confidence: f32,
@@ -108,6 +111,14 @@ fn default_confidence() -> f32 {
 }
 
 impl Segment {
+    pub fn input_label(&self) -> Option<&'static str> {
+        match self.input_source? {
+            crate::AudioCaptureMode::Microphone => Some("Mic"),
+            crate::AudioCaptureMode::SystemLoopback => Some("Speaker"),
+            crate::AudioCaptureMode::Both => None,
+        }
+    }
+
     pub fn new(start_ms: u64, end_ms: u64, text: impl Into<String>) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -117,6 +128,7 @@ impl Segment {
             text: text.into(),
             translated_text: None,
             speaker_id: None,
+            input_source: None,
             confidence: 1.0,
             words: Vec::new(),
         }
@@ -262,6 +274,18 @@ impl Transcript {
             .unwrap_or_else(|| speaker_id.to_string())
     }
 
+    pub fn segment_label(&self, seg: &Segment) -> String {
+        let speaker = seg
+            .speaker_id
+            .as_deref()
+            .map(|id| self.speaker_display_name(id));
+        match (seg.input_label(), speaker) {
+            (Some(input), Some(name)) => format!("{input} · {name}"),
+            (Some(input), None) => input.to_owned(),
+            (None, name) => name.unwrap_or_default(),
+        }
+    }
+
     pub fn ensure_speaker(&mut self, speaker_id: &str) -> &Speaker {
         if let Some(pos) = self.speakers.iter().position(|s| s.id == speaker_id) {
             return &self.speakers[pos];
@@ -324,6 +348,7 @@ impl Transcript {
             text: left_text,
             translated_text: seg.translated_text.clone(),
             speaker_id: seg.speaker_id.clone(),
+            input_source: seg.input_source,
             confidence: seg.confidence,
             words: left_words,
         };
@@ -335,6 +360,7 @@ impl Transcript {
             text: right_text,
             translated_text: None,
             speaker_id: seg.speaker_id,
+            input_source: seg.input_source,
             confidence: seg.confidence,
             words: right_words,
         };

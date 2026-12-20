@@ -1956,3 +1956,47 @@ pub fn setup_flow_banner(t: FluentTheme, steps: Vec<SetupFlowStep>) -> Div {
     }
     row
 }
+
+/// Independent input levels before preprocessing and attenuation in Both mode.
+pub(crate) fn dual_input_meter(
+    t: FluentTheme,
+    levels: [f32; 2],
+    gate: f32,
+    paused: bool,
+    active: bool,
+    expanded: bool,
+) -> Div {
+    div().flex().items_center().gap(px(12.)).w_full().children(
+        [("mic", "Mic"), ("speaker", "Speaker")]
+            .into_iter()
+            .zip(levels)
+            .map(|((icon, label), db)| {
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(11.))
+                    .text_color(t.text_secondary)
+                    .child(fluent_icon(icon, 13., t.text_secondary))
+                    .child(label)
+                    .child(div().flex_1().min_w(px(0.)).child(audio_db_meter_canvas(
+                        t,
+                        db,
+                        db,
+                        -90.,
+                        gate,
+                        db >= gate,
+                        paused,
+                        active,
+                        if expanded { 14. } else { 8. },
+                    )))
+                    .child(div().w(px(46.)).text_right().child(if active {
+                        format!("{db:.0} dB")
+                    } else {
+                        "— dB".into()
+                    }))
+            }),
+    )
+}

@@ -116,10 +116,12 @@ pub fn export_transcript_to_file(
 
 fn segment_display_text(transcript: &Transcript, seg: &Segment, opts: &ExportOptions) -> String {
     let prefix = if opts.include_speaker_labels {
-        seg.speaker_id
-            .as_deref()
-            .map(|id| format!("[{}] ", transcript.speaker_display_name(id)))
-            .unwrap_or_default()
+        let label = transcript.segment_label(seg);
+        if label.is_empty() {
+            String::new()
+        } else {
+            format!("[{label}] ")
+        }
     } else {
         String::new()
     };
@@ -279,11 +281,7 @@ fn render_txt(transcript: &Transcript, opts: &ExportOptions) -> String {
 fn render_delimited(transcript: &Transcript, _opts: &ExportOptions, sep: char) -> String {
     let mut out = format!("start_ms{sep}end_ms{sep}speaker{sep}text{sep}translated\n");
     for seg in &transcript.segments {
-        let sp = seg
-            .speaker_id
-            .as_deref()
-            .map(|id| transcript.speaker_display_name(id))
-            .unwrap_or_default();
+        let sp = transcript.segment_label(seg);
         let text = escape_delimited(seg.text.trim(), sep);
         let tl = escape_delimited(seg.translated_text.as_deref().unwrap_or("").trim(), sep);
         let _ = writeln!(
@@ -479,6 +477,21 @@ fn parse_ts(token: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_input_and_speaker_labels_follow_export_preference() {
+        let mut t = Transcript::new("Demo", "en");
+        let mut seg = Segment::new(0, 2500, "Hello");
+        seg.input_source = Some(crate::AudioCaptureMode::Microphone);
+        let mut opts = ExportOptions::default();
+        assert_eq!(segment_display_text(&t, &seg, &opts), "[Mic] Hello");
+        seg.speaker_id = Some("mic-1".to_owned());
+        t.ensure_speaker("mic-1");
+        t.rename_speaker("mic-1", "Alex");
+        assert_eq!(segment_display_text(&t, &seg, &opts), "[Mic · Alex] Hello");
+        opts.include_speaker_labels = false;
+        assert_eq!(segment_display_text(&t, &seg, &opts), "Hello");
+    }
 
     #[test]
     fn cue_style_survives_split_and_project_roundtrip() {
