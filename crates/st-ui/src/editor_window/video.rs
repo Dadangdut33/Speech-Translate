@@ -277,6 +277,16 @@ impl Worker {
     }
 }
 
+pub(super) struct Stage<'a> {
+    pub name: Option<String>,
+    pub pos: u64,
+    pub duration: u64,
+    pub cue: Option<&'a Segment>,
+    pub width: f32,
+    pub busy: Option<&'static str>,
+    pub animated: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Preview {
     pub(super) settings: Settings,
@@ -360,15 +370,18 @@ impl Preview {
     pub(super) fn stage(
         &self,
         t: FluentTheme,
-        name: Option<String>,
-        pos: u64,
-        duration: u64,
-        cue: Option<&Segment>,
-        width: f32,
-        busy: Option<&'static str>,
-        animated: bool,
+        stage: Stage<'_>,
         cx: &mut Context<SubtitleEditorWindow>,
     ) -> Div {
+        let Stage {
+            name,
+            pos,
+            duration,
+            cue,
+            width,
+            busy,
+            animated,
+        } = stage;
         let bounds = self.bounds.clone();
         let mut viewer = div()
             .relative()

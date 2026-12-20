@@ -1151,7 +1151,15 @@ impl Render for SubtitleEditorWindow {
                                     .flex()
                                     .flex_col()
                                     .gap(px(10.0))
-                                    .child(self.video.stage(t,media_name,playhead_ms,duration_ms,active_cue,preview_width,busy,animated,cx)
+                                    .child(self.video.stage(t, video::Stage {
+                                        name: media_name,
+                                        pos: playhead_ms,
+                                        duration: duration_ms,
+                                        cue: active_cue,
+                                        width: preview_width,
+                                        busy,
+                                        animated,
+                                    }, cx)
                                         .on_mouse_down(MouseButton::Right,cx.listener(|this, ev: &MouseDownEvent, w, cx| {
                                             this.preview_menu(ev.position, w, cx);
                                         })))
