@@ -83,9 +83,9 @@ pub fn render_about_page(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (paths, upd) = {
+    let (paths, upd, blocker) = {
         let s = app.state.lock();
-        (s.paths.clone(), s.updater.clone())
+        (s.paths.clone(), s.updater.clone(), s.upgrade_blocker())
     };
     let base_dir = paths.base_dir.clone();
     let db_path = paths.db_file();
@@ -154,7 +154,7 @@ pub fn render_about_page(
             .map(|e| format!(" · ETA {:02}:{:02}", e / 60, e % 60))
             .unwrap_or_default();
         let sub = if upd.completed {
-            format!("Update package downloaded cleanly ({elapsed} elapsed).")
+            "SHA-256 verified · Installer cached".to_string()
         } else {
             format!(
                 "Downloading update... ({elapsed} elapsed{eta} · {:.1} MB)",
@@ -220,7 +220,7 @@ pub fn render_about_page(
                                     div()
                                         .text_xs()
                                         .text_color(t.text_secondary)
-                                        .child("Version 2.0.0 (Rust · GPUI · SQLite)"),
+                                        .child(format!("Version {} · {}", crate::VERSION, std::env::consts::ARCH)),
                                 )
                                 .child(
                                     div()
@@ -242,7 +242,7 @@ pub fn render_about_page(
                                 "abt-check-upd",
                                 true,
                                 ActionGuard::check(
-                                    !upd.checking && !upd.downloading,
+                                    !upd.checking && !upd.downloading && !upd.installing,
                                     "Check GitHub Releases for a newer version",
                                     "Update check or download is already in progress",
                                 ),
@@ -316,75 +316,40 @@ pub fn render_about_page(
                 )
                 .when_some(updater_progress, |d, card| d.child(card)),
         )
-        // In-App Update Available Dialog
-        .when(upd.dialog_open && upd.update_available, |d| {
-            let ver = upd.latest_version.clone().unwrap_or_else(|| "latest".into());
-            let rel_url = upd.release_url.clone();
-            let has_asset = upd.download_url.is_some();
-            d.child(
-                group_box(t)
-                    .border_color(t.accent)
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(t.text_primary)
-                            .child(format!("Update Available: {ver}")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.text_secondary)
-                            .child(if upd.release_notes.is_empty() {
-                                "A newer Speech Translate release is available on GitHub.".into()
-                            } else {
-                                upd.release_notes.clone()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                guarded_btn(
-                                    t,
-                                    "upd-dl-now",
-                                    true,
-                                    ActionGuard::check(
-                                        has_asset && !upd.downloading,
-                                        "Download the release archive directly in-app",
-                                        "No direct binary asset matched this OS — use Open Release Page",
-                                    ),
-                                    cx.listener(|this, _, _, cx| {
-                                        this.download_latest_update();
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("Download Update"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("upd-open-rel")
-                                    .on_click(move |_, _, _| {
-                                        let _ = open::that(&rel_url);
-                                    })
-                                    .child("Open Release Page"),
-                            )
-                            .child(
-                                fluent_btn(t, false)
-                                    .id("upd-dismiss")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.lock().updater.dialog_open = false;
-                                        cx.notify();
-                                    }))
-                                    .child("Later"),
-                            ),
-                    ),
-            )
+        .when(upd.update_available, |d| {
+            let version = upd.latest_version.as_deref().unwrap_or_default();
+            let url = upd.release_url.clone();
+            let busy = upd.checking || upd.installing || upd.downloading;
+            let upgrade = upd.completed;
+            let notes = if upd.release_notes.is_empty() {
+                "See the release page for details.".to_owned()
+            } else {
+                upd.release_notes.clone()
+            };
+            d.child(group_box(t).flex().flex_col().gap(px(10.))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("What’s new in v{version}")))
+                .child(div().relative().child(
+                    div().id("release-notes").max_h(px(210.)).pr(px(14.))
+                        .overflow_y_scroll().track_scroll(&app.release_scroll)
+                        .text_xs().text_color(t.text_secondary).child(notes))
+                    .child(fluent_v_scrollbar(t, &app.release_scroll)))
+                .when(upgrade, |d| d.when_some(blocker, |d, msg| d.child(
+                    div().text_xs().text_color(t.warning).child(msg))))
+                .child(div().flex().items_center().gap(px(8.))
+                    .when(upd.download_url.is_some(), |d| d.child(
+                        guarded_btn(t,"upd-dl-now",true,ActionGuard::check(
+                            !busy && (!upgrade || blocker.is_none()),
+                            if upgrade {"Run setup and restart Speech Translate"} else {"Download and verify the installer"},
+                            blocker.unwrap_or("Update in progress")),
+                            cx.listener(move |this,_,_,cx| {
+                                this.run_update(upgrade);
+                                cx.notify();
+                            }))
+                        .child(if upd.installing {"Starting setup…"} else if upgrade {"Upgrade now"} else if upd.downloading {"Downloading…"} else {"Download update"})))
+                    .child(fluent_btn(t,upd.download_url.is_none()).id("upd-open-rel")
+                        .on_click(move |_,_,cx| cx.open_url(&url))
+                        .child("Open release page"))))
         })
         // Environment Card
         .child(

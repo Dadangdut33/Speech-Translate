@@ -35,6 +35,14 @@
 
 ---
 
+## Install and update
+
+Download the [latest published release](https://github.com/Dadangdut33/Speech-Translate/releases). On Windows x64, use the setup executable for in-app upgrades. Portable archives include the desktop app, CLI, worker and media tools. Keep these files together.
+
+In **About**, select **Check for Updates** to see the latest release notes. Installed Windows builds offer **Download update** when GitHub provides a matching installer and SHA-256 digest. After verification, choose **Upgrade now** to run setup and restart the app. A subsequent check reuses the verified installer in the configured cache. On Linux, macOS, Windows portable builds or releases without a verifiable installer, choose **Open release page**. Stable builds skip prereleases.
+
+Maintainers can push a version tag such as `v2.1.0` or `v2.1.0-beta.1` to build the Windows x64 installer and portable Windows x64, Linux x64 and macOS ARM64 bundles. The release workflow creates a **draft** with generated notes and checksums. Review the notes and assets on GitHub before publishing.
+
 ## Workspace Structure
 
 ```text

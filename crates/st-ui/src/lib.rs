@@ -2,6 +2,11 @@ pub mod anim;
 pub mod app_view;
 mod capture_review;
 mod dictation;
+mod updater;
+pub const VERSION: &str = match option_env!("ST_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 pub mod dropdown_window;
 pub mod editor_window;
 pub mod fluent;

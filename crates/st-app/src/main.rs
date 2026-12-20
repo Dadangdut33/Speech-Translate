@@ -147,7 +147,7 @@ fn main() -> anyhow::Result<()> {
                     WindowOptions {
                         window_bounds: Some(win_bounds),
                         titlebar: Some(TitlebarOptions {
-                            title: Some("Speech Translate v2.0.0".into()),
+                            title: Some(format!("Speech Translate v{}", st_ui::VERSION).into()),
                             ..Default::default()
                         }),
                         show: !start_minimized,
@@ -303,7 +303,7 @@ fn init_system_tray(
         Icon::from_rgba(rgba, 32, 32).ok()?
     };
     let tray = TrayIconBuilder::new()
-        .with_tooltip("Speech Translate v2.0.0")
+        .with_tooltip(format!("Speech Translate v{}", st_ui::VERSION))
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_icon(icon)

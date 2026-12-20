@@ -25,7 +25,7 @@ use st_ipc::{
 use st_models::WorkerRole;
 use st_translate::{build_client, fetch_dynamic_languages, translate_texts};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Root Fluent Design GPUI shell featuring:
@@ -101,6 +101,7 @@ pub struct SpeechTranslateApp {
     pub settings_scroll_handle: ScrollHandle,
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
+    pub release_scroll: ScrollHandle,
     pub runtime_log_scroll_handle: ScrollHandle,
     pub ipc_log_scroll_handle: ScrollHandle,
     pub hub_scroll_handle: ScrollHandle,
@@ -713,6 +714,7 @@ impl SpeechTranslateApp {
             settings_scroll_handle: ScrollHandle::new(),
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
+            release_scroll: ScrollHandle::new(),
             runtime_log_scroll_handle: ScrollHandle::new(),
             ipc_log_scroll_handle: ScrollHandle::new(),
             hub_scroll_handle: ScrollHandle::new(),
@@ -863,229 +865,6 @@ impl SpeechTranslateApp {
                     format!("Refreshed {count} languages and updated local cache."),
                 );
                 s.notify_ui();
-            }
-        });
-    }
-
-    /// Checks GitHub Releases for newer Speech Translate versions.
-    pub fn check_for_updates(&self, manual: bool) {
-        let rt = {
-            let mut s = self.state.lock();
-            if s.updater.checking {
-                return;
-            }
-            s.updater.checking = true;
-            s.updater.status_text = "Checking GitHub Releases...".into();
-            s.tokio_rt.clone()
-        };
-        let state = self.state.clone();
-        let current_ver = env!("CARGO_PKG_VERSION").to_string();
-        rt.spawn(async move {
-            let client = reqwest::Client::builder()
-                .user_agent("Speech-Translate-Updater/2.0")
-                .timeout(Duration::from_secs(12))
-                .build();
-            let Ok(client) = client else {
-                let mut s = state.lock();
-                s.updater.checking = false;
-                s.updater.status_text = "Failed to initialize HTTP client.".into();
-                s.notify_ui();
-                return;
-            };
-            let url = "https://api.github.com/repos/Dadangdut33/Speech-Translate/releases/latest";
-            match client.get(url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        let tag = json
-                            .get("tag_name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let notes = json
-                            .get("body")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("See release notes on GitHub.")
-                            .to_string();
-                        let html_url = json
-                            .get("html_url")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("https://github.com/Dadangdut33/Speech-Translate/releases")
-                            .to_string();
-                        let asset_url = json
-                            .get("assets")
-                            .and_then(|v| v.as_array())
-                            .and_then(|arr| {
-                                arr.iter()
-                                    .find(|a| {
-                                        let n = a
-                                            .get("name")
-                                            .and_then(|x| x.as_str())
-                                            .unwrap_or("")
-                                            .to_lowercase();
-                                        #[cfg(target_os = "windows")]
-                                        let want = n.ends_with(".exe")
-                                            || n.ends_with(".msi")
-                                            || n.ends_with(".zip");
-                                        #[cfg(not(target_os = "windows"))]
-                                        let want = n.ends_with(".appimage")
-                                            || n.ends_with(".tar.gz")
-                                            || n.ends_with(".deb");
-                                        want
-                                    })
-                                    .or_else(|| arr.first())
-                                    .and_then(|a| {
-                                        a.get("browser_download_url").and_then(|u| u.as_str())
-                                    })
-                            })
-                            .unwrap_or(&html_url)
-                            .to_string();
-
-                        let clean_tag = tag.trim_start_matches('v');
-                        let is_newer = !clean_tag.is_empty() && clean_tag != current_ver;
-                        let mut s = state.lock();
-                        s.updater.checking = false;
-                        s.updater.latest_version = if tag.is_empty() { None } else { Some(tag.clone()) };
-                        s.updater.release_notes = notes;
-                        s.updater.download_url = Some(asset_url);
-                        if is_newer {
-                            s.updater.status_text =
-                                format!("Update available: {tag} (current: v{current_ver})");
-                            s.updater.dialog_open = true;
-                        } else {
-                            s.updater.status_text = format!(
-                                "You are up to date (v{current_ver} · latest release: {tag})."
-                            );
-                            if manual {
-                                s.set_notice(
-                                    InfoSeverity::Success,
-                                    format!("Speech Translate v{current_ver} is up to date."),
-                                );
-                            }
-                        }
-                        s.notify_ui();
-                    }
-                }
-                Ok(resp) => {
-                    let mut s = state.lock();
-                    s.updater.checking = false;
-                    s.updater.status_text =
-                        format!("Update check returned HTTP {}.", resp.status());
-                    s.notify_ui();
-                }
-                Err(e) => {
-                    let mut s = state.lock();
-                    s.updater.checking = false;
-                    s.updater.status_text = format!("Update check failed: {e}");
-                    s.notify_ui();
-                }
-            }
-        });
-    }
-
-    /// Streams the latest release asset into `{base_dir}/cache/` with live elapsed, ETA, and percentage.
-    pub fn download_latest_update(&self) {
-        let (url_opt, cache_dir, ver_tag, rt) = {
-            let mut s = self.state.lock();
-            if s.updater.downloading {
-                return;
-            }
-            let Some(u) = s.updater.download_url.clone() else {
-                s.set_notice(InfoSeverity::Warning, "Check for updates first.");
-                return;
-            };
-            s.updater.downloading = true;
-            s.updater.completed = false;
-            s.updater.bytes_done = 0;
-            s.updater.bytes_total = None;
-            s.updater.elapsed_secs = 0;
-            s.updater.eta_secs = None;
-            s.updater.dialog_open = false;
-            let tag = s
-                .updater
-                .latest_version
-                .clone()
-                .unwrap_or_else(|| "latest".into());
-            (Some(u), s.paths.cache_dir.clone(), tag, s.tokio_rt.clone())
-        };
-        let Some(url) = url_opt else {
-            return;
-        };
-        let state = self.state.clone();
-        rt.spawn(async move {
-            let started = Instant::now();
-            let client = reqwest::Client::builder()
-                .user_agent("Speech-Translate-Updater/2.0")
-                .build();
-            let Ok(client) = client else {
-                state.lock().updater.downloading = false;
-                return;
-            };
-            match client.get(&url).send().await {
-                Ok(mut resp) if resp.status().is_success() => {
-                    let total = resp.content_length();
-                    let fname = url
-                        .rsplit('/')
-                        .next()
-                        .filter(|x| !x.is_empty())
-                        .unwrap_or("speech-translate-update.bin");
-                    let _ = std::fs::create_dir_all(&cache_dir);
-                    let dest = cache_dir.join(format!("update-{ver_tag}-{fname}"));
-                    {
-                        let mut s = state.lock();
-                        s.updater.bytes_total = total;
-                        s.notify_ui();
-                    }
-                    let Ok(mut file) = std::fs::File::create(&dest) else {
-                        state.lock().updater.downloading = false;
-                        return;
-                    };
-                    let mut downloaded: u64 = 0;
-                    use std::io::Write;
-                    while let Ok(Some(chunk)) = resp.chunk().await {
-                        if file.write_all(&chunk).is_err() {
-                            break;
-                        }
-                        downloaded += chunk.len() as u64;
-                        let elapsed = started.elapsed().as_secs();
-                        let eta = total.and_then(|tot| {
-                            if downloaded > 0 && elapsed > 0 && tot > downloaded {
-                                let bps = downloaded as f64 / elapsed as f64;
-                                Some(((tot - downloaded) as f64 / bps).round() as u64)
-                            } else {
-                                None
-                            }
-                        });
-                        let mut s = state.lock();
-                        s.updater.bytes_done = downloaded;
-                        s.updater.elapsed_secs = elapsed;
-                        s.updater.eta_secs = eta;
-                        s.notify_ui();
-                    }
-                    let mut s = state.lock();
-                    s.updater.downloading = false;
-                    s.updater.completed = true;
-                    s.updater.elapsed_secs = started.elapsed().as_secs();
-                    s.updater.eta_secs = None;
-                    s.updater.status_text = format!("Downloaded to {}", dest.display());
-                    s.set_notice(
-                        InfoSeverity::Success,
-                        format!("Update downloaded to {}", dest.display()),
-                    );
-                    s.play_sound("success");
-                    s.notify_ui();
-                }
-                Ok(resp) => {
-                    let mut s = state.lock();
-                    s.updater.downloading = false;
-                    s.updater.status_text = format!("Download failed: HTTP {}", resp.status());
-                    s.notify_ui();
-                }
-                Err(e) => {
-                    let mut s = state.lock();
-                    s.updater.downloading = false;
-                    s.updater.status_text = format!("Download error: {e}");
-                    s.notify_ui();
-                }
             }
         });
     }

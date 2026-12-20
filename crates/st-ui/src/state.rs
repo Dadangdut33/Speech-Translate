@@ -282,7 +282,8 @@ pub struct UpdaterState {
     pub release_url: String,
     pub download_url: Option<String>,
     pub update_available: bool,
-    pub dialog_open: bool,
+    pub digest: Option<String>,
+    pub installing: bool,
     pub downloading: bool,
     pub completed: bool,
     pub bytes_done: u64,
@@ -301,7 +302,8 @@ impl Default for UpdaterState {
             release_url: "https://github.com/Dadangdut33/Speech-Translate/releases".into(),
             download_url: None,
             update_available: false,
-            dialog_open: false,
+            digest: None,
+            installing: false,
             downloading: false,
             completed: false,
             bytes_done: 0,
@@ -1132,6 +1134,16 @@ impl AppState {
         }
         let p = self.profiles.active_translator().clone();
         (p.kind.clone(), p)
+    }
+
+    /// Only pass operational metadata here. Notices can contain private user content.
+    pub(crate) fn log_event(&mut self, level: &str, component: &str, message: &str) {
+        match level {
+            "WARN" => tracing::warn!(component, "{message}"),
+            "ERROR" => tracing::error!(component, "{message}"),
+            _ => tracing::info!(component, "{message}"),
+        }
+        self.push_log(level, component, message);
     }
 
     pub fn push_log(&mut self, level: &str, target: &str, msg: impl Into<String>) {
