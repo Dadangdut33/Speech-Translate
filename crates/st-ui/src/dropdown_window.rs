@@ -341,7 +341,8 @@ pub struct DropdownPopupWindow {
 
 impl DropdownPopupWindow {
     pub fn close(state: &Arc<Mutex<AppState>>, cx: &mut App) {
-        if let Some(h) = state.lock().dropdown_popup_win.take() {
+        let popup = state.lock().dropdown_popup_win.take();
+        if let Some(h) = popup {
             let _ = h.update(cx, |_, win, _| win.remove_window());
         }
     }

@@ -1433,6 +1433,8 @@ mod tests {
             {
                 let mut s = st.lock();
                 s.config.theme = theme;
+                s.config.video_preview.show_opacity = true;
+                s.config.video_preview.caption_backdrop = true;
                 let ed = &mut s.editor;
                 ed.home = false;
                 ed.transcript
@@ -1521,6 +1523,17 @@ mod tests {
             assert!(st.lock().editor.timeline_zoom > middle);
         }
         cx.simulate_keystrokes(window, "ctrl-0");
+        {
+            use gpui::{MouseButton::Right, VisualTestContext};
+            let mut view = VisualTestContext::from_window(window, cx);
+            let lane = view.debug_bounds("lane-Translation").unwrap().center();
+            view.simulate_mouse_down(lane, Right, Default::default());
+            view.simulate_mouse_up(lane, Right, Default::default());
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            assert!(st.lock().dropdown_popup_win.is_some());
+            cx.update(|app| crate::dropdown_window::DropdownPopupWindow::close(&st, app));
+        }
         let position = handle
             .update(cx, |a, _, _| a.timeline_scroll.bounds().center())
             .unwrap();

@@ -152,6 +152,7 @@ impl SubtitleEditorWindow {
         let selected = self.lane == lane;
         div()
             .id(SharedString::from(format!("lane-{lane:?}")))
+            .debug_selector(move || format!("lane-{lane:?}").into())
             .when(height > 0., |d| d.h(px(height)).flex_shrink_0())
             .when(height == 0., |d| d.flex_1())
             .flex()
