@@ -170,8 +170,8 @@ pub fn render_performance_settings(
     };
 
     let total_ram_mb = (perf.app_ram_mb + perf.total_workers_ram_mb).max(1.0);
-    let app_frac = (perf.app_ram_mb / total_ram_mb).clamp(0.05, 1.0);
-    let workers_frac = (perf.total_workers_ram_mb / total_ram_mb).clamp(0.0, 0.95);
+    let app_frac = (perf.app_ram_mb / total_ram_mb).clamp(0.0, 1.0);
+    let workers_frac = (perf.total_workers_ram_mb / total_ram_mb).clamp(0.0, 1.0);
 
     let history_pts = perf.history.clone();
     let max_mb = history_pts
@@ -180,8 +180,28 @@ pub fn render_performance_settings(
         .fold(256.0f32, f32::max)
         * 1.25;
 
+    let index = app.memory_position.and_then(|x| {
+        let n = history_pts.len();
+        n.checked_sub(1)
+            .map(|last| ((x * n as f32) as usize).min(last))
+    });
+    let detail = if let Some(s) = index.and_then(|i| history_pts.get(i)) {
+        format!(
+            "Session {:02}:{:02}:{:02}    ·    Total {:.1} MB    ·    App {:.1} MB    ·    Workers {:.1} MB",
+            s.uptime_secs / 3600,
+            (s.uptime_secs / 60) % 60,
+            s.uptime_secs % 60,
+            s.app_ram_mb + s.workers_ram_mb,
+            s.app_ram_mb,
+            s.workers_ram_mb
+        )
+    } else {
+        format!("Hover to inspect a sample    ·    Scale 0–{max_mb:.0} MB")
+    };
+    let rect = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let tracked = rect.clone();
     let mem_chart = canvas(
-        move |bounds, _window, _cx| bounds,
+        move |bounds, _window, _cx| tracked.set(bounds),
         move |bounds, _, window, _cx| {
             let origin = bounds.origin;
             let w = f32::from(bounds.size.width).max(1.0);
@@ -194,37 +214,68 @@ pub fn render_performance_settings(
                 let y = oy + h * frac;
                 window.paint_quad(fill(
                     Bounds::new(point(px(ox), px(y)), size(px(w), px(1.0))),
-                    rgba(0xffffff14),
+                    t.border_control,
                 ));
             }
 
             let count = history_pts.len().max(1);
-            let col_w = (w / count as f32).max(2.0);
+            let col_w = w / count as f32;
             for (i, sample) in history_pts.iter().enumerate() {
                 let x = ox + i as f32 * col_w;
-                let total_h = (((sample.app_ram_mb + sample.workers_ram_mb) / max_mb).clamp(0.02, 1.0)) * h;
+                let total_h =
+                    (((sample.app_ram_mb + sample.workers_ram_mb) / max_mb).clamp(0.02, 1.0)) * h;
                 let worker_h = ((sample.workers_ram_mb / max_mb).clamp(0.0, 1.0)) * h;
                 let app_h = (total_h - worker_h).max(2.0);
 
                 // Total area fill (teal/cyan tint)
                 window.paint_quad(fill(
-                    Bounds::new(point(px(x), px(oy + h - total_h)), size(px(col_w + 0.5), px(total_h))),
-                    rgba(0x22d3ee28),
+                    Bounds::new(
+                        point(px(x), px(oy + h - total_h)),
+                        size(px(col_w + 0.5), px(total_h)),
+                    ),
+                    t.accent.opacity(0.16),
                 ));
                 // Top cyan stroke
                 window.paint_quad(fill(
-                    Bounds::new(point(px(x), px(oy + h - total_h)), size(px(col_w + 0.5), px(2.0))),
-                    rgb(0x22d3ee),
+                    Bounds::new(
+                        point(px(x), px(oy + h - total_h)),
+                        size(px(col_w + 0.5), px(2.0)),
+                    ),
+                    t.accent,
                 ));
                 // App baseline fill (purple/indigo accent)
                 window.paint_quad(fill(
-                    Bounds::new(point(px(x), px(oy + h - app_h)), size(px(col_w + 0.5), px(app_h))),
+                    Bounds::new(
+                        point(px(x), px(oy + h - app_h)),
+                        size(px(col_w + 0.5), px(app_h)),
+                    ),
                     rgba(0x818cf830),
                 ));
                 window.paint_quad(fill(
-                    Bounds::new(point(px(x), px(oy + h - app_h)), size(px(col_w + 0.5), px(1.5))),
+                    Bounds::new(
+                        point(px(x), px(oy + h - app_h)),
+                        size(px(col_w + 0.5), px(1.5)),
+                    ),
                     rgb(0x818cf8),
                 ));
+                if index == Some(i) {
+                    let marker = x + col_w / 2.;
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x), px(oy)), size(px(col_w), px(h))),
+                        t.accent.opacity(0.18),
+                    ));
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(marker), px(oy)), size(px(1.5), px(h))),
+                        t.text_primary,
+                    ));
+                    for height in [app_h, total_h] {
+                        let y = (oy + h - height).clamp(oy, oy + h);
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(marker - 3.), px(y - 3.)), size(px(6.), px(6.))),
+                            t.text_primary,
+                        ));
+                    }
+                }
             }
         },
     )
@@ -653,7 +704,16 @@ pub fn render_performance_settings(
                         .border_1()
                         .border_color(t.border_subtle)
                         .p(px(6.0))
-                        .child(mem_chart),
+                        .child(div().id("memory-plot").debug_selector(||"memory-plot".into())
+                            .on_hover(cx.listener(|this,over:&bool,_,cx|if !over {this.memory_position=None;cx.notify();}))
+                            .on_mouse_move(cx.listener(move|this,ev:&MouseMoveEvent,_,cx|{
+                                let bounds=rect.get();
+                                let fraction=f32::from(ev.position.x-bounds.origin.x)/f32::from(bounds.size.width).max(1.);
+                                this.memory_position=Some(fraction.clamp(0.,1.));
+                                cx.notify();
+                            }))
+                            .child(mem_chart))
+                        .child(div().text_xs().pt(px(7.)).when(index.is_some(), |d|d.debug_selector(||"memory-selection".into())).text_color(if index.is_some(){t.text_primary}else{t.text_secondary}).child(detail)),
                 )
                 // Segmented Blue/Purple RAM bar matching Image #2
                 .child(
@@ -664,9 +724,11 @@ pub fn render_performance_settings(
                         .bg(t.bg_input)
                         .overflow_hidden()
                         .flex()
-                        .child(div().h_full().w(relative(app_frac)).bg(rgb(0x3b82f6)))
+                        .child(with_fluent_tooltip(div().id("app-ram").h_full().w(relative(app_frac)).bg(rgb(0x3b82f6)).hover(move|d|d.bg(t.accent)), t,
+                            format!("App · {:.1} MB · {:.1}%",perf.app_ram_mb,app_frac*100.),false))
                         .when(workers_frac > 0.001, |d| {
-                            d.child(div().h_full().w(relative(workers_frac)).bg(rgb(0xa855f7)))
+                            d.child(with_fluent_tooltip(div().id("workers-ram").h_full().w(relative(workers_frac)).bg(rgb(0xa855f7)).hover(move|d|d.bg(t.accent)),t,
+                                format!("Workers · {:.1} MB · {:.1}%",perf.total_workers_ram_mb,workers_frac*100.),false))
                         }),
                 ),
         )

@@ -3419,6 +3419,132 @@ fn tl_tab_btn(
 // ---------------------------------------------------------------------------
 // STORAGE (Image #15): Multi-Color Segmented Breakdown Bar + Cleanup Rows
 // ---------------------------------------------------------------------------
+#[derive(Default)]
+pub(crate) struct StorageChart {
+    paths: Vec<std::path::PathBuf>,
+    totals: Arc<parking_lot::Mutex<Option<[u64; 7]>>>,
+    refreshed: Option<std::time::Instant>,
+    hovered: Option<usize>,
+}
+
+fn storage_graph(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    values: [u64; 7],
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let names = [
+        "Models", "Exports", "Logs", "Cache", "Config", "Runtimes", "Filters",
+    ];
+    let colors = [
+        t.accent,
+        t.success,
+        rgb(0xb983e8),
+        t.warning,
+        rgb(0x8b99ad),
+        rgb(0x617bea),
+        rgb(0xd86093),
+    ];
+    let total = values.iter().sum::<u64>();
+    let hover = app.storage_chart.hovered;
+    let mut bar = div()
+        .w_full()
+        .h(px(22.))
+        .flex()
+        .rounded(px(5.))
+        .overflow_hidden()
+        .bg(t.bg_input);
+    let mut legend = div().flex().flex_wrap().gap(px(6.));
+    let mut start = 0.;
+    for (i, bytes) in values.iter().enumerate() {
+        let fraction = *bytes as f32 / total.max(1) as f32;
+        let on = hover == Some(i);
+        let handler = move |app: &mut SpeechTranslateApp,
+                            over: &bool,
+                            _: &mut Window,
+                            cx: &mut Context<SpeechTranslateApp>| {
+            if *over || app.storage_chart.hovered == Some(i) {
+                app.storage_chart.hovered = over.then_some(i);
+                cx.notify();
+            }
+        };
+        if *bytes > 0 {
+            bar = bar.child(
+                div()
+                    .id(("storage-part", i))
+                    .debug_selector(move || format!("storage-part-{i}"))
+                    .w(relative(fraction))
+                    .h_full()
+                    .bg(colors[i])
+                    .when(hover.is_some() && !on, |d| d.opacity(0.5))
+                    .when(on, |d| d.border_2().border_color(t.text_primary))
+                    .on_hover(cx.listener(handler)),
+            );
+        }
+        legend = legend.child(
+            div()
+                .id(("usage-label", i))
+                .debug_selector(move || format!("usage-label-{i}"))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .px(px(7.))
+                .py(px(5.))
+                .rounded(px(4.))
+                .when(on, |d| d.bg(t.bg_control_hover))
+                .on_hover(cx.listener(handler))
+                .child(div().size(px(9.)).rounded(px(2.)).bg(colors[i]))
+                .child(names[i])
+                .child(div().text_color(t.text_secondary).child(fmt_bytes(*bytes))),
+        );
+        if on {
+            start = values[..i].iter().sum::<u64>() as f32 / total.max(1) as f32 + fraction / 2.;
+        }
+    }
+    let detail = if let Some(i) = hover {
+        format!(
+            "{}   ·   {}   ·   {:.2}%   ·   {} bytes",
+            names[i],
+            fmt_bytes(values[i]),
+            values[i] as f64 * 100. / total.max(1) as f64,
+            values[i]
+        )
+    } else if app.storage_chart.totals.lock().is_none() {
+        "Calculating storage usage…".into()
+    } else {
+        "Hover over the bar or a category for its share of storage.".into()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .text_xs()
+        .gap(px(5.))
+        .child(bar)
+        .child(div().h(px(6.)).relative().when(hover.is_some(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(relative(start))
+                    .w(px(2.))
+                    .h_full()
+                    .bg(t.text_primary),
+            )
+        }))
+        .child(
+            div()
+                .when(hover.is_some(), |d| {
+                    d.debug_selector(|| "storage-selection".into())
+                })
+                .text_color(if hover.is_some() {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                })
+                .child(detail),
+        )
+        .child(legend)
+}
+
 fn render_storage(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -3428,18 +3554,44 @@ fn render_storage(
         let s = app.state.lock();
         (s.paths.clone(), s.config.clone())
     };
-    let models_bytes = dir_size(&paths.models_dir);
-    let exports_bytes = dir_size(&paths.exports_dir);
-    let logs_bytes = dir_size(&paths.logs_dir);
-    let cache_bytes = dir_size(&paths.cache_dir);
-    let config_bytes = dir_size(&paths.config_dir);
-    let rt_bytes = dir_size(&paths.runtimes_dir);
-    let h_bytes = dir_size(&paths.hallucinations_dir);
-    let total = (models_bytes + exports_bytes + logs_bytes + cache_bytes + config_bytes + rt_bytes + h_bytes).max(1);
-
-    let m_frac = (models_bytes as f32 / total as f32).max(0.02);
-    let e_frac = (exports_bytes as f32 / total as f32).max(0.01);
-    let l_frac = (logs_bytes as f32 / total as f32).max(0.01);
+    let dirs = [
+        paths.models_dir.clone(),
+        paths.exports_dir.clone(),
+        paths.logs_dir.clone(),
+        paths.cache_dir.clone(),
+        paths.config_dir.clone(),
+        paths.runtimes_dir.clone(),
+        paths.hallucinations_dir.clone(),
+    ];
+    let cache = &mut app.storage_chart;
+    if cache.paths != dirs
+        || cache
+            .refreshed
+            .is_none_or(|time| time.elapsed().as_secs() > 30 && cache.totals.lock().is_some())
+    {
+        cache.paths = dirs.to_vec();
+        cache.refreshed = Some(std::time::Instant::now());
+        cache.totals = Default::default();
+        let totals = cache.totals.clone();
+        let state = app.state.clone();
+        std::thread::spawn(move || {
+            let measured = dirs.map(|p| dir_size(&p));
+            *totals.lock() = Some(measured);
+            state.lock().notify_ui();
+        });
+    }
+    let values = cache.totals.lock().unwrap_or_default();
+    let [
+        models_bytes,
+        exports_bytes,
+        logs_bytes,
+        cache_bytes,
+        config_bytes,
+        rt_bytes,
+        h_bytes,
+    ] = values;
+    let total = values.iter().sum::<u64>();
+    let graph = storage_graph(app, t, values, cx);
 
     let base_dir = paths.base_dir.clone();
     let is_custom_dir = |val: &str| !val.trim().is_empty() && val != "auto";
@@ -3568,6 +3720,7 @@ fn render_storage(
                             fluent_btn(t, true)
                                 .id("st-clean-caches")
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.storage_chart.refreshed=None;
                                     let (logs_dir, cache_dir) = {
                                         let s = this.state.lock();
                                         (s.paths.logs_dir.clone(), s.paths.cache_dir.clone())
@@ -3582,31 +3735,7 @@ fn render_storage(
                                 .child("Clean Safe Caches"),
                         ),
                 )
-                .child(
-                    div()
-                        .h(px(10.0))
-                        .w_full()
-                        .rounded(px(4.0))
-                        .bg(t.bg_input)
-                        .overflow_hidden()
-                        .flex()
-                        .child(div().h_full().w(relative(m_frac)).bg(rgb(0x3b82f6)))
-                        .child(div().h_full().w(relative(e_frac)).bg(rgb(0x10b981)))
-                        .child(div().h_full().w(relative(l_frac)).bg(rgb(0xa855f7))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(16.0))
-                        .text_size(px(11.0))
-                        .text_color(t.text_secondary)
-                        .child(format!("● AI Models: {}", fmt_bytes(models_bytes)))
-                        .child(format!("● Runtimes: {}", fmt_bytes(rt_bytes)))
-                        .child(format!("● Exports: {}", fmt_bytes(exports_bytes)))
-                        .child(format!("● Cache: {}", fmt_bytes(cache_bytes)))
-                        .child(format!("● Logs: {}", fmt_bytes(logs_bytes))),
-                ),
+                .child(graph),
         )
         .child(setting_card(
             t,
@@ -7343,7 +7472,9 @@ fn dir_size(path: &Path) -> u64 {
     let mut sum = 0;
     if let Ok(entries) = std::fs::read_dir(path) {
         for e in entries.flatten() {
-            sum += dir_size(&e.path());
+            if e.file_type().is_ok_and(|ty| !ty.is_symlink()) {
+                sum += dir_size(&e.path());
+            }
         }
     }
     sum

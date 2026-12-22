@@ -35,6 +35,7 @@ impl WorkerRole {
 
 #[derive(Debug, Clone, Copy)]
 pub struct MemorySample {
+    pub uptime_secs: u64,
     pub app_ram_mb: f32,
     pub workers_ram_mb: f32,
 }
@@ -103,6 +104,7 @@ impl WorkerManager {
         // Seed initial sample so the live chart renders smoothly immediately.
         let snap = mgr.sample_now(&PerformancePolicy::default());
         mgr.history.push_back(MemorySample {
+            uptime_secs: snap.app_uptime_secs,
             app_ram_mb: snap.app_ram_mb,
             workers_ram_mb: snap.total_workers_ram_mb,
         });
@@ -250,6 +252,7 @@ impl WorkerManager {
                 self.history.pop_front();
             }
             self.history.push_back(MemorySample {
+                uptime_secs: snap.app_uptime_secs,
                 app_ram_mb: snap.app_ram_mb,
                 workers_ram_mb: snap.total_workers_ram_mb,
             });

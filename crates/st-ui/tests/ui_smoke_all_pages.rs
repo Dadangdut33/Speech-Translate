@@ -149,6 +149,22 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 app.navigate_to_settings_section(section, cx);
             });
             vcx.refresh().expect("render settings section");
+            let graph = match section {
+                SettingsSection::Storage => Some("usage-label-0"),
+                SettingsSection::Performance => Some("memory-plot"),
+                _ => None,
+            };
+            if let Some(graph) = graph {
+                let pos = vcx.debug_bounds(graph).expect("usage graph").center();
+                vcx.simulate_mouse_move(pos, gpui::MouseButton::Left, Default::default());
+                vcx.refresh().expect("hover usage graph");
+                let selection = if section == SettingsSection::Storage {
+                    "storage-selection"
+                } else {
+                    "memory-selection"
+                };
+                assert!(vcx.debug_bounds(selection).is_some(), "{selection}");
+            }
         }
 
         app_view.update(vcx, |app, cx| {
