@@ -1,8 +1,10 @@
 # Local speech runtimes
 
 1. Open **Settings → Speech & ASR** and choose **Qwen3-ASR**, **Candle**, **Kyutai** or **Trit**.
-2. Select **Auto** or **App only** for managed runtimes and click **Install**. The app checks releases for this OS and processor, verifies the archive digest and registers the executable. Use **Setup Log** to follow progress. **Cancel** stops the current install.
+2. Select **Auto** or **App only** for managed runtimes and click **Install**. **Latest** selects the newest compatible pack. Choose **Download version** to select another compatible tag from the 100 most recent releases. This choice lasts until you quit or select Latest. Published pack versions can differ from the engine version. The project link leads to the upstream code and the archive link identifies the distributor. The app checks releases for this OS and processor, verifies the archive digest and registers the executable. Use **Setup Log** to follow progress. **Cancel** stops the current install.
 3. Click **Get** on the model you want and **Use** to select it. Both the model and runtime must be available for the profile to appear in Live and Batch. Duplicate a profile to keep multiple configurations.
+
+Use **Model recommendations** at the top of Speech & ASR to compare current free RAM and the selected source language with [Trit’s CPU measurements](https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#select-a-model) and [whisper.cpp memory estimates](https://github.com/ggml-org/whisper.cpp#memory-usage). Allow extra space for translation, long inputs and other applications. **View model** filters the catalog without changing your active profile. **Clear** restores the whole tab.
 
 Trit and the alternate Qwen ASR CLI use upstream releases. The alternate CLI is available for Linux x64 and Apple Silicon. On Windows use the standard Qwen3-ASR runtime.
 
@@ -14,13 +16,13 @@ Alternatively, use **Import** with a trusted runtime ZIP or executable. **Verify
 | --- | --- | --- | --- |
 | [Qwen ASR](https://github.com/huanglizhuo/QwenASR) | `qwen-asr` | Qwen3-ASR 0.6B and 1.7B | CPU |
 | [Qwen3-ASR](https://github.com/alan890104/qwen3-asr-rs) | `st-qwen3-asr` | Qwen3-ASR 0.6B and 1.7B | CPU or a CUDA / Metal build |
-| [Trit](https://github.com/Hi9841/trit/tree/c3917e69568998efc54ad50e3956b5306e089aa8) | `trit` | Parakeet Redux, Canary 1B v2, Moonshine Tiny, Whisper Tiny and Qwen3-ASR 0.6B | CPU in this integration |
-| [Candle](https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8) | `st-candle-whisper` | Whisper Tiny | CPU or a CUDA / Metal build |
-| [Kyutai STT](https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs) | `st-kyutai` | Kyutai STT 1B, English and French | CPU or a CUDA / Metal build |
+| [Trit](https://github.com/Hi9841/trit/tree/c3917e69568998efc54ad50e3956b5306e089aa8) | `trit` | [90 speech recognition models](https://hi9841.github.io/trit/models/) plus Cohere Transcribe 2.0 and Nano | CPU or [GPU](https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#gpu) on supported models |
+| [Candle](https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8) | `st-candle-whisper` | 15 Whisper and Distil-Whisper checkpoints | CPU or a CUDA / Metal build |
+| [Kyutai STT](https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs) | `st-kyutai` | Kyutai STT 1B (English and French) and 2.6B (English) | CPU or a CUDA / Metal build |
 
 Windows executables have the additional `.exe` suffix. Import only software you trust. Import copies the executable to `<runtimes>/rust-asr/<name>/`. Put any required supporting libraries beside it. **System** mode searches PATH and **Auto** checks the app folder first. Rescan the runtime list after installing a tool manually. Model downloads go to the configured Models folder. Each catalog entry has its own folder, including entries using the same checkpoint with different engines.
 
-These integrations launch a process per completed speech segment. Each invocation loads its own weights. Large checkpoints can lag behind live speech, especially with short segments. Live uses completed segments, with no interim text. Choose a separate translation provider for translation. The app passes mono 16 kHz WAV audio to the runtime locally and removes the temporary input after inference. Kyutai resamples internally and detects English or French. Most engines return one cue per segment. Candle Whisper also reports time ranges.
+These integrations launch a process per completed speech segment. Each invocation loads its own weights. Large checkpoints can lag behind live speech, especially with short segments. Live uses completed segments, with no interim text. Choose a separate translation provider for translation. The app passes mono 16 kHz WAV audio to the runtime locally and removes the temporary input after inference. Kyutai resamples internally and detects the language automatically. For the standard managed helpers choose CPU. Select GPU after importing a CUDA or Metal build. Older automatic profiles for these engines now start in CPU mode. Trit uses its own GPU selection and can still run parts of a model on the CPU. Most engines return one cue per segment. Candle Whisper also reports time ranges.
 
 ## Manual builds
 
@@ -42,7 +44,7 @@ The pinned [Trit license](https://github.com/Hi9841/trit/blob/c3917e69568998efc5
 cargo build --release --locked --manifest-path runtimes/qwen3-asr/Cargo.toml
 ```
 
-Import `runtimes/qwen3-asr/target/release/st-qwen3-asr`. On supported systems append `--features cuda` or `--features metal` to the build command and select Auto in the profile. This helper prepares the tokenizer from the official checkpoint files on first use.
+Import `runtimes/qwen3-asr/target/release/st-qwen3-asr`. On supported systems append `--features cuda` or `--features metal` to the build command and select GPU in the profile. This helper prepares the tokenizer from the official checkpoint files on first use.
 
 ### Candle Whisper and Kyutai STT
 

@@ -6,6 +6,8 @@
 - Rename speakers during live transcription and customize the floating subtitles.
 - Choose local or cloud speech engines and manage model downloads in Settings.
 - Install Qwen3-ASR, Kyutai, Candle Whisper and Trit from their own speech engine tabs.
+- Browse speech models by name or repository and compare recommendations with your available memory.
+- Follow runtime source links and choose a compatible release before installing.
 - Choose a system font for the app in Appearance.
 - Collapse the microphone and speaker meters into a single row.
 - See current memory and storage totals before inspecting individual chart values.
