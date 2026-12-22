@@ -146,7 +146,18 @@ impl ModelRegistry {
     }
 
     pub fn get(&self, id: &str) -> Option<ModelWithStatus> {
-        self.list(None).into_iter().find(|m| m.spec.id == id)
+        // Profile pickers query individual IDs. Avoid probing every installed model
+        // (including unrelated model directories) for each lookup.
+        let builtin = self
+            .builtins
+            .iter()
+            .find(|m| m.id == id && !self.overlay.hidden_builtins.contains(id))
+            .map(|m| self.overlay.overrides.get(id).unwrap_or(m));
+        let spec = builtin.or_else(|| self.overlay.custom_models.iter().find(|m| m.id == id))?;
+        Some(ModelWithStatus {
+            spec: spec.clone(),
+            state: self.installed_state(spec),
+        })
     }
 
     /// Add a brand-new user-defined model (local file, HF repo, direct URL, or custom Cloud API).
