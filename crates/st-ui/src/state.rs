@@ -1617,6 +1617,7 @@ impl AppState {
     ) -> Result<MediaProject, String> {
         self.save_batch_result(
             None,
+            None,
             Vec::new(),
             title,
             media_path,
@@ -1632,6 +1633,7 @@ impl AppState {
     pub fn save_batch_result(
         &mut self,
         existing: Option<MediaProject>,
+        import_path: Option<String>,
         tags: Vec<String>,
         title: String,
         media_path: Option<String>,
@@ -1658,6 +1660,7 @@ impl AppState {
         let saved_json_path = Some(json_path.display().to_string());
         let now = chrono::Utc::now().to_rfc3339();
         let mut proj = MediaProject {
+            import_path,
             batch_run: transcript.batch_run.clone(),
             id,
             title,
@@ -1933,6 +1936,7 @@ impl AppState {
         };
         let now = chrono::Utc::now().to_rfc3339();
         let mut project = previous.unwrap_or_else(|| MediaProject {
+            import_path: None,
             batch_run: tr.batch_run.clone(),
             id: format!("proj-{}", Transcript::new("", "").id.simple()),
             title: tr.title.clone(),

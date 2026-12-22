@@ -363,6 +363,39 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("media-drop-indicator").is_none());
         assert!(vcx.debug_bounds("apply-import").is_some(), "review missing, waiting files: {:?}",state.lock().imports);
+
+        // Review repeated and distinct files in one drop, then append another drop.
+        for files in [vec!["sample.mp4", "b.mkv"], vec!["extra.mp4"]] {
+            vcx.simulate_event(gpui::FileDropEvent::Entered {
+                position,
+                paths: gpui::ExternalPaths(files.into_iter().map(|name| tmp.0.join(name)).collect()),
+            });
+            vcx.simulate_event(gpui::FileDropEvent::Pending { position });
+            vcx.refresh().unwrap();
+            vcx.simulate_event(gpui::FileDropEvent::Submit { position });
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("import-queue").is_some());
+            assert!(vcx.debug_bounds("allow-duplicate-1").is_some());
+        }
+        assert!(vcx.debug_bounds("review-file-3").is_some());
+        for control in ["review-file-0", "apply-import"] {
+            let pt = vcx.debug_bounds(control).unwrap().center();
+            vcx.simulate_click(pt, Default::default());
+            vcx.refresh().unwrap();
+        }
+        assert!(vcx.debug_bounds("import-queue").is_some());
+        vcx.simulate_keystrokes("escape");
+        state
+            .lock()
+            .imports
+            .push_back(("C:/missing/demo.mp4".into(), false));
+        app_view.update(vcx, |_, cx| cx.notify());
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("confirm-duplicate").is_some());
+        let pt = vcx.debug_bounds("apply-import").unwrap().center();
+        vcx.simulate_click(pt, Default::default());
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("confirm-duplicate").is_some());
         vcx.simulate_keystrokes("escape");
 
         // 8. Render Live Transcribe in ASR-only mode, Diarization strip + TTS ON pill, and floating Toast

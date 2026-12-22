@@ -88,6 +88,7 @@ pub struct SpeechTranslateApp {
     pub model_lang_search_input: Entity<FluentTextInput>,
     pub(crate) thumbnails: pages::batch::Thumbnails,
     pub(crate) review: Option<pages::batch::Review>,
+    pub(crate) import_queue: pages::batch::ImportQueue,
     pub(crate) queue_page: usize,
     pub(crate) tools_scroll: ScrollHandle,
     pub(crate) queue_scroll: ScrollHandle,
@@ -729,6 +730,7 @@ impl SpeechTranslateApp {
             model_lang_search_input,
             thumbnails: Default::default(),
             review: None,
+            import_queue: Default::default(),
             queue_page: 0,
             tools_scroll: ScrollHandle::new(),
             queue_scroll: ScrollHandle::new(),
@@ -2272,8 +2274,12 @@ impl Render for SpeechTranslateApp {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    if this.state.lock().pending_confirm.is_none() && pages::batch::cancel_review(this) {
+                        cx.notify();
+                        return;
+                    }
                     let mut s = this.state.lock();
-                    let changed = this.review.take().is_some() || s.open_dropdown.is_some()
+                    let changed = s.open_dropdown.is_some()
                         || s.editing_toolbar_item_id.is_some()
                         || s.hotkey_confirm_dialog.is_some()
                         || s.pending_confirm.is_some();
@@ -3395,11 +3401,15 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
         }
         IpcCommand::OpenFiles { paths } => {
             let mut s = state.lock();
-            for path in &paths {
-                pages::batch::queue_linked(&mut s, std::path::PathBuf::from(path));
+            let total = paths.len();
+            let review = pages::batch::enqueue_linked(&mut s, paths);
+            let mut message = format!("Queued {} file(s)", total - review);
+            if review > 0 {
+                let _ = s.ui_tx.send(UiEvent::ShowMainWindow);
+                message.push_str(&format!(" · {review} duplicate(s) awaiting confirmation"));
             }
             s.notify_ui();
-            IpcResponse::ok(format!("Queued {} file(s)", paths.len()), None)
+            IpcResponse::ok(message, None)
         }
         IpcCommand::RecordStart => {
             let _ = state.lock().ui_tx.send(UiEvent::RecordStart);

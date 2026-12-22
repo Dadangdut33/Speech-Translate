@@ -17,6 +17,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+// GPUI 0.3 converts OS file drops to pointer events after choosing the
+// input modality. After a keypress, hover and drop hit tests stay
+// disabled until a pointer move is dispatched in its own event cycle.
+fn restore_drag_hover(drag: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &mut App) {
+    if window.last_input_was_keyboard() {
+        let movement = drag.event.clone();
+        window.defer(cx, move |win, cx| {
+            if cx.has_active_drag() && win.last_input_was_keyboard() {
+                win.dispatch_event(movement.to_platform_input(), cx);
+            }
+        });
+    }
+}
+
 fn fmt_duration_mmss(ms: u64) -> String {
     let total_s = ms / 1000;
     let h = total_s / 3600;
@@ -102,7 +116,10 @@ pub fn render_batch_files(
         MediaHubTab::BatchProcess => render_batch_queue_tab(app, t, cx),
     };
 
-    let on_drop = move |this: &mut SpeechTranslateApp, files: &ExternalPaths, _: &mut Window, cx: &mut Context<SpeechTranslateApp>| {
+    let on_drop = move |this: &mut SpeechTranslateApp,
+                        files: &ExternalPaths,
+                        _: &mut Window,
+                        cx: &mut Context<SpeechTranslateApp>| {
         let batch = active_tab == MediaHubTab::BatchProcess;
         this.state
             .lock()
@@ -112,19 +129,7 @@ pub fn render_batch_files(
     };
     div()
         .relative()
-        // GPUI 0.3 converts OS file drops to pointer events after choosing the
-        // input modality. After a keypress, hover and drop hit tests stay
-        // disabled until a pointer move is dispatched in its own event cycle.
-        .on_drag_move::<ExternalPaths>(|drag, window, cx| {
-            if window.last_input_was_keyboard() {
-                let movement = drag.event.clone();
-                window.defer(cx, move |win, cx| {
-                    if cx.has_active_drag() && win.last_input_was_keyboard() {
-                        win.dispatch_event(movement.to_platform_input(), cx);
-                    }
-                });
-            }
-        })
+        .on_drag_move::<ExternalPaths>(restore_drag_hover)
         .on_drop(cx.listener(on_drop))
         .size_full()
         .flex()
@@ -861,7 +866,11 @@ fn start_batch(app: &SpeechTranslateApp) {
         s.batch_running = true;
         s.batch_cancel = Some(cancel.clone());
         s.play_sound("batch_start");
-        s.log_event("INFO", "batch", &format!("Processing {} queued files", list.len()));
+        s.log_event(
+            "INFO",
+            "batch",
+            &format!("Processing {} queued files", list.len()),
+        );
         let mut cfg = s.config.clone();
         if let Some(dir) = &s.batch_output {
             cfg.exports_dir = dir.display().to_string();
@@ -881,7 +890,7 @@ fn start_batch(app: &SpeechTranslateApp) {
         let mut failed = false;
         for (idx, item, (mut asr_p, tl_p)) in paths_list {
             let opts = item.options;
-            let file_path = item.path;
+            let file_path = item.path.clone();
             let pid = item.project_id;
             let mut config = config.clone();
             config.source_language = opts.language;
@@ -972,6 +981,10 @@ fn start_batch(app: &SpeechTranslateApp) {
                         .iter()
                         .find(|p| Some(&p.id) == pid.as_ref())
                         .cloned();
+                    let origin = existing
+                        .as_ref()
+                        .and_then(|p| p.import_path.clone())
+                        .unwrap_or_else(|| item.path.clone());
                     let pending = existing.filter(|p| {
                         p.batch_run.is_none()
                             && p.cue_count == 0
@@ -979,6 +992,7 @@ fn start_batch(app: &SpeechTranslateApp) {
                     });
                     let proj = s.save_batch_result(
                         pending,
+                        Some(origin),
                         item.tags,
                         fname.clone(),
                         Some(file_path.clone()),
@@ -1085,6 +1099,9 @@ fn start_batch(app: &SpeechTranslateApp) {
 
 use crate::text_input::FluentTextInput;
 
+mod import_queue;
+pub(crate) use import_queue::{ImportQueue, cancel_review};
+
 pub(crate) struct Review {
     path: PathBuf,
     title: Entity<FluentTextInput>,
@@ -1102,8 +1119,30 @@ pub(crate) struct Review {
     project: Option<String>,
     rerun: Option<MediaProject>,
     export_only: bool,
+    apply_to_others: bool,
+    allow_duplicate: bool,
     model: Arc<Mutex<String>>,
     translator: Arc<Mutex<String>>,
+}
+
+impl Review {
+    fn collect_fields(&mut self, cx: &App) -> (PathBuf, String, Vec<String>) {
+        let title = self.title.read(cx).value().trim().to_string();
+        let mut tags = std::mem::take(&mut self.labels);
+        add_tags(&mut tags, self.tags.read(cx).value());
+        self.options.asr_profile = self.model.lock().clone();
+        self.options.translator_profile = self.translator.lock().clone();
+        self.options.language = self.source.lock().clone();
+        self.options.target = self.target.lock().clone();
+        self.options.output = self.output.lock().clone();
+        let path = std::mem::take(&mut self.path);
+        let title = if title.is_empty() {
+            file_title(&path)
+        } else {
+            title
+        };
+        (path, title, tags)
+    }
 }
 
 fn import_project_dialog(state: Arc<Mutex<AppState>>) {
@@ -1114,7 +1153,7 @@ fn import_project_dialog(state: Arc<Mutex<AppState>>) {
                 "Media and subtitles",
                 &[
                     "mp4", "mkv", "webm", "avi", "mov", "opus", "mp3", "wav", "flac", "ogg", "m4a",
-                    "srt", "vtt", "json",
+                    "srt", "vtt", "json", "aac", "wma",
                 ],
             )
             .pick_files()
@@ -1178,6 +1217,8 @@ fn make_review(
         project: None,
         rerun: None,
         export_only: false,
+        apply_to_others: false,
+        allow_duplicate: false,
         model: Arc::new(Mutex::new(options.asr_profile.clone())),
         translator: Arc::new(Mutex::new(options.translator_profile.clone())),
         copy: editing
@@ -1264,15 +1305,17 @@ pub(crate) fn review_modal(
             }
             app.review = Some(review);
         } else {
-            let (path, queue) = app.state.lock().imports.pop_front()?;
-            app.review = Some(make_review(app, path, queue, None, cx));
+            import_queue::prepare(app, cx);
+            if app.review.is_none() {
+                return import_queue::render(app, t, cx);
+            }
         }
     }
     let r = app.review.as_ref()?;
-    let (theme, remaining) = {
-        let s = app.state.lock();
-        (s.config.theme, s.imports.len())
-    };
+    let theme = app.state.lock().config.theme;
+    let editing_import = app.import_queue.active.is_some() && app.import_queue.multiple;
+    let duplicate = app.import_queue.duplicate(&app.state.lock());
+    let blocked = duplicate.is_some() && !r.allow_duplicate;
     for input in [&r.title, &r.tags] {
         input.update(cx, |i, _| i.set_theme_mode(theme));
     }
@@ -1553,6 +1596,24 @@ pub(crate) fn review_modal(
                             .unwrap_or_default(),
                     ),
                 )
+                .when(editing_import && !sub, |d| {
+                    let apply = div()
+                        .id("apply-to-others")
+                        .cursor_pointer()
+                        .child(fluent_checkbox(t, r.apply_to_others, "Apply to other media"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(r) = this.review.as_mut() {
+                                r.apply_to_others = !r.apply_to_others;
+                            }
+                            cx.notify();
+                        }));
+                    d.child(with_fluent_tooltip(
+                        apply,
+                        t,
+                        "Copy tasks, profiles, output and storage to other pending media. Titles and tags stay separate.",
+                        false,
+                    ))
+                })
                 .when(!edit, |d| {
                     d.child(div().h(px(1.0)).bg(t.border_subtle))
                         .child(
@@ -1583,6 +1644,13 @@ pub(crate) fn review_modal(
     Some(
         div()
             .id("review-backdrop")
+            .when(app.import_queue.active.is_some(), |d| {
+                d.on_drag_move::<ExternalPaths>(restore_drag_hover)
+                    .drag_over::<ExternalPaths>(move |d, _, _, _| {
+                        d.border_2().border_color(t.accent)
+                    })
+                    .on_drop(cx.listener(import_queue::append_drop))
+            })
             .absolute()
             .inset_0()
             .occlude()
@@ -1613,12 +1681,59 @@ pub(crate) fn review_modal(
                             "Edit project details"
                         } else if edit {
                             "Edit batch job"
+                        } else if editing_import {
+                            "Review file"
                         } else if sub {
                             "Import subtitles"
                         } else {
                             "Import media"
                         },
                     ))
+                    .when_some(duplicate, |d, reason| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .p(px(10.))
+                                .rounded(px(6.))
+                                .bg(t.warning.opacity(0.09))
+                                .border_1()
+                                .border_color(t.warning.opacity(0.45))
+                                .child(fluent_icon("info", 16., t.warning))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(reason),
+                                        )
+                                        .child("Importing again creates a separate item."),
+                                )
+                                .child(
+                                    div()
+                                        .id("confirm-duplicate")
+                                        .debug_selector(|| "confirm-duplicate".into())
+                                        .child(fluent_checkbox(
+                                            t,
+                                            r.allow_duplicate,
+                                            "Import again",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(r) = this.review.as_mut() {
+                                                r.allow_duplicate = !r.allow_duplicate;
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .relative()
@@ -1646,79 +1761,48 @@ pub(crate) fn review_modal(
                             .child(div().flex_1().text_color(t.text_secondary).child(
                                 if export_only {
                                     "Uses the saved transcript without running speech recognition."
-                                        .into()
                                 } else if reprocess {
-                                    "Your existing result stays in Hub.".into()
-                                } else if remaining > 0 {
-                                    format!("{remaining} more to review")
+                                    "Your existing result stays in Hub."
+                                } else if editing_import {
+                                    "Changes apply when you run the import queue."
                                 } else if !sub && r.queue {
-                                    "Appears in Hub after successful processing.".into()
+                                    "Appears in Hub after successful processing."
                                 } else {
-                                    "Save in Hub".into()
+                                    "Save in Hub"
                                 },
                             ))
-                            .when(remaining > 0, |d| {
-                                d.child(
-                                    fluent_btn(t, false)
-                                        .id("cancel-all")
-                                        .child("Cancel all")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.review = None;
-                                            this.state.lock().imports.clear();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
                             .child(
                                 fluent_btn(t, false)
                                     .id("cancel-import")
-                                    .child("Cancel")
+                                    .child(if editing_import { "Back" } else { "Cancel" })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.review = None;
+                                        cancel_review(this);
                                         cx.notify();
                                     })),
                             )
                             .child(
-                                fluent_btn(t, true)
-                                    .id("apply-import")
-                                    .debug_selector(|| "apply-import".into())
-                                    .when(export_only && opts.formats.is_empty(), |d| {
-                                        d.opacity(0.4)
-                                    })
-                                    .child(if export_only {
-                                        "Export now"
-                                    } else if reprocess {
-                                        "Add to queue"
-                                    } else if edit {
-                                        "Save"
-                                    } else if !sub && r.queue {
-                                        "Import and queue"
+                                guarded_btn(
+                                    t,
+                                    "apply-import",
+                                    true,
+                                    if blocked && !editing_import {
+                                        ActionGuard::disabled(
+                                            "Check Import again to confirm this duplicate",
+                                        )
+                                    } else if export_only && opts.formats.is_empty() {
+                                        ActionGuard::disabled("Select an export format")
                                     } else {
-                                        "Import"
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.review.as_ref().is_some_and(|r| {
-                                            r.export_only && r.options.formats.is_empty()
-                                        }) {
-                                            return;
-                                        }
+                                        ActionGuard::ready(if editing_import {
+                                            "Return to the import queue"
+                                        } else {
+                                            "Apply the selected settings"
+                                        })
+                                    },
+                                    cx.listener(move |this, _, _, cx| {
                                         let Some(mut r) = this.review.take() else {
                                             return;
                                         };
-                                        let title = r.title.read(cx).value().trim().to_string();
-                                        let mut tags = r.labels;
-                                        add_tags(&mut tags, r.tags.read(cx).value());
-                                        r.options.asr_profile = r.model.lock().clone();
-                                        r.options.translator_profile = r.translator.lock().clone();
-                                        r.options.language = r.source.lock().clone();
-                                        r.options.target = r.target.lock().clone();
-                                        r.options.output = r.output.lock().clone();
-                                        let path = r.path;
-                                        let title = if title.is_empty() {
-                                            file_title(&path)
-                                        } else {
-                                            title
-                                        };
+                                        let (path, title, tags) = r.collect_fields(cx);
                                         let st = this.state.clone();
                                         if let Some(id) = r.project {
                                             let mut s = st.lock();
@@ -1762,21 +1846,34 @@ pub(crate) fn review_modal(
                                                     s.batch_queue.len().saturating_sub(1) / 12;
                                             }
                                         } else {
-                                            let (queue, copy, options) =
-                                                (r.queue, r.copy, r.options);
-                                            std::thread::spawn(move || {
-                                                if let Err(err) = import_file(
-                                                    &st, path, title, tags, queue, copy, options,
-                                                ) {
-                                                    st.lock().set_notice(
-                                                        InfoSeverity::Error,
-                                                        format!("Import failed: {err}"),
-                                                    );
-                                                }
-                                            });
+                                            let draft = import_queue::Draft {
+                                                path,
+                                                title,
+                                                tags,
+                                                options: r.options,
+                                                copy: r.copy,
+                                                queue: r.queue,
+                                                allow_duplicate: r.allow_duplicate,
+                                            };
+                                            import_queue::save(this, draft, r.apply_to_others);
                                         }
                                         cx.notify();
-                                    })),
+                                    }),
+                                )
+                                .debug_selector(|| "apply-import".into())
+                                .child(if editing_import {
+                                    "Save settings"
+                                } else if export_only {
+                                    "Export now"
+                                } else if reprocess {
+                                    "Add to queue"
+                                } else if edit {
+                                    "Save"
+                                } else if !sub && r.queue {
+                                    "Import and queue"
+                                } else {
+                                    "Import"
+                                }),
                             ),
                     ),
             ),
@@ -1792,8 +1889,8 @@ fn import_file(
     copy: bool,
     options: BatchOptions,
 ) -> Result<(), String> {
-    if !path.is_file() {
-        return Err("Choose a file, not a directory.".into());
+    if !path.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Select a media or subtitle file.".into());
     }
     let ext = path
         .extension()
@@ -1848,6 +1945,7 @@ fn import_file(
         );
         return Ok(());
     }
+    let origin = path.display().to_string();
     if copy {
         path = copy_media(state, &path)?;
     }
@@ -1855,6 +1953,7 @@ fn import_file(
     let source = path.display().to_string();
     s.save_batch_result(
         None,
+        Some(origin),
         tags,
         title,
         (!sub).then(|| source.clone()),
@@ -1891,7 +1990,9 @@ fn enqueue(s: &mut AppState, mut job: BatchQueueItem) {
     s.notify_ui();
 }
 
-pub(crate) fn queue_linked(s: &mut AppState, path: PathBuf) {
+pub(crate) use import_queue::enqueue_linked;
+
+fn queue_linked(s: &mut AppState, path: PathBuf) {
     let options = BatchOptions::from_state(s);
     enqueue(
         s,
@@ -2049,7 +2150,10 @@ fn project_menu(
                     "edit" => {
                         drop(s);
                         if AppState::open_media_project_in_editor(st.clone(), p.id) {
-                            let _ = st.lock().ui_tx.send(crate::state::UiEvent::OpenSubtitleEditor);
+                            let _ = st
+                                .lock()
+                                .ui_tx
+                                .send(crate::state::UiEvent::OpenSubtitleEditor);
                         }
                         return;
                     }
@@ -2838,6 +2942,7 @@ mod tests {
             let mut s = st.lock();
             s.save_batch_result(
                 None,
+                None,
                 vec!["demo".into()],
                 "Custom title".into(),
                 Some(path.display().to_string()),
@@ -2990,8 +3095,7 @@ fn run_summary(t: FluentTheme, p: &MediaProject) -> Div {
                     .collect::<Vec<_>>()
                     .join("  ")
             ))
-            .child(
-                div().text_color(t.text_secondary).child(format!(
+            .child(div().text_color(t.text_secondary).child(format!(
                     "{}  ·  {:.1} MB  ·  {} chunks in {:.1}s",
                     chrono::DateTime::parse_from_rfc3339(&run.finished_at)
                         .map(|d| d
@@ -3002,8 +3106,7 @@ fn run_summary(t: FluentTheme, p: &MediaProject) -> Div {
                     run.size_bytes as f64 / 1_000_000.,
                     run.chunks,
                     run.elapsed_ms as f64 / 1000.
-                )),
-            );
+                )));
     }
     card
 }

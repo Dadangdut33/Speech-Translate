@@ -94,6 +94,9 @@ impl MediaProjectStatus {
 /// Persistent reference linking Batch Process outputs or imported media/subtitles to the Subtitle Editor.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MediaProject {
+    /// Original selection retained even when the project links to a managed copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_run: Option<crate::BatchRun>,
     pub id: String,
@@ -750,6 +753,7 @@ mod tests {
         assert!(db.list_history(10).unwrap().is_empty());
 
         let proj = MediaProject {
+            import_path: None,
             batch_run: None,
             id: "proj-1".into(),
             title: "Demo".into(),
