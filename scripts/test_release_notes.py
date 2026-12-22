@@ -70,16 +70,16 @@ class ReleaseNotesTests(unittest.TestCase):
             if name.endswith(".whl"):
                 self.assertEqual(body.count(f"{name}#sha256={digest}"), 2)
 
-    def test_runtime_packs_are_allowlisted_and_checksummed(self):
+    def test_local_speech_builds_are_never_published(self):
         name = "runtime-st-kyutai-windows-x86_64.zip"
         (self.dist / name).write_bytes(b"fixture")
         (self.dist / "runtime-unexpected.zip").write_bytes(b"ignored")
         output = self.generate()
         assets = output.parent / "assets"
-        self.assertEqual((assets / name).read_bytes(), b"fixture")
+        self.assertFalse((assets / name).exists())
         self.assertFalse((assets / "runtime-unexpected.zip").exists())
-        self.assertIn(name, (assets / "SHA256SUMS.txt").read_text())
-        self.assertIn(name, output.read_text(encoding="utf-8"))
+        self.assertNotIn(name, (assets / "SHA256SUMS.txt").read_text())
+        self.assertNotIn(name, output.read_text(encoding="utf-8"))
 
     def test_legacy_version_and_git_fallback(self):
         self.assertEqual(

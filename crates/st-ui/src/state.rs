@@ -1121,19 +1121,13 @@ impl AppState {
         self.save_all();
     }
 
-    /// Imported and PATH helpers report device support at runtime. The managed
-    /// offline adapters and the in-app build are currently CPU-only.
     pub fn cpu_only_pack(&self, engine: st_core::RustEngine) -> bool {
         engine == st_core::RustEngine::Qwen
             || (engine.has_source_build()
                 && self.runtime_packs.iter().any(|pack| {
                     pack.id == engine.binary()
                         && pack.installed
-                        && (pack.version.as_deref() == Some("CPU build")
-                            || pack
-                                .installed_source
-                                .as_deref()
-                                .is_some_and(|url| url.starts_with("https://github.com/")))
+                        && pack.version.as_deref() == Some("CPU build")
                 }))
     }
 

@@ -991,7 +991,7 @@ fn render_speech_asr(
                 ),
                 AsrBackendTab::Qwen => (
                     "Qwen3-ASR", "Multilingual transcription with the 0.6B or 1.7B checkpoint.",
-                    "Use Qwen3-ASR for cross-platform support. Install its runtime first, then download a 0.6B or 1.7B model.",
+                    "Build Qwen3-ASR locally or import a compatible executable, then download a model.",
                     vec![("Model card", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B")],
                 ),
                 AsrBackendTab::Trit => (
@@ -1001,7 +1001,7 @@ fn render_speech_asr(
                 ),
                 AsrBackendTab::Candle => (
                     "Candle Whisper", "Whisper and Distil-Whisper checkpoints from Tiny to Large.",
-                    "The standard pack uses the CPU. Import a CUDA or Metal build for acceleration.",
+                    "Choose CPU or a supported GPU when building Candle Whisper.",
                     vec![("Project", "https://github.com/huggingface/candle")],
                 ),
                 AsrBackendTab::Kyutai => (
@@ -1083,7 +1083,7 @@ fn render_speech_asr(
                                     } else if whisper_rt_installed {
                                         "Runtime ready · Download a model".into()
                                     } else {
-                                        "Install runtime pack below".into()
+                                        "Set up whisper.cpp below".into()
                                     },
                                 ),
                                 AsrBackendTab::OnnxLocal => badge(
@@ -1142,9 +1142,11 @@ fn render_speech_asr(
             };
             let model_ready = models.iter().any(|m| m.spec.id == selected_prof.model_id && m.state.is_ready());
             let rt_sub: SharedString = if rt_ready {
-                "Runtime pack verified".into()
+                "Runtime verified".into()
+            } else if tab.engine().is_some_and(|engine| !st_models::RuntimePackId::Speech(engine).has_official_prebuilt()) {
+                "Build or import below".into()
             } else {
-                "Install or import below".into()
+                "Set up runtime below".into()
             };
             let mdl_sub: SharedString = if model_ready {
                 "Selected model installed".into()
@@ -1268,8 +1270,8 @@ fn render_speech_asr(
                     .when(tab.engine().is_some(), |d| d.child(div().text_xs().text_color(t.text_secondary).child(
                         if is_gpu && cpu_pack { "GPU is selected but this runtime uses CPU. Select CPU or import a GPU build." }
                         else if tab == AsrBackendTab::Trit { "Trit chooses the graphics backend in GPU mode. Acceleration depends on the model and audio length." }
-                        else if cfg!(target_os = "macos") { "Standard packs use CPU. GPU requires a Metal build." }
-                        else { "Standard packs use CPU. GPU requires a CUDA build and a compatible NVIDIA GPU." }
+                        else if cfg!(target_os = "macos") { "For GPU, build locally with Metal or import a compatible executable." }
+                        else { "For GPU, build locally with CUDA or import a compatible executable." }
                     ))),
             )
         })

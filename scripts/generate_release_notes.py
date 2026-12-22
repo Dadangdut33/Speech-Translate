@@ -108,13 +108,6 @@ def generate(
             raise ValueError(f"Expected one {target} wheel, found {len(wheels)}")
         packages.extend([portable, wheels[0]])
         platforms.append((label, portable, wheels[0]))
-    runtime_packs = sorted(
-        name
-        for engine in ("st-qwen3-asr", "st-candle-whisper", "st-kyutai")
-        for platform in ("windows-x86_64", "linux-x86_64", "macos-aarch64")
-        if (name := f"runtime-{engine}-{platform}.zip") in files
-    )
-    packages.extend(runtime_packs)
     for name in packages:
         if name not in files or not files[name].stat().st_size:
             raise ValueError(f"Missing or empty release asset {name}")
@@ -193,13 +186,6 @@ def generate(
             "",
         ]
     )
-    if runtime_packs:
-        lines.extend([
-            "### Optional speech runtimes", "",
-            "Choose an engine in **Settings → Speech & ASR** and click **Install**. Model weights download separately.", "",
-        ])
-        lines.extend("- " + link(name, name) for name in runtime_packs)
-        lines.append("")
     notes = output / "release-notes.md"
     notes.write_text("\n".join(lines), encoding="utf-8")
     return notes

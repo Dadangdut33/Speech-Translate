@@ -81,7 +81,7 @@ pub async fn recognize(
         .ok_or_else(|| fail("Missing runtime directory"))?;
     let exe = locate(engine, root, req.runtime_mode).ok_or_else(|| {
         fail(format!(
-            "Install {} in Settings → Speech & ASR",
+            "Set up {} in Settings → Speech & ASR",
             engine.binary()
         ))
     })?;

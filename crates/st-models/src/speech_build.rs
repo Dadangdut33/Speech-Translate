@@ -1,7 +1,8 @@
 //! Optional local builds for engines requiring our offline model adapters.
-//! The release workflow uses the same code as the in-app Build action.
+//! CI exercises the CPU build on all three operating systems without publishing binaries.
 use crate::runtimes::{
-    RuntimeInstallEvent as Event, RuntimeInstallProgress, RuntimeMarker, install_speech_binary,
+    RuntimeInstallEvent as Event, RuntimeInstallProgress, RuntimeMarker, RuntimePackId,
+    install_speech_binary,
 };
 use st_core::RustEngine;
 use std::{
@@ -11,6 +12,63 @@ use std::{
 use tokio::{process::Command, sync::mpsc::UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildDevice {
+    Cpu,
+    Cuda,
+    Metal,
+    Vulkan,
+}
+impl BuildDevice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::Cuda => "CUDA",
+            Self::Metal => "Metal",
+            Self::Vulkan => "Vulkan",
+        }
+    }
+    pub fn options(pack: RuntimePackId, has_nvidia: bool) -> Vec<Self> {
+        Self::options_for(
+            pack,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            has_nvidia,
+        )
+    }
+    fn options_for(pack: RuntimePackId, os: &str, arch: &str, nvidia: bool) -> Vec<Self> {
+        let cuda = matches!(os, "windows" | "linux") && arch == "x86_64" && nvidia;
+        let metal = os == "macos" && arch == "aarch64";
+        match pack {
+            RuntimePackId::Speech(e) if e.has_source_build() => {
+                let mut choices = vec![Self::Cpu];
+                if cuda {
+                    choices.push(Self::Cuda);
+                }
+                if metal {
+                    choices.push(Self::Metal);
+                }
+                choices
+            }
+            RuntimePackId::WhisperCpu => vec![Self::Cpu],
+            RuntimePackId::WhisperVulkan if matches!(os, "windows" | "linux") => vec![Self::Vulkan],
+            RuntimePackId::WhisperMetal if metal => vec![Self::Metal],
+            RuntimePackId::WhisperCuda if cuda => vec![Self::Cuda],
+            _ => vec![],
+        }
+    }
+    fn features(self, engine: RustEngine) -> &'static str {
+        match (engine, self) {
+            (RustEngine::CandleWhisper, Self::Metal) => "symphonia,metal",
+            (RustEngine::CandleWhisper, Self::Cuda) => "symphonia,cuda",
+            (RustEngine::CandleWhisper, _) => "symphonia",
+            (_, Self::Metal) => "metal",
+            (_, Self::Cuda) => "cuda",
+            _ => "",
+        }
+    }
+}
+
 struct WorkDir(PathBuf);
 impl Drop for WorkDir {
     fn drop(&mut self) {
@@ -19,7 +77,8 @@ impl Drop for WorkDir {
 }
 
 struct Build {
-    engine: RustEngine,
+    pack: RuntimePackId,
+    device: BuildDevice,
     dir: WorkDir,
     cancel: CancellationToken,
     events: UnboundedSender<Event>,
@@ -32,7 +91,7 @@ impl Build {
         }
         let _ = self.events.send(Event::Log(title.into()));
         let _ = self.events.send(Event::Progress(RuntimeInstallProgress {
-            pack_id: self.engine.binary().into(),
+            pack_id: self.pack.as_str().into(),
             filename: title.into(),
             downloaded_bytes: 0,
             total_bytes: None,
@@ -96,6 +155,9 @@ impl Build {
             &["-C", "source", "checkout", "--detach", rev],
         )
         .await?;
+        if mode == "whisper.cpp" {
+            return Ok(());
+        }
         self.write(
             "prepare.py",
             include_str!("../../../scripts/prepare_rust_asr.py"),
@@ -112,7 +174,81 @@ impl Build {
         std::fs::write(self.dir.0.join(file), data).map_err(|e| e.to_string())
     }
 
-    async fn compile(&self) -> Result<PathBuf, String> {
+    async fn prerequisites(&self) -> Result<(), String> {
+        if !BuildDevice::options(self.pack, true).contains(&self.device) {
+            return Err("Unsupported runtime and device combination on this platform.".into());
+        }
+        match self.device {
+            BuildDevice::Cuda => {
+                self.step("Checking NVIDIA driver", "nvidia-smi", &["-L"])
+                    .await?;
+                self.step("Checking CUDA Toolkit", "nvcc", &["--version"])
+                    .await?;
+            }
+            BuildDevice::Metal => {
+                self.step("Checking Metal compiler", "xcrun", &["--find", "metal"])
+                    .await?
+            }
+            BuildDevice::Vulkan => {
+                self.step("Checking Vulkan SDK", "glslc", &["--version"])
+                    .await?
+            }
+            BuildDevice::Cpu => {}
+        }
+        Ok(())
+    }
+
+    async fn whisper_cpp(&self) -> Result<PathBuf, String> {
+        self.checkout(
+            "https://github.com/ggml-org/whisper.cpp.git",
+            "96ec4d9823e9d0211944172da35f9f29134af990",
+            "whisper.cpp",
+        )
+        .await?;
+        let mut args = vec![
+            "-S",
+            "source",
+            "-B",
+            "out",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_SHARED_LIBS=OFF",
+            "-DWHISPER_BUILD_TESTS=OFF",
+            "-DWHISPER_BUILD_EXAMPLES=ON",
+            "-DWHISPER_BUILD_SERVER=ON",
+        ];
+        args.push(match self.device {
+            BuildDevice::Metal => "-DGGML_METAL=ON",
+            BuildDevice::Vulkan => "-DGGML_VULKAN=ON",
+            BuildDevice::Cuda => "-DGGML_CUDA=ON",
+            BuildDevice::Cpu => "-DGGML_METAL=OFF",
+        });
+        self.step("Configuring whisper.cpp v1.9.6", "cmake", &args)
+            .await?;
+        self.step(
+            "Building whisper-cli and whisper-server",
+            "cmake",
+            &[
+                "--build",
+                "out",
+                "--config",
+                "Release",
+                "--target",
+                "whisper-cli",
+                "whisper-server",
+                "--parallel",
+                "4",
+            ],
+        )
+        .await?;
+        let bin = self.dir.0.join("out/bin");
+        Ok(if bin.join("Release").is_dir() {
+            bin.join("Release")
+        } else {
+            bin
+        })
+    }
+
+    async fn compile(&self, engine: RustEngine) -> Result<PathBuf, String> {
         use RustEngine::*;
         let mut args = vec![
             "build",
@@ -121,7 +257,7 @@ impl Build {
             "out",
             "--manifest-path",
         ];
-        match self.engine {
+        match engine {
             QwenCandle => {
                 std::fs::create_dir(self.dir.0.join("src")).map_err(|e| e.to_string())?;
                 self.write(
@@ -149,8 +285,6 @@ impl Build {
                     "source/candle-examples/Cargo.toml",
                     "--example",
                     "st-candle-whisper",
-                    "--features",
-                    "symphonia",
                 ]);
             }
             Kyutai => {
@@ -164,18 +298,27 @@ impl Build {
             }
             _ => return Err("This runtime uses upstream releases.".into()),
         }
-        self.step("Compiling CPU runtime and dependencies", "cargo", &args)
-            .await?;
+        let features = self.device.features(engine);
+        if !features.is_empty() {
+            args.extend(["--features", features]);
+        }
+        self.step(
+            &format!("Compiling {} runtime and dependencies", self.device.label()),
+            "cargo",
+            &args,
+        )
+        .await?;
         let mut path = self.dir.0.join("out/release");
-        if self.engine == CandleWhisper {
+        if engine == CandleWhisper {
             path.push("examples");
         }
-        Ok(path.join(super::rust_asr::binary_name(self.engine)))
+        Ok(path.join(super::rust_asr::binary_name(engine)))
     }
 }
 
 pub async fn build_and_install(
-    engine: RustEngine,
+    pack: RuntimePackId,
+    device: BuildDevice,
     root: &Path,
     cancel: CancellationToken,
     events: UnboundedSender<Event>,
@@ -187,16 +330,39 @@ pub async fn build_and_install(
     ));
     std::fs::create_dir(&path).map_err(|e| e.to_string())?;
     let build = Build {
-        engine,
+        pack,
+        device,
         dir: WorkDir(path),
         cancel,
         events,
     };
-    let src = build.compile().await?;
+    build.prerequisites().await?;
+    let RuntimePackId::Speech(engine) = pack else {
+        let bin = build.whisper_cpp().await?;
+        if build.cancel.is_cancelled() {
+            return Err("Cancelled".into());
+        }
+        let marker = crate::runtimes::install_folder(
+            pack,
+            root,
+            &bin,
+            "v1.9.6 · local",
+            pack.release_page_url(),
+        )?;
+        let _ = build.events.send(Event::Completed(marker.clone()));
+        return Ok(marker);
+    };
+    let src = build.compile(engine).await?;
     if build.cancel.is_cancelled() {
         return Err("Cancelled".into());
     }
-    let marker = install_speech_binary(engine, root, &src, "CPU build", "local")?;
+    let marker = install_speech_binary(
+        engine,
+        root,
+        &src,
+        &format!("{} build", device.label()),
+        "local",
+    )?;
     if matches!(engine, RustEngine::CandleWhisper | RustEngine::Kyutai) {
         let dest = crate::pack_dir(root, crate::RuntimePackId::Speech(engine));
         for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
@@ -206,4 +372,46 @@ pub async fn build_and_install(
     }
     let _ = build.events.send(Event::Completed(marker.clone()));
     Ok(marker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adapter_build_matrix() {
+        use BuildDevice::*;
+        for engine in [
+            RustEngine::QwenCandle,
+            RustEngine::Kyutai,
+            RustEngine::CandleWhisper,
+        ] {
+            let pack = RuntimePackId::Speech(engine);
+            for os in ["windows", "linux"] {
+                assert_eq!(BuildDevice::options_for(pack, os, "x86_64", false), [Cpu]);
+                assert_eq!(
+                    BuildDevice::options_for(pack, os, "x86_64", true),
+                    [Cpu, Cuda]
+                );
+            }
+            assert_eq!(
+                BuildDevice::options_for(pack, "macos", "aarch64", false),
+                [Cpu, Metal]
+            );
+            assert_eq!(
+                BuildDevice::options_for(pack, "macos", "x86_64", false),
+                [Cpu]
+            );
+        }
+        assert_eq!(Cuda.features(RustEngine::CandleWhisper), "symphonia,cuda");
+        assert_eq!(Metal.features(RustEngine::Kyutai), "metal");
+        assert!(
+            BuildDevice::options_for(
+                RuntimePackId::Speech(RustEngine::Trit),
+                "linux",
+                "x86_64",
+                true
+            )
+            .is_empty()
+        );
+    }
 }

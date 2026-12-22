@@ -138,8 +138,8 @@ jobs:
             dist/*.tar.gz
             dist/*-setup.exe
 
-  speech-packs:
-    name: Package ${{ matrix.engine }} on ${{ matrix.os }}
+  speech-build-check:
+    name: Test local build of ${{ matrix.engine }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -162,18 +162,13 @@ jobs:
         run: |
           if (!(Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja --yes --no-progress }
           "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
-      - name: Build the same CPU pack as the in-app installer
-        run: cargo run --locked -p st-models --example build_speech_pack -- ${{ matrix.engine }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: runtime-${{ matrix.engine }}-${{ matrix.os }}
-          if-no-files-found: error
-          path: dist/runtime-*.zip
+      - name: Verify the in-app CPU build without publishing runtimes
+        run: cargo run --locked -p st-models --example check_speech_build -- ${{ matrix.engine }}
 
   draft:
     permissions:
       contents: write
-    needs: [build-release, speech-packs]
+    needs: build-release
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:

@@ -85,7 +85,10 @@ pub struct SpeechTranslateApp {
     pub custom_model_notes_input: Entity<FluentTextInput>,
     pub hal_tag_input: Entity<FluentTextInput>,
     pub hal_rule_search_input: Entity<FluentTextInput>,
+    pub runtime_dialog: Option<pages::runtimes_ui::RuntimeDialog>,
+    pub runtime_url_input: Entity<FluentTextInput>,
     pub settings_search_input: Entity<FluentTextInput>,
+    pub settings_dialog_scroll: ScrollHandle,
     pub model_search_input: Entity<FluentTextInput>,
     pub model_search_query: String,
     pub model_list_anchor: ScrollAnchor,
@@ -332,9 +335,19 @@ impl SpeechTranslateApp {
             FluentTextInput::new("", "Search phrases...", false, cx)
         });
         let settings_scroll_handle = ScrollHandle::new();
+        let runtime_url_input =
+            cx.new(|cx| FluentTextInput::new("", "https://…/runtime.zip", false, cx));
         let settings_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search settings", false, cx));
-        cx.observe(&settings_search_input, |_, _, cx| cx.notify()).detach();
+        for input in [
+            &runtime_url_input,
+            &settings_search_input,
+            &custom_model_url_input,
+            &custom_model_name_input,
+            &custom_model_file_input,
+        ] {
+            cx.observe(input, |_, _, cx| cx.notify()).detach();
+        }
         let model_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search models or repositories…", false, cx));
         cx.observe(&model_search_input, |this, input, cx| {
@@ -750,7 +763,10 @@ impl SpeechTranslateApp {
             custom_model_notes_input,
             hal_tag_input,
             hal_rule_search_input,
+            runtime_dialog: None,
+            runtime_url_input,
             settings_search_input,
+            settings_dialog_scroll: ScrollHandle::new(),
             model_search_input,
             model_search_query: String::new(),
             model_list_anchor: ScrollAnchor::for_handle(settings_scroll_handle.clone()),
@@ -2075,6 +2091,8 @@ impl Render for SpeechTranslateApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let family = self.state.lock().config.ui_font_family.clone();
         crate::fluent::sync_interface_font(family, window, cx);
+        let has_settings_dialog =
+            self.runtime_dialog.is_some();
         let (
             theme_mode,
             mica,
@@ -2215,6 +2233,7 @@ impl Render for SpeechTranslateApp {
             &self.custom_model_notes_input,
             &self.hal_tag_input,
             &self.hal_rule_search_input,
+            &self.runtime_url_input,
             &self.settings_search_input,
             &self.model_search_input,
             &self.model_lang_search_input,
@@ -2342,6 +2361,11 @@ impl Render for SpeechTranslateApp {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    if this.runtime_dialog.is_some() {
+                        pages::runtimes_ui::dismiss(this, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if this.recommendations_open {
                         this.recommendations_open = false;
                         cx.stop_propagation();
@@ -2712,6 +2736,9 @@ impl Render for SpeechTranslateApp {
                     ),
             )
             .when_some(review, |d, modal| d.child(modal))
+            .when(has_settings_dialog, |d| {
+                d.child(pages::runtimes_ui::settings_dialog(self, t, cx))
+            })
             .when(self.recommendations_open, |d| {
                 d.child(pages::recommendations::modal(self, t, cx))
             })

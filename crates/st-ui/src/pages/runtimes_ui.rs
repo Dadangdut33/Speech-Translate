@@ -7,6 +7,24 @@ use crate::state::InfoSeverity;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::RuntimeResolutionMode;
+use st_models::speech_build::BuildDevice;
+
+#[derive(Clone, Copy)]
+pub enum RuntimeDialog {
+    Build(RuntimePackId, BuildDevice),
+    Import(RuntimePackId),
+}
+
+fn devices(app: &SpeechTranslateApp, pack: RuntimePackId) -> Vec<BuildDevice> {
+    let nvidia = app
+        .state
+        .lock()
+        .telemetry_snapshot
+        .gpus
+        .iter()
+        .any(|g| g.accelerator == st_models::RuntimeAccelerator::Cuda);
+    BuildDevice::options(pack, nvidia)
+}
 use st_models::{
     RuntimeInstallEvent, RuntimePackId, RuntimePackState, import_runtime_folder,
     pack_dir, uninstall_runtime_pack, verify_runtime_pack,
@@ -444,7 +462,10 @@ pub fn render_runtime_packs_section(
             continue;
         };
         let speech = matches!(pack_enum, RuntimePackId::Speech(_));
-        let can_build = matches!(pack_enum, RuntimePackId::Speech(e) if e.has_source_build());
+        let build_device = (!pack.has_official_prebuilt)
+            .then(|| devices(app, pack_enum).first().copied())
+            .flatten();
+        let can_build = build_device.is_some();
         let blocked = system_only && speech;
         let pid_str = pack.id.clone();
         let active_prog = installs.get(&pack.id).cloned();
@@ -513,7 +534,7 @@ pub fn render_runtime_packs_section(
         );
         let import_guard = ActionGuard::check(
             !blocked && !is_installing && !matches!(pack.state, RuntimePackState::Embedded),
-            if speech { "Import a trusted runtime ZIP or executable" } else { "Import an already-unpacked local runtime folder" },
+            if speech { "Import an HTTPS archive, local ZIP or executable" } else { "Import an HTTPS archive or an extracted folder" },
             if blocked {
                 "Switch to Auto or App only to import"
             } else if is_installing {
@@ -524,7 +545,7 @@ pub fn render_runtime_packs_section(
         );
 
         let rt_dir_install = rt_dir.clone();
-        let rt_dir_import = rt_dir.clone();
+
         let rt_dir_uninst = rt_dir.clone();
         let rt_dir_verify = rt_dir.clone();
         let pack_folder_open = pack_dir(&rt_dir, pack_enum);
@@ -544,8 +565,6 @@ pub fn render_runtime_packs_section(
             .map(str::to_owned);
         let provider = if artifact.is_some() {
             "Installed archive"
-        } else if pack_enum.upstream_repo() != pack_enum.release_repo() {
-            "Speech Translate packs"
         } else {
             "Releases"
         };
@@ -568,7 +587,7 @@ pub fn render_runtime_packs_section(
         let pid_cancel = pid_str.clone();
         let pack_name_uninst = pack.name.clone();
         let pack_name_verify = pack.name.clone();
-        let pack_name_import = pack.name.clone();
+
 
         let mut row = div()
             .px(px(14.0))
@@ -647,7 +666,7 @@ pub fn render_runtime_packs_section(
                             .flex()
                             .items_center()
                             .gap(px(5.0))
-                            .when(!is_installing, |d| {
+                            .when(pack.has_official_prebuilt && !is_installing, |d| {
                                 d.child(
                                     guarded_btn(
                                         t,
@@ -659,7 +678,8 @@ pub fn render_runtime_packs_section(
                                                 this.state.clone(),
                                                 pack_enum,
                                                 rt_dir_install.clone(),
-                                                false,
+                                                None,
+                                                None,
                                             );
                                             cx.notify();
                                         }),
@@ -667,9 +687,7 @@ pub fn render_runtime_packs_section(
                                     .h(px(26.0))
                                     .px(px(10.0))
                                     .debug_selector(move || format!("runtime-install-{}", pack_enum.as_str()))
-                                    .child(if !pack.has_official_prebuilt {
-                                        "Manual"
-                                    } else if pinned {
+                                    .child(if pinned {
                                         "Install version"
                                     } else if pack.installed {
                                         "Update"
@@ -678,12 +696,15 @@ pub fn render_runtime_packs_section(
                                     }),
                                 )
                             })
-                            .when(can_build && !is_installing && !blocked, |d| {
-                                d.child(fluent_btn(t, !pack.has_official_prebuilt)
+                            .when_some(build_device.filter(|_|!is_installing && !blocked && !matches!(pack.state, RuntimePackState::Embedded)), |d,device| {
+                                d.child(fluent_btn(t, !pack.installed)
                                     .id(SharedString::from(format!("{id_prefix}-build-{pid_str}")))
-                                    .h(px(26.)).px(px(8.)).child("Build…")
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        request_source_build(&this.state, pack_enum, false);
+                                    .debug_selector(move || format!("runtime-build-{}",pack_enum.as_str()))
+                                    .h(px(26.)).px(px(9.)).child(if pack.installed {"Rebuild…"} else {"Build…"})
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.runtime_dialog=Some(RuntimeDialog::Build(pack_enum,device));
+                                        this.settings_dialog_scroll=ScrollHandle::new();
+                                        cx.notify();
                                     })))
                             })
                             .when(is_installing, |d| {
@@ -706,44 +727,14 @@ pub fn render_runtime_packs_section(
                                 guarded_btn(
                                     t,
                                     SharedString::from(format!("{id_prefix}-imp-{pid_str}")),
-                                    !pack.has_official_prebuilt && !pack.installed,
+                                    !pack.has_official_prebuilt && !can_build && !pack.installed,
                                     import_guard,
                                     cx.listener(move |this, _, _, cx| {
-                                        let st = this.state.clone();
-                                        let rt_d = rt_dir_import.clone();
-                                        let pname = pack_name_import.clone();
-                                        std::thread::spawn(move || {
-                                            let dialog = rfd::FileDialog::new().set_title(format!("Import {pname}"));
-                                            let result = if let RuntimePackId::Speech(engine) = pack_enum {
-                                                dialog.pick_file().map(|path| st_models::runtimes::import_speech_file(
-                                                    engine, &rt_d, &path))
-                                            } else {
-                                                dialog.pick_folder().map(|path| import_runtime_folder(pack_enum, &rt_d, &path))
-                                            };
-                                            if let Some(result) = result {
-                                                match result {
-                                                    Ok(marker) => {
-                                                        let mut s = st.lock();
-                                                        s.refresh_runtime_packs();
-                                                        s.push_runtime_log(format!(
-                                                            "Imported {pname} from {} ({}).",
-                                                            rt_d.display(),
-                                                            marker.primary_file
-                                                        ));
-                                                        s.set_notice(
-                                                            InfoSeverity::Success,
-                                                            format!("Imported {pname} successfully."),
-                                                        );
-                                                        s.notify_ui();
-                                                    }
-                                                    Err(e) => {
-                                                        let mut s = st.lock();
-                                                        s.push_runtime_log(format!("ERROR: Import failed for {pname}: {e}"));
-                                                        s.set_notice(InfoSeverity::Error, e);
-                                                    }
-                                                }
-                                            }
-                                        });
+                                        this.runtime_dialog =
+                                            Some(RuntimeDialog::Import(pack_enum));
+                                        this.settings_dialog_scroll = ScrollHandle::new();
+                                        this.runtime_url_input
+                                            .update(cx, |input, cx| input.set_value("", cx));
                                         cx.notify();
                                     }),
                                 )
@@ -1134,35 +1125,220 @@ pub fn render_runtime_packs_section(
     out
 }
 
-fn request_source_build(
-    state: &Arc<parking_lot::Mutex<crate::state::AppState>>,
-    pack: RuntimePackId,
-    unavailable: bool,
-) {
-    let reason = if unavailable {
-        "No compatible pack has been published yet. "
-    } else {
-        ""
-    };
-    let weak = Arc::downgrade(state);
-    let extra = match pack {
-        RuntimePackId::Speech(st_core::RustEngine::Kyutai) => {
-            " Git, Python 3, CMake and a C++ compiler are also required."
+fn import_from_disk(app: &SpeechTranslateApp, pack_enum: RuntimePackId) {
+    let st = app.state.clone();
+    let rt_d = st.lock().paths.runtimes_dir.clone();
+    let pname = pack_enum.display_name();
+    std::thread::spawn(move || {
+        let dialog = rfd::FileDialog::new().set_title(format!("Import {pname}"));
+        let result = if let RuntimePackId::Speech(engine) = pack_enum {
+            dialog
+                .pick_file()
+                .map(|path| st_models::runtimes::import_speech_file(engine, &rt_d, &path))
+        } else {
+            dialog
+                .pick_folder()
+                .map(|path| import_runtime_folder(pack_enum, &rt_d, &path))
+        };
+        if let Some(result) = result {
+            match result {
+                Ok(marker) => {
+                    let mut s = st.lock();
+                    s.refresh_runtime_packs();
+                    s.push_runtime_log(format!(
+                        "Imported {pname} from {} ({}).",
+                        rt_d.display(),
+                        marker.primary_file
+                    ));
+                    s.set_notice(
+                        InfoSeverity::Success,
+                        format!("Imported {pname} successfully."),
+                    );
+                    s.notify_ui();
+                }
+                Err(e) => {
+                    let mut s = st.lock();
+                    s.push_runtime_log(format!("ERROR: Import failed for {pname}: {e}"));
+                    s.set_notice(InfoSeverity::Error, e);
+                }
+            }
         }
-        RuntimePackId::Speech(st_core::RustEngine::CandleWhisper) => {
-            " Git and Python 3 are also required."
+    });
+}
+
+pub fn dismiss(app: &mut SpeechTranslateApp, cx: &mut Context<SpeechTranslateApp>) {
+    app.runtime_dialog = None;
+    app.runtime_url_input
+        .update(cx, |input, cx| input.set_value("", cx));
+    let mut s = app.state.lock();
+    s.custom_model_modal_open = false;
+    s.editing_custom_model_id = None;
+    drop(s);
+    cx.notify();
+}
+
+pub fn settings_dialog(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> impl IntoElement {
+    let content = match app.runtime_dialog {
+        None => super::settings_more::render_custom_model_modal(app, t, cx),
+        Some(dialog) => {
+            let (pack, build) = match dialog {
+                RuntimeDialog::Build(p, d) => (p, Some(d)),
+                RuntimeDialog::Import(p) => (p, None),
+            };
+            let title = if build.is_some() { "Build" } else { "Import" };
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .text_color(t.text_secondary)
+                .text_sm()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(format!("{title} {}", pack.display_name())),
+                );
+            let mut actions = div().flex().items_center().justify_end().gap_2().child(
+                fluent_btn(t, false)
+                    .id("runtime-cancel")
+                    .child("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| dismiss(this, cx))),
+            );
+            let mut url = None;
+            let mut guard = ActionGuard::ready("Compile and replace this runtime");
+            if let Some(device) = build {
+                let choices = devices(app, pack);
+                let mut row = div().flex().items_center().gap_2();
+                for opt in &choices {
+                    let opt = *opt;
+                    row = row.child(
+                        fluent_btn(t, opt == device)
+                            .id(opt.label())
+                            .child(if opt == BuildDevice::Cpu {
+                                "CPU".to_owned()
+                            } else {
+                                format!("GPU · {}", opt.label())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.runtime_dialog = Some(RuntimeDialog::Build(pack, opt));
+                                cx.notify();
+                            })),
+                    );
+                }
+                let tools = match pack {
+                    RuntimePackId::Speech(st_core::RustEngine::QwenCandle) => {
+                        "Cargo and a native compiler"
+                    }
+                    RuntimePackId::Speech(st_core::RustEngine::Kyutai) => {
+                        "Cargo, Git, Python 3, CMake and a C++ compiler"
+                    }
+                    RuntimePackId::Speech(_) => "Cargo, Git, Python 3 and a native compiler",
+                    _ => "CMake, Git and a C++ compiler",
+                };
+                let extra = match device {
+                    BuildDevice::Cuda => "CUDA Toolkit (nvcc), NVIDIA driver and compatible GPU",
+                    BuildDevice::Metal => "Apple Silicon with Xcode and the Metal toolchain",
+                    BuildDevice::Vulkan => "Vulkan SDK with glslc and a Vulkan graphics driver",
+                    BuildDevice::Cpu
+                        if choices.len() == 1 && matches!(pack, RuntimePackId::Speech(_)) =>
+                    {
+                        "No supported GPU detected. CUDA builds need NVIDIA on 64-bit Windows or Linux. Metal needs Apple Silicon."
+                    }
+                    BuildDevice::Cpu => "Runs on the processor without graphics drivers.",
+                };
+                card=card.child(format!("Source · {}",pack.upstream_repo())).child(row)
+                    .child(group_box(t).flex().flex_col().gap_2().child(tools).child(extra)
+                    .when(cfg!(windows),|d|d.child("Use the x64 Visual Studio developer environment for native builds.")))
+                    .child("Downloads pinned source and dependencies. Allow several GB of free space. A successful build replaces the installed runtime.");
+            } else {
+                let raw = app.runtime_url_input.read(cx).value().trim().to_string();
+                let validation = st_models::runtimes::runtime_archive_url(&raw);
+                guard = ActionGuard::check(
+                    validation.is_ok(),
+                    "Download and import",
+                    validation.err().unwrap_or_default(),
+                );
+                url = Some(raw);
+                card=card.child("Download an archive").child(app.runtime_url_input.clone())
+                    .child(format!("Use a direct HTTPS link to a ZIP or tar.gz for {} · {}.",std::env::consts::OS,std::env::consts::ARCH))
+                    .child(fluent_divider(t)).child(fluent_btn(t,false).id("runtime-from-disk")
+                        .child(fluent_icon("folder",14.,t.text_primary))
+                        .child(if matches!(pack,RuntimePackId::Speech(_)){"Choose executable or ZIP…"}else{"Choose extracted folder…"})
+                        .on_click(cx.listener(move |this,_,_,cx|{dismiss(this,cx);import_from_disk(this,pack);})))
+                    .child(div().text_color(t.warning).child("Only import trusted binaries. A custom download has no publisher verification and replaces the installed runtime."));
+            }
+            actions = actions.child(
+                guarded_btn(
+                    t,
+                    "runtime-submit",
+                    true,
+                    guard,
+                    cx.listener(move |this, _, _, cx| {
+                        let root = this.state.lock().paths.runtimes_dir.clone();
+                        dismiss(this, cx);
+                        spawn_runtime_install(this.state.clone(), pack, root, build, url.clone());
+                    }),
+                )
+                .child(if build.is_some() {
+                    "Build locally"
+                } else {
+                    "Import from link"
+                }),
+            );
+            card.child(actions)
         }
-        _ => "",
     };
-    state.lock().request_confirm(
-        format!("Build {} locally?", pack.display_name()),
-        format!("{reason}Download dependencies and compile a CPU runtime with Cargo and the system compiler.{extra} This can take several minutes and several GB of disk space. A successful build replaces the installed pack."),
-        "Build and install", false, move |s| {
-            let Some(state) = weak.upgrade() else {return};
-            let dir = s.paths.runtimes_dir.clone();
-            s.tokio_rt.spawn(async move { spawn_runtime_install(state, pack, dir, true); });
-        },
-    );
+    div()
+        .id("settings-dialog-shade")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(rgba(0x00000088))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                dismiss(this, cx);
+            }),
+        )
+        .child(
+            div()
+                .id("settings-dialog")
+                .debug_selector(|| "settings-dialog".into())
+                .w(px(620.))
+                .max_w(relative(0.94))
+                .max_h(relative(0.9))
+                .rounded_lg()
+                .shadow_lg()
+                .bg(t.bg_popup)
+                .border_1()
+                .border_color(t.border_control)
+                .p_4()
+                .relative()
+                .flex()
+                .min_w(px(0.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("settings-dialog-scroll")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .min_h(px(0.))
+                        .pr_3()
+                        .overflow_y_scroll()
+                        .track_scroll(&app.settings_dialog_scroll)
+                        .child(content),
+                )
+                .child(fluent_v_scrollbar(t, &app.settings_dialog_scroll)),
+        )
 }
 
 fn choose_version(
@@ -1194,10 +1370,10 @@ fn choose_version(
             Ok(items) => (
                 items
                     .first()
-                    .map(|(tag, _)| format!("Newest compatible pack · {tag}"))
+                    .map(|(tag, _)| format!("Newest compatible release · {tag}"))
                     .unwrap_or_else(|| match pack {
                         RuntimePackId::Speech(e) if e.has_source_build() => {
-                            "No published pack yet. Use Build or Import.".into()
+                            "No compatible upstream release found. You can import a trusted runtime.".into()
                         }
                         _ => "No compatible release found for this platform".into(),
                     }),
@@ -1252,7 +1428,8 @@ fn spawn_runtime_install(
     state: Arc<parking_lot::Mutex<crate::state::AppState>>,
     pack_id: RuntimePackId,
     runtimes_dir: PathBuf,
-    build: bool,
+    build: Option<BuildDevice>,
+    custom_url: Option<String>,
 ) {
     let cancel = CancellationToken::new();
     let (rt, proxy_url, version) = {
@@ -1300,17 +1477,6 @@ fn spawn_runtime_install(
                         format!("Installed {} ({}).", pack_id.display_name(), marker.version),
                     );
                 }
-                RuntimeInstallEvent::Failed(err) if !build && err.starts_with("No published ") => {
-                    s.runtime_installs.remove(&key_ev);
-                    s.runtime_cancels.remove(&key_ev);
-                    s.push_runtime_log(err);
-                    if s.pending_confirm.is_none() {
-                        drop(s);
-                        request_source_build(&st_ev, pack_id, true);
-                        continue;
-                    }
-                    s.set_notice(InfoSeverity::Warning, "No compatible pack published yet. Use Build or Import.");
-                }
                 RuntimeInstallEvent::Failed(err) => {
                     s.runtime_installs.remove(&key_ev);
                     s.runtime_cancels.remove(&key_ev);
@@ -1331,22 +1497,21 @@ fn spawn_runtime_install(
     let tx_fail = tx.clone();
     let key_done = pack_id.as_str().to_string();
     rt.spawn(async move {
-        let result = match pack_id {
-            RuntimePackId::Speech(engine) if build => {
-                st_models::speech_build::build_and_install(engine, &runtimes_dir, cancel, tx).await
-            }
-            _ => {
-                st_models::runtimes::install_runtime_pack_version(
-                    pack_id,
-                    runtimes_dir,
-                    None,
-                    proxy_url,
-                    cancel,
-                    tx,
-                    version,
-                )
+        let result = if let Some(device) = build {
+            st_models::speech_build::build_and_install(pack_id, device, &runtimes_dir, cancel, tx)
                 .await
-            }
+        } else {
+            let pin = if custom_url.is_none() { version } else { None };
+            st_models::runtimes::install_runtime_pack_version(
+                pack_id,
+                runtimes_dir,
+                custom_url,
+                proxy_url,
+                cancel,
+                tx,
+                pin,
+            )
+            .await
         };
         if let Err(err) = result {
             if err != "Cancelled" {
