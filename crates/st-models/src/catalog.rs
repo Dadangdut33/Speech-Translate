@@ -110,18 +110,18 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
         ModelSpec {
             id: "whisper-distil-large-v3-q5_0".into(),
             display_name: "Distil-Whisper Large-v3 (Q5_0)".into(),
-            description: "Distilled Large-v3 for English: ~6x faster than Large-v3 and fits 4GB VRAM.".into(),
+            description: "English Distil-Whisper checkpoint quantized for whisper.cpp.".into(),
             kind: ModelKind::Asr,
             runtime: ModelRuntime::WhisperCpp,
             quantization: Quantization::Q5_0,
             source: ModelSource::HuggingFace {
-                repo_id: "ggerganov/whisper.cpp".into(),
+                repo_id: "Pomni/distil-large-v3-ggml-allquants".into(),
                 revision: "main".into(),
                 files: vec!["ggml-distil-large-v3-q5_0.bin".into()],
             },
             sha256: None,
             original_url: None,
-            size_mb: 547,
+            size_mb: 538,
             vram_mb: 2400,
             languages: vec!["en".into()],
             supports_translate_to_en: false,
@@ -527,6 +527,75 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tags: vec!["tts".into(), "cloud".into(), "free".into()],
         },
     ];
+    for &(name, size_mb) in crate::checkpoints::GGML {
+        let id = format!("whisper-{name}");
+        if let Some(existing) = catalog.iter_mut().find(|s| s.id == id) {
+            existing.size_mb = size_mb;
+            continue;
+        }
+        let (model, quantization) = match name.rsplit_once('-') {
+            Some((m, "q5_1")) => (m, Quantization::Q5_1),
+            Some((m, "q5_0")) => (m, Quantization::Q5_0),
+            Some((m, "q8_0")) => (m, Quantization::Q8_0),
+            _ => (name, Quantization::Fp16),
+        };
+        let english = model.ends_with(".en");
+        catalog.push(ModelSpec {
+            id,
+            display_name: format!("Whisper {model} ({})", quantization.label()),
+            description: if english {
+                "English only"
+            } else {
+                "Multilingual"
+            }
+            .into(),
+            kind: ModelKind::Asr,
+            runtime: ModelRuntime::WhisperCpp,
+            quantization,
+            source: ModelSource::HuggingFace {
+                repo_id: "ggerganov/whisper.cpp".into(),
+                revision: "main".into(),
+                files: vec![format!("ggml-{name}.bin")],
+            },
+            sha256: None,
+            original_url: None,
+            size_mb,
+            vram_mb: 0,
+            languages: vec![if english { "en" } else { "multilingual" }.into()],
+            supports_translate_to_en: !english && !model.contains("turbo"),
+            supports_word_timestamps: true,
+            supports_streaming: false,
+            params: ModelInferenceParams::default(),
+            is_user_defined: false,
+            is_modified: false,
+            tags: vec!["whisper".into()],
+        });
+    }
     catalog.extend(crate::rust_asr::catalog());
     catalog
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn distinct_checkpoints_keep_distinct_download_directories() {
+        let catalog = super::builtin_catalog();
+        let mut paths = std::collections::HashSet::new();
+        for model in &catalog {
+            assert!(
+                paths.insert(model.storage_subdir()),
+                "duplicate model {}",
+                model.id
+            );
+        }
+        for &(name, _) in crate::checkpoints::GGML {
+            let id = format!("whisper-{name}");
+            let spec = catalog.iter().find(|model| model.id == id).unwrap();
+            assert!(
+                spec.source_web_url()
+                    .unwrap()
+                    .ends_with(&format!("/ggml-{name}.bin"))
+            );
+        }
+    }
 }

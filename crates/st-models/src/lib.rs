@@ -1,3 +1,4 @@
+mod checkpoints;
 pub mod catalog;
 pub mod downloader;
 pub mod registry;

@@ -64,7 +64,13 @@ pub fn catalog() -> Vec<ModelSpec> {
             ),
             kind: ModelKind::Asr,
             runtime: ModelRuntime::RustAsr(engine),
-            quantization: Quantization::Custom("Safetensors".into()),
+            quantization: if files.ends_with(".gguf") {
+                Quantization::Q8_0
+            } else if files.ends_with(".nemo") {
+                Quantization::Custom("NeMo".into())
+            } else {
+                Quantization::Custom("Safetensors".into())
+            },
             source: ModelSource::HuggingFace {
                 repo_id: repo.into(),
                 revision: "main".into(),
@@ -85,88 +91,68 @@ pub fn catalog() -> Vec<ModelSpec> {
         });
     };
     let common = "config.json tokenizer.json model.safetensors";
-    let whisper = format!("{common} generation_config.json");
     let qwen = "config.json tokenizer_config.json merges.txt vocab.json preprocessor_config.json generation_config.json";
     let languages = "zh en yue ar de fr es pt id it ko ru th vi ja tr hi ms nl sv da fi pl cs fil fa el ro hu mk";
-    for (engine, prefix) in [
-        (Qwen, "qwen"),
-        (QwenCandle, "candle-qwen"),
-        (Trit, "trit-qwen"),
-    ] {
+    for (engine, prefix) in [(Qwen, "qwen"), (QwenCandle, "candle-qwen")] {
         add(
             engine,
             &format!("{prefix}-06"),
-            &format!(
-                "{} · 0.6B",
-                if engine == Trit {
-                    "Trit · Qwen3-ASR"
-                } else {
-                    engine.label()
-                }
-            ),
+            &format!("{} · 0.6B", engine.label()),
             "Qwen/Qwen3-ASR-0.6B",
             &format!("{qwen} model.safetensors"),
-            1750,
+            1880,
             languages,
         );
-        if engine != Trit {
-            add(
-                engine,
-                &format!("{prefix}-17"),
-                &format!("{} · 1.7B", engine.label()),
-                "Qwen/Qwen3-ASR-1.7B",
-                &format!(
-                    "{qwen} model.safetensors.index.json model-00001-of-00002.safetensors model-00002-of-00002.safetensors"
-                ),
-                4500,
-                languages,
-            );
-        }
+        add(
+            engine,
+            &format!("{prefix}-17"),
+            &format!("{} · 1.7B", engine.label()),
+            "Qwen/Qwen3-ASR-1.7B",
+            &format!(
+                "{qwen} model.safetensors.index.json model-00001-of-00002.safetensors model-00002-of-00002.safetensors"
+            ),
+            4703,
+            languages,
+        );
+    }
+    for &(id, name, repo, files, mb, lang) in crate::checkpoints::TRIT {
+        let langs = match lang {
+            "european" => {
+                "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk"
+            }
+            "qwen" => languages,
+            other => other,
+        };
+        add(Trit, id, &format!("Trit · {name}"), repo, files, mb, langs);
+    }
+    for &(model, repo, mb) in crate::checkpoints::CANDLE {
+        let id = if model == "tiny" {
+            "candle-whisper".into()
+        } else {
+            format!("candle-whisper-{model}")
+        };
+        add(
+            CandleWhisper,
+            &id,
+            &format!("Candle · Whisper {model}"),
+            repo,
+            common,
+            mb,
+            if model.ends_with(".en") || model.starts_with("distil-") {
+                "en"
+            } else {
+                "multilingual"
+            },
+        );
     }
     add(
-        Trit,
-        "trit-parakeet",
-        "Trit · Parakeet Redux",
-        "moondream/parakeet-redux",
-        common,
-        1200,
+        Kyutai,
+        "kyutai-26b",
+        "Kyutai STT 2.6B · English",
+        "kyutai/stt-2.6b-en-candle",
+        "config.json tokenizer_en_audio_4000.model mimi-pytorch-e351c8d8@125.safetensors model.safetensors",
+        5620,
         "en",
-    );
-    add(
-        Trit,
-        "trit-moonshine",
-        "Trit · Moonshine Tiny",
-        "UsefulSensors/moonshine-tiny",
-        common,
-        108,
-        "en",
-    );
-    add(
-        Trit,
-        "trit-canary",
-        "Trit · Canary 1B v2",
-        "nvidia/canary-1b-v2",
-        &format!("{common} generation_config.json tokenizer_config.json"),
-        3916,
-        "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk",
-    );
-    add(
-        Trit,
-        "trit-whisper",
-        "Trit · Whisper Tiny",
-        "openai/whisper-tiny",
-        &whisper,
-        151,
-        "multilingual",
-    );
-    add(
-        CandleWhisper,
-        "candle-whisper",
-        "Candle · Whisper Tiny",
-        "openai/whisper-tiny",
-        &whisper,
-        151,
-        "multilingual",
     );
     add(
         Kyutai,
@@ -192,7 +178,24 @@ mod tests {
             assert!(ids.insert(&spec.id));
             assert!(spec.is_local());
             assert!(
-                matches!(&spec.source,ModelSource::HuggingFace{files,..} if files.iter().any(|name|name.ends_with(".safetensors")))
+                spec.source_web_url()
+                    .is_some_and(|url| url.starts_with("https://huggingface.co/"))
+            );
+            assert!(
+                matches!(&spec.source,ModelSource::HuggingFace{files,..} if files.iter().any(|name|name.ends_with(".safetensors") || name.ends_with(".gguf") || name.ends_with(".nemo")))
+            );
+        }
+        for (engine, count) in [
+            (RustEngine::Trit, 92),
+            (RustEngine::CandleWhisper, 15),
+            (RustEngine::Kyutai, 2),
+        ] {
+            assert_eq!(
+                models
+                    .iter()
+                    .filter(|m| m.runtime == ModelRuntime::RustAsr(engine))
+                    .count(),
+                count
             );
         }
         for engine in RustEngine::ALL {

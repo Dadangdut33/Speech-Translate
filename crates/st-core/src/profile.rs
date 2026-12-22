@@ -300,7 +300,13 @@ impl AsrEngineProfile {
         let dev = match self.params.device {
             ComputeDevice::Cpu => "CPU",
             ComputeDevice::Auto if self.backend != AsrBackendTab::CloudOpenAi => "Auto",
-            ComputeDevice::Auto | ComputeDevice::Vulkan | ComputeDevice::Cuda { .. } | ComputeDevice::Metal | ComputeDevice::DirectMl { .. } | ComputeDevice::CoreMl => {
+            ComputeDevice::Gpu
+            | ComputeDevice::Auto
+            | ComputeDevice::Vulkan
+            | ComputeDevice::Cuda { .. }
+            | ComputeDevice::Metal
+            | ComputeDevice::DirectMl { .. }
+            | ComputeDevice::CoreMl => {
                 if self.backend == AsrBackendTab::CloudOpenAi {
                     "API"
                 } else {
@@ -315,12 +321,16 @@ impl AsrEngineProfile {
                 "qwen-06" => "CLI 0.6B",
                 "qwen-17" => "CLI 1.7B",
                 "kyutai-1b" => "STT 1B",
+                "kyutai-26b" => "STT 2.6B",
                 "trit-whisper" | "candle-whisper" => "Whisper Tiny",
                 "trit-moonshine" => "Moonshine Tiny",
                 "trit-canary" => "Canary 1B v2",
                 "trit-parakeet" => "Parakeet Redux",
                 "trit-qwen-06" => "Qwen3-ASR 0.6B",
-                id => id,
+                id => id
+                    .strip_prefix("trit-")
+                    .or_else(|| id.strip_prefix("candle-"))
+                    .unwrap_or(id),
             };
             if self.name == self.backend.label() {
                 return format!("[{} · {dev}] {model}", self.name);
@@ -777,6 +787,12 @@ impl ProfileStore {
                     }
                     // Older profiles shared one tab. Keep IDs, parameters and custom names.
                     for p in &mut store.asr_profiles {
+                        // Legacy automatic selection allowed CPU fallback on the standard packs.
+                        if p.backend.engine().is_some()
+                            && matches!(p.params.device, ComputeDevice::Auto)
+                        {
+                            p.params.device = ComputeDevice::Cpu;
+                        }
                         if p.backend == AsrBackendTab::Qwen {
                             p.backend = match p.model_id.as_str() {
                                 "candle-whisper" => AsrBackendTab::Candle,

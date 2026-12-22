@@ -44,12 +44,12 @@ fn planned_runtime(
             };
             let device = if matches!(
                 engine,
-                st_core::RustEngine::Trit | st_core::RustEngine::Qwen
-            ) || matches!(p.params.device, st_core::ComputeDevice::Cpu)
+                st_core::RustEngine::Qwen
+            ) || matches!(p.params.device, st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto)
             {
                 "CPU"
             } else {
-                "CUDA or Metal if available, otherwise CPU"
+                "GPU requested"
             };
             format!("{} · {device} · Per segment", engine.label())
         }

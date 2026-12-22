@@ -24,6 +24,12 @@ def localize(source, engine):
         source = source[:start] + loader + " " + source[end:]
         for name in ['"config.json"', "&args.model_path", "&config.mimi_name", "&config.tokenizer_name"]:
             source = source.replace(f"repo.get({name})?", f"local.join({name})")
+    marker = 'println!("Using device: {:?}", device);'
+    if marker not in source:
+        raise ValueError("Unrecognized device initialization")
+    source = source.replace(marker, marker + """
+    anyhow::ensure!(std::env::var_os("ST_REQUIRE_GPU").is_none() || device.is_cuda() || device.is_metal(), "GPU unavailable");
+    """)
     if "repo.get(" in source or "Api::new()" in source:
         raise ValueError("Unrecognized upstream loader")
     return source

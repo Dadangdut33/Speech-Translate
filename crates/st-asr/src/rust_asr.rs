@@ -52,8 +52,14 @@ fn language_name(code: &str) -> &str {
     }
 }
 
+fn candle_model(model_id: &str) -> &str {
+    // The original Tiny checkpoint predates per-model suffixes.
+    model_id.strip_prefix("candle-whisper-").unwrap_or("tiny")
+}
+
 pub async fn recognize(
     engine: RustEngine,
+    model_id: &str,
     dir: &Path,
     pcm: &[f32],
     req: &AsrRequest,
@@ -89,7 +95,16 @@ pub async fn recognize(
         .stdin(std::process::Stdio::null());
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let cpu = matches!(req.params.device, ComputeDevice::Cpu);
+    let cpu = matches!(req.params.device, ComputeDevice::Cpu | ComputeDevice::Auto);
+    command.env_remove("ST_REQUIRE_GPU");
+    if !cpu {
+        if engine == RustEngine::Qwen {
+            return Err(fail(
+                "QwenASR CLI requires CPU. Choose Qwen3-ASR for GPU support.",
+            ));
+        }
+        command.env("ST_REQUIRE_GPU", "1");
+    }
     let lang = req.source_language.trim();
     let lang = if lang.is_empty() { "auto" } else { lang };
     match engine {
@@ -107,7 +122,12 @@ pub async fn recognize(
                 .arg(&audio.0)
                 .arg("--model")
                 .arg(dir)
-                .args(["--device", "cpu", "--format", "text"])
+                .args([
+                    "--device",
+                    if cpu { "cpu" } else { "gpu" },
+                    "--format",
+                    "text",
+                ])
                 .env_remove("TRIT_DEVICE");
         }
         RustEngine::QwenCandle => {
@@ -116,7 +136,7 @@ pub async fn recognize(
         RustEngine::CandleWhisper => {
             command
                 .env("ST_MODEL_DIR", dir)
-                .args(["--model", "tiny", "--input"])
+                .args(["--model", candle_model(model_id), "--input"])
                 .arg(&audio.0);
         }
         RustEngine::Kyutai => {
@@ -131,7 +151,10 @@ pub async fn recognize(
     {
         command.arg("--cpu");
     }
-    if lang != "auto" && !matches!(engine, RustEngine::Kyutai | RustEngine::QwenCandle) {
+    if lang != "auto"
+        && !(engine == RustEngine::CandleWhisper && model_id.ends_with(".en"))
+        && !matches!(engine, RustEngine::Kyutai | RustEngine::QwenCandle)
+    {
         command.args(["--language", lang]);
     }
     let output = tokio::time::timeout(std::time::Duration::from_secs(600), command.output())
@@ -143,6 +166,13 @@ pub async fn recognize(
             ))
         })??;
     if !output.status.success() {
+        if !cpu {
+            return Err(fail(format!(
+                "{} failed in GPU mode ({}). Check GPU support for this runtime and model, or select CPU.",
+                engine.label(),
+                output.status
+            )));
+        }
         return Err(fail(format!(
             "{} exited with {}. Check the model files, runtime dependencies and available memory.",
             engine.label(),
@@ -151,7 +181,18 @@ pub async fn recognize(
     }
     let stdout = std::str::from_utf8(&output.stdout)
         .map_err(|_| fail("The speech runtime returned invalid text"))?;
-    parse(engine, stdout, req.time_offset_ms, pcm.len() as u64 / 16)
+    let mut result = parse(engine, stdout, req.time_offset_ms, pcm.len() as u64 / 16)?;
+    if !cpu {
+        if engine == RustEngine::Trit {
+            // The text CLI does not report the backend actually used by each encoder.
+            result.accelerator = Device::GpuRequested;
+        } else if result.accelerator == Device::Cpu {
+            return Err(fail(
+                "The runtime reported CPU in GPU mode. Import a GPU build or select CPU.",
+            ));
+        }
+    }
+    Ok(result)
 }
 
 fn device(name: &str) -> Device {
@@ -285,6 +326,19 @@ fn parse(engine: RustEngine, raw: &str, offset: u64, length: u64) -> Result<AsrO
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn candle_uses_the_selected_checkpoint() {
+        assert_eq!(candle_model("candle-whisper"), "tiny");
+        assert_eq!(
+            candle_model("candle-whisper-distil-medium.en"),
+            "distil-medium.en"
+        );
+        assert_eq!(
+            candle_model("candle-whisper-large-v3-turbo"),
+            "large-v3-turbo"
+        );
+    }
+
     // Optional offline integration check with a locally supplied voice sample.
     #[tokio::test]
     #[ignore = "requires ST_TRIT_BIN, ST_MOONSHINE_DIR and ST_SPEECH_WAV"]
@@ -316,7 +370,14 @@ mod tests {
             runtime_dir: Some(root.clone()),
             runtime_mode: st_core::RuntimeResolutionMode::AppOnly,
         };
-        let result = recognize(engine, &path(model), &audio.pcm_16khz, &request).await;
+        let result = recognize(
+            engine,
+            "candle-whisper",
+            &path(model),
+            &audio.pcm_16khz,
+            &request,
+        )
+        .await;
         assert_eq!(
             std::fs::read_dir(root.join("rust-asr/scratch"))
                 .unwrap()

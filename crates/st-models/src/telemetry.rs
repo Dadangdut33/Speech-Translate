@@ -10,6 +10,7 @@ pub enum RuntimeAccelerator {
     Metal,
     DirectMl,
     CoreMl,
+    GpuRequested,
     Cpu,
 }
 
@@ -22,6 +23,7 @@ impl RuntimeAccelerator {
             Self::DirectMl => "DirectML GPU",
             Self::CoreMl => "Apple CoreML",
             Self::Cpu => "CPU",
+            Self::GpuRequested => "GPU requested",
         }
     }
 }

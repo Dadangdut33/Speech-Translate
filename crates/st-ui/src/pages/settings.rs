@@ -341,7 +341,11 @@ fn render_speech_asr(
         .iter()
         .filter(|m| m.state.is_ready())
         .count();
-    let is_gpu = !matches!(selected_prof.params.device, ComputeDevice::Cpu);
+    let is_gpu = !matches!(selected_prof.params.device, ComputeDevice::Cpu)
+        && !(tab.engine().is_some() && matches!(selected_prof.params.device, ComputeDevice::Auto));
+    let cpu_pack = tab
+        .engine()
+        .is_some_and(|engine| app.state.lock().cpu_only_pack(engine));
 
     let asr_prof_opts: Vec<DropdownOption> = tab_profiles
         .iter()
@@ -363,14 +367,14 @@ fn render_speech_asr(
         let is_bound = selected_prof.model_id == spec.id;
         let dl = downloads.get(&spec.id).cloned();
         let vram_note = match (spec.vram_mb, vram_total) {
-            (0, _) if tab.engine().is_some() => "Varies".into(),
+            (0, _) if tab != AsrBackendTab::CloudOpenAi => "Varies".into(),
             (0, _) => "Cloud".into(),
             (v, Some(tot)) if v as u64 <= tot => format!("{v} MB"),
             (v, Some(_)) => format!("{v} MB (High)"),
             (v, None) => format!("{v} MB"),
         };
 
-        let fixed_cpu = matches!(spec.runtime, ModelRuntime::RustAsr(st_core::RustEngine::Qwen|st_core::RustEngine::Trit));
+        let fixed_cpu = matches!(spec.runtime, ModelRuntime::RustAsr(st_core::RustEngine::Qwen));
         let mid_use = mid.clone();
         let mid_dl = mid.clone();
         let mid_cancel = mid.clone();
@@ -796,17 +800,17 @@ fn render_speech_asr(
                     vec![("Model card", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B")],
                 ),
                 AsrBackendTab::Trit => (
-                    "Trit", "CPU transcription with Moonshine, Parakeet, Canary, Qwen or Whisper.",
+                    "Trit", "Local transcription with Moonshine, Parakeet, Canary, Qwen, Whisper and more.",
                     "For a small English model choose Moonshine Tiny.",
                     vec![("Project", "https://github.com/Hi9841/trit")],
                 ),
                 AsrBackendTab::Candle => (
-                    "Candle Whisper", "Multilingual transcription with Whisper Tiny.",
+                    "Candle Whisper", "Whisper and Distil-Whisper checkpoints from Tiny to Large.",
                     "The standard pack uses the CPU. Import a CUDA or Metal build for acceleration.",
                     vec![("Project", "https://github.com/huggingface/candle")],
                 ),
                 AsrBackendTab::Kyutai => (
-                    "Kyutai STT", "English and French speech recognition with the 1B model.",
+                    "Kyutai STT", "1B for English and French, 2.6B for English.",
                     "The recognizer detects the spoken language automatically.",
                     vec![("Model card", "https://huggingface.co/kyutai/stt-1b-en_fr-candle")],
                 ),
@@ -1006,7 +1010,7 @@ fn render_speech_asr(
             ))
         })
         // Compute Device Segmented Toggle (Image #12: [ CPU | GPU ])
-        .when(tab != AsrBackendTab::CloudOpenAi && !bound_spec.as_ref().is_some_and(|spec|matches!(spec.runtime,ModelRuntime::RustAsr(st_core::RustEngine::Qwen | st_core::RustEngine::Trit))), |d| {
+        .when(tab != AsrBackendTab::CloudOpenAi && !bound_spec.as_ref().is_some_and(|spec|matches!(spec.runtime,ModelRuntime::RustAsr(st_core::RustEngine::Qwen))), |d| {
             d.child(
                 group_box(t)
                     .flex()
@@ -1041,35 +1045,38 @@ fn render_speech_asr(
                                             p.params.device = ComputeDevice::Cpu;
                                         }
                                         s.save_all();
+                                        drop(s);
                                         cx.notify();
                                     }))
                                     .child("CPU"),
                             )
                             .child(
-                                div()
-                                    .id("asr-dev-gpu")
-                                    .flex_1()
-                                    .h(px(28.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .when(is_gpu, |d| d.bg(t.bg_control).text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD))
-                                    .when(!is_gpu, |d| d.text_color(t.text_muted))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                guarded_btn(t, "asr-dev-gpu", false,
+                                    ActionGuard::check(!cpu_pack, "Use GPU acceleration",
+                                        "The installed runtime uses CPU. Import a GPU build to enable this option."),
+                                    cx.listener(move |this, _, _, cx| {
                                         let mut s = this.state.lock();
                                         let sel = s.settings_selected_asr_profile_id.clone();
                                         if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                            p.params.device = ComputeDevice::Auto;
+                                            p.params.device = if tab.engine().is_none() { ComputeDevice::Auto }
+                                                else { ComputeDevice::Gpu };
                                         }
                                         s.save_all();
+                                        drop(s);
                                         cx.notify();
                                     }))
-                                    .child(if tab.engine().is_some() {"Auto · CUDA / Metal / CPU"}else{"GPU (Vulkan / CUDA / Metal)"}),
+                                    .flex_1().h(px(28.0)).rounded(px(4.0))
+                                    .when(is_gpu, |d| d.bg(t.bg_control).text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD))
+                                    .when(!is_gpu, |d| d.bg(t.bg_input).text_color(t.text_muted))
+                                    .child("GPU"),
                             ),
-                    ),
+                    )
+                    .when(tab.engine().is_some(), |d| d.child(div().text_xs().text_color(t.text_secondary).child(
+                        if is_gpu && cpu_pack { "GPU is selected but this runtime uses CPU. Select CPU or import a GPU build." }
+                        else if tab == AsrBackendTab::Trit { "Trit chooses the graphics backend in GPU mode. Acceleration depends on the model and audio length." }
+                        else if cfg!(target_os = "macos") { "Standard packs use CPU. GPU requires a Metal build." }
+                        else { "Standard packs use CPU. GPU requires a CUDA build and a compatible NVIDIA GPU." }
+                    ))),
             )
         })
         // PER-ENGINE PROFILES BOX (EXACTLY like Images #9 & #10!)

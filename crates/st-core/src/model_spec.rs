@@ -182,6 +182,7 @@ impl Quantization {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputeDevice {
+    Gpu,
     #[default]
     Auto,
     Cpu,
@@ -197,6 +198,7 @@ impl ComputeDevice {
         match self {
             Self::Auto => "Auto (Best GPU → CPU)".into(),
             Self::Cpu => "CPU Only".into(),
+            Self::Gpu => "GPU".into(),
             Self::Vulkan => "Vulkan GPU".into(),
             Self::Cuda { device_index } => format!("CUDA GPU #{device_index}"),
             Self::Metal => "Apple Metal".into(),

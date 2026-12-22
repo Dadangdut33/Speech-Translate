@@ -78,6 +78,10 @@ fn main() -> Result<()> {
     } else {
         qwen3_asr::best_device()
     };
+    anyhow::ensure!(
+        std::env::var_os("ST_REQUIRE_GPU").is_none() || device.is_cuda() || device.is_metal(),
+        "GPU unavailable"
+    );
     let backend = if device.is_cuda() {
         "cuda"
     } else if device.is_metal() {

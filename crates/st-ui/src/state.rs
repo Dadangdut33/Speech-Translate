@@ -1118,6 +1118,22 @@ impl AppState {
         self.save_all();
     }
 
+    /// Imported and PATH helpers report device support at runtime. The managed
+    /// offline adapters and the in-app build are currently CPU-only.
+    pub fn cpu_only_pack(&self, engine: st_core::RustEngine) -> bool {
+        engine == st_core::RustEngine::Qwen
+            || (engine.has_source_build()
+                && self.runtime_packs.iter().any(|pack| {
+                    pack.id == engine.binary()
+                        && pack.installed
+                        && (pack.version.as_deref() == Some("CPU build")
+                            || pack
+                                .installed_source
+                                .as_deref()
+                                .is_some_and(|url| url.starts_with("https://github.com/")))
+                }))
+    }
+
     /// Returns only ASR profiles that are actually usable in the main ComboBox:
     /// local models MUST be downloaded on disk before appearing; cloud API profiles appear when configured.
     pub fn ready_asr_profiles(&self) -> Vec<st_core::AsrEngineProfile> {
@@ -1132,6 +1148,10 @@ impl AppState {
                         && match m.spec.runtime {
                             st_core::ModelRuntime::RustAsr(engine) => {
                                 self.rust_runtimes.contains_key(&engine)
+                                    && (matches!(
+                                        p.params.device,
+                                        st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto
+                                    ) || !self.cpu_only_pack(engine))
                             }
                             _ => true,
                         }
@@ -2239,6 +2259,18 @@ impl AppState {
     }
 
     pub fn asr_readiness_reason(&self) -> Option<String> {
+        let active = self.profiles.active_asr();
+        if !matches!(
+            active.params.device,
+            st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto
+        ) && let Some(st_core::ModelRuntime::RustAsr(engine)) = self
+            .registry
+            .spec(&active.model_id)
+            .map(|spec| &spec.runtime)
+            && self.cpu_only_pack(*engine)
+        {
+            return Some("This speech runtime uses CPU. Choose CPU or import a GPU build in Settings → Speech & ASR.".into());
+        }
         let ready = self.ready_asr_profiles();
         if ready.is_empty() {
             return Some(
