@@ -1,539 +1,561 @@
-use crate::app_view::SpeechTranslateApp;
-use crate::editor_window::SubtitleEditorWindow;
-use crate::fluent::*;
-use crate::overlay::{OverlayToolbarWindow, SubtitleOverlayWindow};
-use crate::quick_control_window::QuickControlWindow;
-use crate::state::UiEvent;
+use crate::{
+    app_view::SpeechTranslateApp,
+    editor_window::SubtitleEditorWindow,
+    fluent::*,
+    overlay::SubtitleOverlayWindow,
+    quick_control_window::QuickControlWindow,
+    state::{SettingsSection, UiEvent},
+};
 use gpui::*;
-use st_core::OverlayMode;
+use st_core::{OverlayMode, OverlayStyleKey};
 
-/// Window Manager ("Tools") page matching Screen Translate Image #2:
-/// Manages Main Window, Subtitle Overlay (Combined 1-window or Separate 2-window), and Subtitle Editor.
+fn window_row(
+    t: FluentTheme,
+    icon: &'static str,
+    title: &'static str,
+    detail: String,
+    open: bool,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(52.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .size(px(32.))
+                .flex_shrink_0()
+                .rounded(px(7.))
+                .bg(t.bg_input)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(fluent_icon(
+                    icon,
+                    17.,
+                    if open { t.accent } else { t.text_muted },
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().size(px(6.)).rounded_full().bg(if open {
+                            t.success
+                        } else {
+                            t.text_muted
+                        })),
+                )
+                .child(div().truncate().text_color(t.text_secondary).child(detail)),
+        )
+}
+
+fn appearance(
+    t: FluentTheme,
+    key: OverlayStyleKey,
+    open: bool,
+    app: &SpeechTranslateApp,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let a = app.state.lock().config.overlay.appearance_for(key);
+    let label = match key {
+        OverlayStyleKey::Combined => "Combined",
+        OverlayStyleKey::SeparateSource => "Original",
+        OverlayStyleKey::SeparateTranslated => "Translation",
+    };
+    let mut toggles = div().flex().gap(px(4.)).items_center();
+    for (name, icon, active, tip) in [
+        ("pin", "pin", a.always_on_top, "Keep this overlay on top"),
+        ("lock", "lock", a.lock_position, "Lock position and size"),
+        (
+            "click",
+            "click-through",
+            a.click_through,
+            "Pass clicks through this overlay. Turn off here to interact again.",
+        ),
+        (
+            "toolbar",
+            "menu",
+            a.show_toolbar,
+            "Show the floating toolbar",
+        ),
+    ] {
+        toggles = toggles.child(guarded_icon_btn(
+            t,
+            SharedString::from(format!("tools-{label}-{name}")),
+            icon,
+            active,
+            ActionGuard::ready(tip),
+            cx.listener(move |this, _, _, cx| {
+                let mut s = this.state.lock();
+                s.config.overlay.update_appearance(key, |a| match name {
+                    "pin" => a.always_on_top = !a.always_on_top,
+                    "lock" => a.lock_position = !a.lock_position,
+                    "click" => a.click_through = !a.click_through,
+                    _ => a.show_toolbar = !a.show_toolbar,
+                });
+                s.mark_save_dirty();
+                drop(s);
+                cx.notify();
+            }),
+        ));
+    }
+    let mut colors = div().flex().items_center().gap(px(4.));
+    for hex in ["#141414", "#000000", "#0f172a", "#1e1b4b", "#064e3b"] {
+        let current = a.background_hex.eq_ignore_ascii_case(hex);
+        colors = colors.child(with_fluent_tooltip(
+            div()
+                .id(SharedString::from(format!("tools-{label}-{hex}")))
+                .size(px(17.))
+                .rounded(px(4.))
+                .bg(parse_hex_color(hex, t.bg_input))
+                .cursor_pointer()
+                .border_2()
+                .border_color(if current { t.accent } else { t.border_control })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config
+                        .overlay
+                        .update_appearance(key, |a| a.background_hex = hex.into());
+                    s.mark_save_dirty();
+                    drop(s);
+                    cx.notify();
+                })),
+            t,
+            format!("{label} background · {hex}"),
+            false,
+        ));
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .debug_selector(move || format!("tools-style-{label}"))
+        .h(px(42.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .w(px(90.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(6.)).rounded_full().bg(if open {
+                    t.success
+                } else {
+                    t.text_muted
+                }))
+                .child(label),
+        )
+        .child(toggles)
+        .child(fluent_slider(
+            SharedString::from(format!("tools-opacity-{label}")),
+            t,
+            a.opacity,
+            cx.listener(move |this, value: &f32, _, cx| {
+                let mut s = this.state.lock();
+                s.config
+                    .overlay
+                    .update_appearance(key, |a| a.opacity = *value);
+                s.mark_save_dirty();
+                drop(s);
+                cx.notify();
+            }),
+        ))
+        .child(
+            div()
+                .w(px(34.))
+                .text_right()
+                .child(format!("{:.0}%", a.opacity * 100.)),
+        )
+        .child(colors)
+        .child(guarded_icon_btn(
+            t,
+            SharedString::from(format!("tools-style-{label}")),
+            "settings",
+            false,
+            ActionGuard::ready(format!("Edit {label} appearance, text and word limits")),
+            cx.listener(move |this, _, _, cx| {
+                this.state.lock().settings_overlay_tab = key;
+                this.navigate_to_settings_section(SettingsSection::Overlays, cx);
+            }),
+        ))
+}
+
 pub fn render_tools_page(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     let (
-        main_bounds,
-        main_top,
-        ov_bounds,
-        ov_cfg,
-        ov_mode,
-        comb_open,
-        src_open,
-        tl_open,
-        tb_open,
-        ed_open,
-        qc_open,
+        bounds,
+        top,
+        editor,
+        dirty,
+        saving,
+        editor_text,
+        quick,
+        pin,
+        mode,
+        combined,
+        original,
+        translation,
     ) = {
         let s = app.state.lock();
+        let ed = &s.editor;
+        let text = if s.editor_win.is_none() {
+            "Closed".into()
+        } else if ed.home {
+            "Editor hub".into()
+        } else {
+            format!(
+                "{} · {} cues{}",
+                ed.transcript.title,
+                ed.transcript.segments.len(),
+                if ed.saving {
+                    " · Saving"
+                } else if ed.dirty() {
+                    " · Unsaved edits"
+                } else {
+                    ""
+                }
+            )
+        };
         (
             s.main_win_bounds,
             s.main_win_always_on_top,
-            s.overlay_win_bounds,
-            s.config.overlay.clone(),
+            s.editor_win,
+            ed.dirty(),
+            ed.saving,
+            text,
+            s.quick_control_win.is_some(),
+            s.config.quick_control_always_on_top,
             s.config.overlay_mode,
             s.combined_overlay_win.is_some(),
             s.source_overlay_win.is_some(),
             s.translated_overlay_win.is_some(),
-            s.any_toolbar_open(),
-            s.editor_win.is_some(),
-            s.quick_control_win.is_some(),
         )
     };
-
-    let any_ov_open = comb_open || src_open || tl_open;
-    let ov_state_str = if comb_open {
-        "Visible (1 Combined Window)"
-    } else if src_open || tl_open {
-        "Visible (2 Separate Windows)"
-    } else {
-        "Hidden"
-    };
-
-    let tint_presets = ["#141414", "#000000", "#0f172a", "#1e1b4b", "#064e3b"];
-    let mut tint_swatches = div().flex().items_center().gap(px(6.0));
-    for hex in tint_presets {
-        let col = parse_hex_color(hex, rgb(0x141414));
-        let is_cur = ov_cfg.background_hex.eq_ignore_ascii_case(hex);
-        tint_swatches = tint_swatches.child(
-            div()
-                .id(SharedString::from(format!("tl-tint-{hex}")))
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(4.0))
-                .bg(col)
-                .border_2()
-                .border_color(if is_cur { t.accent } else { t.border_control })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.overlay.background_hex = hex.to_string();
-                    s.save_all();
-                    cx.notify();
-                })),
+    let visible = combined || original || translation;
+    let mut modes = div().flex().items_center().gap(px(5.));
+    for (id, label, target) in [
+        ("tools-ov-show-comb", "Combined", OverlayMode::Bilingual),
+        ("tools-ov-show-sep", "Separate", OverlayMode::Separate),
+        (
+            "tools-original",
+            "Original only",
+            OverlayMode::TranscribeOnly,
+        ),
+        (
+            "tools-translation",
+            "Translation only",
+            OverlayMode::TranslateOnly,
+        ),
+    ] {
+        modes = modes.child(
+            guarded_btn(
+                t,
+                id,
+                visible && mode == target,
+                ActionGuard::ready(format!("Open or focus · {label}")),
+                cx.listener(move |this, _, _, cx| {
+                    SubtitleOverlayWindow::open(this.state.clone(), target, cx)
+                }),
+            )
+            .debug_selector(move || id.into())
+            .flex_1()
+            .px(px(5.))
+            .child(label),
         );
     }
-
-    div().size_full().child(
-        div()
-            .id("tools-scroll")
-            .size_full()
-            .overflow_y_scroll()
+    let mut styles = div().flex().flex_col();
+    if mode == OverlayMode::Separate {
+        styles = styles
+            .child(appearance(
+                t,
+                OverlayStyleKey::SeparateSource,
+                original,
+                app,
+                cx,
+            ))
+            .child(fluent_divider(t))
+            .child(appearance(
+                t,
+                OverlayStyleKey::SeparateTranslated,
+                translation,
+                app,
+                cx,
+            ));
+    } else {
+        styles = styles.child(appearance(t, OverlayStyleKey::Combined, combined, app, cx));
+    }
+    let windows = group_box(t)
+        .py(px(3.))
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        // Header Card
         .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(t.text_primary)
-                        .child("Tools"),
+            window_row(
+                t,
+                "layout",
+                "Main window",
+                format!("Visible · {:.0} × {:.0}", bounds.2, bounds.3),
+                true,
+            )
+            .child(guarded_icon_btn(
+                t,
+                "tools-main-ontop",
+                "pin",
+                top,
+                ActionGuard::check(
+                    cfg!(target_os = "windows"),
+                    "Always on top",
+                    "Use your desktop window manager to pin this window",
+                ),
+                cx.listener(|this, _, win, cx| {
+                    let next = {
+                        let mut s = this.state.lock();
+                        s.main_win_always_on_top = !s.main_win_always_on_top;
+                        s.main_win_always_on_top
+                    };
+                    crate::platform::set_window_topmost(win, next);
+                    cx.notify();
+                }),
+            ))
+            .child(
+                fluent_btn(t, false)
+                    .id("tools-main-hide")
+                    .w(px(88.))
+                    .child("Minimize")
+                    .on_click(|_, win, _| win.minimize_window()),
+            )
+            .child(
+                fluent_btn(t, false)
+                    .id("tools-quit")
+                    .w(px(70.))
+                    .child("Quit")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.lock().request_confirm(
+                            "Quit Speech Translate?",
+                            "This will stop active recording and close all windows.",
+                            "Quit",
+                            true,
+                            |s| {
+                                let _ = s.ui_tx.send(UiEvent::QuitApp);
+                            },
+                        );
+                        cx.notify();
+                    })),
+            ),
+        )
+        .child(fluent_divider(t))
+        .child(
+            window_row(
+                t,
+                "gauge",
+                "Quick Control",
+                if quick {
+                    "Open · Live controls"
+                } else {
+                    "Closed"
+                }
+                .into(),
+                quick,
+            )
+            .child(guarded_icon_btn(
+                t,
+                "tools-qc-pin",
+                "pin",
+                pin,
+                ActionGuard::ready("Keep Quick Control on top"),
+                cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.quick_control_always_on_top = !s.config.quick_control_always_on_top;
+                    s.mark_save_dirty();
+                    drop(s);
+                    cx.notify();
+                }),
+            ))
+            .child(
+                fluent_btn(t, false)
+                    .id("tools-qc-open")
+                    .w(px(88.))
+                    .child(if quick { "Focus" } else { "Open" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        QuickControlWindow::open(this.state.clone(), cx)
+                    })),
+            )
+            .child(
+                guarded_btn(
+                    t,
+                    "tools-qc-close",
+                    false,
+                    ActionGuard::check(quick, "Close Quick Control", "Already closed"),
+                    cx.listener(|this, _, _, cx| {
+                        QuickControlWindow::toggle(this.state.clone(), cx)
+                    }),
                 )
+                .w(px(70.))
+                .child("Close"),
+            ),
+        )
+        .child(fluent_divider(t))
+        .child(
+            window_row(
+                t,
+                "editor",
+                "Subtitle Editor",
+                editor_text,
+                editor.is_some(),
+            )
+            .child(
+                fluent_btn(t, false)
+                    .id("tools-ed-open")
+                    .w(px(88.))
+                    .child(if editor.is_some() { "Focus" } else { "Open" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        SubtitleEditorWindow::open(this.state.clone(), cx)
+                    })),
+            )
+            .child(
+                guarded_btn(
+                    t,
+                    "tools-ed-close",
+                    false,
+                    ActionGuard::check(
+                        editor.is_some() && !saving,
+                        if dirty {
+                            "Review unsaved edits before closing"
+                        } else {
+                            "Close the editor"
+                        },
+                        if saving {
+                            "Saving in progress"
+                        } else {
+                            "Already closed"
+                        },
+                    ),
+                    cx.listener(|this, _, _, cx| {
+                        let (handle, dirty) = {
+                            let mut s = this.state.lock();
+                            if s.editor.saving {
+                                return;
+                            }
+                            let dirty = s.editor.dirty();
+                            if dirty {
+                                s.editor.close_requested = true;
+                            }
+                            (s.editor_win, dirty)
+                        };
+                        if let Some(h) = handle {
+                            cx.defer(move |cx| {
+                                let _ = h.update(cx, |_, win, _| {
+                                    if dirty {
+                                        crate::platform::focus_window_async(win)
+                                    } else {
+                                        win.remove_window()
+                                    }
+                                });
+                            });
+                        }
+                    }),
+                )
+                .debug_selector(|| "tools-close-editor".into())
+                .w(px(70.))
+                .child("Close"),
+            ),
+        );
+    let overlays = group_box(t)
+        .flex()
+        .flex_col()
+        .gap(px(7.))
+        .py(px(9.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .child(fluent_icon("overlay", 17., t.accent))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(t.text_muted)
-                        .child("Manage the main window, floating subtitle overlays, and the subtitle editor window."),
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Subtitle overlays"),
+                )
+                .child(div().flex_1().text_color(t.text_secondary).child(
+                    match (combined, original, translation) {
+                        (true, _, _) => "Open",
+                        (_, true, true) => "2 open",
+                        (_, true, false) => "Original open",
+                        (_, false, true) => "Translation open",
+                        _ => "Closed",
+                    },
+                ))
+                .child(
+                    guarded_btn(
+                        t,
+                        "tools-ov-close",
+                        false,
+                        ActionGuard::check(
+                            visible,
+                            "Close all floating subtitles",
+                            "No subtitles open",
+                        ),
+                        cx.listener(|this, _, _, cx| {
+                            let state = this.state.clone();
+                            cx.defer(move |cx| SubtitleOverlayWindow::close_all(&state, cx));
+                        }),
+                    )
+                    .child("Close overlays"),
                 ),
         )
-        // Main Window Card
+        .child(modes)
         .child(
-            group_box(t)
+            div()
                 .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Main Window"),
-                        )
-                        .child(div().text_xs().text_color(t.success).child("Visible")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-main-hide",
-                                false,
-                                ActionGuard::ready("Minimize the main window (accessible from System Tray)"),
-                                cx.listener(|_, _, win, _| {
-                                    win.minimize_window();
-                                }),
-                            )
-                            .child("Hide"),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-main-quit",
-                                false,
-                                ActionGuard::ready("Quit Speech Translate cleanly"),
-                                cx.listener(|this, _, _, _| {
-                                    let _ = this.state.lock().ui_tx.send(UiEvent::QuitApp);
-                                }),
-                            )
-                            .child("Quit"),
-                        ),
-                )
+                .items_center()
+                .gap(px(10.))
+                .text_color(t.text_secondary)
+                .child(div().w(px(90.)).child("Window"))
+                .child(div().w(px(140.)).child("Controls"))
+                .child(div().flex_1().child("Background opacity"))
+                .child(div().w(px(145.)).child("Tint")),
+        )
+        .child(styles);
+    div()
+        .relative()
+        .size_full()
+        .text_xs()
+        .child(
+            div()
+                .id("tools-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&app.tools_scroll)
+                .pr(px(10.))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child("State: Visible (Single Instance)")
-                        .child(format!("Position: {:.0}, {:.0}", main_bounds.0, main_bounds.1))
-                        .child(format!("Size: {:.0} x {:.0}", main_bounds.2, main_bounds.3)),
-                )
-                .child(
-                    div()
-                        .id("tools-main-ontop")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let next = {
-                                let mut s = this.state.lock();
-                                s.main_win_always_on_top = !s.main_win_always_on_top;
-                                s.main_win_always_on_top
-                            };
-                            crate::platform::apply_overlay_window_flags(window, next, false);
-                            cx.notify();
-                        }))
-                        .child(fluent_checkbox(t, main_top, "Always on top")),
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Window tools"),
+                        )
+                        .child(windows)
+                        .child(overlays),
                 ),
         )
-        // Floating Subtitle Overlay Card
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Subtitle Overlay Window"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if any_ov_open { t.accent } else { t.text_muted })
-                                .child(ov_state_str),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .flex_wrap()
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-ov-show-comb",
-                                ov_mode != OverlayMode::Separate && any_ov_open,
-                                ActionGuard::ready("Open or focus the single combined Bilingual Subtitle Overlay"),
-                                cx.listener(|this, _, _, cx| {
-                                    SubtitleOverlayWindow::open(
-                                        this.state.clone(),
-                                        OverlayMode::Bilingual,
-                                        cx,
-                                    );
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Show Combined (1 Window)"),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-ov-show-sep",
-                                ov_mode == OverlayMode::Separate && any_ov_open,
-                                ActionGuard::ready("Open or focus 2 separate overlays (Source + Translated)"),
-                                cx.listener(|this, _, _, cx| {
-                                    SubtitleOverlayWindow::open(
-                                        this.state.clone(),
-                                        OverlayMode::Separate,
-                                        cx,
-                                    );
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Show Separate (2 Windows)"),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-ov-tb",
-                                tb_open,
-                                ActionGuard::check(
-                                    any_ov_open,
-                                    "Show or focus the detached floating overlay toolbar above the overlay",
-                                    "Open a subtitle overlay first",
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    OverlayToolbarWindow::open(this.state.clone(), None, cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Floating Toolbar"),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-ov-close",
-                                false,
-                                ActionGuard::check(
-                                    any_ov_open || tb_open,
-                                    "Close all open subtitle overlay windows and floating toolbar",
-                                    "No subtitle overlay window is currently open",
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    SubtitleOverlayWindow::close_all(&this.state, cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Close"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child(format!("State: {ov_state_str}"))
-                        .child(format!("Position: {:.0}, {:.0}", ov_bounds.0, ov_bounds.1))
-                        .child(format!("Size: {:.0} x {:.0}", ov_bounds.2, ov_bounds.3)),
-                )
-                // Opacity bar + steppers
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(div().text_xs().text_color(t.text_secondary).child("Opacity"))
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tools-ov-op-dn")
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.overlay.opacity = (s.config.overlay.opacity - 0.1).max(0.0);
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("-"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(5.0))
-                                .rounded(px(999.0))
-                                .bg(t.bg_input)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(ov_cfg.opacity.clamp(0.0, 1.0)))
-                                        .rounded(px(999.0))
-                                        .bg(t.accent),
-                                ),
-                        )
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tools-ov-op-up")
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.config.overlay.opacity = (s.config.overlay.opacity + 0.1).min(1.0);
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child("+"),
-                        )
-                        .child(
-                            div()
-                                .w(px(36.0))
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child(format!("{:.0}%", ov_cfg.opacity * 100.0)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(16.0))
-                        .child(
-                            div()
-                                .id("tools-ov-pin")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = !s.config.overlay.always_on_top;
-                                    for k in [
-                                        st_core::OverlayStyleKey::Combined,
-                                        st_core::OverlayStyleKey::SeparateSource,
-                                        st_core::OverlayStyleKey::SeparateTranslated,
-                                    ] {
-                                        s.config.overlay.update_appearance(k, |a| a.always_on_top = next);
-                                    }
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, ov_cfg.always_on_top, "Always on top")),
-                        )
-                        .child(
-                            div()
-                                .id("tools-ov-lock")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = !s.config.overlay.lock_position;
-                                    for k in [
-                                        st_core::OverlayStyleKey::Combined,
-                                        st_core::OverlayStyleKey::SeparateSource,
-                                        st_core::OverlayStyleKey::SeparateTranslated,
-                                    ] {
-                                        s.config.overlay.update_appearance(k, |a| a.lock_position = next);
-                                    }
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, ov_cfg.lock_position, "Lock Position & Size")),
-                        )
-                        .child(
-                            div()
-                                .id("tools-ov-ct")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    let next = !s.config.overlay.click_through;
-                                    for k in [
-                                        st_core::OverlayStyleKey::Combined,
-                                        st_core::OverlayStyleKey::SeparateSource,
-                                        st_core::OverlayStyleKey::SeparateTranslated,
-                                    ] {
-                                        s.config.overlay.update_appearance(k, |a| a.click_through = next);
-                                    }
-                                    s.save_all();
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, ov_cfg.click_through, "Click-through")),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child(format!("Tint color  {}", ov_cfg.background_hex)),
-                        )
-                        .child(tint_swatches),
-                ),
-        )
-        // Subtitle Editor Window Card (strictly 1 window)
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Subtitle Editor Window"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if ed_open { t.success } else { t.text_muted })
-                                .child(if ed_open { "Open (1 Window)" } else { "Closed" }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-ed-open",
-                                false,
-                                ActionGuard::ready("Open or focus the Subtitle Editor window"),
-                                cx.listener(|this, _, _, cx| {
-                                    SubtitleEditorWindow::open(this.state.clone(), cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(if ed_open { "Focus Editor" } else { "Open Editor" }),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-ed-close",
-                                false,
-                                ActionGuard::check(
-                                    ed_open,
-                                    "Close the Subtitle Editor window",
-                                    "Subtitle Editor window is not currently open",
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(h) = this.state.lock().editor_win.take() {
-                                        let _ = h.update(cx, |_, w, _| w.remove_window());
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Close"),
-                        ),
-                ),
-        )
-        // Quick Control Floating Window Card
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Quick Control Window"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if qc_open { t.success } else { t.text_muted })
-                                .child(if qc_open { "Open (1 Window)" } else { "Closed" }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_muted)
-                        .child("Compact always-on-top bar with live dB/noise meter and Mic, Speaker, Pause, Monitor, Translate, Overlay, and Clear controls."),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            guarded_btn(
-                                t,
-                                "tools-qc-toggle",
-                                qc_open,
-                                ActionGuard::ready("Toggle the floating Quick Control window"),
-                                cx.listener(|this, _, _, cx| {
-                                    QuickControlWindow::toggle(this.state.clone(), cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(if qc_open { "Hide Quick Control" } else { "Open Quick Control" }),
-                        ),
-                ),
-        ),
-    )
+        .child(fluent_v_scrollbar(t, &app.tools_scroll))
 }

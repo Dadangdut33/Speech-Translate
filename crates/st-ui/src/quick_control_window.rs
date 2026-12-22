@@ -26,7 +26,14 @@ impl QuickControlWindow {
     }
 
     pub fn close(state: &Arc<Mutex<AppState>>, cx: &mut App) {
-        let handle = state.lock().quick_control_win.take();
+        let handle = {
+            let mut s = state.lock();
+            let handle = s.quick_control_win.take();
+            if handle.is_some() {
+                s.notify_ui();
+            }
+            handle
+        };
         if let Some(h) = handle {
             cx.defer(move |cx| {
                 let _ = h.update(cx, |_, win, _| {
@@ -76,7 +83,11 @@ impl QuickControlWindow {
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
             let handle = window.window_handle();
-            st.lock().quick_control_win = Some(handle);
+            {
+                let mut s = st.lock();
+                s.quick_control_win = Some(handle);
+                s.notify_ui();
+            }
             // Apply after the platform has shown the popup and finalized its z-order.
             window.on_next_frame(move |window, _| {
                 apply_overlay_window_flags(window, topmost, false);
@@ -89,6 +100,7 @@ impl QuickControlWindow {
                     let mut s = st_drop.lock();
                     if s.quick_control_win == Some(handle) {
                         s.quick_control_win = None;
+                        s.notify_ui();
                     }
                 })
                 .detach();

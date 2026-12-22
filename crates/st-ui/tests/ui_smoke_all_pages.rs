@@ -123,6 +123,21 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 app.navigate_to_page(page, cx);
             });
             vcx.refresh().expect("render top-level page");
+            if page == NavPage::Tools {
+                let previous = state.lock().config.overlay_mode;
+                let (_, _, width, height) = state.lock().main_win_bounds;
+                vcx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(520.)));
+                state.lock().config.overlay_mode = OverlayMode::Separate;
+                app_view.update(vcx, |_, cx| cx.notify());
+                vcx.refresh().unwrap();
+                let original = vcx.debug_bounds("tools-style-Original").unwrap();
+                let translated = vcx.debug_bounds("tools-style-Translation").unwrap();
+                assert!(translated.top() >= original.bottom());
+                assert!(vcx.debug_bounds("tools-close-editor").is_some());
+                assert!(translated.bottom() <= gpui::px(520.), "{translated:?}");
+                state.lock().config.overlay_mode = previous;
+                vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+            }
         }
 
         // 2. Sweep all Settings sections

@@ -66,6 +66,7 @@ impl OverlaySlot {
             Self::SourceOnly => s.source_overlay_win = h,
             Self::TranslatedOnly => s.translated_overlay_win = h,
         }
+        s.notify_ui();
     }
 
     fn toolbar_handle(self, s: &AppState) -> Option<AnyWindowHandle> {
@@ -170,6 +171,7 @@ impl SubtitleOverlayWindow {
         {
             let mut s = state.lock();
             s.config.overlay_mode = mode;
+            s.notify_ui();
             s.save_all();
         }
         match mode {

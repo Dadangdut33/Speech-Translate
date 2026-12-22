@@ -360,31 +360,16 @@ pub fn apply_system_startup(enabled: bool, start_in_background: bool) -> Result<
     }
 }
 
-/// Apply native Always-on-Top and Click-Through OS window attributes for floating Subtitle Overlays.
 /// Dispatches `SetWindowPos` asynchronously (`SWP_ASYNCWINDOWPOS`) so it NEVER re-enters GPUI's `App` borrow.
-pub fn apply_overlay_window_flags(window: &Window, always_on_top: bool, click_through: bool) {
+/// Change z-order without turning the main window into a floating tool window.
+pub fn set_window_topmost(window: &Window, always_on_top: bool) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
-            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SetWindowPos,
         };
-        let Some(hwnd) = win32_hwnd(window) else {
-            return;
-        };
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let mut new_ex = ex | (WS_EX_TOOLWINDOW as isize);
-            if click_through {
-                new_ex |= (WS_EX_LAYERED as isize) | (WS_EX_TRANSPARENT as isize);
-            } else {
-                new_ex &= !(WS_EX_TRANSPARENT as isize);
-            }
-            if new_ex != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
-            }
-        }
+        let Some(hwnd) = win32_hwnd(window) else { return; };
         let hwnd_addr = hwnd as usize;
         std::thread::spawn(move || unsafe {
             let z = if always_on_top {
@@ -402,6 +387,35 @@ pub fn apply_overlay_window_flags(window: &Window, always_on_top: bool, click_th
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
             );
         });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, always_on_top);
+}
+
+/// Apply pin and click-through flags only to floating windows.
+pub fn apply_overlay_window_flags(window: &Window, always_on_top: bool, click_through: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYERED,
+            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        };
+        let Some(hwnd) = win32_hwnd(window) else {
+            return;
+        };
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let mut new_ex = ex | (WS_EX_TOOLWINDOW as isize);
+            if click_through {
+                new_ex |= (WS_EX_LAYERED as isize) | (WS_EX_TRANSPARENT as isize);
+            } else {
+                new_ex &= !(WS_EX_TRANSPARENT as isize);
+            }
+            if new_ex != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
+            }
+        }
+        set_window_topmost(window, always_on_top);
     }
     #[cfg(not(target_os = "windows"))]
     {

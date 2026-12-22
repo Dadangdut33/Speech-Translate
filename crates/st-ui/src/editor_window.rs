@@ -114,7 +114,11 @@ impl SubtitleEditorWindow {
                 ..Default::default()
             },
             move |window, cx| {
-                state_clone.lock().editor_win = Some(window.window_handle());
+                {
+                    let mut s = state_clone.lock();
+                    s.editor_win = Some(window.window_handle());
+                    s.notify_ui();
+                }
                 let (is_dark, mica) = {
                     let s = state_clone.lock();
                     (
@@ -144,6 +148,7 @@ impl SubtitleEditorWindow {
                     cx.on_release(move |_, _| {
                         let mut s = st_close.lock();
                         s.editor_win = None;
+                        s.notify_ui();
                         s.editor.opening_project = None;
                         s.editor.home = true;
                         s.editor.clock = None;
