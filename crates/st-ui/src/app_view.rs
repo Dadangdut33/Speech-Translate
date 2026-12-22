@@ -2189,13 +2189,13 @@ impl Render for SpeechTranslateApp {
                 }),
             )
             // Global drag tracking for Transcribe split-pane resizer, Fluent sliders, and Fluent scrollbars
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if handle_scrollbar_drag_move(ev, window) {
-                    return;
+            // Slider callbacks can be listeners on this same view. Dispatch outside its lease.
+            .on_mouse_move(|ev, window, cx| {
+                if !handle_scrollbar_drag_move(ev, window) {
+                    handle_slider_drag_move(ev, window, cx);
                 }
-                if handle_slider_drag_move(ev, window, cx) {
-                    return;
-                }
+            })
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.dragging_split {
                     let dy = f32::from(ev.position.y) - this.split_drag_start_y;
                     let delta = dy / this.split_drag_avail_h.max(150.0);

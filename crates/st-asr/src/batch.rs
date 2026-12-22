@@ -206,6 +206,7 @@ pub async fn process_media_file(
         include_speaker_labels: asr_profile.enable_diarization
             && config.diarization.include_labels_in_export,
         max_chars_per_cue: None,
+        max_words_per_line: 0,
     };
     let mut exported_paths = Vec::new();
     for fmt in &config.export_formats {

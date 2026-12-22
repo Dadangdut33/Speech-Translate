@@ -6067,7 +6067,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                     .text_size(px((ov.font_size * 0.85).clamp(13.0, 26.0)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(tc_col)
-                                    .child("Original captured utterance preview"),
+                                    .child(st_core::wrap_words("Here is how the original speech will appear on screen.", ov.max_words_per_line)),
                             )
                         })
                         .when(show_tl_prev, |d| {
@@ -6082,7 +6082,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                     .text_size(px((ov.font_size * 0.80).clamp(12.0, 24.0)))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(tl_col)
-                                    .child("Translated subtitle preview line"),
+                                    .child(st_core::wrap_words("This is how the translated subtitles will look.", ov.max_words_per_line)),
                             )
                         }),
                 ),
@@ -6232,6 +6232,15 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         ))
                         .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0} px", ov.font_size))),
                 )
+                .child(word_limit(t, "overlay-word-limit", ov.max_words_per_line,
+                    cx.listener(move |this, words: &usize, _, cx| {
+                        {
+                            let mut s = this.state.lock();
+                            s.config.overlay.update_appearance(style_key, |a| a.max_words_per_line = *words);
+                            s.mark_save_dirty();
+                        }
+                        cx.notify();
+                    })))
                 .child(
                     div()
                         .flex()

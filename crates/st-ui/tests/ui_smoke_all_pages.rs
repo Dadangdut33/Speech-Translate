@@ -459,6 +459,43 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.refresh().expect("render all secondary & modal windows (non-compact toolbar)");
 
+    let overlay = state.lock().combined_overlay_win.expect("combined overlay");
+    let mut overlay_view = gpui::VisualTestContext::from_window(overlay, cx);
+    overlay_view.refresh().unwrap();
+    let point = gpui::point(gpui::px(30.), gpui::px(32.));
+    overlay_view.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+    overlay_view.simulate_mouse_up(point, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    let menu = state.lock().overlay_ctx_win.expect("overlay menu");
+    let mut menu_view = gpui::VisualTestContext::from_window(menu, cx);
+    menu_view.refresh().unwrap();
+    let rail = menu_view.debug_bounds("dctx-idle-op").unwrap();
+    menu_view.simulate_mouse_down(rail.center(), gpui::MouseButton::Left, Default::default());
+    let end = gpui::point(rail.left() + rail.size.width * 0.25, rail.center().y);
+    menu_view.simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
+    menu_view.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+    {
+        let s = state.lock();
+        assert!(
+            (0.18..0.30).contains(
+                &s.config
+                    .overlay
+                    .appearance_for(OverlayStyleKey::Combined)
+                    .opacity
+            )
+        );
+        assert_eq!(
+            s.config
+                .overlay
+                .appearance_for(OverlayStyleKey::SeparateSource)
+                .opacity,
+            0.42
+        );
+    }
+    menu_view.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(state.lock().overlay_ctx_win.is_none());
+
     // Switch back to compact mode and verify Separate dual overlays + dual toolbars render cleanly
     state.lock().config.overlay.compact_toolbar = true;
     cx.update(|app| {

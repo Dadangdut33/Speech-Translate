@@ -339,7 +339,7 @@ pub fn render_history_page(
                                                 use_translated: false,
                                                 bilingual: !sess_c.to_lang.is_empty(),
                                                 include_speaker_labels: sess_c.diarized,
-                                                max_chars_per_cue: None,
+                                                ..Default::default()
                                             };
                                             match export_transcript_to_file(&tr, &dir, &stem, fmt, &eopts) {
                                                 Ok(p) => s.set_notice(InfoSeverity::Success, format!("Exported .{} -> {}", fmt.extension().to_uppercase(), p.display())),

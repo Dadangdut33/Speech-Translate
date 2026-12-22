@@ -991,6 +991,8 @@ pub struct OverlayAppearance {
     pub background_hex: String,
     pub show_speaker_badges: bool,
     pub colorize_confidence: bool,
+    #[serde(default)]
+    pub max_words_per_line: usize,
     pub max_visible_lines: usize,
     pub width: f32,
     pub height: f32,
@@ -1023,6 +1025,7 @@ impl OverlayAppearance {
             background_hex: "#141414".into(),
             show_speaker_badges: true,
             colorize_confidence: false,
+            max_words_per_line: 0,
             max_visible_lines: 4,
             width: 840.0,
             height: 210.0,
@@ -1099,6 +1102,8 @@ pub struct OverlayConfig {
     pub background_hex: String,
     pub show_speaker_badges: bool,
     pub colorize_confidence: bool,
+    #[serde(default)]
+    pub max_words_per_line: usize,
     pub max_visible_lines: usize,
     pub width: f32,
     pub height: f32,
@@ -1137,6 +1142,7 @@ impl OverlayConfig {
             background_hex: self.background_hex.clone(),
             show_speaker_badges: self.show_speaker_badges,
             colorize_confidence: self.colorize_confidence,
+            max_words_per_line: self.max_words_per_line,
             max_visible_lines: self.max_visible_lines,
             width: self.width,
             height: self.height,
@@ -1169,6 +1175,7 @@ impl OverlayConfig {
         self.show_speaker_badges = a.show_speaker_badges;
         self.colorize_confidence = a.colorize_confidence;
         self.max_visible_lines = a.max_visible_lines;
+        self.max_words_per_line = a.max_words_per_line;
         self.width = a.width;
         self.height = a.height;
     }
@@ -1253,6 +1260,7 @@ impl Default for OverlayConfig {
             background_hex: c.background_hex,
             show_speaker_badges: c.show_speaker_badges,
             colorize_confidence: c.colorize_confidence,
+            max_words_per_line: c.max_words_per_line,
             max_visible_lines: c.max_visible_lines,
             width: c.width,
             height: c.height,

@@ -2000,3 +2000,31 @@ pub(crate) fn dual_input_meter(
             }),
     )
 }
+
+/// Zero preserves manual line breaks without imposing an additional limit.
+pub(crate) fn word_limit(
+    t: FluentTheme,
+    id: &'static str,
+    words: usize,
+    change: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .text_xs()
+        .child(
+            div()
+                .w(px(160.))
+                .text_color(t.text_secondary)
+                .child("Max words per line"),
+        )
+        .child(fluent_slider(id, t, words as f32 / 30., move |v, w, cx| {
+            change(&((*v * 30.).round() as usize), w, cx)
+        }))
+        .child(div().w(px(58.)).text_right().child(if words == 0 {
+            "No limit".into()
+        } else {
+            words.to_string()
+        }))
+}

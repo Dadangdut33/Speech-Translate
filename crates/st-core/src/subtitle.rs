@@ -50,6 +50,8 @@ pub struct ExportOptions {
     pub bilingual: bool,
     pub include_speaker_labels: bool,
     pub max_chars_per_cue: Option<usize>,
+    #[serde(default)]
+    pub max_words_per_line: usize,
 }
 
 impl Default for ExportOptions {
@@ -59,8 +61,29 @@ impl Default for ExportOptions {
             bilingual: false,
             include_speaker_labels: true,
             max_chars_per_cue: None,
+            max_words_per_line: 0,
         }
     }
+}
+
+/// A zero limit preserves the source exactly. Explicit line breaks remain hard breaks.
+pub fn wrap_words(text: &str, limit: usize) -> String {
+    if limit == 0 {
+        return text.to_owned();
+    }
+    let mut result = String::with_capacity(text.len());
+    for (line_no, line) in text.split('\n').enumerate() {
+        if line_no > 0 {
+            result.push('\n');
+        }
+        for (index, word) in line.split_whitespace().enumerate() {
+            if index > 0 {
+                result.push(if index % limit == 0 { '\n' } else { ' ' });
+            }
+            result.push_str(word);
+        }
+    }
+    result
 }
 
 pub fn export_transcript(
@@ -68,7 +91,7 @@ pub fn export_transcript(
     format: ExportFormat,
     opts: &ExportOptions,
 ) -> Result<String, serde_json::Error> {
-    let working = if let Some(max_c) = opts.max_chars_per_cue {
+    let mut working = if let Some(max_c) = opts.max_chars_per_cue {
         let mut cloned = transcript.clone();
         cloned.segments = split_long_segments(&cloned.segments, max_c);
         cloned
@@ -76,6 +99,14 @@ pub fn export_transcript(
         transcript.clone()
     };
 
+    if opts.max_words_per_line > 0 {
+        for seg in &mut working.segments {
+            seg.text = wrap_words(&seg.text, opts.max_words_per_line);
+            if let Some(tl) = &mut seg.translated_text {
+                *tl = wrap_words(tl, opts.max_words_per_line);
+            }
+        }
+    }
     match format {
         ExportFormat::Json => serde_json::to_string_pretty(&working),
         ExportFormat::Srt => Ok(render_srt(&working, opts)),
@@ -200,11 +231,22 @@ fn render_lrc(transcript: &Transcript, opts: &ExportOptions) -> String {
     let _ = writeln!(out, "[ti:{}]", transcript.title);
     let _ = writeln!(out, "[by:Speech-Translate v2]");
     for seg in &transcript.segments {
-        let text = segment_display_text(transcript, seg, opts).replace('\n', " / ");
+        let text = segment_display_text(transcript, seg, opts);
         if text.trim().is_empty() {
             continue;
         }
-        let _ = writeln!(out, "[{}]{}", fmt_lrc_ts(seg.start_ms), text);
+        if opts.max_words_per_line > 0 {
+            for line in text.lines() {
+                let _ = writeln!(out, "[{}]{}", fmt_lrc_ts(seg.start_ms), line);
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "[{}]{}",
+                fmt_lrc_ts(seg.start_ms),
+                text.replace('\n', " / ")
+            );
+        }
     }
     out
 }
@@ -477,6 +519,26 @@ fn parse_ts(token: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_limit_keeps_manual_breaks_and_unmodified_project() {
+        let mut tr = Transcript::new("Demo", "en");
+        let mut seg = Segment::new(0, 1000, "one two three\nfour five");
+        seg.translated_text = Some("uno dos tres".into());
+        tr.segments.push(seg);
+        let opts = ExportOptions {
+            max_words_per_line: 2,
+            bilingual: true,
+            ..Default::default()
+        };
+        for fmt in [ExportFormat::Srt, ExportFormat::Vtt, ExportFormat::Txt] {
+            let out = export_transcript(&tr, fmt, &opts).unwrap();
+            assert!(out.contains("one two\nthree\nfour five\nuno dos\ntres"));
+        }
+        assert_eq!(tr.segments[0].text, "one two three\nfour five");
+        assert_eq!(wrap_words("a  b\n c", 0), "a  b\n c");
+        assert_eq!(wrap_words("一 二 三", 1), "一\n二\n三");
+    }
 
     #[test]
     fn split_input_and_speaker_labels_follow_export_preference() {

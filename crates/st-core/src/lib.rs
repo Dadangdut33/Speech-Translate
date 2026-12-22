@@ -44,6 +44,6 @@ pub use profile::{
 };
 pub use subtitle::{
     ExportFormat, ExportOptions, export_transcript, export_transcript_to_file, import_srt,
-    import_vtt, split_long_segments,
+    import_vtt, split_long_segments, wrap_words,
 };
 pub use transcript::{Segment, Speaker, Transcript, Word};
