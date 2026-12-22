@@ -71,11 +71,91 @@ fn shortlist(free_mib: u64, english: bool, european: bool) -> Vec<Pick> {
     picks
 }
 
+const VRAM: &str = "https://github.com/openai/whisper#available-models-and-languages";
+
+// OpenAI documents these reference values for the original full-precision tiers.
+// They are not measurements of a specific GGML, Candle, or Trit build.
+pub(super) fn whisper_reference(id: &str) -> Option<u64> {
+    match id.strip_prefix("whisper-")?.trim_end_matches(".en") {
+        "tiny" | "base" => Some(1),
+        "small" => Some(2),
+        "medium" => Some(5),
+        "large-v3-turbo" => Some(6),
+        "large-v1" | "large-v2" | "large-v3" => Some(10),
+        _ => None,
+    }
+}
+
+fn gpu_picks(available: Option<u64>, european: bool, metal: bool) -> Vec<Pick> {
+    use AsrBackendTab::{Trit, WhisperCpp};
+    let tiers = [
+        (
+            "whisper-large-v3",
+            "~10 GB",
+            "Full-size multilingual model for offline transcription",
+        ),
+        (
+            "whisper-large-v3-turbo",
+            "~6 GB",
+            "Faster decoding for multilingual transcription",
+        ),
+        (
+            "whisper-medium",
+            "~5 GB",
+            "Multilingual transcription with less memory than Large",
+        ),
+        (
+            "whisper-small",
+            "~2 GB",
+            "Lighter multilingual model for live previews",
+        ),
+        ("whisper-base", "~1 GB", "Start here for lower memory use"),
+    ];
+    let mut options = Vec::new();
+    if let Some((id, memory, reason)) = tiers.into_iter().find(|(id, ..)| {
+        let required = whisper_reference(id).unwrap_or_default() * 1024;
+        available.map_or(*id == "whisper-base", |free| free >= required)
+    }) {
+        options.push(Pick {
+            id,
+            tab: WhisperCpp,
+            reason,
+            memory,
+        });
+        if id != "whisper-base" && id != "whisper-small" {
+            options.push(Pick {
+                id: "whisper-small",
+                tab: WhisperCpp,
+                reason: "Smaller alternative for frequent live previews",
+                memory: "~2 GB",
+            });
+        }
+    }
+    if european && available.is_none_or(|v| v >= 1024) {
+        options.push(Pick {
+            id: "trit-parakeet-tdt-0.6b-v3",
+            tab: Trit,
+            reason: if metal {
+                "Select GPU for Metal encoding on supported clips"
+            } else {
+                "GPU encoder for 25 European languages. Short clips may still use CPU."
+            },
+            memory: "VRAM unpublished",
+        });
+    }
+    options
+}
+
+fn mib(value: u64) -> String {
+    format!("{:.1} GiB", value as f64 / 1024.)
+}
+
 pub fn modal(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> impl IntoElement {
+    let gpu_mode = app.recommend_gpu;
     let (hw, lang, picks) = {
         let s = app.state.lock();
         let hw = &s.telemetry_snapshot;
@@ -85,7 +165,19 @@ pub fn modal(
             .spec("trit-parakeet")
             .is_some_and(|spec| spec.languages.contains(&lang));
         let free = hw.ram_total_mb.saturating_sub(hw.ram_used_mb);
-        let picks = shortlist(free, lang == "en", european)
+        let gpu = hw.primary_gpu();
+        let metal = gpu.is_some_and(|g| g.accelerator == RuntimeAccelerator::Metal);
+        let available = gpu.and_then(|g| {
+            g.vram_total_mb
+                .zip(g.vram_used_mb)
+                .map(|(total, used)| total.saturating_sub(used))
+        });
+        let choices = if gpu_mode {
+            gpu_picks(available, european, metal)
+        } else {
+            shortlist(free, lang == "en", european)
+        };
+        let picks = choices
             .into_iter()
             .filter_map(|p| {
                 let spec = s.registry.spec(p.id)?;
@@ -98,53 +190,89 @@ pub fn modal(
                 {
                     return None;
                 }
-                Some((p, spec.display_name.clone(), spec.size_mb))
+                let pack = match p.tab {
+                    AsrBackendTab::Trit => {
+                        st_models::RuntimePackId::Speech(st_core::RustEngine::Trit)
+                    }
+                    _ if !gpu_mode => st_models::RuntimePackId::WhisperCpu,
+                    _ if metal => st_models::RuntimePackId::WhisperMetal,
+                    _ if gpu.is_some_and(|g| g.accelerator == RuntimeAccelerator::Cuda) => {
+                        st_models::RuntimePackId::WhisperCuda
+                    }
+                    _ => st_models::RuntimePackId::WhisperVulkan,
+                };
+                let setup = if gpu_mode && gpu.is_none() {
+                    "Verify GPU support".into()
+                } else if s
+                    .runtime_packs
+                    .iter()
+                    .any(|r| r.id == pack.as_str() && r.ready)
+                {
+                    format!("{} ready", pack.display_name())
+                } else if pack.has_official_prebuilt() {
+                    format!("Install {}", pack.display_name())
+                } else {
+                    format!("Build {}", pack.display_name())
+                };
+                Some((p, spec.display_name.clone(), spec.size_mb, setup))
             })
             .collect::<Vec<_>>();
         (hw.clone(), lang.to_uppercase(), picks)
     };
     let free = hw.ram_total_mb.saturating_sub(hw.ram_used_mb);
-    let ram = if hw.ram_total_mb == 0 {
-        "RAM unavailable".into()
+    let gpu = hw.primary_gpu();
+    let free_vram = gpu
+        .and_then(|g| g.vram_total_mb.zip(g.vram_used_mb))
+        .map(|(t, u)| t.saturating_sub(u));
+    let (hardware, memory, detail) = if gpu_mode {
+        let memory = match gpu {
+            Some(g) if g.accelerator == RuntimeAccelerator::Metal => "Shared memory".to_owned(),
+            _ => free_vram
+                .map(|v| format!("{} free VRAM", mib(v)))
+                .unwrap_or_else(|| "Free VRAM unknown".to_owned()),
+        };
+        let note = match gpu.map(|g| &g.accelerator) {
+            Some(RuntimeAccelerator::Metal) => {
+                "Apple Silicon shares memory with the CPU. Start with Base and check memory pressure before scaling up."
+            }
+            Some(RuntimeAccelerator::Cuda) if free_vram.is_some() => {
+                "Use CUDA for whisper.cpp. Select GPU on the profile after installing the runtime."
+            }
+            _ => {
+                "These are starting points. Check the driver and available memory before choosing a GPU runtime."
+            }
+        };
+        (
+            gpu.map(|g| g.name.clone())
+                .unwrap_or_else(|| "No GPU detected".into()),
+            memory,
+            note,
+        )
     } else {
-        format!("{free} of {} MiB RAM free", hw.ram_total_mb)
-    };
-    let gpu = hw
-        .primary_gpu()
-        .map(|g| {
-            let vram = match (g.vram_total_mb, g.vram_used_mb) {
-                (Some(total), Some(used)) => {
-                    format!("{} of {total} MiB VRAM free", total.saturating_sub(used))
-                }
-                (Some(total), None) => format!("{total} MiB VRAM"),
-                _ => "VRAM unavailable".into(),
-            };
-            format!("{} · {vram}", g.name)
-        })
-        .unwrap_or_else(|| "No graphics adapter reported".into());
-    let gpu_note = match hw.primary_gpu().map(|g| &g.accelerator) {
-        Some(RuntimeAccelerator::Cuda) => {
-            "For NVIDIA, try whisper.cpp CUDA or Trit GPU. Trit’s native CUDA path requires compute capability 8.0 or newer."
-        }
-        Some(RuntimeAccelerator::Metal) => {
-            "For Apple GPUs, try Trit GPU with Metal. Candle engines require a Metal build."
-        }
-        Some(_) => {
-            "Check Vulkan support before choosing a Vulkan build of whisper.cpp. Trit can also use GPU on supported models."
-        }
-        None => {
-            "Start with a CPU runtime. Hardware detection can miss GPUs when drivers or monitoring tools are unavailable."
-        }
+        (
+            format!("{} · {} threads", hw.cpu_brand, hw.cpu_cores),
+            format!("{} free RAM", mib(free)),
+            "For live speech, smaller models reduce the time spent loading weights and decoding each preview.",
+        )
     };
     let mut list=div().id("recommendations-list").flex_1().min_w(px(0.)).w_full().overflow_x_hidden().h_full().overflow_y_scroll()
-        .track_scroll(&app.recommendations_scroll).pr_3().flex().flex_col().gap_2().text_xs().text_color(t.text_secondary)
-        .child(group_box(t).w_full().min_w(px(0.)).flex_shrink_0().flex().flex_col().gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child(format!("{} · {} logical CPUs",hw.cpu_brand,hw.cpu_cores)))
-            .child(format!("{ram}   ·   Source language {lang}"))
-            .child(gpu).child(gpu_note))
-        .child(div().flex_shrink_0().text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD).child("CPU options for your available RAM"))
-        .when(picks.is_empty(),|d|d.child("No documented match for the available memory and source language. Check your language or free up memory and try again."));
-    for (p, name, size) in picks {
+        .track_scroll(&app.recommendations_scroll).pr_3().flex().flex_col().gap_3().text_sm().text_color(t.text_secondary)
+        .child(div().flex_shrink_0().min_w(px(0.)).w_full().flex().flex_col().gap_2()
+            .child(div().flex().items_center().gap_2().flex_wrap()
+                .child(div().min_w(px(0.)).flex_1().text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD).child(hardware))
+                .child(badge(t.bg_control,t.accent,memory)))
+            .child(div().text_xs().child(detail)))
+        .when(picks.is_empty(),|d|d.child("No reference model matches your available memory and language. Try the other device or free up memory."));
+    for (p, name, size, setup) in picks {
+        let metric = if gpu_mode {
+            if p.tab == AsrBackendTab::Trit {
+                p.memory.into()
+            } else {
+                format!("{} VRAM reference", p.memory)
+            }
+        } else {
+            format!("{} RAM", p.memory)
+        };
         let exact_name = format!(r#""{name}""#);
         list = list.child(
             group_box(t)
@@ -164,15 +292,22 @@ pub fn modal(
                         .child(
                             div()
                                 .text_color(t.text_primary)
+                                .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(name),
                         )
-                        .child(p.reason)
-                        .child(div().text_color(t.accent).child(format!(
-                            "{} · {} RAM · {size} MB download",
-                            p.tab.label(),
-                            p.memory
-                        ))),
+                        .child(div().text_xs().child(p.reason))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .items_center()
+                                .text_xs()
+                                .child(badge(t.bg_control, t.accent, metric))
+                                .child(format!("{size} MB download")),
+                        )
+                        .child(div().text_xs().text_color(t.text_primary).child(setup)),
                 )
                 .child(
                     fluent_btn(t, false)
@@ -191,8 +326,11 @@ pub fn modal(
                 ),
         );
     }
-    list=list.child(div().flex_shrink_0().child("Trit measured 456 English clips on a Ryzen 9 7950X3D. The whisper.cpp figures are approximate. Allow extra RAM for the app, longer audio and translation. GPU support and speed vary by driver and build."))
-        .child(div().flex_shrink_0().child("Only models with comparable published memory figures appear here. Other engines remain available in Speech & ASR."));
+    list=list.child(div().flex_shrink_0().text_xs().child(if gpu_mode{
+        "OpenAI’s VRAM figures describe its Whisper implementation. Actual use in whisper.cpp depends on the backend and audio length. Leave space for other applications."
+    }else{
+        "Trit measured English clips on a Ryzen 9 7950X3D. The whisper.cpp figures are estimates. Long recordings and translation need additional memory."
+    }));
     let link = |label: &'static str, url: &'static str| {
         div()
             .id(label)
@@ -225,11 +363,11 @@ pub fn modal(
             div()
                 .id("recommendations-dialog")
                 .debug_selector(|| "recommendations-dialog".into())
-                .w(px(640.))
+                .w(px(720.))
                 .max_w(relative(0.95))
                 .min_w(px(0.))
                 .overflow_hidden()
-                .h(px(640.))
+                .h(px(690.))
                 .max_h(relative(0.90))
                 .rounded_lg()
                 .shadow_lg()
@@ -249,7 +387,41 @@ pub fn modal(
                         .gap_2()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(fluent_icon("cpu", 18., t.accent))
-                        .child("Model recommendations"),
+                        .child(div().text_lg().child("Model recommendations"))
+                        .child(div().flex_1())
+                        .child(badge(
+                            t.bg_control,
+                            t.text_secondary,
+                            format!("Language · {lang}"),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(t.border_subtle)
+                        .child(
+                            pivot_tab(t, "GPU", gpu_mode)
+                                .id("rec-gpu")
+                                .debug_selector(|| "rec-gpu".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.recommend_gpu = true;
+                                    this.recommendations_scroll = ScrollHandle::new();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pivot_tab(t, "CPU", !gpu_mode)
+                                .id("rec-cpu")
+                                .debug_selector(|| "rec-cpu".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.recommend_gpu = false;
+                                    this.recommendations_scroll = ScrollHandle::new();
+                                    cx.notify();
+                                })),
+                        ),
                 )
                 .child(
                     div()
@@ -269,6 +441,7 @@ pub fn modal(
                         .items_center()
                         .gap_3()
                         .flex_wrap()
+                        .child(link("Whisper VRAM", VRAM))
                         .child(link("Trit benchmarks", TRIT))
                         .child(link("GPU support", GPU))
                         .child(link("whisper.cpp memory", WHISPER))
@@ -288,7 +461,17 @@ pub fn modal(
 
 #[cfg(test)]
 mod tests {
-    use super::shortlist;
+    use super::{gpu_picks, shortlist};
+    #[test]
+    fn gpu_memory_tiers() {
+        assert_eq!(
+            gpu_picks(Some(6144), false, false)[0].id,
+            "whisper-large-v3-turbo"
+        );
+        assert_eq!(gpu_picks(Some(2048), false, false)[0].id, "whisper-small");
+        assert!(gpu_picks(Some(512), true, false).is_empty());
+        assert_eq!(gpu_picks(None, false, true)[0].id, "whisper-base");
+    }
     #[test]
     fn respects_language_and_memory_boundaries() {
         assert!(shortlist(0, true, true).is_empty());

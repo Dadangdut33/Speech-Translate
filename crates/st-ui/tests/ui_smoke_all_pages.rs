@@ -224,6 +224,14 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
         });
+        state.lock().telemetry_snapshot.gpus = vec![st_models::GpuInfo {
+            name: "Test GPU".into(),
+            vendor: "NVIDIA".into(),
+            vram_total_mb: Some(8192),
+            vram_used_mb: Some(1024),
+            compute_util_pct: None,
+            accelerator: st_models::RuntimeAccelerator::Cuda,
+        }];
         state.lock().telemetry_snapshot.ram_total_mb = 8192;
         state.lock().telemetry_snapshot.ram_used_mb = 4096;
         state.lock().config.source_language = "en".into();
@@ -232,6 +240,13 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         vcx.simulate_click(open, Default::default());
         vcx.refresh().expect("render model recommendations");
         assert!(vcx.debug_bounds("recommendations-dialog").is_some());
+        assert!(
+            vcx.debug_bounds("recommend-whisper-large-v3-turbo")
+                .is_some()
+        );
+        let cpu = vcx.debug_bounds("rec-cpu").unwrap().center();
+        vcx.simulate_click(cpu, Default::default());
+        vcx.refresh().unwrap();
         let view = vcx
             .debug_bounds("recommend-trit-parakeet")
             .unwrap()

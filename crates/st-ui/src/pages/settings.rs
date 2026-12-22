@@ -547,12 +547,17 @@ fn render_speech_asr(
         let mid = spec.id.clone();
         let is_bound = selected_prof.model_id == spec.id;
         let dl = downloads.get(&spec.id).cloned();
-        let vram_note = match (spec.vram_mb, vram_total) {
-            (0, _) if tab != AsrBackendTab::CloudOpenAi => "Varies".into(),
-            (0, _) => "Cloud".into(),
-            (v, Some(tot)) if v as u64 <= tot => format!("{v} MB"),
-            (v, Some(_)) => format!("{v} MB (High)"),
-            (v, None) => format!("{v} MB"),
+        let vram_note = if matches!(
+            spec.runtime,
+            ModelRuntime::RustAsr(st_core::RustEngine::Qwen)
+        ) {
+            "CPU only".to_owned()
+        } else if let Some(gb) = super::recommendations::whisper_reference(&spec.id) {
+            format!("~{gb} GB")
+        } else if spec.vram_mb > 0 {
+            format!("~{} MB", spec.vram_mb)
+        } else {
+            "—".to_string()
         };
 
         let fixed_cpu = matches!(
@@ -658,6 +663,7 @@ fn render_speech_asr(
                         }),
                 )
                 .child(div().w(px(70.0)).text_color(t.text_secondary).child(spec.quantization.label()))
+                .child(div().w(px(76.)).text_color(t.text_secondary).child(if spec.size_mb==0{"—".to_owned()}else{format!("{} MB",spec.size_mb)}))
                 .child(div().w(px(80.0)).text_color(t.text_secondary).child(vram_note))
                 .child(
                     div()
@@ -914,6 +920,7 @@ fn render_speech_asr(
                     .child(fluent_icon("cpu",15.,t.text_primary)).child("Model recommendations")
                     .on_click(cx.listener(|this,_,_,cx|{
                         this.recommendations_scroll = ScrollHandle::new();
+                        this.recommend_gpu=!this.state.lock().telemetry_snapshot.gpus.is_empty();
                         this.recommendations_open = true;
                         cx.notify();
                     }))),
@@ -2320,7 +2327,8 @@ fn render_speech_asr(
                                 .child(div().w(px(62.0)).child("Active"))
                                 .child(div().flex_1().child("Model"))
                                 .child(div().w(px(70.0)).child("Quant"))
-                                .child(div().w(px(80.0)).child("VRAM"))
+                                .child(div().w(px(76.)).child("Download"))
+                                .child(div().w(px(80.0)).child("VRAM est."))
                                 .child(div().w(px(130.0)).child("Status"))
                                 .child(div().w(px(100.0)).child("Action")),
                         )

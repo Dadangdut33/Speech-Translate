@@ -193,7 +193,7 @@ fn probe_gpus() -> Vec<GpuInfo> {
     }
 
     // 2. macOS Apple Silicon / Metal fallback
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if gpus.is_empty() {
         gpus.push(GpuInfo {
             name: "Apple Silicon / Metal GPU".into(),
