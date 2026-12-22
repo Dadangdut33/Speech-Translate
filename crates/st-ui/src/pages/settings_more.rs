@@ -343,6 +343,7 @@ pub fn render_key_overrides_settings(
             .into_iter()
             .filter(|m| match tab {
                 AsrBackendTab::WhisperCpp => m.spec.runtime == st_core::ModelRuntime::WhisperCpp,
+                AsrBackendTab::RustLocal => matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(_)),
                 AsrBackendTab::OnnxLocal => matches!(
                     m.spec.runtime,
                     st_core::ModelRuntime::OnnxParakeet
@@ -371,6 +372,7 @@ pub fn render_key_overrides_settings(
         } else {
             let rt = match tab {
                 AsrBackendTab::WhisperCpp => st_core::ModelRuntime::WhisperCpp,
+                AsrBackendTab::RustLocal => st_core::ModelRuntime::RustAsr(st_core::RustEngine::Qwen),
                 AsrBackendTab::OnnxLocal => st_core::ModelRuntime::OnnxParakeet,
                 AsrBackendTab::CloudOpenAi => st_core::ModelRuntime::CloudOpenAi,
             };
@@ -511,7 +513,7 @@ pub fn render_key_overrides_settings(
         .unwrap_or_else(|| asr_tab.label().to_string());
 
     let asr_tab_btn = |target: AsrBackendTab, cx: &mut Context<SpeechTranslateApp>| {
-        pivot_tab(t, target.label(), asr_tab == target)
+        pivot_tab(t, target.short_tag(), asr_tab == target)
             .id(SharedString::from(format!("ko-tab-{target:?}")))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let mut s = this.state.lock();
@@ -533,6 +535,7 @@ pub fn render_key_overrides_settings(
                 .border_color(t.border_subtle)
                 .child(asr_tab_btn(AsrBackendTab::WhisperCpp, cx))
                 .child(asr_tab_btn(AsrBackendTab::OnnxLocal, cx))
+                .child(asr_tab_btn(AsrBackendTab::RustLocal, cx))
                 .child(asr_tab_btn(AsrBackendTab::CloudOpenAi, cx)),
         )
         .child(

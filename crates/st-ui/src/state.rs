@@ -526,6 +526,7 @@ pub struct AppState {
     pub profiles: ProfileStore,
     pub registry: ModelRegistry,
     pub lang_cache: LanguageCache,
+    pub rust_runtimes: std::collections::HashMap<st_core::RustEngine, PathBuf>,
     pub runtime_packs: Vec<RuntimePackInfo>,
     pub runtime_installs: BTreeMap<String, RuntimeInstallProgress>,
     pub runtime_cancels: BTreeMap<String, CancellationToken>,
@@ -731,6 +732,10 @@ impl AppState {
         let profiles = ProfileStore::load_or_create(&paths.profiles_file());
         let registry = ModelRegistry::load(paths.user_models_file(), paths.models_dir.clone());
         let lang_cache = LanguageCache::load_or_default(&paths.cache_dir.join("languages.json"));
+        let rust_runtimes = Self::find_rust_runtimes(
+            &paths.runtimes_dir,
+            config.runtime_resolution_mode,
+        );
         let runtime_packs = inspect_runtime_packs_full(
             &paths.runtimes_dir,
             config.runtime_resolution_mode,
@@ -810,6 +815,7 @@ impl AppState {
             profiles,
             registry,
             lang_cache,
+            rust_runtimes,
             runtime_packs,
             runtime_installs: BTreeMap::new(),
             runtime_cancels: BTreeMap::new(),
@@ -1118,11 +1124,15 @@ impl AppState {
             .iter()
             .filter(|p| {
                 if p.backend == AsrBackendTab::CloudOpenAi {
-                    p.verified
-                        && !p.base_url.trim().is_empty()
-                        && !p.remote_model.trim().is_empty()
+                    p.verified && !p.base_url.trim().is_empty() && !p.remote_model.trim().is_empty()
                 } else if let Some(m) = self.registry.get(&p.model_id) {
                     m.state.is_ready()
+                        && match m.spec.runtime {
+                            st_core::ModelRuntime::RustAsr(engine) => {
+                                self.rust_runtimes.contains_key(&engine)
+                            }
+                            _ => true,
+                        }
                 } else {
                     false
                 }
@@ -1305,7 +1315,11 @@ impl AppState {
         let vad_cfg = self.live_vad_config();
         if let Some(h) = &self.capture_handle {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg.clone());
-            h.update_streaming(self.config.true_live_streaming, self.config.streaming_interval_ms);
+            h.update_streaming(
+                self.config.true_live_streaming
+                    && self.profiles.active_asr().backend != AsrBackendTab::RustLocal,
+                self.config.streaming_interval_ms,
+            );
         }
         if let Some(h) = &self.monitor_handle {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg);
@@ -2058,7 +2072,39 @@ impl AppState {
         self.save_all();
     }
 
+    fn find_rust_runtimes(
+        dir: &std::path::Path,
+        mode: st_core::RuntimeResolutionMode,
+    ) -> std::collections::HashMap<st_core::RustEngine, PathBuf> {
+        st_core::RustEngine::ALL
+            .into_iter()
+            .filter_map(|e| st_models::rust_asr::locate(e, dir, mode).map(|p| (e, p)))
+            .collect()
+    }
+
+    pub fn refresh_rust_runtimes(state: Arc<Mutex<Self>>) {
+        let (dir, mode) = {
+            let s = state.lock();
+            (
+                s.paths.runtimes_dir.clone(),
+                s.config.runtime_resolution_mode,
+            )
+        };
+        std::thread::spawn(move || {
+            let found = Self::find_rust_runtimes(&dir, mode);
+            let mut s = state.lock();
+            if s.paths.runtimes_dir == dir && s.config.runtime_resolution_mode == mode {
+                s.rust_runtimes = found;
+                s.notify_ui();
+            }
+        });
+    }
+
     pub fn refresh_runtime_packs(&mut self) {
+        self.rust_runtimes = Self::find_rust_runtimes(
+            &self.paths.runtimes_dir,
+            self.config.runtime_resolution_mode,
+        );
         self.runtime_packs = inspect_runtime_packs_full(
             &self.paths.runtimes_dir,
             self.config.runtime_resolution_mode,
@@ -2228,6 +2274,14 @@ impl AppState {
         let Some(model) = self.registry.get(&asr.model_id) else {
             return Some(format!("Model '{}' is missing from the catalog.", asr.model_id));
         };
+        if let st_core::ModelRuntime::RustAsr(engine) = model.spec.runtime
+            && !self.rust_runtimes.contains_key(&engine)
+        {
+            return Some(format!(
+                "Import {} under Settings → Speech & ASR → Rust ASR.",
+                engine.binary()
+            ));
+        }
         if !model.state.is_ready() {
             return Some(format!(
                 "Download '{}' in Settings -> Speech & ASR before starting capture.",
@@ -2259,6 +2313,12 @@ impl AppState {
     pub fn capture_readiness_reason(&self, mode: st_core::AudioCaptureMode) -> Option<String> {
         if let Some(asr_reason) = self.asr_readiness_reason() {
             return Some(asr_reason);
+        }
+        if self.profiles.active_asr().backend == AsrBackendTab::RustLocal
+            && self.config.enable_translate
+            && self.resolve_translator_by_id(&self.profiles.active_translator_profile_id).0 == st_core::TranslatorKind::WhisperNativeToEnglish
+        {
+            return Some("Choose a separate translator for Rust ASR.".into());
         }
         use st_core::AudioCaptureMode as Mode;
         use st_audio::AudioDeviceKind as Kind;

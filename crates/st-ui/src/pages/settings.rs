@@ -285,6 +285,7 @@ fn render_speech_asr(
                         || m.spec.kind == ModelKind::Alignment
                         || m.spec.kind == ModelKind::Diarization
                 }
+                AsrBackendTab::RustLocal => matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(_)),
                 AsrBackendTab::OnnxLocal => matches!(
                     m.spec.runtime,
                     ModelRuntime::OnnxParakeet
@@ -355,12 +356,14 @@ fn render_speech_asr(
         let is_bound = selected_prof.model_id == spec.id;
         let dl = downloads.get(&spec.id).cloned();
         let vram_note = match (spec.vram_mb, vram_total) {
+            (0, _) if tab==AsrBackendTab::RustLocal => "Varies".into(),
             (0, _) => "Cloud".into(),
             (v, Some(tot)) if v as u64 <= tot => format!("{v} MB"),
             (v, Some(_)) => format!("{v} MB (High)"),
             (v, None) => format!("{v} MB"),
         };
 
+        let fixed_cpu = matches!(spec.runtime, ModelRuntime::RustAsr(st_core::RustEngine::Qwen|st_core::RustEngine::Trit));
         let mid_use = mid.clone();
         let mid_dl = mid.clone();
         let mid_cancel = mid.clone();
@@ -398,6 +401,7 @@ fn render_speech_asr(
                             let sel_id = s.settings_selected_asr_profile_id.clone();
                             if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel_id) {
                                 p.model_id = mid_use.clone();
+                                if fixed_cpu {p.params.device=ComputeDevice::Cpu;}
                             }
                             s.save_all();
                             cx.notify();
@@ -663,6 +667,7 @@ fn render_speech_asr(
     } else {
         let rt = match tab {
             AsrBackendTab::WhisperCpp => ModelRuntime::WhisperCpp,
+            AsrBackendTab::RustLocal => st_core::ModelRuntime::RustAsr(st_core::RustEngine::Qwen),
             AsrBackendTab::OnnxLocal => ModelRuntime::OnnxParakeet,
             AsrBackendTab::CloudOpenAi => ModelRuntime::CloudOpenAi,
         };
@@ -735,11 +740,16 @@ fn render_speech_asr(
                         })),
                 )
                 .child(
-                    pivot_tab(t, "ONNX (Parakeet / SenseVoice / Moonshine)", tab == AsrBackendTab::OnnxLocal)
+                    pivot_tab(t, "ONNX", tab == AsrBackendTab::OnnxLocal)
                         .id("asr-tab-onnx")
                         .on_click(cx.listener(|this, _, _, cx| {
                             switch_asr_tab(this, AsrBackendTab::OnnxLocal, cx);
                         })),
+                )
+                .child(
+                    pivot_tab(t, "Rust ASR", tab == AsrBackendTab::RustLocal)
+                        .id("asr-tab-rust")
+                        .on_click(cx.listener(|this, _, _, cx| switch_asr_tab(this, AsrBackendTab::RustLocal, cx))),
                 )
                 .child(
                     pivot_tab(t, "Cloud / OpenAI-Compatible", tab == AsrBackendTab::CloudOpenAi)
@@ -770,6 +780,16 @@ fn render_speech_asr(
                         ("Parakeet TDT (HuggingFace)", "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"),
                         ("SenseVoice (HuggingFace)", "https://huggingface.co/FunAudioLLM/SenseVoiceSmall"),
                         ("Moonshine (HuggingFace)", "https://huggingface.co/UsefulSensors/moonshine"),
+                    ],
+                ),
+                AsrBackendTab::RustLocal => (
+                    "Local Rust speech recognition",
+                    "Choose a model below and import its matching executable. Both are required for Live and Batch.",
+                    "Each segment starts a separate process. Longer segments reduce model reloads. Use a separate translator for translation.",
+                    vec![
+                        ("Setup instructions", "https://github.com/Dadangdut33/Speech-Translate/blob/v2/runtimes/README.md"),
+                        ("Qwen ASR", "https://github.com/huanglizhuo/QwenASR"),
+                        ("Trit", "https://github.com/Hi9841/trit"),
                     ],
                 ),
                 AsrBackendTab::CloudOpenAi => (
@@ -858,6 +878,7 @@ fn render_speech_asr(
                                         "ONNX Runtime needed".into()
                                     },
                                 ),
+                                AsrBackendTab::RustLocal => badge(t.bg_control,t.text_secondary,format!("{downloaded_count} models installed")),
                                 AsrBackendTab::CloudOpenAi => badge(
                                     if selected_prof.verified { t.success_bg } else { t.bg_control },
                                     if selected_prof.verified { t.success } else { t.warning },
@@ -889,7 +910,8 @@ fn render_speech_asr(
                 .child(links_row)
         })
         // 3-Step Setup Flow Banner + Managed Runtime Packs (mirrors Screen Translate)
-        .when(tab != AsrBackendTab::CloudOpenAi, |d| {
+        .when(tab==AsrBackendTab::RustLocal,|d|d.child(super::rust_runtimes::panel(app,t,bound_spec.as_ref(),cx)))
+        .when(matches!(tab, AsrBackendTab::WhisperCpp|AsrBackendTab::OnnxLocal), |d| {
             let rt_ready = if tab == AsrBackendTab::WhisperCpp {
                 whisper_rt_installed
             } else {
@@ -961,7 +983,7 @@ fn render_speech_asr(
             ))
         })
         // Compute Device Segmented Toggle (Image #12: [ CPU | GPU ])
-        .when(tab != AsrBackendTab::CloudOpenAi, |d| {
+        .when(tab != AsrBackendTab::CloudOpenAi && !bound_spec.as_ref().is_some_and(|spec|matches!(spec.runtime,ModelRuntime::RustAsr(st_core::RustEngine::Qwen | st_core::RustEngine::Trit))), |d| {
             d.child(
                 group_box(t)
                     .flex()
@@ -1022,7 +1044,7 @@ fn render_speech_asr(
                                         s.save_all();
                                         cx.notify();
                                     }))
-                                    .child("GPU (Vulkan / CUDA / Metal)"),
+                                    .child(if tab==AsrBackendTab::RustLocal {"Auto · CUDA / Metal / CPU"}else{"GPU (Vulkan / CUDA / Metal)"}),
                             ),
                     ),
             )
@@ -1093,6 +1115,7 @@ fn render_speech_asr(
                                         let default_model = match tab {
                                             AsrBackendTab::WhisperCpp => "whisper-small-q5_1",
                                             AsrBackendTab::OnnxLocal => "onnx-parakeet-tdt-0.6b-v2-int8",
+                                            AsrBackendTab::RustLocal => "qwen-06",
                                             AsrBackendTab::CloudOpenAi => "cloud-custom-openai",
                                         };
                                         let id = format!("asr-profile-{n}");
@@ -1112,7 +1135,9 @@ fn render_speech_asr(
                                             } else {
                                                 String::new()
                                             },
-                                            params: ModelInferenceParams::default(),
+                                            params: if tab==AsrBackendTab::RustLocal {
+                                                ModelInferenceParams { device: ComputeDevice::Cpu, ..Default::default() }
+                                            } else { ModelInferenceParams::default() },
                                             enable_vad: true,
                                             enable_forced_alignment: false,
                                             enable_diarization: false,
@@ -1223,7 +1248,7 @@ fn render_speech_asr(
                                         }))
                                         .child(fluent_checkbox(t, selected_prof.enable_vad, "Silero VAD Chunking")),
                                 )
-                                .child(
+                                .when(tab != AsrBackendTab::RustLocal, |row|row.child(
                                     div()
                                         .id("asr-p-align")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1236,7 +1261,7 @@ fn render_speech_asr(
                                             cx.notify();
                                         }))
                                         .child(fluent_checkbox(t, selected_prof.enable_forced_alignment, "WhisperX Word Alignment")),
-                                )
+                                ))
                                 .child(
                                     div()
                                         .id("asr-p-diar")
@@ -1258,7 +1283,7 @@ fn render_speech_asr(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
+                        .when(tab != AsrBackendTab::RustLocal, |row|row.child(
                             div()
                                 .flex()
                                 .items_center()
@@ -1368,7 +1393,7 @@ fn render_speech_asr(
                                         }),
                                     )
                                 }),
-                        )
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -1983,7 +2008,7 @@ fn render_speech_asr(
                             div()
                                 .flex()
                                 .gap(px(6.0))
-                                .child(
+                                .when(tab!=AsrBackendTab::RustLocal,|d|d.child(
                                     fluent_btn(t, true)
                                         .id("asr-add-custom-modal")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2010,7 +2035,7 @@ fn render_speech_asr(
                                         }))
                                         .child(fluent_icon("folder", 12.0, t.text_primary))
                                         .child("Import Local File..."),
-                                )
+                                ))
                                 .child(
                                     fluent_btn(t, false)
                                         .id("asr-browse-dir")

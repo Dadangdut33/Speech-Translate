@@ -24,6 +24,7 @@ pub enum ProfileError {
 pub enum AsrBackendTab {
     WhisperCpp,
     OnnxLocal,
+    RustLocal,
     CloudOpenAi,
 }
 
@@ -31,6 +32,7 @@ impl AsrBackendTab {
     pub fn label(&self) -> &'static str {
         match self {
             Self::WhisperCpp => "whisper.cpp",
+            Self::RustLocal => "Rust ASR",
             Self::OnnxLocal => "ONNX (Parakeet / SenseVoice / Moonshine)",
             Self::CloudOpenAi => "Cloud / OpenAI-Compatible",
         }
@@ -39,6 +41,7 @@ impl AsrBackendTab {
     pub fn short_tag(&self) -> &'static str {
         match self {
             Self::WhisperCpp => "whisper.cpp",
+            Self::RustLocal => "Rust",
             Self::OnnxLocal => "ONNX",
             Self::CloudOpenAi => "Cloud",
         }
@@ -261,6 +264,7 @@ impl AsrEngineProfile {
     pub fn dropdown_label(&self) -> String {
         let dev = match self.params.device {
             ComputeDevice::Cpu => "CPU",
+            ComputeDevice::Auto if self.backend != AsrBackendTab::CloudOpenAi => "Auto",
             ComputeDevice::Auto | ComputeDevice::Vulkan | ComputeDevice::Cuda { .. } | ComputeDevice::Metal | ComputeDevice::DirectMl { .. } | ComputeDevice::CoreMl => {
                 if self.backend == AsrBackendTab::CloudOpenAi {
                     "API"
@@ -269,6 +273,10 @@ impl AsrEngineProfile {
                 }
             }
         };
+        if self.backend == AsrBackendTab::RustLocal {
+            let model = self.model_id.replace('-', " ");
+            return format!("[Rust · {dev}] {} · {model}", self.name);
+        }
         format!("[{} · {}] {}", self.backend.short_tag(), dev, self.name)
     }
 }
@@ -667,6 +675,14 @@ impl Default for ProfileStore {
             },
         ];
 
+        let mut asr_profiles = asr_profiles;
+        let mut rust_profile = asr_profiles[0].clone();
+        rust_profile.id = "rust-local".into();
+        rust_profile.name = "Rust ASR".into();
+        rust_profile.model_id = "qwen-06".into();
+        rust_profile.params.device = ComputeDevice::Cpu;
+        rust_profile.backend = AsrBackendTab::RustLocal;
+        asr_profiles.push(rust_profile);
         Self {
             active_asr_profile_id: asr_profiles[0].id.clone(),
             active_translator_profile_id: translator_profiles[0].id.clone(),
@@ -688,7 +704,11 @@ impl ProfileStore {
                     if store.asr_profiles.is_empty() || store.translator_profiles.is_empty() {
                         store = Self::default();
                     }
-                    if !store.asr_profiles.iter().any(|p| p.id == store.active_asr_profile_id) {
+                    if !store
+                        .asr_profiles
+                        .iter()
+                        .any(|p| p.id == store.active_asr_profile_id)
+                    {
                         store.active_asr_profile_id = store.asr_profiles[0].id.clone();
                     }
                     if !store
@@ -696,11 +716,24 @@ impl ProfileStore {
                         .iter()
                         .any(|p| p.id == store.active_translator_profile_id)
                     {
-                        store.active_translator_profile_id = store.translator_profiles[0].id.clone();
+                        store.active_translator_profile_id =
+                            store.translator_profiles[0].id.clone();
                     }
                     if store.tts_profiles.is_empty() {
                         store.tts_profiles = Self::default().tts_profiles;
                         store.active_tts_profile_id = store.tts_profiles[0].id.clone();
+                    }
+                    if !store
+                        .asr_profiles
+                        .iter()
+                        .any(|p| p.backend == AsrBackendTab::RustLocal)
+                        && !store.asr_profiles.iter().any(|p| p.id == "rust-local")
+                        && let Some(profile) = Self::default()
+                            .asr_profiles
+                            .into_iter()
+                            .find(|p| p.backend == AsrBackendTab::RustLocal)
+                    {
+                        store.asr_profiles.push(profile);
                     }
                     return store;
                 }

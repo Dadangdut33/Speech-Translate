@@ -109,7 +109,7 @@ pub async fn transcribe_openai_compat(
     })
 }
 
-fn encode_pcm_to_wav_bytes(pcm_16khz: &[f32]) -> Result<Vec<u8>, AsrError> {
+pub(crate) fn encode_pcm_to_wav_bytes(pcm_16khz: &[f32]) -> Result<Vec<u8>, AsrError> {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: 16_000,

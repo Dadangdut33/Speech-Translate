@@ -160,6 +160,9 @@ pub fn languages_for_asr_model(spec: &ModelSpec, cache: &LanguageCache) -> Vec<L
     {
         return cache.for_provider("en_only").to_vec();
     }
+    if matches!(spec.runtime,ModelRuntime::RustAsr(_)) && !spec.languages.iter().any(|l|l=="multilingual") {
+        return cache.for_provider("whisper").iter().filter(|l|l.code=="auto" || spec.languages.contains(&l.code)).cloned().collect();
+    }
     languages_for_asr_runtime(&spec.runtime, cache)
 }
 

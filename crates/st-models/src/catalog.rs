@@ -5,7 +5,7 @@ use st_core::{
 /// Curated, transparent built-in catalog. Users can inspect, edit, override, or extend
 /// any entry in `user_models.json` or directly in the Model Hub UI.
 pub fn builtin_catalog() -> Vec<ModelSpec> {
-    vec![
+    let mut catalog = vec![
         // ---------------- Whisper.cpp GGML Models (#43, #97) ----------------
         ModelSpec {
             id: "whisper-tiny-q5_1".into(),
@@ -526,5 +526,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             is_modified: false,
             tags: vec!["tts".into(), "cloud".into(), "free".into()],
         },
-    ]
+    ];
+    catalog.extend(crate::rust_asr::catalog());
+    catalog
 }

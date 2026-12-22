@@ -36,7 +36,7 @@ pub use lang_cache::{
 };
 pub use model_spec::{
     ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime, ModelSource, ModelSpec,
-    Quantization,
+    Quantization, RustEngine,
 };
 pub use profile::{
     AsrBackendTab, AsrEngineProfile, Profile, ProfileStore, TranslatorProfile, TranslatorTab,

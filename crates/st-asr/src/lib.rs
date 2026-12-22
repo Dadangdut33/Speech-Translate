@@ -1,5 +1,6 @@
 pub mod batch;
 pub mod cloud;
+mod rust_asr;
 pub mod diarization;
 pub mod onnx;
 pub mod whisper_cpp;
@@ -72,6 +73,10 @@ pub async fn transcribe_with_spec(
     let audio_duration_ms = (pcm_16khz.len() as u64 * 1000) / 16_000;
 
     let mut out = match &spec.runtime {
+        ModelRuntime::RustAsr(engine) => {
+            let dir=registry.model_dir_for(spec);
+            rust_asr::recognize(*engine, &dir, pcm_16khz, req).await?
+        }
         ModelRuntime::WhisperCpp => {
             let path = registry
                 .primary_file_for(spec)

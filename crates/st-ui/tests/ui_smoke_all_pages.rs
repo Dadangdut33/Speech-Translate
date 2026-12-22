@@ -102,6 +102,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
     let all_asr_tabs = [
         AsrBackendTab::WhisperCpp,
         AsrBackendTab::OnnxLocal,
+        AsrBackendTab::RustLocal,
         AsrBackendTab::CloudOpenAi,
     ];
 

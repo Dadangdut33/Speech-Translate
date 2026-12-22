@@ -26,5 +26,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 hound.workspace = true
+uuid.workspace = true
 whisper-rs = { workspace = true, optional = true }
 ort = { workspace = true, optional = true }

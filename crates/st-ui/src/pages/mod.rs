@@ -4,6 +4,7 @@ pub mod history;
 pub mod live;
 pub mod log;
 pub mod runtimes_ui;
+mod rust_runtimes;
 pub mod s2s;
 pub mod settings;
 pub mod settings_extra;

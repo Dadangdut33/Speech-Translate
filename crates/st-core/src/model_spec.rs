@@ -32,6 +32,8 @@ impl ModelKind {
 pub enum ModelRuntime {
     // Local whisper.cpp (GGML)
     WhisperCpp,
+    /// Isolated command-line recognizers. Model weights are managed separately.
+    RustAsr(RustEngine),
     // Local ONNX Runtime / sherpa-onnx multi-model family
     OnnxParakeet,
     OnnxCanary,
@@ -55,6 +57,44 @@ pub enum ModelRuntime {
     CloudElevenLabs,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum RustEngine {
+    Qwen,
+    QwenCandle,
+    Trit,
+    CandleWhisper,
+    Kyutai,
+}
+
+impl RustEngine {
+    pub const ALL: [Self; 5] = [
+        Self::Qwen,
+        Self::QwenCandle,
+        Self::Trit,
+        Self::CandleWhisper,
+        Self::Kyutai,
+    ];
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::Qwen => "qwen-asr",
+            Self::QwenCandle => "st-qwen3-asr",
+            Self::Trit => "trit",
+            Self::CandleWhisper => "st-candle-whisper",
+            Self::Kyutai => "st-kyutai",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Qwen => "Qwen ASR · CPU",
+            Self::QwenCandle => "Qwen3-ASR · Candle",
+            Self::Trit => "Trit",
+            Self::CandleWhisper => "Candle Whisper",
+            Self::Kyutai => "Kyutai STT · Moshi",
+        }
+    }
+}
+
 impl ModelRuntime {
     pub fn is_local(&self) -> bool {
         !matches!(
@@ -72,6 +112,7 @@ impl ModelRuntime {
     pub fn label(&self) -> &'static str {
         match self {
             Self::WhisperCpp => "whisper.cpp (GGML)",
+            Self::RustAsr(engine) => engine.label(),
             Self::OnnxParakeet => "ONNX • NVIDIA Parakeet",
             Self::OnnxCanary => "ONNX • NVIDIA Canary",
             Self::OnnxMoonshine => "ONNX • Moonshine",

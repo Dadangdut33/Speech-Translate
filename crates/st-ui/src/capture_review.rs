@@ -31,7 +31,61 @@ fn row(t: FluentTheme, icon: &'static str, title: &'static str, value: String) -
         )
 }
 
-fn details(s: &AppState, t: FluentTheme, mode: Mode) -> Div {
+fn planned_runtime(
+    p: &st_core::AsrEngineProfile,
+    rust: Option<st_core::RustEngine>,
+    dir: &std::path::Path,
+    resolution: st_core::RuntimeResolutionMode,
+) -> String {
+    match p.backend {
+        AsrBackendTab::RustLocal => {
+            let Some(engine) = rust else {
+                return "Choose a Rust model in Settings".into();
+            };
+            let device = if matches!(
+                engine,
+                st_core::RustEngine::Trit | st_core::RustEngine::Qwen
+            ) || matches!(p.params.device, st_core::ComputeDevice::Cpu)
+            {
+                "CPU"
+            } else {
+                "CUDA or Metal if available, otherwise CPU"
+            };
+            format!("{} · {device} · Per segment", engine.binary())
+        }
+        AsrBackendTab::CloudOpenAi => format!("Remote API · {}", p.remote_model),
+        AsrBackendTab::OnnxLocal => "ONNX · Model decoder unavailable in this build".into(),
+        AsrBackendTab::WhisperCpp => {
+            let prefer_gpu = !matches!(p.params.device, st_core::ComputeDevice::Cpu);
+            let policy = if !prefer_gpu {
+                "CPU forced"
+            } else if matches!(p.params.device, st_core::ComputeDevice::Auto) {
+                "Automatic"
+            } else {
+                "GPU preferred"
+            };
+            if st_asr::WHISPER_CPP_ENABLED {
+                return format!("Built-in whisper.cpp · {policy}");
+            }
+            let selected = st_models::find_managed_whisper_server(dir, resolution, prefer_gpu)
+                .map(|(_, d)| ("whisper-server", d))
+                .or_else(|| {
+                    st_models::find_managed_whisper_cli(dir, resolution, prefer_gpu)
+                        .map(|(_, d)| ("whisper-cli", d))
+                });
+            match selected {
+                Some((engine, _)) if !prefer_gpu => format!("{engine} · CPU forced"),
+                Some((engine, device)) if matches!(device.as_str(), "System" | "Local") => {
+                    format!("{engine} · {device} · Device selected at startup")
+                }
+                Some((engine, device)) => format!("{engine} · {device} runtime · {policy}"),
+                None => "No whisper.cpp runtime found · Install one in Settings".into(),
+            }
+        }
+    }
+}
+
+fn details(s: &AppState, t: FluentTheme, mode: Mode, plan: &str) -> Div {
     let cfg = &s.config;
     let p = s.profiles.active_asr();
     let vad = s.live_vad_config();
@@ -90,11 +144,32 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode) -> Div {
     } else {
         language.push_str(" · Translation off");
     }
-    let model = if p.backend == AsrBackendTab::CloudOpenAi {
-        format!("{} · Cloud", p.dropdown_label())
-    } else {
-        format!("{} · {}", p.dropdown_label(), p.params.device.label())
-    };
+    let model = s
+        .registry
+        .get(&p.model_id)
+        .map(|m| m.spec.display_name)
+        .filter(|_| p.backend != AsrBackendTab::CloudOpenAi)
+        .unwrap_or_else(|| format!("{} · {}", p.backend.short_tag(), p.name));
+    let hw = &s.telemetry_snapshot;
+    let mut hardware = hw
+        .primary_gpu()
+        .map(|gpu| {
+            let mem = gpu
+                .vram_total_mb
+                .map(|v| format!(" · {:.1} GB VRAM", v as f64 / 1024.))
+                .unwrap_or_default();
+            format!("{}{} · {}", gpu.name, mem, hw.cpu_brand)
+        })
+        .unwrap_or_else(|| format!("{} · No GPU reported", hw.cpu_brand));
+    if hw.active_model_label.as_deref() == Some(model.as_str())
+        && let Some(ms) = hw.last_inference_ms
+        && p.backend != AsrBackendTab::CloudOpenAi
+    {
+        hardware.push_str(&format!(
+            " · Last run reported {} ({ms} ms)",
+            hw.active_accelerator.label()
+        ));
+    }
     let voice = if s.effective_vad() {
         format!(
             "{:.0} dB gate · {} ms silence · {} s maximum",
@@ -115,7 +190,7 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode) -> Div {
         .collect::<Vec<_>>()
         .join(", ");
     let mut processing = group_box(t).p(px(3.)).flex().flex_col();
-    let stream = if cfg.true_live_streaming {
+    let stream = if cfg.true_live_streaming && p.backend != AsrBackendTab::RustLocal {
         format!(
             "Live updates every {} ms",
             cfg.streaming_interval_ms.clamp(400, 2500)
@@ -125,6 +200,8 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode) -> Div {
     };
     for (index, (icon, label, value)) in [
         ("cpu", "Speech model", model),
+        ("gauge", "Planned run", plan.to_string()),
+        ("info", "Detected locally", hardware),
         ("translate", "Languages", language),
         ("waveform", "Voice detection", voice),
         ("gauge", "Output", stream),
@@ -179,7 +256,8 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode) -> Div {
         .child(features);
     if s.dictation.armed {
         body = body.child(div().text_color(t.accent).child(format!(
-            "Dictate · {} after each final result", s.dictation.summary()
+            "Dictate · {} after each final result",
+            s.dictation.summary()
         )));
     }
     if mode != Mode::Microphone && cfg.s2s.enabled {
@@ -201,6 +279,7 @@ pub(crate) struct CaptureReviewWindow {
     capture_focus: FocusHandle,
     capture_scroll: ScrollHandle,
     skip_capture_review: bool,
+    plan: String,
 }
 
 impl CaptureReviewWindow {
@@ -227,7 +306,7 @@ impl CaptureReviewWindow {
                 s.opening_capture_review = true;
             }
             let st = state.clone();
-            let bounds = Bounds::centered(None, size(px(584.), px(572.)), cx);
+            let bounds = Bounds::centered(None, size(px(636.), px(660.)), cx);
             let result = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -248,16 +327,43 @@ impl CaptureReviewWindow {
                         s.quick_control_win.is_some() || s.any_toolbar_open()
                     };
                     if floating {
-                        crate::platform::apply_overlay_window_flags(win, true, false);
+                        crate::platform::set_window_topmost(win, true);
                     }
                     cx.new(|cx| {
                         crate::platform::guard_window_input(win, cx);
                         let cleanup = st.clone();
-                        cx.on_release(move |_, _| {
+                        cx.on_release(move |_: &mut CaptureReviewWindow, _| {
                             let mut s = cleanup.lock();
                             if s.capture_review_win == Some(handle) {
                                 s.capture_review_win = None;
                             }
+                        })
+                        .detach();
+                        let (profile, rust, dir, resolution) = {
+                            let s = st.lock();
+                            (
+                                s.profiles.active_asr().clone(),
+                                s.registry
+                                    .get(&s.profiles.active_asr().model_id)
+                                    .and_then(|m| match m.spec.runtime {
+                                        st_core::ModelRuntime::RustAsr(engine) => Some(engine),
+                                        _ => None,
+                                    }),
+                                s.paths.runtimes_dir.clone(),
+                                s.config.runtime_resolution_mode,
+                            )
+                        };
+                        cx.spawn(async move |weak, cx| {
+                            let plan =
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        planned_runtime(&profile, rust, &dir, resolution)
+                                    })
+                                    .await;
+                            let _ = weak.update(cx, |this, cx| {
+                                this.plan = plan;
+                                cx.notify();
+                            });
                         })
                         .detach();
                         let capture_focus = cx.focus_handle();
@@ -267,6 +373,7 @@ impl CaptureReviewWindow {
                             mode,
                             capture_focus,
                             capture_scroll: ScrollHandle::new(),
+                            plan: "Checking installed runtimes…".into(),
                             skip_capture_review: false,
                         }
                     })
@@ -306,12 +413,17 @@ impl CaptureReviewWindow {
 }
 
 impl Render for CaptureReviewWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::from_mode(self.state.lock().config.theme);
+        let mica = self.state.lock().config.enable_mica_backdrop;
+        crate::platform::apply_fluent_window_backdrop(window, t.is_dark, mica);
         let mode = self.mode;
         let (body, reason) = {
             let s = self.state.lock();
-            (details(&s, t, mode), s.capture_readiness_reason(mode))
+            (
+                details(&s, t, mode, &self.plan),
+                s.capture_readiness_reason(mode),
+            )
         };
         let guard = match &reason {
             Some(reason) => ActionGuard::disabled(reason.clone()),
