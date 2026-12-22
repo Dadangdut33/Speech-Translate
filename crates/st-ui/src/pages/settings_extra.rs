@@ -196,7 +196,14 @@ pub fn render_performance_settings(
             s.workers_ram_mb
         )
     } else {
-        format!("Hover to inspect a sample    ·    Scale 0–{max_mb:.0} MB")
+        let current = perf.app_ram_mb + perf.total_workers_ram_mb;
+        let peak = history_pts.iter()
+            .map(|s| s.app_ram_mb + s.workers_ram_mb)
+            .fold(current, f32::max);
+        format!(
+            "Now {current:.1} MB    ·    App {:.1} MB    ·    Workers {:.1} MB    ·    Recent peak {peak:.1} MB",
+            perf.app_ram_mb, perf.total_workers_ram_mb
+        )
     };
     let rect = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
     let tracked = rect.clone();

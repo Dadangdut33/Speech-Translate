@@ -3537,7 +3537,15 @@ fn storage_graph(
     } else if app.storage_chart.totals.lock().is_none() {
         "Calculating storage usage…".into()
     } else {
-        "Hover over the bar or a category for its share of storage.".into()
+        let (largest, bytes) = values.iter().enumerate().max_by_key(|(_, v)| *v).unwrap_or((0, &0));
+        if total == 0 {
+            "Total 0 bytes".into()
+        } else {
+            format!(
+                "Total {}   ·   Largest category   {}   ·   {} ({:.1}%)",
+                fmt_bytes(total), names[largest], fmt_bytes(*bytes), *bytes as f64 * 100. / total as f64
+            )
+        }
     };
     div()
         .flex()

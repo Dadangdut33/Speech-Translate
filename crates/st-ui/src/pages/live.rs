@@ -1704,6 +1704,7 @@ pub fn render_transcribe_page(
                                 .child(
                                     div()
                                         .id("live-meter-toggle")
+                                        .debug_selector(|| "live-meter-toggle".into())
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -1717,6 +1718,7 @@ pub fn render_transcribe_page(
                                             let mut s = this.state.lock();
                                             s.config.audio_meter_expanded = !s.config.audio_meter_expanded;
                                             s.save_all();
+                                            drop(s);
                                             cx.notify();
                                         }))
                                         .child(fluent_icon(
@@ -1831,7 +1833,13 @@ pub fn render_transcribe_page(
                                     div()
                                         .text_size(px(10.5))
                                         .text_color(t.text_muted)
-                                        .child(if metrics.input_db.is_some() {
+                                        .child(if let Some([mic, speaker]) = metrics.input_db && !meter_expanded {
+                                            if meter_active {
+                                                format!("Mic {mic:.0} dB  ·  Speaker {speaker:.0} dB")
+                                            } else {
+                                                "Mic — dB  ·  Speaker — dB".into()
+                                            }
+                                        } else if metrics.input_db.is_some() {
                                             if app.state.lock().config.merge_both_inputs { "Merged inputs".to_owned() } else { "Separate inputs".to_owned() }
                                         } else if meter_active {
                                             format!(
@@ -1866,8 +1874,9 @@ pub fn render_transcribe_page(
                                 ),
                         ),
                 )
-                .when_some(metrics.input_db, |d, levels| d.child(
-                    dual_input_meter(t, levels, pp_cfg.voice_threshold_db, is_paused, meter_active, meter_expanded)))
+                .when_some(metrics.input_db.filter(|_| meter_expanded), |d, levels| d.child(
+                    dual_input_meter(t, levels, pp_cfg.voice_threshold_db, is_paused, meter_active, true)
+                        .debug_selector(|| "live-dual-meter".into())))
                 .when(meter_expanded && metrics.input_db.is_none(), |d| {
                     d.child(audio_db_meter_canvas(
                         t,

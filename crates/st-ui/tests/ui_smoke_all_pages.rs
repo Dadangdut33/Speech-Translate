@@ -433,6 +433,19 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             app.navigate_to_page(NavPage::Transcribe, cx);
         });
         vcx.refresh().expect("render Live ASR-only + speakers + TTS + floating toast");
+        let mode = state.lock().config.capture_mode;
+        state.lock().config.capture_mode = st_core::AudioCaptureMode::Both;
+        state.lock().config.audio_meter_expanded = true;
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("live-dual-meter").is_some());
+        for expanded in [false, true] {
+            let toggle = vcx.debug_bounds("live-meter-toggle").unwrap().center();
+            vcx.simulate_click(toggle, Default::default());
+            vcx.refresh().unwrap();
+            assert_eq!(state.lock().config.audio_meter_expanded, expanded);
+            assert_eq!(vcx.debug_bounds("live-dual-meter").is_some(), expanded);
+        }
+        state.lock().config.capture_mode = mode;
         state.lock().config.enable_translate = true;
         state.lock().config.s2s.enabled = false;
         state.lock().runtime_asr_overrides.clear();
