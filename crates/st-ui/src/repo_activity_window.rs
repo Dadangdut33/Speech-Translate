@@ -436,7 +436,7 @@ impl Render for RepoActivityWindow {
         }
 
         div()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .p(px(16.0))
             .flex()

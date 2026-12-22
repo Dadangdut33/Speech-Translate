@@ -2018,6 +2018,8 @@ impl SpeechTranslateApp {
 
 impl Render for SpeechTranslateApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let family = self.state.lock().config.ui_font_family.clone();
+        crate::fluent::sync_interface_font(family, window, cx);
         let (
             theme_mode,
             mica,
@@ -2193,7 +2195,7 @@ impl Render for SpeechTranslateApp {
 
         div()
             .relative()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()

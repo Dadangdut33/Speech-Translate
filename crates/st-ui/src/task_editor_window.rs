@@ -977,7 +977,7 @@ impl Render for HotkeyTaskEditorWindow {
         div()
             .id("hke-root")
             .track_focus(&self.focus_handle)
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
@@ -1290,7 +1290,7 @@ impl Render for CustomTasksManagerWindow {
         }
 
         div()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .p(px(18.0))
@@ -1919,7 +1919,7 @@ impl Render for CustomTaskEditorWindow {
         };
 
         div()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .p(px(16.0))
@@ -2760,7 +2760,7 @@ impl Render for ToolbarItemEditorWindow {
         };
 
         div()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()

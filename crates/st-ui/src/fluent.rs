@@ -2,6 +2,34 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::ThemeMode;
 
+struct InterfaceFont {
+    requested: String,
+    family: SharedString,
+}
+
+impl Global for InterfaceFont {}
+
+pub(crate) fn interface_font(cx: &App) -> SharedString {
+    cx.try_global::<InterfaceFont>()
+        .map(|f| f.family.clone())
+        .unwrap_or_else(|| ".SystemUIFont".into())
+}
+
+pub(crate) fn sync_interface_font(requested: String, window: &Window, cx: &mut App) {
+    if cx.try_global::<InterfaceFont>().is_some_and(|font| font.requested == requested) {
+        return;
+    }
+    let family = if !requested.is_empty()
+        && window.text_system().all_font_names().contains(&requested)
+    {
+        requested.clone().into()
+    } else {
+        ".SystemUIFont".into()
+    };
+    cx.set_global(InterfaceFont { requested, family });
+    cx.refresh_windows();
+}
+
 /// Exact PyQt-Fluent-Widgets / Screen Translate semantic palette & design tokens.
 #[derive(Debug, Clone, Copy)]
 pub struct FluentTheme {
@@ -155,7 +183,7 @@ impl FluentTooltip {
 impl Render for FluentTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        div()
+        div().font_family(interface_font(_cx))
             .px(px(10.0))
             .py(px(6.0))
             .max_w(px(300.0))

@@ -905,7 +905,7 @@ impl Render for DropdownPopupWindow {
         div()
             .id("ddwin-root")
             .track_focus(&self.focus_handle)
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .flex()
             .flex_col()
             .when(self.opened_above, |d| d.justify_end().pb(px(slide_offset)))

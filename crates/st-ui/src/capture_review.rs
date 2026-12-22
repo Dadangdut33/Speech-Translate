@@ -443,7 +443,7 @@ impl Render for CaptureReviewWindow {
         };
         div()
             .id("capture-review")
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_popup)
             .text_color(t.text_primary)
             .on_mouse_move(|ev, win, _| {

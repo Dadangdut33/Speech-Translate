@@ -222,7 +222,7 @@ impl Render for QuickControlWindow {
 
         div()
             .id("qc-root")
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .rounded(px(9.0))
             .bg(t.bg_popup)
             .border_1()

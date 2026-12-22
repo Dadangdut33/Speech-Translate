@@ -802,7 +802,7 @@ impl Render for SubtitleOverlayWindow {
         div()
             .id(SharedString::from(format!("overlay-glass-{slot:?}")))
             .relative()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .when(!hide_border, |d| {
                 d.rounded(px(8.0)).border_2().border_color(border_col)
             })
@@ -1260,7 +1260,7 @@ impl Render for OverlayToolbarWindow {
 
         let mut container = div()
             .id(SharedString::from(format!("overlay-tb-root-{slot:?}")))
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .rounded(px(8.0))
             .bg(rgba(0x1b1b1ef4))
             .border_1()
@@ -1888,7 +1888,7 @@ impl Render for OverlayContextMenuWindow {
         };
 
         div()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .rounded(px(8.0))
             .bg(t.bg_popup)
             .border_1()

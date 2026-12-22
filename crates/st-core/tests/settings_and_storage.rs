@@ -115,11 +115,14 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
     assert!(cfg.confirm_transcription);
     assert_eq!(cfg.video_preview, VideoPreviewConfig::default());
     cfg.confirm_transcription = false;
+    assert!(cfg.ui_font_family.is_empty());
+    cfg.ui_font_family = "Noto Sans".into();
     cfg.capture_mode = st_core::AudioCaptureMode::Both;
     cfg.video_preview.quality = PreviewQuality::High;
     cfg.video_preview.rate = PreviewRate::Ten;
     let saved: AppConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
     assert_eq!(saved.video_preview, cfg.video_preview);
+    assert_eq!(saved.ui_font_family, "Noto Sans");
     assert_eq!(saved.capture_mode, st_core::AudioCaptureMode::Both);
     assert!(!saved.confirm_transcription);
 

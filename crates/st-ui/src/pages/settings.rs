@@ -4949,6 +4949,46 @@ fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Cont
         ))
         .child(setting_card(
             t,
+            "edit",
+            "Interface font",
+            "Applies to app windows and menus. Missing fonts fall back to the system default.",
+            combo_trigger(t, if cfg.ui_font_family.is_empty() {
+                "System default".to_string()
+            } else {
+                cfg.ui_font_family.clone()
+            }, false)
+                .id("app-font-cb")
+                .debug_selector(|| "app-font-cb".into())
+                .w(px(220.))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, win, cx| {
+                    cx.stop_propagation();
+                    let state = this.state.clone();
+                    let current = state.lock().config.ui_font_family.clone();
+                    let mut options = vec![DropdownOption::simple("", "System default", current.is_empty())];
+                    options.extend(win.text_system().all_font_names().iter()
+                        .filter(|name| !name.starts_with(['.', '@']) && !name.trim().is_empty())
+                        .map(|name| DropdownOption::simple(name, name, *name == current)));
+                    DropdownPopupWindow::open(
+                        state.clone(),
+                        DropdownRequest {
+                            screen_origin: popup_anchor_below_click(win, ev.position, 320.),
+                            width: 320.,
+                            max_height: 400.,
+                            searchable: true,
+                            options,
+                            on_select: Arc::new(move |family| {
+                                let mut s = state.lock();
+                                s.config.ui_font_family = family;
+                                s.save_all();
+                                s.notify_ui();
+                            }),
+                        },
+                        cx,
+                    );
+                })),
+        ))
+        .child(setting_card(
+            t,
             "overlay",
             "Windows 11 Mica Backdrop",
             "Apply native DWM Mica material on Windows 11 builds >= 22621.",

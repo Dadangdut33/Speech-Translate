@@ -225,7 +225,7 @@ impl Render for ChangelogWindow {
 
         div()
             .id("chg-root")
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(_cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .p(px(20.0))
@@ -878,7 +878,7 @@ impl Render for OnboardingWindow {
 
         div()
             .id("ob-root")
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .p(px(22.0))

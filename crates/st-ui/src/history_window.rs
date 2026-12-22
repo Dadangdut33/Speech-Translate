@@ -129,7 +129,7 @@ impl Render for HistorySessionWindow {
         let Some(sess) = session_opt else {
             return div()
                 .id("hsw-missing")
-                .size_full()
+                .size_full().font_family(crate::fluent::interface_font(cx))
                 .bg(t.bg_window)
                 .p(px(24.0))
                 .flex()
@@ -299,7 +299,7 @@ impl Render for HistorySessionWindow {
         div()
             .id("hsw-root")
             .relative()
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .p(px(16.0))

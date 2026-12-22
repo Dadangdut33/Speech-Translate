@@ -1684,6 +1684,9 @@ pub struct AppConfig {
     pub confirm_transcription: bool,
     pub config_version: u32,
     pub theme: ThemeMode,
+    /// Empty follows the platform UI font.
+    #[serde(default)]
+    pub ui_font_family: String,
     pub accent_color_hex: String,
     pub enable_mica_backdrop: bool,
     #[serde(default = "default_true_cfg")]
@@ -1814,6 +1817,7 @@ impl Default for AppConfig {
             video_preview: Default::default(),
             confirm_transcription: true,
             theme: ThemeMode::Dark,
+            ui_font_family: String::new(),
             accent_color_hex: "#22D3EE".into(),
             enable_mica_backdrop: true,
             check_updates_on_start: true,

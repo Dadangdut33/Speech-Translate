@@ -546,7 +546,7 @@ impl Render for SubtitleEditorWindow {
             (s.editor.home, s.editor.opening_project.is_some(), s.config.video_preview, busy, s.config.animations.enabled)
         };
         if opening {
-            return div().size_full().bg(t.bg_window).flex().items_center().justify_center()
+            return div().size_full().font_family(crate::fluent::interface_font(cx)).bg(t.bg_window).flex().items_center().justify_center()
                 .child(video::loading(t, "Opening subtitle project…", animated)).into_any_element();
         }
         let source = transcript
@@ -561,7 +561,7 @@ impl Render for SubtitleEditorWindow {
             cx.notify();
         }
         if home {
-            return self.home_page(t, cx).into_any_element();
+            return self.home_page(t, cx).font_family(crate::fluent::interface_font(cx)).into_any_element();
         }
         if self.confirm.is_some() && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
@@ -605,7 +605,7 @@ impl Render for SubtitleEditorWindow {
             .or_else(|| selected_cue.filter(|_| !is_playing && source.is_none()));
 
         if window.is_fullscreen() && self.panel != Panel::Deliver {
-            return div().size_full().relative().flex().flex_col().bg(rgb(0x101010)).track_focus(&self.focus)
+            return div().size_full().font_family(crate::fluent::interface_font(cx)).relative().flex().flex_col().bg(rgb(0x101010)).track_focus(&self.focus)
                 .on_mouse_move(|ev,w,cx| { if !handle_scrollbar_drag_move(ev,w){handle_slider_drag_move(ev,w,cx);} })
                 .on_mouse_up(MouseButton::Left, |_,_,_| {end_slider_drag();end_scrollbar_drag();})
                 .on_key_down(cx.listener(|a,ev:&KeyDownEvent,w,cx|{
@@ -1024,7 +1024,7 @@ impl Render for SubtitleEditorWindow {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .size_full()
+            .size_full().font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
