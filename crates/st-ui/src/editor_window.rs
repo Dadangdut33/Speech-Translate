@@ -48,6 +48,9 @@ pub struct SubtitleEditorWindow {
     state: Arc<Mutex<AppState>>,
     text_input: Entity<FluentTextInput>,
     tl_input: Entity<FluentTextInput>,
+    recent_scroll: ScrollHandle,
+    recent_images: crate::pages::batch::Thumbnails,
+    recent_ready: usize,
     cue_scroll: ScrollHandle,
     panel_scroll: ScrollHandle,
     drag_pending: bool,
@@ -267,7 +270,10 @@ impl SubtitleEditorWindow {
                                     if changed {
                                         this.refresh_inputs(cx);
                                     }
-                                    if running
+                                    let loaded = this.recent_images.ready_count();
+                                    let previews_changed = this.recent_ready != loaded;
+                                    this.recent_ready = loaded;
+                                    if running || previews_changed
                                         || changed
                                         || repaint || this.video.pending()
                                         || this.delivery.needs_refresh()
@@ -287,6 +293,9 @@ impl SubtitleEditorWindow {
                         state: state_clone,
                         text_input,
                         tl_input,
+                        recent_scroll: ScrollHandle::new(),
+                        recent_images: Default::default(),
+                        recent_ready: 0,
                         cue_scroll: ScrollHandle::new(),
                         panel_scroll: ScrollHandle::new(),
                         drag_pending: false,

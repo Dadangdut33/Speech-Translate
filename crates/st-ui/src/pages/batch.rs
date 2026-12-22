@@ -2230,7 +2230,7 @@ fn project_menu(
 }
 
 /// Keep the recorded processing details independent of today's Live profiles.
-fn project_facts(p: &MediaProject) -> Vec<(&'static str, String)> {
+pub(crate) fn project_facts(p: &MediaProject) -> Vec<(&'static str, String)> {
     let run = p.batch_run.as_ref();
     let source = run
         .and_then(|r| r.detected_language.as_deref())
@@ -3358,7 +3358,11 @@ pub(crate) struct Thumbnails {
     cache: Arc<Mutex<std::collections::HashMap<PathBuf, Option<Arc<Image>>>>>,
 }
 impl Thumbnails {
-    fn get(&self, path: PathBuf, st: &Arc<Mutex<AppState>>) -> Option<Arc<Image>> {
+    pub(crate) fn ready_count(&self) -> usize {
+        self.cache.lock().values().filter(|v| v.is_some()).count()
+    }
+
+    pub(crate) fn get(&self, path: PathBuf, st: &Arc<Mutex<AppState>>) -> Option<Arc<Image>> {
         let mut cache = self.cache.lock();
         if let Some(result) = cache.get(&path) {
             return result.clone();
@@ -3426,7 +3430,7 @@ fn thumbnail(path: &std::path::Path) -> Option<Image> {
         .then(|| Image::from_bytes(ImageFormat::Jpeg, out.stdout))
 }
 
-fn media_preview(t: FluentTheme, cover: Option<Arc<Image>>, subtitle: bool) -> Div {
+pub(crate) fn media_preview(t: FluentTheme, cover: Option<Arc<Image>>, subtitle: bool) -> Div {
     div()
         .rounded(px(6.0))
         .overflow_hidden()

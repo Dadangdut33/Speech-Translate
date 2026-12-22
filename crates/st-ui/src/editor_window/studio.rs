@@ -137,46 +137,124 @@ impl SubtitleEditorWindow {
         let (projects, title, importing, animated) = {
             let s = self.state.lock();
             (
-                s.media_projects.iter().take(6).cloned().collect::<Vec<_>>(),
-                s.editor.transcript.title.clone(), s.editor.importing, s.config.animations.enabled,
+                {
+                    let mut recent = s.media_projects.iter().collect::<Vec<_>>();
+                    recent.sort_by_key(|p| {
+                        std::cmp::Reverse(p.last_opened_at.as_ref().unwrap_or(&p.updated_at))
+                    });
+                    recent.into_iter().take(10).cloned().collect::<Vec<_>>()
+                },
+                s.editor.transcript.title.clone(),
+                s.editor.importing,
+                s.config.animations.enabled,
             )
         };
-        div()
-            .size_full()
-            .bg(t.bg_window)
-            .text_color(t.text_primary)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(760.0))
-                    .max_w_full()
-                    .p(px(24.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Subtitle Editor"),
-                    )
-                    .when(importing, |el| {
-                        el.child(video::loading(t, "Reading subtitles…", animated))
-                    })
-                    .child(
-                        div().h(px(1.)).bg(t.border_subtle),
-                    )
-                    .child(
-                        div().text_sm().text_color(t.text_secondary).child(
-                            "Start with subtitles alone or attach audio or video for timing.",
+        use crate::pages::batch::{media_preview, project_facts};
+        let scroll = &self.recent_scroll;
+        let cards = projects.into_iter().map(|p| {
+            let cover = p
+                .media_path
+                .as_ref()
+                .and_then(|path| self.recent_images.get(path.into(), &self.state));
+            let facts = project_facts(&p);
+            let status = p.status.label();
+            let extra = facts
+                .iter()
+                .skip(1)
+                .map(|(_, text)| text.as_str())
+                .collect::<Vec<_>>()
+                .join("    ·    ");
+            let updated = p.last_opened_at.as_ref().unwrap_or(&p.updated_at);
+            let date = chrono::DateTime::parse_from_rfc3339(updated)
+                .ok()
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%d %b %Y")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let id = p.id.clone();
+            let card = div()
+                .id(SharedString::from(id))
+                .debug_selector(|| "editor-recent".into())
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .p(px(11.))
+                .rounded(px(8.))
+                .bg(t.bg_card)
+                .border_1()
+                .border_color(t.border_subtle)
+                .text_xs()
+                .cursor_pointer()
+                .hover(move |d| d.bg(t.bg_control_hover).border_color(t.accent.opacity(0.6)))
+                .child(
+                    media_preview(t, cover, p.media_path.is_none())
+                        .w(px(132.))
+                        .h(px(76.)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .text_sm()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(p.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.text_secondary)
+                                .truncate()
+                                .child(facts[0].1.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.text_secondary)
+                                .truncate()
+                                .child(extra.clone()),
                         ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(10.0))
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(6.))
+                        .child(div().text_color(t.accent).child(status))
+                        .child(div().text_color(t.text_muted).child(date)),
+                )
+                .child(fluent_icon("chevron-right", 15., t.text_secondary))
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    if AppState::open_media_project_in_editor(a.state.clone(), p.id.clone()) {
+                        a.lane = Lane::Subtitle;
+                        a.panel = Panel::Edit;
+                        a.refresh_inputs(cx);
+                        cx.notify();
+                    }
+                }));
+            with_fluent_tooltip(card, t, extra, false)
+        });
+        div()
+            .size_full().bg(t.bg_window).text_color(t.text_primary)
+            .flex().justify_center()
+            .on_mouse_move(|ev,w,_| {handle_scrollbar_drag_move(ev,w);})
+            .on_mouse_up(MouseButton::Left, |_,_,_|{end_scrollbar_drag();})
+            .child(div().w(px(960.)).max_w_full().h_full().p(px(24.)).flex().flex_col().gap(px(16.))
+                .child(div().flex().items_center().gap(px(12.)).flex_shrink_0()
+                    .child(fluent_icon("editor",26.,t.accent))
+                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Subtitle Editor")))
+                .when(importing, |el| el.child(video::loading(t, "Reading subtitles…", animated)))
+                .child(group_box(t).flex().flex_col().gap(px(10.)).flex_shrink_0()
+                    .child(div().flex().gap(px(10.)).items_center()
+                        .child(div().text_xs().text_color(t.text_secondary).child("Current session"))
+                        .child(div().flex_1().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title)))
+                    .child(div().flex().flex_wrap().gap(px(8.))
                             .child(
                                 fluent_btn(t, true)
                                     .id("resume")
@@ -214,50 +292,16 @@ impl SubtitleEditorWindow {
                                     .on_click(cx.listener(|a, _, _, _| a.import_subtitles(true))),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.text_secondary)
-                            .child(format!("Current session    {title}")),
-                    )
-                    .child(section_label(t, "RECENT HUB PROJECTS"))
-                    .when(projects.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .text_color(t.text_muted)
-                                .child("Imported files and completed batch jobs will appear here."),
-                        )
-                    })
-                    .children(projects.into_iter().map(|p| {
-                        div()
-                            .id(SharedString::from(p.id.clone()))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .bg(t.bg_card)
-                            .p(px(14.0))
-                            .rounded(px(6.0))
-                            .text_sm()
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(t.bg_control_hover))
-                            .child(fluent_icon("editor", 16.0, t.accent))
-                            .child(div().flex_1().min_w(px(0.0)).truncate().child(p.title))
-                            .child(div().text_xs().text_color(t.text_secondary).child(format!(
-                                "{} cues    ·    {}",
-                                p.cue_count,
-                                p.status.label()
-                            )))
-                            .on_click(cx.listener(move |a, _, _, cx| {
-                                if AppState::open_media_project_in_editor(a.state.clone(), p.id.clone()) {
-                                    a.lane = Lane::Subtitle;
-                                    a.panel = Panel::Edit;
-                                    a.refresh_inputs(cx);
-                                    cx.notify();
-                                }
-                            }))
-                    })),
-            )
+                )
+                .child(section_label(t,"RECENT HUB PROJECTS"))
+                .child(div().relative().flex_1().min_h(px(0.))
+                .child(div().id("editor-recents").size_full().overflow_y_scroll().track_scroll(scroll)
+                .child(div().flex().flex_col().gap(px(8.)).pr(px(12.))
+                    .when(cards.len() == 0, |d| d.child(group_box(t).p(px(20.)).flex().gap(px(12.)).items_center()
+                        .child(fluent_icon("library",22.,t.text_muted))
+                        .child(div().text_sm().text_color(t.text_secondary).child("Import media in Hub or finish a batch job to see projects here."))))
+                    .children(cards)))
+                    .child(fluent_v_scrollbar(t,scroll))))
     }
 
     fn import_subtitles(&self, new: bool) {

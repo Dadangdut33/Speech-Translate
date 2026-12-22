@@ -2105,6 +2105,11 @@ impl Render for SpeechTranslateApp {
 
         let rail_w = self.animator.main_rail_w.value();
         let show_rail_labels = rail_w > 105.0;
+        let (editor_open, quick_open, subtitles_open) = {
+            let s = self.state.lock();
+            (s.editor_win.is_some(), s.quick_control_win.is_some(),
+                s.combined_overlay_win.is_some() || s.source_overlay_win.is_some() || s.translated_overlay_win.is_some())
+        };
         let nav_pill_y = self.animator.main_nav_y.value();
         let page_p = self.animator.page_enter.value();
         let page_slide_y = (1.0 - page_p) * 8.0;
@@ -2438,20 +2443,23 @@ impl Render for SpeechTranslateApp {
                                     .child(div().flex().flex_col().gap(px(2.0)).mt(px(5.0)).pt(px(6.0))
                                         .border_t_1().border_color(t.border_subtle)
                                         .children([
-                                            ("editor", "Subtitle Editor", UiEvent::OpenSubtitleEditor),
-                                            ("gauge", "Quick Control", UiEvent::ToggleQuickControl),
-                                            ("overlay", "Floating Subtitles", UiEvent::ToggleOverlay),
-                                        ].into_iter().map(|(icon, label, event)| {
-                                            let button=div().id(label).h(px(34.0)).w_full().rounded(px(5.0))
+                                            ("editor", "Subtitle Editor", UiEvent::OpenSubtitleEditor, editor_open),
+                                            ("gauge", "Quick Control", UiEvent::ToggleQuickControl, quick_open),
+                                            ("overlay", "Floating Subtitles", UiEvent::ToggleOverlay, subtitles_open),
+                                        ].into_iter().map(|(icon, label, event, open)| {
+                                            let color = if open {t.accent} else {t.text_secondary};
+                                            let button = div().id(label).relative().h(px(34.)).w_full().rounded(px(5.))
                                                 .flex().items_center().justify_center().cursor_pointer()
-                                                .hover(move|d|d.bg(t.bg_control_hover))
+                                                .when(open, |d| d.bg(t.bg_control).child(
+                                                    div().absolute().left(px(1.)).w(px(3.)).h(px(16.)).top(px(9.)).rounded_full().bg(t.accent)))
+                                                .hover(move |d| d.bg(t.bg_control_hover))
                                                 .on_click(cx.listener(move |this, _, _, _| {
-                                                    let _=this.state.lock().ui_tx.send(event.clone());
+                                                    let _ = this.state.lock().ui_tx.send(event.clone());
                                                 }))
-                                                .child(fluent_icon(icon,16.0,t.text_secondary))
-                                                .when(show_rail_labels, |d|d.justify_start().px(px(10.0)).gap(px(10.0))
-                                                    .child(div().text_xs().whitespace_nowrap().text_color(t.text_secondary).child(label)));
-                                            if show_rail_labels {button} else {with_fluent_tooltip(button,t,label,false)}
+                                                .child(fluent_icon(icon,16.,color))
+                                                .when(show_rail_labels, |d| d.justify_start().px(px(10.)).gap(px(10.))
+                                                    .child(div().text_xs().whitespace_nowrap().text_color(color).child(label)));
+                                            with_fluent_tooltip(button,t,format!("{label} · {}",if open {"Open"} else {"Closed"}),false)
                                         }))),
                             )
                             // Bottom-pinned About & Settings
