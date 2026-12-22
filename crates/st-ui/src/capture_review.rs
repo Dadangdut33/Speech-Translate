@@ -38,9 +38,9 @@ fn planned_runtime(
     resolution: st_core::RuntimeResolutionMode,
 ) -> String {
     match p.backend {
-        AsrBackendTab::RustLocal => {
+        AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => {
             let Some(engine) = rust else {
-                return "Choose a Rust model in Settings".into();
+                return "Choose a speech model in Settings".into();
             };
             let device = if matches!(
                 engine,
@@ -51,7 +51,7 @@ fn planned_runtime(
             } else {
                 "CUDA or Metal if available, otherwise CPU"
             };
-            format!("{} · {device} · Per segment", engine.binary())
+            format!("{} · {device} · Per segment", engine.label())
         }
         AsrBackendTab::CloudOpenAi => format!("Remote API · {}", p.remote_model),
         AsrBackendTab::OnnxLocal => "ONNX · Model decoder unavailable in this build".into(),
@@ -190,7 +190,7 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode, plan: &str) -> Div {
         .collect::<Vec<_>>()
         .join(", ");
     let mut processing = group_box(t).p(px(3.)).flex().flex_col();
-    let stream = if cfg.true_live_streaming && p.backend != AsrBackendTab::RustLocal {
+    let stream = if cfg.true_live_streaming && p.backend.engine().is_none() {
         format!(
             "Live updates every {} ms",
             cfg.streaming_interval_ms.clamp(400, 2500)

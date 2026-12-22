@@ -285,7 +285,14 @@ fn render_speech_asr(
                         || m.spec.kind == ModelKind::Alignment
                         || m.spec.kind == ModelKind::Diarization
                 }
-                AsrBackendTab::RustLocal => matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(_)),
+                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => {
+                    matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(engine)
+                        if tab.engine().is_some_and(|e| e.family() == engine.family())
+                            && (engine != st_core::RustEngine::Qwen
+                                || st_models::RuntimePackId::Speech(engine).has_official_prebuilt()
+                                || s.rust_runtimes.contains_key(&engine)
+                                || sel.model_id == m.spec.id))
+                },
                 AsrBackendTab::OnnxLocal => matches!(
                     m.spec.runtime,
                     ModelRuntime::OnnxParakeet
@@ -356,7 +363,7 @@ fn render_speech_asr(
         let is_bound = selected_prof.model_id == spec.id;
         let dl = downloads.get(&spec.id).cloned();
         let vram_note = match (spec.vram_mb, vram_total) {
-            (0, _) if tab==AsrBackendTab::RustLocal => "Varies".into(),
+            (0, _) if tab.engine().is_some() => "Varies".into(),
             (0, _) => "Cloud".into(),
             (v, Some(tot)) if v as u64 <= tot => format!("{v} MB"),
             (v, Some(_)) => format!("{v} MB (High)"),
@@ -667,7 +674,8 @@ fn render_speech_asr(
     } else {
         let rt = match tab {
             AsrBackendTab::WhisperCpp => ModelRuntime::WhisperCpp,
-            AsrBackendTab::RustLocal => st_core::ModelRuntime::RustAsr(st_core::RustEngine::Qwen),
+            AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle =>
+                st_core::ModelRuntime::RustAsr(tab.engine().unwrap_or(st_core::RustEngine::QwenCandle)),
             AsrBackendTab::OnnxLocal => ModelRuntime::OnnxParakeet,
             AsrBackendTab::CloudOpenAi => ModelRuntime::CloudOpenAi,
         };
@@ -723,13 +731,13 @@ fn render_speech_asr(
             t,
             "waveform",
             "Active ASR Engine Profile",
-            "Every profile configured in the tabs below automatically appears in the main window's ASR dropdown.",
+            "Profiles appear in Live and Batch when their model and runtime are ready.",
             badge(t.bg_control, t.accent, active_asr_label),
         ))
         // Horizontal Provider Pivot Tabs (Image #11)
         .child(
             div()
-                .flex()
+                .flex().flex_wrap()
                 .border_b_1()
                 .border_color(t.border_subtle)
                 .child(
@@ -746,13 +754,13 @@ fn render_speech_asr(
                             switch_asr_tab(this, AsrBackendTab::OnnxLocal, cx);
                         })),
                 )
+                .children(AsrBackendTab::SPEECH_ENGINES.map(|engine| {
+                    pivot_tab(t, engine.label(), tab == engine)
+                        .id(SharedString::from(format!("asr-tab-{engine:?}")))
+                        .on_click(cx.listener(move |this, _, _, cx| switch_asr_tab(this, engine, cx)))
+                }))
                 .child(
-                    pivot_tab(t, "Rust ASR", tab == AsrBackendTab::RustLocal)
-                        .id("asr-tab-rust")
-                        .on_click(cx.listener(|this, _, _, cx| switch_asr_tab(this, AsrBackendTab::RustLocal, cx))),
-                )
-                .child(
-                    pivot_tab(t, "Cloud / OpenAI-Compatible", tab == AsrBackendTab::CloudOpenAi)
+                    pivot_tab(t, "Cloud", tab == AsrBackendTab::CloudOpenAi)
                         .id("asr-tab-cloud")
                         .on_click(cx.listener(|this, _, _, cx| {
                             switch_asr_tab(this, AsrBackendTab::CloudOpenAi, cx);
@@ -782,15 +790,25 @@ fn render_speech_asr(
                         ("Moonshine (HuggingFace)", "https://huggingface.co/UsefulSensors/moonshine"),
                     ],
                 ),
-                AsrBackendTab::RustLocal => (
-                    "Local Rust speech recognition",
-                    "Choose a model below and import its matching executable. Both are required for Live and Batch.",
-                    "Each segment starts a separate process. Longer segments reduce model reloads. Use a separate translator for translation.",
-                    vec![
-                        ("Setup instructions", "https://github.com/Dadangdut33/Speech-Translate/blob/v2/runtimes/README.md"),
-                        ("Qwen ASR", "https://github.com/huanglizhuo/QwenASR"),
-                        ("Trit", "https://github.com/Hi9841/trit"),
-                    ],
+                AsrBackendTab::Qwen => (
+                    "Qwen3-ASR", "Multilingual transcription with the 0.6B or 1.7B checkpoint.",
+                    "Use Qwen3-ASR for cross-platform support. Install its runtime first, then download a 0.6B or 1.7B model.",
+                    vec![("Model card", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B")],
+                ),
+                AsrBackendTab::Trit => (
+                    "Trit", "CPU transcription with Moonshine, Parakeet, Canary, Qwen or Whisper.",
+                    "For a small English model choose Moonshine Tiny.",
+                    vec![("Project", "https://github.com/Hi9841/trit")],
+                ),
+                AsrBackendTab::Candle => (
+                    "Candle Whisper", "Multilingual transcription with Whisper Tiny.",
+                    "The standard pack uses the CPU. Import a CUDA or Metal build for acceleration.",
+                    vec![("Project", "https://github.com/huggingface/candle")],
+                ),
+                AsrBackendTab::Kyutai => (
+                    "Kyutai STT", "English and French speech recognition with the 1B model.",
+                    "The recognizer detects the spoken language automatically.",
+                    vec![("Model card", "https://huggingface.co/kyutai/stt-1b-en_fr-candle")],
                 ),
                 AsrBackendTab::CloudOpenAi => (
                     "Cloud / OpenAI-Compatible Speech API",
@@ -878,7 +896,7 @@ fn render_speech_asr(
                                         "ONNX Runtime needed".into()
                                     },
                                 ),
-                                AsrBackendTab::RustLocal => badge(t.bg_control,t.text_secondary,format!("{downloaded_count} models installed")),
+                                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => badge(t.bg_control,t.text_secondary,format!("{downloaded_count} models installed")),
                                 AsrBackendTab::CloudOpenAi => badge(
                                     if selected_prof.verified { t.success_bg } else { t.bg_control },
                                     if selected_prof.verified { t.success } else { t.warning },
@@ -910,25 +928,34 @@ fn render_speech_asr(
                 .child(links_row)
         })
         // 3-Step Setup Flow Banner + Managed Runtime Packs (mirrors Screen Translate)
-        .when(tab==AsrBackendTab::RustLocal,|d|d.child(super::rust_runtimes::panel(app,t,bound_spec.as_ref(),cx)))
-        .when(matches!(tab, AsrBackendTab::WhisperCpp|AsrBackendTab::OnnxLocal), |d| {
-            let rt_ready = if tab == AsrBackendTab::WhisperCpp {
-                whisper_rt_installed
-            } else {
-                onnx_rt_installed
+        .when(tab != AsrBackendTab::CloudOpenAi, |d| {
+            let (backend, rt_ready) = match tab {
+                AsrBackendTab::WhisperCpp => ("whisper", whisper_rt_installed),
+                AsrBackendTab::OnnxLocal => ("onnx", onnx_rt_installed),
+                _ => {
+                    let engine = bound_spec.as_ref().and_then(|spec| match spec.runtime {
+                        ModelRuntime::RustAsr(engine) => Some(engine),
+                        _ => None,
+                    }).or_else(|| tab.engine());
+                    let Some(engine) = engine else { return d; };
+                    (engine.family(), app.state.lock().rust_runtimes.contains_key(&engine))
+                }
             };
+            let model_ready = models.iter().any(|m| m.spec.id == selected_prof.model_id && m.state.is_ready());
             let rt_sub: SharedString = if rt_ready {
                 "Runtime pack verified".into()
             } else {
                 "Install or import below".into()
             };
-            let mdl_sub: SharedString = if downloaded_count > 0 {
-                format!("{downloaded_count} model(s) on disk").into()
+            let mdl_sub: SharedString = if model_ready {
+                "Selected model installed".into()
             } else {
                 "Download a model below".into()
             };
-            let all_ok = rt_ready && downloaded_count > 0;
-            d.child(setup_flow_banner(
+            let all_ok = rt_ready && model_ready;
+            d.when(tab.engine().is_some(), |d| d.child(div().text_xs().text_color(t.text_secondary)
+                .child("Each completed segment loads the model again. Live text appears after a pause in speech.")))
+            .child(setup_flow_banner(
                 t,
                 vec![
                     SetupFlowStep {
@@ -945,7 +972,7 @@ fn render_speech_asr(
                         number: 2,
                         title: "Models".into(),
                         subtitle: mdl_sub,
-                        status: if downloaded_count > 0 {
+                        status: if model_ready {
                             SetupStepStatus::Done
                         } else if rt_ready {
                             SetupStepStatus::Active
@@ -972,11 +999,7 @@ fn render_speech_asr(
             .child(crate::pages::runtimes_ui::render_runtime_packs_section(
                 app,
                 t,
-                Some(if tab == AsrBackendTab::WhisperCpp {
-                    "whisper"
-                } else {
-                    "onnx"
-                }),
+                Some(backend),
                 "asr-rt",
                 true,
                 cx,
@@ -1044,7 +1067,7 @@ fn render_speech_asr(
                                         s.save_all();
                                         cx.notify();
                                     }))
-                                    .child(if tab==AsrBackendTab::RustLocal {"Auto · CUDA / Metal / CPU"}else{"GPU (Vulkan / CUDA / Metal)"}),
+                                    .child(if tab.engine().is_some() {"Auto · CUDA / Metal / CPU"}else{"GPU (Vulkan / CUDA / Metal)"}),
                             ),
                     ),
             )
@@ -1112,12 +1135,7 @@ fn render_speech_asr(
                                     {
                                         let mut s = this.state.lock();
                                         let n = s.profiles.asr_profiles.len() + 1;
-                                        let default_model = match tab {
-                                            AsrBackendTab::WhisperCpp => "whisper-small-q5_1",
-                                            AsrBackendTab::OnnxLocal => "onnx-parakeet-tdt-0.6b-v2-int8",
-                                            AsrBackendTab::RustLocal => "qwen-06",
-                                            AsrBackendTab::CloudOpenAi => "cloud-custom-openai",
-                                        };
+                                        let default_model = tab.default_model();
                                         let id = format!("asr-profile-{n}");
                                         s.profiles.add_asr_profile(AsrEngineProfile {
                                             id: id.clone(),
@@ -1135,7 +1153,7 @@ fn render_speech_asr(
                                             } else {
                                                 String::new()
                                             },
-                                            params: if tab==AsrBackendTab::RustLocal {
+                                            params: if tab.engine().is_some() {
                                                 ModelInferenceParams { device: ComputeDevice::Cpu, ..Default::default() }
                                             } else { ModelInferenceParams::default() },
                                             enable_vad: true,
@@ -1192,8 +1210,9 @@ fn render_speech_asr(
                                         if let Err(e) = s.profiles.delete_asr_profile(&sel_id_del) {
                                             s.set_notice(InfoSeverity::Warning, e.to_string());
                                         } else {
-                                            s.settings_selected_asr_profile_id =
-                                                s.profiles.active_asr_profile_id.clone();
+                                            if let Some(next) = s.profiles.asr_profiles.iter().find(|p| p.backend == tab) {
+                                                s.settings_selected_asr_profile_id = next.id.clone();
+                                            }
                                             s.save_all();
                                         }
                                     }
@@ -1248,7 +1267,7 @@ fn render_speech_asr(
                                         }))
                                         .child(fluent_checkbox(t, selected_prof.enable_vad, "Silero VAD Chunking")),
                                 )
-                                .when(tab != AsrBackendTab::RustLocal, |row|row.child(
+                                .when(tab.engine().is_none(), |row|row.child(
                                     div()
                                         .id("asr-p-align")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1283,7 +1302,7 @@ fn render_speech_asr(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .when(tab != AsrBackendTab::RustLocal, |row|row.child(
+                        .when(tab.engine().is_none(), |row|row.child(
                             div()
                                 .flex()
                                 .items_center()
@@ -2008,7 +2027,7 @@ fn render_speech_asr(
                             div()
                                 .flex()
                                 .gap(px(6.0))
-                                .when(tab!=AsrBackendTab::RustLocal,|d|d.child(
+                                .when(tab.engine().is_none(),|d|d.child(
                                     fluent_btn(t, true)
                                         .id("asr-add-custom-modal")
                                         .on_click(cx.listener(|this, _, _, cx| {

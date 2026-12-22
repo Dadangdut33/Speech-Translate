@@ -102,7 +102,10 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
     let all_asr_tabs = [
         AsrBackendTab::WhisperCpp,
         AsrBackendTab::OnnxLocal,
-        AsrBackendTab::RustLocal,
+        AsrBackendTab::Qwen,
+        AsrBackendTab::Trit,
+        AsrBackendTab::Candle,
+        AsrBackendTab::Kyutai,
         AsrBackendTab::CloudOpenAi,
     ];
 
@@ -225,6 +228,16 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 cx.notify();
             });
             vcx.refresh().expect("render ASR tab");
+            if let Some(engine) = asr_tab.engine() {
+                let install = match engine {
+                    st_core::RustEngine::QwenCandle => "runtime-install-st-qwen3-asr",
+                    st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
+                    st_core::RustEngine::Kyutai => "runtime-install-st-kyutai",
+                    st_core::RustEngine::Trit => "runtime-install-trit",
+                    st_core::RustEngine::CandleWhisper => "runtime-install-st-candle-whisper",
+                };
+                assert!(vcx.debug_bounds(install).is_some(), "{install}");
+            }
         }
 
         // 4. Sweep all Translation provider tabs (specifically exercising OpenRouter & OfflineNmt)

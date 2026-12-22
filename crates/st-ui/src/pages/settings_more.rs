@@ -343,7 +343,10 @@ pub fn render_key_overrides_settings(
             .into_iter()
             .filter(|m| match tab {
                 AsrBackendTab::WhisperCpp => m.spec.runtime == st_core::ModelRuntime::WhisperCpp,
-                AsrBackendTab::RustLocal => matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(_)),
+                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => {
+                    matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(engine)
+                        if tab.engine().is_some_and(|e| e.family() == engine.family()))
+                },
                 AsrBackendTab::OnnxLocal => matches!(
                     m.spec.runtime,
                     st_core::ModelRuntime::OnnxParakeet
@@ -372,7 +375,8 @@ pub fn render_key_overrides_settings(
         } else {
             let rt = match tab {
                 AsrBackendTab::WhisperCpp => st_core::ModelRuntime::WhisperCpp,
-                AsrBackendTab::RustLocal => st_core::ModelRuntime::RustAsr(st_core::RustEngine::Qwen),
+                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle =>
+                st_core::ModelRuntime::RustAsr(tab.engine().unwrap_or(st_core::RustEngine::QwenCandle)),
                 AsrBackendTab::OnnxLocal => st_core::ModelRuntime::OnnxParakeet,
                 AsrBackendTab::CloudOpenAi => st_core::ModelRuntime::CloudOpenAi,
             };
@@ -530,12 +534,12 @@ pub fn render_key_overrides_settings(
         .gap(px(12.0))
         .child(
             div()
-                .flex()
+                .flex().flex_wrap()
                 .border_b_1()
                 .border_color(t.border_subtle)
                 .child(asr_tab_btn(AsrBackendTab::WhisperCpp, cx))
                 .child(asr_tab_btn(AsrBackendTab::OnnxLocal, cx))
-                .child(asr_tab_btn(AsrBackendTab::RustLocal, cx))
+                .children(AsrBackendTab::SPEECH_ENGINES.map(|tab| asr_tab_btn(tab, cx)))
                 .child(asr_tab_btn(AsrBackendTab::CloudOpenAi, cx)),
         )
         .child(

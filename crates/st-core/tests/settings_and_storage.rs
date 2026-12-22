@@ -132,3 +132,29 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
         serde_json::from_value(serde_json::to_value(profiles).unwrap()).unwrap();
     assert!(saved.asr_profiles[0].hallucination_pack_ids.is_empty());
 }
+
+#[test]
+fn old_engine_profiles_keep_identity_and_move_to_the_right_tabs() {
+    use st_core::{ProfileStore, AsrBackendTab};
+    let dir = std::env::temp_dir().join(format!("st-migrate-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("profiles.json");
+    let mut old = ProfileStore::default();
+    old.asr_profiles.retain(|p| p.backend.engine().is_none());
+    let mut saved = serde_json::to_value(old).unwrap();
+    let mut profile = saved["asr_profiles"][0].clone();
+    profile["backend"] = "rust_local".into();
+    profile["id"] = "custom".into();
+    profile["model_id"] = "trit-canary".into();
+    profile["name"] = "Interview".into();
+    saved["active_asr_profile_id"] = "custom".into();
+    saved["asr_profiles"].as_array_mut().unwrap().push(profile);
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let migrated = ProfileStore::load_or_create(&file);
+    assert_eq!(migrated.active_asr().backend, AsrBackendTab::Trit);
+    assert_eq!(migrated.active_asr().name, "Interview");
+    for tab in AsrBackendTab::SPEECH_ENGINES {
+        assert_eq!(migrated.asr_profiles.iter().filter(|p|p.backend == tab).count(), 1);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

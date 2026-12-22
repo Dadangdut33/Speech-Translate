@@ -41,45 +41,6 @@ fn executable(path: &Path) -> bool {
     meta.is_file()
 }
 
-pub fn import(engine: RustEngine, root: &Path, source: &Path) -> std::io::Result<()> {
-    let name = binary_name(engine);
-    if source.file_name() != Some(std::ffi::OsStr::new(&name)) || !executable(source) {
-        return Err(std::io::Error::other(format!(
-            "Select an executable named {name}"
-        )));
-    }
-    let folder = root.join("rust-asr").join(engine.binary());
-    std::fs::create_dir_all(&folder)?;
-    let dest = folder.join(name);
-    if dest.exists() && source.canonicalize()? == dest.canonicalize()? {
-        return Ok(());
-    }
-    if dest.exists() {
-        return Err(std::io::Error::other(
-            "A runtime is already installed. Move it out of the runtime folder first.",
-        ));
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)?;
-    let result = (|| {
-        std::io::copy(&mut std::fs::File::open(source)?, &mut file)?;
-        file.sync_all()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(())
-    })();
-    drop(file);
-    if result.is_err() {
-        let _ = std::fs::remove_file(dest);
-    }
-    result
-}
-
 pub fn catalog() -> Vec<ModelSpec> {
     use RustEngine::*;
     let mut list = Vec::new();
@@ -135,7 +96,14 @@ pub fn catalog() -> Vec<ModelSpec> {
         add(
             engine,
             &format!("{prefix}-06"),
-            &format!("{} · Qwen3-ASR 0.6B", engine.label()),
+            &format!(
+                "{} · 0.6B",
+                if engine == Trit {
+                    "Trit · Qwen3-ASR"
+                } else {
+                    engine.label()
+                }
+            ),
             "Qwen/Qwen3-ASR-0.6B",
             &format!("{qwen} model.safetensors"),
             1750,
@@ -145,7 +113,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             add(
                 engine,
                 &format!("{prefix}-17"),
-                &format!("{} · Qwen3-ASR 1.7B", engine.label()),
+                &format!("{} · 1.7B", engine.label()),
                 "Qwen/Qwen3-ASR-1.7B",
                 &format!(
                     "{qwen} model.safetensors.index.json model-00001-of-00002.safetensors model-00002-of-00002.safetensors"

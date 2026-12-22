@@ -1317,7 +1317,7 @@ impl AppState {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg.clone());
             h.update_streaming(
                 self.config.true_live_streaming
-                    && self.profiles.active_asr().backend != AsrBackendTab::RustLocal,
+                    && self.profiles.active_asr().backend.engine().is_none(),
                 self.config.streaming_interval_ms,
             );
         }
@@ -2082,24 +2082,6 @@ impl AppState {
             .collect()
     }
 
-    pub fn refresh_rust_runtimes(state: Arc<Mutex<Self>>) {
-        let (dir, mode) = {
-            let s = state.lock();
-            (
-                s.paths.runtimes_dir.clone(),
-                s.config.runtime_resolution_mode,
-            )
-        };
-        std::thread::spawn(move || {
-            let found = Self::find_rust_runtimes(&dir, mode);
-            let mut s = state.lock();
-            if s.paths.runtimes_dir == dir && s.config.runtime_resolution_mode == mode {
-                s.rust_runtimes = found;
-                s.notify_ui();
-            }
-        });
-    }
-
     pub fn refresh_runtime_packs(&mut self) {
         self.rust_runtimes = Self::find_rust_runtimes(
             &self.paths.runtimes_dir,
@@ -2278,8 +2260,8 @@ impl AppState {
             && !self.rust_runtimes.contains_key(&engine)
         {
             return Some(format!(
-                "Import {} under Settings → Speech & ASR → Rust ASR.",
-                engine.binary()
+                "Install {} under Settings → Speech & ASR.",
+                engine.label()
             ));
         }
         if !model.state.is_ready() {
@@ -2314,11 +2296,11 @@ impl AppState {
         if let Some(asr_reason) = self.asr_readiness_reason() {
             return Some(asr_reason);
         }
-        if self.profiles.active_asr().backend == AsrBackendTab::RustLocal
+        if self.profiles.active_asr().backend.engine().is_some()
             && self.config.enable_translate
             && self.resolve_translator_by_id(&self.profiles.active_translator_profile_id).0 == st_core::TranslatorKind::WhisperNativeToEnglish
         {
-            return Some("Choose a separate translator for Rust ASR.".into());
+            return Some("Choose a separate translator for this speech engine.".into());
         }
         use st_core::AudioCaptureMode as Mode;
         use st_audio::AudioDeviceKind as Kind;

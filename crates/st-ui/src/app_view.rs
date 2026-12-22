@@ -1767,7 +1767,7 @@ impl SpeechTranslateApp {
                 s.config.audio.preferred_loopback_device.clone(),
                 vad_cfg,
                 pp_cfg,
-                s.config.true_live_streaming && s.profiles.active_asr().backend != st_core::AsrBackendTab::RustLocal,
+                s.config.true_live_streaming && s.profiles.active_asr().backend.engine().is_none(),
                 s.config.streaming_interval_ms,
                 s.tokio_rt.clone(),
                 asr.dropdown_label(),
@@ -2843,7 +2843,7 @@ async fn process_live_partial(
         rt_mode,
     ) = {
         let mut s = state.lock();
-        if cancel.is_cancelled() || !s.is_recording || s.is_paused || !s.config.true_live_streaming || s.profiles.active_asr().backend == st_core::AsrBackendTab::RustLocal {
+        if cancel.is_cancelled() || !s.is_recording || s.is_paused || !s.config.true_live_streaming || s.profiles.active_asr().backend.engine().is_some() {
             return;
         }
         let mut asr_prof = s.profiles.active_asr().clone();

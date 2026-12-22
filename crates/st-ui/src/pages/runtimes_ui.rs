@@ -307,12 +307,13 @@ pub fn render_runtime_packs_section(
     show_dir_card: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (packs, installs, rt_dir, logs, console_open, auto_scroll) = {
+    let (packs, installs, rt_dir, logs, console_open, auto_scroll, system_only) = {
         let s = app.state.lock();
         let filtered: Vec<_> = s
             .runtime_packs
             .iter()
             .filter(|p| backend_filter.map(|b| p.backend == b).unwrap_or(true))
+            .filter(|p| p.id != "qwen-asr" || p.has_official_prebuilt || p.installed)
             .cloned()
             .collect();
         (
@@ -322,6 +323,7 @@ pub fn render_runtime_packs_section(
             s.runtime_logs.iter().cloned().collect::<Vec<_>>(),
             s.runtime_console_open,
             s.runtime_log_autoscroll,
+            s.config.runtime_resolution_mode == RuntimeResolutionMode::System,
         )
     };
 
@@ -377,6 +379,10 @@ pub fn render_runtime_packs_section(
                                 .child(match backend_filter {
                                     Some("whisper") => "whisper.cpp Runtime Packs",
                                     Some("onnx") => "ONNX Runtime Packs",
+                                    Some("qwen") => "Qwen3-ASR runtimes",
+                                    Some("kyutai") => "Kyutai runtime",
+                                    Some("trit") => "Trit runtime",
+                                    Some("candle") => "Candle runtime",
                                     _ => "Runtime Packs",
                                 }),
                         )
@@ -437,6 +443,9 @@ pub fn render_runtime_packs_section(
         let Some(pack_enum) = RuntimePackId::from_str_id(&pack.id) else {
             continue;
         };
+        let speech = matches!(pack_enum, RuntimePackId::Speech(_));
+        let can_build = matches!(pack_enum, RuntimePackId::Speech(e) if e.has_source_build());
+        let blocked = system_only && speech;
         let pid_str = pack.id.clone();
         let active_prog = installs.get(&pack.id).cloned();
         let is_installing = active_prog.is_some();
@@ -469,9 +478,10 @@ pub fn render_runtime_packs_section(
                 t.bg_control,
                 t.text_muted,
                 if pack.has_official_prebuilt {
-                    format!("Not installed (~{} MB)", pack.approx_size_mb)
+                    if pack.approx_size_mb == 0 { "Not installed".into() }
+                    else { format!("Not installed (~{} MB)", pack.approx_size_mb) }
                 } else {
-                    "Local import only".into()
+                    if can_build { "Local build available".into() } else { "Local import only".into() }
                 },
             ),
         };
@@ -487,11 +497,13 @@ pub fn render_runtime_packs_section(
             },
         );
         let install_guard = ActionGuard::check(
-            pack.has_official_prebuilt
+            pack.has_official_prebuilt && !blocked
                 && !is_installing
                 && !matches!(pack.state, RuntimePackState::Embedded),
             "Download and install the latest prebuilt release archive for this OS/CPU",
-            if !pack.has_official_prebuilt {
+            if blocked {
+                "Switch to Auto or App only to install a managed runtime"
+            } else if !pack.has_official_prebuilt {
                 "No official prebuilt archive is published for this backend/platform — use 'Import...' with a local build"
             } else if is_installing {
                 "Installation already in progress"
@@ -500,9 +512,11 @@ pub fn render_runtime_packs_section(
             },
         );
         let import_guard = ActionGuard::check(
-            !is_installing && !matches!(pack.state, RuntimePackState::Embedded),
-            "Import an already-unpacked local runtime folder",
-            if is_installing {
+            !blocked && !is_installing && !matches!(pack.state, RuntimePackState::Embedded),
+            if speech { "Import a trusted runtime ZIP or executable" } else { "Import an already-unpacked local runtime folder" },
+            if blocked {
+                "Switch to Auto or App only to import"
+            } else if is_installing {
                 "Installation already in progress"
             } else {
                 "Runtime is already compiled into this binary"
@@ -587,7 +601,7 @@ pub fn render_runtime_packs_section(
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(t.text_muted)
-                                            .child(pack.path.clone()),
+                                            .truncate().child(pack.path.clone()),
                                     ),
                             ),
                     )
@@ -609,13 +623,14 @@ pub fn render_runtime_packs_section(
                                                 this.state.clone(),
                                                 pack_enum,
                                                 rt_dir_install.clone(),
-                                                None,
+                                                false,
                                             );
                                             cx.notify();
                                         }),
                                     )
                                     .h(px(26.0))
                                     .px(px(10.0))
+                                    .debug_selector(move || format!("runtime-install-{}", pack_enum.as_str()))
                                     .child(if !pack.has_official_prebuilt {
                                         "Manual"
                                     } else if pack.installed {
@@ -624,6 +639,14 @@ pub fn render_runtime_packs_section(
                                         "Install"
                                     }),
                                 )
+                            })
+                            .when(can_build && !is_installing && !blocked, |d| {
+                                d.child(fluent_btn(t, !pack.has_official_prebuilt)
+                                    .id(SharedString::from(format!("{id_prefix}-build-{pid_str}")))
+                                    .h(px(26.)).px(px(8.)).child("Build…")
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        request_source_build(&this.state, pack_enum, false);
+                                    })))
                             })
                             .when(is_installing, |d| {
                                 d.child(
@@ -652,23 +675,28 @@ pub fn render_runtime_packs_section(
                                         let rt_d = rt_dir_import.clone();
                                         let pname = pack_name_import.clone();
                                         std::thread::spawn(move || {
-                                            let picked = rfd::FileDialog::new()
-                                                .set_title(format!("Import Local Folder for {pname}"))
-                                                .pick_folder();
-                                            if let Some(src_dir) = picked {
-                                                match import_runtime_folder(pack_enum, &rt_d, &src_dir) {
+                                            let dialog = rfd::FileDialog::new().set_title(format!("Import {pname}"));
+                                            let result = if let RuntimePackId::Speech(engine) = pack_enum {
+                                                dialog.pick_file().map(|path| st_models::runtimes::import_speech_file(
+                                                    engine, &rt_d, &path))
+                                            } else {
+                                                dialog.pick_folder().map(|path| import_runtime_folder(pack_enum, &rt_d, &path))
+                                            };
+                                            if let Some(result) = result {
+                                                match result {
                                                     Ok(marker) => {
                                                         let mut s = st.lock();
                                                         s.refresh_runtime_packs();
                                                         s.push_runtime_log(format!(
                                                             "Imported {pname} from {} ({}).",
-                                                            src_dir.display(),
+                                                            rt_d.display(),
                                                             marker.primary_file
                                                         ));
                                                         s.set_notice(
                                                             InfoSeverity::Success,
                                                             format!("Imported {pname} successfully."),
                                                         );
+                                                        s.notify_ui();
                                                     }
                                                     Err(e) => {
                                                         let mut s = st.lock();
@@ -789,7 +817,9 @@ pub fn render_runtime_packs_section(
                 .eta_secs
                 .map(|s| format!(" · ETA {s}s"))
                 .unwrap_or_default();
-            let detail = if tot_mb > 0.0 {
+            let detail = if prog.downloaded_bytes == 0 && prog.total_bytes.is_none() {
+                prog.filename.clone()
+            } else if tot_mb > 0.0 {
                 format!(
                     "{done_mb:.1} MB / {tot_mb:.1} MB · {spd_mb:.1} MB/s · {}s elapsed{eta_txt} · {}",
                     prog.elapsed_secs, prog.filename
@@ -803,7 +833,7 @@ pub fn render_runtime_packs_section(
             let pill = if pct >= 0.999 {
                 "Extracting...".into()
             } else if prog.downloaded_bytes == 0 {
-                "Resolving...".into()
+                if prog.filename.starts_with("resolving") { "Resolving…".into() } else { "Working…".into() }
             } else {
                 format!("{:.0}%", pct * 100.0)
             };
@@ -1023,11 +1053,42 @@ pub fn render_runtime_packs_section(
     out
 }
 
+fn request_source_build(
+    state: &Arc<parking_lot::Mutex<crate::state::AppState>>,
+    pack: RuntimePackId,
+    unavailable: bool,
+) {
+    let reason = if unavailable {
+        "No compatible pack has been published yet. "
+    } else {
+        ""
+    };
+    let weak = Arc::downgrade(state);
+    let extra = match pack {
+        RuntimePackId::Speech(st_core::RustEngine::Kyutai) => {
+            " Git, Python 3, CMake and a C++ compiler are also required."
+        }
+        RuntimePackId::Speech(st_core::RustEngine::CandleWhisper) => {
+            " Git and Python 3 are also required."
+        }
+        _ => "",
+    };
+    state.lock().request_confirm(
+        format!("Build {} locally?", pack.display_name()),
+        format!("{reason}Download dependencies and compile a CPU runtime with Cargo and the system compiler.{extra} This can take several minutes and several GB of disk space. A successful build replaces the installed pack."),
+        "Build and install", false, move |s| {
+            let Some(state) = weak.upgrade() else {return};
+            let dir = s.paths.runtimes_dir.clone();
+            s.tokio_rt.spawn(async move { spawn_runtime_install(state, pack, dir, true); });
+        },
+    );
+}
+
 fn spawn_runtime_install(
     state: Arc<parking_lot::Mutex<crate::state::AppState>>,
     pack_id: RuntimePackId,
     runtimes_dir: PathBuf,
-    custom_url: Option<String>,
+    build: bool,
 ) {
     let cancel = CancellationToken::new();
     let (rt, proxy_url) = {
@@ -1075,6 +1136,17 @@ fn spawn_runtime_install(
                         format!("Installed {} ({}).", pack_id.display_name(), marker.version),
                     );
                 }
+                RuntimeInstallEvent::Failed(err) if !build && err.starts_with("No published ") => {
+                    s.runtime_installs.remove(&key_ev);
+                    s.runtime_cancels.remove(&key_ev);
+                    s.push_runtime_log(err);
+                    if s.pending_confirm.is_none() {
+                        drop(s);
+                        request_source_build(&st_ev, pack_id, true);
+                        continue;
+                    }
+                    s.set_notice(InfoSeverity::Warning, "No compatible pack published yet. Use Build or Import.");
+                }
                 RuntimeInstallEvent::Failed(err) => {
                     s.runtime_installs.remove(&key_ev);
                     s.runtime_cancels.remove(&key_ev);
@@ -1095,9 +1167,13 @@ fn spawn_runtime_install(
     let tx_fail = tx.clone();
     let key_done = pack_id.as_str().to_string();
     rt.spawn(async move {
-        if let Err(err) =
-            install_runtime_pack(pack_id, runtimes_dir, custom_url, proxy_url, cancel, tx).await
-        {
+        let result = match pack_id {
+            RuntimePackId::Speech(engine) if build => {
+                st_models::speech_build::build_and_install(engine, &runtimes_dir, cancel, tx).await
+            }
+            _ => install_runtime_pack(pack_id, runtimes_dir, None, proxy_url, cancel, tx).await,
+        };
+        if let Err(err) = result {
             if err != "Cancelled" {
                 let _ = tx_fail.send(RuntimeInstallEvent::Failed(err));
             } else {
