@@ -205,6 +205,9 @@ impl MediaHubSort {
 
 #[derive(Debug, Clone, Default)]
 pub struct BatchOptions {
+    pub asr_profile: String,
+    pub translator_profile: String,
+    pub max_words_per_line: usize,
     pub target: String,
     pub output: Option<PathBuf>,
     pub translate: bool,
@@ -217,14 +220,27 @@ pub struct BatchOptions {
 
 impl BatchOptions {
     pub fn from_state(s: &AppState) -> Self {
-        Self { target:s.config.target_language.clone(),output:None,translate: s.config.enable_translate, diarize: s.effective_diarization(),
-            vad: s.effective_vad(), align: s.effective_word_alignment(),
-            formats: s.config.export_formats.clone(), language: s.config.source_language.clone() }
+        Self {
+            asr_profile: s.profiles.active_asr_profile_id.clone(),
+            translator_profile: s.profiles.active_translator_profile_id.clone(),
+            max_words_per_line: 0,
+            target: s.config.target_language.clone(),
+            output: None,
+            translate: s.config.enable_translate,
+            diarize: s.effective_diarization(),
+            vad: s.effective_vad(),
+            align: s.effective_word_alignment(),
+            formats: s.config.export_formats.clone(),
+            language: s.config.source_language.clone(),
+        }
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct BatchQueueItem {
+    pub title: String,
+    pub tags: Vec<String>,
+    pub copy: bool,
     pub options: BatchOptions,
     pub path: String,
     pub status: String,
@@ -561,6 +577,8 @@ pub struct AppState {
     pub media_hub_page: usize,
     pub active_editor_project_id: Option<String>,
     pub edit_hub_project: Option<String>,
+    pub reprocess_project: Option<String>,
+    pub reexport_project: Option<String>,
     pub imports: std::collections::VecDeque<(PathBuf, bool)>,
     pub batch_output: Option<PathBuf>,
     pub batch_queue: Vec<BatchQueueItem>,
@@ -841,6 +859,8 @@ impl AppState {
             media_hub_page: 0,
             active_editor_project_id: None,
             edit_hub_project: None,
+            reprocess_project: None,
+            reexport_project: None,
             imports: Default::default(),
             batch_output: None,
             batch_queue: Vec::new(),
@@ -1589,13 +1609,25 @@ impl AppState {
         diarized: bool,
         asr_engine: String,
         translator: Option<String>,
-    ) -> MediaProject {
-        self.save_batch_result(None,title,media_path,exported_paths,transcript,duration_ms,diarized,asr_engine,translator)
+    ) -> Result<MediaProject, String> {
+        self.save_batch_result(
+            None,
+            Vec::new(),
+            title,
+            media_path,
+            exported_paths,
+            transcript,
+            duration_ms,
+            diarized,
+            asr_engine,
+            translator,
+        )
     }
 
     pub fn save_batch_result(
         &mut self,
         existing: Option<MediaProject>,
+        tags: Vec<String>,
         title: String,
         media_path: Option<String>,
         exported_paths: Vec<String>,
@@ -1604,18 +1636,24 @@ impl AppState {
         diarized: bool,
         asr_engine: String,
         translator: Option<String>,
-    ) -> MediaProject {
+    ) -> Result<MediaProject, String> {
         let uid = Transcript::new("", "").id;
-        let id = existing.as_ref().map(|p|p.id.clone()).unwrap_or_else(||format!("proj-{}", uid.simple()));
+        let id = existing
+            .as_ref()
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| format!("proj-{}", uid.simple()));
         let proj_dir = self.paths.exports_dir.join("projects");
-        let _ = std::fs::create_dir_all(&proj_dir);
+        std::fs::create_dir_all(&proj_dir).map_err(|e| e.to_string())?;
         let json_path = proj_dir.join(format!("{id}.json"));
-        let saved_json_path = serde_json::to_string_pretty(transcript)
-            .ok()
-            .and_then(|raw| std::fs::write(&json_path, raw).ok())
-            .map(|_| json_path.display().to_string());
+        let temp = proj_dir.join(format!("{uid}.tmp"));
+        let raw = serde_json::to_vec_pretty(transcript).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, raw)
+            .and_then(|_| std::fs::rename(&temp, &json_path))
+            .map_err(|e| e.to_string())?;
+        let saved_json_path = Some(json_path.display().to_string());
         let now = chrono::Utc::now().to_rfc3339();
         let mut proj = MediaProject {
+            batch_run: transcript.batch_run.clone(),
             id,
             title,
             media_path,
@@ -1631,23 +1669,24 @@ impl AppState {
             duration_ms,
             favorite: false,
             status: MediaProjectStatus::Unreviewed,
-            tags: Vec::new(),
+            tags,
             notes: String::new(),
             created_at: now.clone(),
             updated_at: now,
             last_opened_at: None,
         };
-        if let Some(old)=existing{
-            proj.title=old.title;
-            proj.tags=old.tags;
-            proj.favorite=old.favorite;
-            proj.status=old.status;
-            proj.notes=old.notes;
-            proj.created_at=old.created_at;
-            proj.last_opened_at=old.last_opened_at;
+        if let Some(old) = existing {
+            proj.favorite = old.favorite;
+            proj.status = old.status;
+            proj.notes = old.notes;
+            proj.created_at = old.created_at;
+            proj.last_opened_at = old.last_opened_at;
         }
-        self.save_media_project(proj.clone());
-        proj
+        if let Some(db) = &self.db {
+            db.upsert_media_project(&proj).map_err(|e| e.to_string())?;
+        }
+        self.update_project_list(proj.clone());
+        Ok(proj)
     }
 
     pub fn delete_media_project(&mut self, id: &str, delete_saved_json: bool) {
@@ -1889,6 +1928,7 @@ impl AppState {
         };
         let now = chrono::Utc::now().to_rfc3339();
         let mut project = previous.unwrap_or_else(|| MediaProject {
+            batch_run: tr.batch_run.clone(),
             id: format!("proj-{}", Transcript::new("", "").id.simple()),
             title: tr.title.clone(),
             source_lang: tr.source_language.clone(),

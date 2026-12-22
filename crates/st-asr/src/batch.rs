@@ -38,7 +38,10 @@ pub async fn process_media_file(
     packs: &[HallucinationFilterPack],
     cancel: CancellationToken,
     progress_tx: Option<mpsc::UnboundedSender<BatchProgress>>,
+    project_title: &str,
+    max_words_per_line: usize,
 ) -> Result<BatchFileResult, AsrError> {
+    let started = std::time::Instant::now();
     let file_str = path.display().to_string();
     let send_prog = |stage: &str, idx: usize, total: usize| {
         if let Some(tx) = &progress_tx {
@@ -108,7 +111,36 @@ pub async fn process_media_file(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "Batch File".into());
-    let mut transcript = Transcript::new(title.clone(), config.source_language.clone());
+    let mut transcript = Transcript::new(project_title, config.source_language.clone());
+    let mut run = st_core::BatchRun {
+        asr_profile: asr_profile.id.clone(),
+        model: match &spec.source {
+            ModelSource::CloudApi {
+                remote_model_name, ..
+            } => remote_model_name.clone(),
+            _ => asr_profile.model_id.clone(),
+        },
+        translator_profile: config
+            .enable_translate
+            .then(|| translator_profile.id.clone()),
+        language: config.source_language.clone(),
+        target: config
+            .enable_translate
+            .then(|| config.target_language.clone()),
+        vad: asr_profile.enable_vad,
+        diarize: asr_profile.enable_diarization,
+        align: asr_profile.params.word_timestamps,
+        speaker_labels: asr_profile.enable_diarization
+            && config.diarization.include_labels_in_export,
+        formats: config.export_formats.clone(),
+        max_words_per_line,
+        chunks: chunks.len(),
+        size_bytes: tokio::fs::metadata(path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0),
+        ..Default::default()
+    };
     transcript.media_path = Some(file_str.clone());
     transcript.asr_model_id = Some(asr_profile.dropdown_label());
     if config.enable_translate {
@@ -138,6 +170,10 @@ pub async fn process_media_file(
             runtime_mode: config.runtime_resolution_mode,
         };
         let out = transcribe_with_spec(&spec, registry, api_key.as_deref(), &pcm_chunk, &req).await?;
+        if run.detected_language.is_none() {
+            run.detected_language = out.detected_language.clone();
+        }
+        run.accelerator = format!("{:?}", out.accelerator);
         let sp_id = if asr_profile.enable_diarization {
             let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&pcm_chunk);
             let id = diarizer.assign(&sig);
@@ -191,13 +227,18 @@ pub async fn process_media_file(
             prompt,
         )
         .await.map_err(|e|AsrError::Inference(e.to_string()))?;
-        {
-            for (seg, tl) in transcript.segments.iter_mut().zip(translated.into_iter()) {
-                seg.translated_text = Some(tl);
-            }
+        if translated.len() != transcript.segments.len() {
+            return Err(AsrError::Inference(
+                "The translator returned an incomplete set of cues.".into(),
+            ));
+        }
+        for (seg, tl) in transcript.segments.iter_mut().zip(translated) {
+            seg.translated_text = Some(tl);
         }
     }
 
+    run.elapsed_ms = started.elapsed().as_millis() as u64;
+    transcript.record_batch_run(run);
     send_prog("Exporting files...", total_chunks, total_chunks);
     let export_dir = config.paths().exports_dir;
     let opts = ExportOptions {
@@ -206,7 +247,7 @@ pub async fn process_media_file(
         include_speaker_labels: asr_profile.enable_diarization
             && config.diarization.include_labels_in_export,
         max_chars_per_cue: None,
-        max_words_per_line: 0,
+        max_words_per_line,
     };
     let mut exported_paths = Vec::new();
     for fmt in &config.export_formats {

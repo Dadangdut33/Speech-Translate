@@ -2079,6 +2079,18 @@ impl Render for SpeechTranslateApp {
                 self.animator.live_drawer.animate_to(target, duration);
             }
         }
+        if self.active_page == NavPage::BatchFiles {
+            let batch = self.state.lock().media_hub_tab == crate::state::MediaHubTab::BatchProcess;
+            let target = if batch { 1. } else { 0. };
+            if self.animator.hub_position.target() != target {
+                let ms = if anim_cfg.nav_indicator_slide || anim_cfg.page_transitions {
+                    anim_cfg.duration_ms(180.)
+                } else {
+                    0.
+                };
+                self.animator.hub_position.animate_to(target, ms);
+            }
+        }
         // Request next animation frame only while any tween is actively interpolating (0% idle CPU!)
         if self.animator.any_running() {
             window.request_animation_frame();

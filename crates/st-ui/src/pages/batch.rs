@@ -44,6 +44,17 @@ pub fn render_batch_files(
         (s.media_hub_tab, s.media_projects.len(), s.batch_queue.len())
     };
 
+    let position = app.animator.hub_position.value();
+    let progress = if active_tab == MediaHubTab::BatchProcess {
+        position
+    } else {
+        1. - position
+    };
+    let fade = if app.state.lock().config.animations.page_transitions {
+        0.65 + 0.35 * progress
+    } else {
+        1.
+    };
     let tab_btn = |target: MediaHubTab,
                    icon: &'static str,
                    label: String,
@@ -54,17 +65,6 @@ pub fn render_batch_files(
             .flex_1()
             .h(px(34.0))
             .rounded(px(6.0))
-            .bg(if active {
-                t.bg_control
-            } else {
-                rgba(0x00000000)
-            })
-            .border_1()
-            .border_color(if active {
-                t.border_control
-            } else {
-                rgba(0x00000000)
-            })
             .flex()
             .items_center()
             .justify_center()
@@ -72,12 +72,7 @@ pub fn render_batch_files(
             .cursor_pointer()
             .hover(move |s| s.bg(t.bg_control_hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let anim_cfg = {
-                    let mut s = this.state.lock();
-                    s.media_hub_tab = target;
-                    s.config.animations.clone()
-                };
-                this.animator.trigger_tab_switch(&anim_cfg);
+                this.state.lock().media_hub_tab = target;
                 cx.notify();
             }))
             .child(fluent_icon(
@@ -107,15 +102,30 @@ pub fn render_batch_files(
         MediaHubTab::BatchProcess => render_batch_queue_tab(app, t, cx),
     };
 
+    let on_drop = move |this: &mut SpeechTranslateApp, files: &ExternalPaths, _: &mut Window, cx: &mut Context<SpeechTranslateApp>| {
+        let batch = active_tab == MediaHubTab::BatchProcess;
+        this.state
+            .lock()
+            .imports
+            .extend(files.0.iter().cloned().map(|path| (path, batch)));
+        cx.notify();
+    };
     div()
-        .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
-            let batch = active_tab == MediaHubTab::BatchProcess;
-            this.state
-                .lock()
-                .imports
-                .extend(files.0.iter().cloned().map(|path| (path, batch)));
-            cx.notify();
-        }))
+        .relative()
+        // GPUI 0.3 converts OS file drops to pointer events after choosing the
+        // input modality. After a keypress, hover and drop hit tests stay
+        // disabled until a pointer move is dispatched in its own event cycle.
+        .on_drag_move::<ExternalPaths>(|drag, window, cx| {
+            if window.last_input_was_keyboard() {
+                let movement = drag.event.clone();
+                window.defer(cx, move |win, cx| {
+                    if cx.has_active_drag() && win.last_input_was_keyboard() {
+                        win.dispatch_event(movement.to_platform_input(), cx);
+                    }
+                });
+            }
+        })
+        .on_drop(cx.listener(on_drop))
         .size_full()
         .flex()
         .flex_col()
@@ -183,6 +193,24 @@ pub fn render_batch_files(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(position * 0.5))
+                        .top_0()
+                        .w(relative(0.5))
+                        .h_full()
+                        .p(px(3.))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded(px(6.))
+                                .bg(t.bg_control)
+                                .border_1()
+                                .border_color(t.border_control),
+                        ),
+                )
                 .child(tab_btn(
                     MediaHubTab::LibraryHub,
                     "library",
@@ -196,7 +224,42 @@ pub fn render_batch_files(
                     cx,
                 )),
         )
-        .child(div().flex_1().min_h(px(0.0)).child(body))
+        .child(div().flex_1().min_h(px(0.0)).opacity(fade).child(body))
+        .when(cx.has_active_drag(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .debug_selector(|| "media-drop-indicator".into())
+                    .rounded(px(12.))
+                    .border_2()
+                    .border_color(t.accent)
+                    .bg(t.bg_canvas.opacity(0.94))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(10.))
+                    .opacity(0.)
+                    .occlude()
+                    .on_drop(cx.listener(on_drop))
+                    .drag_over::<ExternalPaths>(|s, _, _, _| s.opacity(1.))
+                    .child(fluent_icon("download", 36., t.accent))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
+                        if active_tab == MediaHubTab::BatchProcess {
+                            "Drop files to review batch jobs"
+                        } else {
+                            "Drop files to import into Hub"
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_secondary)
+                            .child("Audio, video or subtitle files"),
+                    ),
+            )
+        })
 }
 
 fn render_library_hub(
@@ -723,41 +786,81 @@ fn render_library_hub(
         )
 }
 
+fn profiles(
+    s: &AppState,
+    ready: &[st_core::AsrEngineProfile],
+    o: &BatchOptions,
+) -> Result<(st_core::AsrEngineProfile, st_core::TranslatorProfile), String> {
+    let asr = ready
+        .iter()
+        .find(|p| p.id == o.asr_profile)
+        .cloned()
+        .ok_or("Choose an installed or verified speech model in Options.")?;
+    let (kind, translator) = s.resolve_translator_by_id(&o.translator_profile);
+    if o.translate {
+        if !o
+            .translator_profile
+            .strip_prefix("web:")
+            .is_some_and(|id| st_translate::FREE_WEB_PROVIDERS.iter().any(|p| p.id == id))
+            && !s
+                .profiles
+                .translator_profiles
+                .iter()
+                .any(|p| p.id == o.translator_profile)
+        {
+            return Err("Choose an available translation method in Options.".into());
+        }
+        if kind == st_core::TranslatorKind::WhisperNativeToEnglish
+            && (o.target != "en"
+                || !s
+                    .registry
+                    .get(&asr.model_id)
+                    .is_some_and(|m| m.spec.runtime == st_core::ModelRuntime::WhisperCpp))
+        {
+            return Err(
+                "Whisper translation requires a Whisper model and English as the target.".into(),
+            );
+        }
+    }
+    Ok((asr, translator))
+}
+
 fn start_batch(app: &SpeechTranslateApp) {
-    let (paths_list, asr_p, tl_p, config, registry, filter, rt, cancel) = {
+    let (paths_list, config, registry, filter, rt, cancel) = {
         let mut s = app.state.lock();
         if s.batch_running {
             return;
         }
-        if s.batch_queue.is_empty() {
-            s.set_notice(
-                InfoSeverity::Warning,
-                "Import at least one audio or video file first.",
-            );
-            return;
-        }
+        let ready = s.ready_asr_profiles();
+        let jobs = s
+            .batch_queue
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.transcript.is_none())
+            .map(|(idx, item)| {
+                let pair = profiles(&s, &ready, &item.options)?;
+                Ok((idx, item.clone(), pair))
+            })
+            .collect::<Result<Vec<_>, String>>();
+        let list = match jobs {
+            Ok(jobs) if jobs.is_empty() => return,
+            Ok(jobs) => jobs,
+            Err(reason) => {
+                s.set_notice(InfoSeverity::Warning, reason);
+                return;
+            }
+        };
         let cancel = CancellationToken::new();
         s.batch_running = true;
         s.batch_cancel = Some(cancel.clone());
         s.play_sound("batch_start");
-        let list: Vec<_> = s
-            .batch_queue
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.transcript.is_none())
-            .map(|(idx, i)| (idx, i.path.clone(), i.options.clone(), i.project_id.clone()))
-            .collect();
         s.log_event("INFO", "batch", &format!("Processing {} queued files", list.len()));
-        let asr_p = s.profiles.active_asr().clone();
         let mut cfg = s.config.clone();
         if let Some(dir) = &s.batch_output {
             cfg.exports_dir = dir.display().to_string();
         }
-        let (_kind, tl_p) = s.resolve_translator_by_id(&s.profiles.active_translator_profile_id);
         (
             list,
-            asr_p,
-            tl_p,
             cfg,
             s.registry.clone(),
             s.hallucination_packs.clone(),
@@ -769,9 +872,11 @@ fn start_batch(app: &SpeechTranslateApp) {
     let state = app.state.clone();
     rt.spawn(async move {
         let mut failed = false;
-        for (idx, file_path, opts, pid) in paths_list {
+        for (idx, item, (mut asr_p, tl_p)) in paths_list {
+            let opts = item.options;
+            let file_path = item.path;
+            let pid = item.project_id;
             let mut config = config.clone();
-            let mut asr_p = asr_p.clone();
             config.source_language = opts.language;
             config.target_language = opts.target;
             if let Some(dir) = opts.output {
@@ -799,6 +904,8 @@ fn start_batch(app: &SpeechTranslateApp) {
                 &filter,
                 cancel.clone(),
                 Some(prog_tx),
+                &item.title,
+                opts.max_words_per_line,
             );
             tokio::pin!(job);
             let result = loop {
@@ -821,12 +928,32 @@ fn start_batch(app: &SpeechTranslateApp) {
             };
             match result {
                 Ok(mut res) => {
+                    if cancel.is_cancelled() {
+                        state.lock().batch_queue[idx].status = "Cancelled".into();
+                        break;
+                    }
+                    let path = if item.copy {
+                        match copy_media(&state, &path) {
+                            Ok(p) => p,
+                            Err(err) => {
+                                failed = true;
+                                state.lock().batch_queue[idx].status =
+                                    format!("Copy failed: {err}");
+                                continue;
+                            }
+                        }
+                    } else {
+                        path.clone()
+                    };
+                    let file_path = path.display().to_string();
+                    res.transcript.media_path = Some(file_path.clone());
                     let mut s = state.lock();
+                    if cancel.is_cancelled() {
+                        s.batch_queue[idx].status = "Cancelled".into();
+                        break;
+                    }
                     let cue_count = res.transcript.segments.len();
-                    let fname = PathBuf::from(&file_path)
-                        .file_stem()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "Batch Output".into());
+                    let fname = item.title.clone();
                     let exp_strs: Vec<String> = res
                         .exported_paths
                         .iter()
@@ -838,14 +965,14 @@ fn start_batch(app: &SpeechTranslateApp) {
                         .iter()
                         .find(|p| Some(&p.id) == pid.as_ref())
                         .cloned();
-                    if let Some(p) = &existing {
-                        res.transcript.title = p.title.clone();
-                    }
                     let pending = existing.filter(|p| {
-                        p.cue_count == 0 && s.active_editor_project_id.as_ref() != Some(&p.id)
+                        p.batch_run.is_none()
+                            && p.cue_count == 0
+                            && s.active_editor_project_id.as_ref() != Some(&p.id)
                     });
                     let proj = s.save_batch_result(
                         pending,
+                        item.tags,
                         fname.clone(),
                         Some(file_path.clone()),
                         exp_strs,
@@ -856,6 +983,18 @@ fn start_batch(app: &SpeechTranslateApp) {
                         config.enable_translate.then(|| tl_p.dropdown_label()),
                     );
 
+                    let proj = match proj {
+                        Ok(project) => project,
+                        Err(err) => {
+                            s.batch_queue[idx].status = format!("Error: {err}");
+                            s.set_notice(
+                                InfoSeverity::Error,
+                                format!("Could not save batch result: {err}"),
+                            );
+                            failed = true;
+                            continue;
+                        }
+                    };
                     // Save a grouped History session for this batch run
                     let sid = s.start_history_session(
                         "batch",
@@ -954,6 +1093,10 @@ pub(crate) struct Review {
     options: BatchOptions,
     editing: Option<usize>,
     project: Option<String>,
+    rerun: Option<MediaProject>,
+    export_only: bool,
+    model: Arc<Mutex<String>>,
+    translator: Arc<Mutex<String>>,
 }
 
 fn import_project_dialog(state: Arc<Mutex<AppState>>) {
@@ -993,18 +1136,12 @@ fn make_review(
     let (options, title, tags) = {
         let s = app.state.lock();
         let item = editing.and_then(|i| s.batch_queue.get(i));
-        let project = item.and_then(|job| {
-            s.media_projects
-                .iter()
-                .find(|p| Some(&p.id) == job.project_id.as_ref())
-        });
         (
             item.map(|j| j.options.clone())
                 .unwrap_or_else(|| BatchOptions::from_state(&s)),
-            project
-                .map(|p| p.title.clone())
+            item.map(|j| j.title.clone())
                 .unwrap_or_else(|| file_title(&path)),
-            project.map(|p| p.tags.join(", ")).unwrap_or_default(),
+            item.map(|j| j.tags.join(", ")).unwrap_or_default(),
         )
     };
     let tag_input =
@@ -1032,7 +1169,13 @@ fn make_review(
         queue,
         editing,
         project: None,
-        copy: false,
+        rerun: None,
+        export_only: false,
+        model: Arc::new(Mutex::new(options.asr_profile.clone())),
+        translator: Arc::new(Mutex::new(options.translator_profile.clone())),
+        copy: editing
+            .and_then(|i| app.state.lock().batch_queue.get(i).map(|j| j.copy))
+            .unwrap_or(false),
         title: cx.new(|cx| FluentTextInput::new(title, "Project title", false, cx)),
         tags: tag_input,
         labels,
@@ -1053,21 +1196,65 @@ pub(crate) fn review_modal(
     if app.review.is_none() {
         let project = {
             let mut s = app.state.lock();
-            s.edit_hub_project
+            let export = s.reexport_project.is_some();
+            let repeat = s.reprocess_project.is_some();
+            s.reexport_project
                 .take()
+                .or_else(|| s.reprocess_project.take())
+                .or_else(|| s.edit_hub_project.take())
                 .and_then(|id| s.media_projects.iter().find(|p| p.id == id).cloned())
+                .map(|project| (project, repeat, export))
         };
-        if let Some(p) = project {
+        if let Some((p, repeat, export)) = project {
             let path = p
                 .media_path
+                .clone()
                 .or_else(|| p.exported_paths.first().cloned())
-                .or(p.subtitle_json_path)
+                .or_else(|| p.subtitle_json_path.clone())
                 .unwrap_or_default();
-            let mut review = make_review(app, path.into(), false, None, cx);
-            review.project = Some(p.id);
-            review.title.update(cx, |i, cx| i.set_value(p.title, cx));
-            review.labels = p.tags;
-            *review.source.lock() = p.source_lang;
+            let mut review = make_review(app, path.into(), repeat || export, None, cx);
+            review
+                .title
+                .update(cx, |i, cx| i.set_value(p.title.clone(), cx));
+            review.labels = p.tags.clone();
+            review.options.language = p.source_lang.clone();
+            if (repeat || export)
+                && let Some(run) = &p.batch_run
+            {
+                review.options.asr_profile = run.asr_profile.clone();
+                if let Some(id) = &run.translator_profile {
+                    review.options.translator_profile = id.clone();
+                }
+                review.options.translate = run.translator_profile.is_some();
+                review.options.language = run.language.clone();
+                if let Some(target) = &run.target {
+                    review.options.target = target.clone();
+                }
+                review.options.vad = run.vad;
+                review.options.align = run.align;
+                review.options.diarize = run.diarize;
+                review.options.formats = run.formats.clone();
+                review.options.max_words_per_line = run.max_words_per_line;
+                review.options.output = p
+                    .exported_paths
+                    .last()
+                    .and_then(|path| PathBuf::from(path).parent().map(|p| p.to_owned()));
+            }
+            if export && review.options.formats.is_empty() {
+                review.options.formats.push(ExportFormat::Srt);
+            }
+            *review.source.lock() = review.options.language.clone();
+            *review.target.lock() = review.options.target.clone();
+            *review.model.lock() = review.options.asr_profile.clone();
+            *review.translator.lock() = review.options.translator_profile.clone();
+            *review.output.lock() = review.options.output.clone();
+            if repeat || export {
+                review.export_only = export;
+                review.rerun = Some(p);
+            } else {
+                review.project = Some(p.id.clone());
+                review.rerun = Some(p);
+            }
             app.review = Some(review);
         } else {
             let (path, queue) = app.state.lock().imports.pop_front()?;
@@ -1090,20 +1277,47 @@ pub(crate) fn review_modal(
         .to_lowercase();
     let sub = matches!(ext.as_str(), "srt" | "vtt" | "json");
     let metadata = r.project.is_some();
-    let edit = r.editing.is_some() || metadata;
+    let edit = r.editing.is_some() || metadata || r.rerun.is_some();
+    let export_only = r.export_only;
+    let reprocess = !metadata && !export_only && r.rerun.is_some();
     let mut tasks = div().flex().flex_wrap().gap(px(10.0));
     let opts = &r.options;
-    for (id, checked, label) in [
-        (0, r.queue, "Transcribe"),
-        (1, opts.translate, "Translate"),
-        (2, opts.diarize, "Identify speakers"),
-        (3, opts.vad, "Voice detection"),
-        (4, opts.align, "Word timing"),
+    for (id, checked, label, tip) in [
+        (
+            0,
+            r.queue,
+            "Transcribe",
+            "Recognize speech in this file and save the timed transcript in Hub after processing.",
+        ),
+        (
+            1,
+            opts.translate,
+            "Translate",
+            "Translate each cue with the chosen method. Exports include both languages.",
+        ),
+        (
+            2,
+            opts.diarize,
+            "Identify speakers",
+            "Group voices by their sound and label each speaker in the transcript.",
+        ),
+        (
+            3,
+            opts.vad,
+            "Voice detection",
+            "Split speech at pauses and skip silent audio before recognition.",
+        ),
+        (
+            4,
+            opts.align,
+            "Word timing",
+            "Request word timestamps for precise editing. Availability depends on the speech model.",
+        ),
     ] {
         if sub || metadata || (!r.queue && id != 0) || (edit && id == 0) {
             continue;
         }
-        tasks = tasks.child(
+        tasks = tasks.child(with_fluent_tooltip(
             div()
                 .id(("task", id as usize))
                 .w(px(134.0))
@@ -1123,7 +1337,10 @@ pub(crate) fn review_modal(
                     }
                     cx.notify();
                 })),
-        );
+            t,
+            tip,
+            false,
+        ));
     }
     let mut formats = div().flex().flex_wrap().gap(px(12.0));
     for &fmt in ExportFormat::all() {
@@ -1194,27 +1411,41 @@ pub(crate) fn review_modal(
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(div().text_color(t.text_secondary).child("Project title"))
-                .child(r.title.clone())
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(12.0))
-                        .child(language_picker(app, t, r.source.clone(), false, cx))
-                        .when(!sub && r.queue && opts.translate, |d| {
-                            d.child(language_picker(app, t, r.target.clone(), true, cx))
-                        }),
-                )
-                .child(div().text_color(t.text_secondary).child("Tags"))
-                .child(r.tags.clone())
-                .when(!r.labels.is_empty(), |d| d.child(chips)),
-        )
-        .when(!metadata && !sub, |d| {
+        .when_some(r.rerun.as_ref(), |d, p| d.child(run_summary(t, p)))
+        .when(!export_only, |outer| {
+            outer.child(
+                group_box(t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(div().text_color(t.text_secondary).child("Project title"))
+                    .child(r.title.clone())
+                    .when(r.queue && !sub, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(12.))
+                                .child(profile_picker(app, t, r.model.clone(), false, cx))
+                                .when(opts.translate, |d| {
+                                    d.child(profile_picker(app, t, r.translator.clone(), true, cx))
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.0))
+                            .child(language_picker(app, t, r.source.clone(), false, cx))
+                            .when(!sub && r.queue && opts.translate, |d| {
+                                d.child(language_picker(app, t, r.target.clone(), true, cx))
+                            }),
+                    )
+                    .child(div().text_color(t.text_secondary).child("Tags"))
+                    .child(r.tags.clone())
+                    .when(!r.labels.is_empty(), |d| d.child(chips)),
+            )
+        })
+        .when(!metadata && !sub && !export_only, |d| {
             d.child(
                 group_box(t)
                     .flex()
@@ -1228,7 +1459,7 @@ pub(crate) fn review_modal(
                     .child(tasks),
             )
         })
-        .when(!sub && r.queue, |d| {
+        .when((!sub && r.queue) || export_only, |d| {
             d.child(
                 group_box(t)
                     .flex()
@@ -1240,8 +1471,23 @@ pub(crate) fn review_modal(
                             .child("Export subtitles"),
                     )
                     .child(formats)
+                    .child(word_limit(
+                        t,
+                        "job-wrap",
+                        opts.max_words_per_line,
+                        cx.listener(|a, n: &usize, _, cx| {
+                            if let Some(r) = &mut a.review {
+                                r.options.max_words_per_line = *n;
+                            }
+                            cx.notify();
+                        }),
+                    ))
                     .when(opts.formats.is_empty(), |d| {
-                        d.child(div().text_color(t.text_secondary).child("Save in Hub only"))
+                        d.child(div().text_color(t.text_secondary).child(if export_only {
+                            "Choose at least one format"
+                        } else {
+                            "Save in Hub only"
+                        }))
                     })
                     .when(!opts.formats.is_empty(), |d| {
                         d.child(
@@ -1351,20 +1597,21 @@ pub(crate) fn review_modal(
                     .gap(px(14.0))
                     .text_xs()
                     .text_color(t.text_primary)
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if metadata {
-                                "Edit project details"
-                            } else if edit {
-                                "Edit batch job"
-                            } else if sub {
-                                "Import subtitles"
-                            } else {
-                                "Import media"
-                            }),
-                    )
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
+                        if export_only {
+                            "Export saved subtitles"
+                        } else if reprocess {
+                            "Reprocess media"
+                        } else if metadata {
+                            "Edit project details"
+                        } else if edit {
+                            "Edit batch job"
+                        } else if sub {
+                            "Import subtitles"
+                        } else {
+                            "Import media"
+                        },
+                    ))
                     .child(
                         div()
                             .relative()
@@ -1390,10 +1637,15 @@ pub(crate) fn review_modal(
                             .border_t_1()
                             .border_color(t.border_subtle)
                             .child(div().flex_1().text_color(t.text_secondary).child(
-                                if remaining > 0 {
+                                if export_only {
+                                    "Uses the saved transcript without running speech recognition."
+                                        .into()
+                                } else if reprocess {
+                                    "Your existing result stays in Hub.".into()
+                                } else if remaining > 0 {
                                     format!("{remaining} more to review")
                                 } else if !sub && r.queue {
-                                    "Save in Hub and add to Batch Process".into()
+                                    "Appears in Hub after successful processing.".into()
                                 } else {
                                     "Save in Hub".into()
                                 },
@@ -1422,7 +1674,15 @@ pub(crate) fn review_modal(
                             .child(
                                 fluent_btn(t, true)
                                     .id("apply-import")
-                                    .child(if edit {
+                                    .debug_selector(|| "apply-import".into())
+                                    .when(export_only && opts.formats.is_empty(), |d| {
+                                        d.opacity(0.4)
+                                    })
+                                    .child(if export_only {
+                                        "Export now"
+                                    } else if reprocess {
+                                        "Add to queue"
+                                    } else if edit {
                                         "Save"
                                     } else if !sub && r.queue {
                                         "Import and queue"
@@ -1430,12 +1690,19 @@ pub(crate) fn review_modal(
                                         "Import"
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.review.as_ref().is_some_and(|r| {
+                                            r.export_only && r.options.formats.is_empty()
+                                        }) {
+                                            return;
+                                        }
                                         let Some(mut r) = this.review.take() else {
                                             return;
                                         };
                                         let title = r.title.read(cx).value().trim().to_string();
                                         let mut tags = r.labels;
                                         add_tags(&mut tags, r.tags.read(cx).value());
+                                        r.options.asr_profile = r.model.lock().clone();
+                                        r.options.translator_profile = r.translator.lock().clone();
                                         r.options.language = r.source.lock().clone();
                                         r.options.target = r.target.lock().clone();
                                         r.options.output = r.output.lock().clone();
@@ -1463,20 +1730,29 @@ pub(crate) fn review_modal(
                                         } else if let Some(idx) = r.editing {
                                             let mut s = st.lock();
                                             if let Some(item) = s.batch_queue.get_mut(idx) {
+                                                item.title = title;
+                                                item.tags = tags;
                                                 item.options = r.options;
-                                                let id = item.project_id.clone();
-                                                if let Some(mut p) = s
-                                                    .media_projects
-                                                    .iter()
-                                                    .find(|p| Some(&p.id) == id.as_ref())
-                                                    .cloned()
-                                                {
-                                                    p.title = title;
-                                                    p.tags = tags;
-                                                    p.source_lang =
-                                                        s.batch_queue[idx].options.language.clone();
-                                                    s.save_media_project(p);
-                                                }
+                                                item.status = "Queued".into();
+                                            }
+                                        } else if let Some(p) = r.rerun {
+                                            if export_only {
+                                                reexport(st, p, r.options);
+                                            } else {
+                                                let mut s = st.lock();
+                                                enqueue(
+                                                    &mut s,
+                                                    BatchQueueItem {
+                                                        title,
+                                                        tags,
+                                                        path: path.display().to_string(),
+                                                        options: r.options,
+                                                        project_id: Some(p.id),
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                                this.queue_page =
+                                                    s.batch_queue.len().saturating_sub(1) / 12;
                                             }
                                         } else {
                                             let (queue, copy, options) =
@@ -1550,81 +1826,142 @@ fn import_file(
     if options.language != "auto" {
         tr.source_language = options.language.clone();
     }
+    if !sub && queue {
+        let mut s = state.lock();
+        enqueue(
+            &mut s,
+            BatchQueueItem {
+                title,
+                tags,
+                copy,
+                options,
+                path: path.display().to_string(),
+                ..Default::default()
+            },
+        );
+        return Ok(());
+    }
     if copy {
-        let dir = state
-            .lock()
-            .paths
-            .exports_dir
-            .join("projects")
-            .join(Transcript::default().id.to_string());
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let dest = dir.join(path.file_name().ok_or("Missing filename")?);
-        std::fs::copy(&path, &dest).map_err(|e| e.to_string())?;
-        path = dest;
+        path = copy_media(state, &path)?;
     }
     let mut s = state.lock();
     let source = path.display().to_string();
-    let dur = tr.timeline_end();
-    let mut p = s.create_and_save_media_project_from_transcript(
+    s.save_batch_result(
+        None,
+        tags,
         title,
         (!sub).then(|| source.clone()),
-        if sub { vec![source.clone()] } else { vec![] },
+        if sub { vec![source] } else { vec![] },
         &tr,
-        dur,
+        tr.timeline_end(),
         !tr.speakers.is_empty(),
         "Imported".into(),
         tr.translator_id.clone(),
-    );
-    if p.subtitle_json_path.is_none() {
-        s.delete_media_project(&p.id, false);
-        return Err("Could not write the project file.".into());
-    }
-    p.tags = tags;
-    if !sub && queue {
-        enqueue(&mut s, source, p.id.clone(), options);
-    }
-    s.save_media_project(p);
+    )?;
     s.media_hub_page = 0;
-    if queue && !sub {
-        s.media_hub_tab = MediaHubTab::BatchProcess;
-    }
-    s.set_notice(
-        InfoSeverity::Success,
-        if queue && !sub {
-            "Added to Hub and Batch Process."
-        } else {
-            "Added to Hub."
-        },
-    );
+    s.set_notice(InfoSeverity::Success, "Added to Hub.");
     Ok(())
 }
 
-fn enqueue(s: &mut AppState, path: String, id: String, options: BatchOptions) {
-    s.batch_queue.push(BatchQueueItem {
-        path,
-        options,
-        project_id: Some(id),
-        status: "Queued".into(),
-        ..Default::default()
-    });
+fn copy_media(state: &Arc<Mutex<AppState>>, path: &std::path::Path) -> Result<PathBuf, String> {
+    let dir = state
+        .lock()
+        .paths
+        .exports_dir
+        .join("projects")
+        .join(Transcript::default().id.to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = dir.join(path.file_name().ok_or("Missing filename")?);
+    std::fs::copy(path, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+fn enqueue(s: &mut AppState, mut job: BatchQueueItem) {
+    job.status = "Queued".into();
+    s.batch_queue.push(job);
+    s.media_hub_tab = MediaHubTab::BatchProcess;
+    s.set_notice(InfoSeverity::Success, "Queued for processing.");
+    s.notify_ui();
 }
 
 pub(crate) fn queue_linked(s: &mut AppState, path: PathBuf) {
-    let title = file_title(&path);
     let options = BatchOptions::from_state(s);
-    let tr = Transcript::new(&title, &options.language);
-    let source = path.display().to_string();
-    let p = s.create_and_save_media_project_from_transcript(
-        title,
-        Some(source.clone()),
-        vec![],
-        &tr,
-        0,
-        false,
-        "Imported".into(),
-        None,
+    enqueue(
+        s,
+        BatchQueueItem {
+            title: file_title(&path),
+            path: path.display().to_string(),
+            options,
+            ..Default::default()
+        },
     );
-    enqueue(s, source, p.id, options);
+}
+
+fn export_saved(
+    p: &MediaProject,
+    options: &BatchOptions,
+    dir: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let json = p.subtitle_json_path.as_ref().ok_or("No saved subtitles")?;
+    let data = std::fs::read_to_string(json).map_err(|e| e.to_string())?;
+    let mut transcript = Transcript::from_json_compat(&data).map_err(|e| e.to_string())?;
+    transcript.title = p.title.clone();
+    transcript.source_language = p.source_lang.clone();
+    let export = st_core::ExportOptions {
+        bilingual: transcript
+            .segments
+            .iter()
+            .any(|cue| cue.translated_text.is_some()),
+        include_speaker_labels: p.batch_run.as_ref().is_none_or(|run| run.speaker_labels),
+        max_words_per_line: options.max_words_per_line,
+        ..Default::default()
+    };
+    let stem = p
+        .title
+        .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let stem = stem.trim_matches([' ', '.']);
+    let stem = if stem.is_empty() { "Subtitles" } else { stem };
+    options
+        .formats
+        .iter()
+        .map(|&format| {
+            st_core::export_transcript_to_file(&transcript, dir, stem, format, &export)
+                .map(|path| path.display().to_string())
+                .map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+fn reexport(st: Arc<Mutex<AppState>>, p: MediaProject, options: BatchOptions) {
+    let dir = {
+        let s = st.lock();
+        options
+            .output
+            .clone()
+            .or_else(|| s.batch_output.clone())
+            .unwrap_or_else(|| s.paths.exports_dir.clone())
+    };
+    std::thread::spawn(move || {
+        let result = export_saved(&p, &options, &dir);
+        let mut s = st.lock();
+        match result {
+            Ok(paths) => {
+                let count = paths.len();
+                if let Some(mut current) = s.media_projects.iter().find(|x| x.id == p.id).cloned() {
+                    current.exported_paths.extend(paths);
+                    current.updated_at = chrono::Utc::now().to_rfc3339();
+                    s.save_media_project(current);
+                }
+                let noun = if count == 1 { "file" } else { "files" };
+                s.set_notice(
+                    InfoSeverity::Success,
+                    format!("Exported {count} {noun} to {}", dir.display()),
+                );
+            }
+            Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),
+        }
+        s.notify_ui();
+    });
 }
 
 fn open_project(st: Arc<Mutex<AppState>>, id: String, cx: &mut App) {
@@ -1642,13 +1979,25 @@ fn project_menu(
 ) {
     let mut options = vec![
         DropdownOption::with_icon("edit", "Open in editor", "editor", false),
-        DropdownOption::with_icon("details", "Edit details and tags...", "edit", false),
+        DropdownOption::with_icon("details", "Details and processing settings…", "edit", false),
     ];
     if p.media_path.is_some() {
         options.push(DropdownOption::with_icon(
             "batch",
-            "Add to Batch Process",
+            if p.batch_run.is_some() || p.cue_count > 0 {
+                "Reprocess…"
+            } else {
+                "Add to Batch Process…"
+            },
             "batch",
+            false,
+        ));
+    }
+    if p.subtitle_json_path.is_some() && (p.batch_run.is_some() || p.cue_count > 0) {
+        options.push(DropdownOption::with_icon(
+            "reexport",
+            "Export again…",
+            "download",
             false,
         ));
     }
@@ -1658,13 +2007,17 @@ fn project_menu(
         "folder",
         false,
     ));
-    for status in MediaProjectStatus::all() {
-        options.push(DropdownOption::simple(
-            status.label(),
-            format!("Mark as {}", status.label()),
-            *status == p.status,
-        ));
-    }
+    options.push(DropdownOption::submenu(
+        "status",
+        "Mark as",
+        "check",
+        MediaProjectStatus::all()
+            .iter()
+            .map(|status| {
+                DropdownOption::simple(status.label(), status.label(), *status == p.status)
+            })
+            .collect(),
+    ));
     options.push(DropdownOption::with_icon(
         "remove",
         "Remove from Hub",
@@ -1706,14 +2059,8 @@ fn project_menu(
                             });
                         }
                     }
-                    "batch" => {
-                        if let Some(path) = p.media_path {
-                            let mut opts = BatchOptions::from_state(&s);
-                            opts.language = p.source_lang;
-                            enqueue(&mut s, path, p.id, opts);
-                            s.media_hub_tab = MediaHubTab::BatchProcess;
-                        }
-                    }
+                    "batch" => s.reprocess_project = Some(p.id),
+                    "reexport" => s.reexport_project = Some(p.id),
                     "remove" => s.request_confirm(
                         "Remove from Hub?",
                         format!("Remove {} from Hub? Files on disk will be kept.", p.title),
@@ -1726,6 +2073,7 @@ fn project_menu(
                             MediaProjectStatus::all().iter().find(|x| x.label() == v)
                         {
                             p.status = *status;
+                            p.updated_at = chrono::Utc::now().to_rfc3339();
                             s.save_media_project(p);
                         }
                     }
@@ -1761,6 +2109,7 @@ fn project_card(
     );
     div()
         .id(SharedString::from(format!("project-{id}")))
+        .debug_selector(|| "hub-project".into())
         .rounded(px(7.0))
         .bg(t.bg_card)
         .border_1()
@@ -1820,6 +2169,13 @@ fn project_card(
                         .child(p.title.clone()),
                 )
                 .child(div().truncate().text_color(t.text_secondary).child(detail))
+                .when_some(p.batch_run.as_ref(), |d, run| {
+                    d.child(div().truncate().text_color(t.text_muted).child(format!(
+                        "{} · {}",
+                        run.model,
+                        p.translator.as_deref().unwrap_or("Transcription only")
+                    )))
+                })
                 .when(!p.tags.is_empty(), |d| {
                     d.child(
                         div()
@@ -1907,12 +2263,11 @@ fn render_batch_queue_tab(
             .skip(app.queue_page * PAGE)
             .take(PAGE)
             .map(|(idx, j)| {
-                let title = s
-                    .media_projects
-                    .iter()
-                    .find(|p| Some(&p.id) == j.project_id.as_ref())
-                    .map(|p| p.title.clone())
-                    .unwrap_or_else(|| file_title(std::path::Path::new(&j.path)));
+                let title = if j.title.is_empty() {
+                    file_title(std::path::Path::new(&j.path))
+                } else {
+                    j.title.clone()
+                };
                 (
                     idx,
                     title,
@@ -1924,17 +2279,39 @@ fn render_batch_queue_tab(
                 )
             })
             .collect::<Vec<_>>();
+        let pending = s
+            .batch_queue
+            .iter()
+            .filter(|j| j.transcript.is_none())
+            .count();
+        let reason = if s.batch_running || pending == 0 {
+            None
+        } else {
+            let ready = s.ready_asr_profiles();
+            let mut seen = std::collections::HashSet::new();
+            s.batch_queue
+                .iter()
+                .filter(|j| j.transcript.is_none())
+                .find_map(|j| {
+                    let o = &j.options;
+                    if !seen.insert((
+                        &o.asr_profile,
+                        o.translate.then_some((&o.translator_profile, &o.target)),
+                    )) {
+                        return None;
+                    }
+                    profiles(&s, &ready, o)
+                        .err()
+                        .map(|msg| format!("{} · {msg}", j.title))
+                })
+        };
         (
             rows,
             s.batch_running,
-            s.asr_readiness_reason(),
+            reason,
             total,
-            format!(
-                "{}   ·   {}",
-                s.profiles.active_asr().dropdown_label(),
-                s.active_translator_display()
-            ),
-            s.batch_queue.iter().any(|j| j.transcript.is_none()),
+            format!("{pending} pending  ·  {} completed", total - pending),
+            pending > 0,
             s.batch_output
                 .clone()
                 .unwrap_or_else(|| s.paths.exports_dir.clone()),
@@ -1951,6 +2328,29 @@ fn render_batch_queue_tab(
             format!("{} → {}", o.language, o.target)
         } else {
             o.language.clone()
+        };
+        let engines = {
+            let s = app.state.lock();
+            let mut name = s
+                .profiles
+                .asr_profiles
+                .iter()
+                .find(|p| p.id == o.asr_profile)
+                .map(|p| p.dropdown_label())
+                .unwrap_or_else(|| "Missing profile".into());
+            if o.translate {
+                let (_, method) = s.resolve_translator_by_id(&o.translator_profile);
+                name.push_str("  ·  ");
+                if method.id != o.translator_profile {
+                    name.push_str("Missing method");
+                } else {
+                    name.push_str(&method.dropdown_label());
+                }
+            }
+            if o.max_words_per_line > 0 {
+                name.push_str(&format!("  ·  {} words/line", o.max_words_per_line));
+            }
+            name
         };
         let mut tasks = vec!["Transcribe"];
         if o.translate {
@@ -2000,6 +2400,7 @@ fn render_batch_queue_tab(
                             language,
                             tasks.join(" + ")
                         )))
+                        .child(div().truncate().text_color(t.text_secondary).child(engines))
                         .when(!outputs.is_empty(), |d| {
                             d.child(
                                 div()
@@ -2058,7 +2459,7 @@ fn render_batch_queue_tab(
                         ("dequeue", idx),
                         "trash",
                         false,
-                        ActionGuard::ready("Remove from queue, keep in Hub"),
+                        ActionGuard::ready("Remove from queue"),
                         cx.listener(move |this, _, _, cx| {
                             this.state.lock().batch_queue.remove(idx);
                             cx.notify();
@@ -2182,7 +2583,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_batch_import_links_one_project_and_keeps_its_options() {
+    fn queued_import_stays_out_of_hub_and_keeps_its_options() {
         let dir = std::env::temp_dir().join(format!("st-review-{}", uuid::Uuid::new_v4()));
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2192,6 +2593,9 @@ mod tests {
         let path = dir.join("sample.mkv");
         std::fs::write(&path, b"reference only").unwrap();
         let options = BatchOptions {
+            asr_profile: "model-a".into(),
+            translator_profile: "web:google".into(),
+            max_words_per_line: 2,
             language: "id".into(),
             target: "ja".into(),
             output: Some(dir.join("captions")),
@@ -2212,19 +2616,101 @@ mod tests {
         {
             let s = st.lock();
             let item = &s.batch_queue[0];
-            assert_eq!(s.media_projects.len(), 1);
-            assert_eq!(item.project_id.as_ref(), Some(&s.media_projects[0].id));
+            assert!(s.media_projects.is_empty());
+            assert!(item.project_id.is_none());
             assert_eq!(item.options.formats, vec![ExportFormat::Vtt]);
             assert!(item.options.translate);
+            assert_eq!(item.options.asr_profile, "model-a");
+            assert_eq!(item.options.translator_profile, "web:google");
+            assert_eq!(item.options.max_words_per_line, 2);
+            assert_eq!(s.media_hub_tab, super::MediaHubTab::BatchProcess);
             assert_eq!(item.options.target, "ja");
             assert_eq!(item.options.output, Some(dir.join("captions")));
-            assert_eq!(s.media_projects[0].tags, ["demo"]);
-            assert_ne!(std::path::Path::new(&item.path), path);
-            assert_eq!(
-                std::fs::read(&item.path).unwrap(),
-                std::fs::read(path).unwrap()
+            assert_eq!(item.tags, ["demo"]);
+            assert_eq!(item.title, "Custom title");
+            assert!(item.copy);
+            assert_eq!(std::path::Path::new(&item.path), path);
+            assert!(
+                s.db.as_ref()
+                    .unwrap()
+                    .list_media_projects()
+                    .unwrap()
+                    .is_empty()
             );
         }
+        // Resolve each job against its own profile, even when the Live selection differs.
+        {
+            let s = st.lock();
+            let mut other = s.profiles.active_asr().clone();
+            other.id = "model-a".into();
+            let ready = [s.profiles.active_asr().clone(), other];
+            let mut opts = s.batch_queue[0].options.clone();
+            let (model, translator) = super::profiles(&s, &ready, &opts).unwrap();
+            assert_eq!(model.id, "model-a");
+            assert_eq!(translator.id, "web:google");
+            opts.translator_profile = "deleted".into();
+            assert!(super::profiles(&s, &ready, &opts).is_err());
+            opts.translate = false;
+            assert!(super::profiles(&s, &ready, &opts).is_ok());
+            opts.asr_profile = "deleted".into();
+            assert!(super::profiles(&s, &ready, &opts).is_err());
+        }
+        // A completed job is persisted with its settings. Re-export only needs the saved cues.
+        let mut transcript = st_core::Transcript::new("Custom title", "id");
+        let mut cue = st_core::Segment::new(0, 960, "satu dua tiga");
+        cue.translated_text = Some("one two three".into());
+        transcript.segments.push(cue);
+        transcript.record_batch_run(st_core::BatchRun {
+            asr_profile: "model-a".into(),
+            translator_profile: Some("web:google".into()),
+            max_words_per_line: 2,
+            formats: vec![ExportFormat::Vtt],
+            ..Default::default()
+        });
+        let project = {
+            let mut s = st.lock();
+            s.save_batch_result(
+                None,
+                vec!["demo".into()],
+                "Custom title".into(),
+                Some(path.display().to_string()),
+                vec![],
+                &transcript,
+                960,
+                false,
+                "Model A".into(),
+                Some("Google".into()),
+            )
+            .unwrap();
+            s.db.as_ref()
+                .unwrap()
+                .list_media_projects()
+                .unwrap()
+                .pop()
+                .unwrap()
+        };
+        assert_eq!(project.tags, ["demo"]);
+        let run = project.batch_run.as_ref().unwrap();
+        assert_eq!(run.asr_profile, "model-a");
+        assert!(!run.finished_at.is_empty());
+        std::fs::remove_file(&path).unwrap();
+        let options = BatchOptions {
+            formats: vec![ExportFormat::Srt],
+            max_words_per_line: 2,
+            ..Default::default()
+        };
+        let out = dir.join("new output");
+        let files = super::export_saved(&project, &options, &out).unwrap();
+        let text = std::fs::read_to_string(&files[0])
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert!(text.contains("satu dua\ntiga"));
+        assert!(text.contains("one two\nthree"));
+        let next = super::export_saved(&project, &options, &out).unwrap();
+        assert_ne!(next, files);
+        let raw = std::fs::read_to_string(project.subtitle_json_path.unwrap()).unwrap();
+        assert!(raw.contains("satu dua tiga"));
+        assert_eq!(st.lock().media_projects.len(), 1);
         drop(st);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2272,6 +2758,184 @@ fn pick_output(st: Arc<Mutex<AppState>>, job: Option<OutputChoice>) {
     });
 }
 
+fn run_summary(t: FluentTheme, p: &MediaProject) -> Div {
+    let mut card = group_box(t)
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(p.title.clone()),
+        )
+        .child(div().text_color(t.text_secondary).child(format!(
+            "{} cues  ·  {}  ·  {} speakers  ·  {} exports",
+            p.cue_count,
+            fmt_duration_mmss(p.duration_ms),
+            p.speaker_count,
+            p.exported_paths.len()
+        )));
+    if let Some(run) = &p.batch_run {
+        let flag = |v| if v { "on" } else { "off" };
+        let lang = run.detected_language.as_ref().unwrap_or(&run.language);
+        let words = if run.max_words_per_line == 0 {
+            "No line limit".into()
+        } else {
+            format!("{} words per line", run.max_words_per_line)
+        };
+        card = card
+            .child(div().text_color(t.accent).child(format!(
+                "{} · {} · {}",
+                p.asr_engine, run.model, run.accelerator
+            )))
+            .child(
+                format!(
+                    "{}  ·  {}  ·  {}",
+                    lang.to_uppercase(),
+                    p.translator.as_deref().unwrap_or("Transcription only"),
+                    run.target.as_deref().unwrap_or("").to_uppercase()
+                )
+                .trim_end_matches([' ', '·'])
+                .to_string(),
+            )
+            .child(format!(
+                "Voice detection {}  ·  Word timing {}  ·  Speakers {}",
+                flag(run.vad),
+                flag(run.align),
+                flag(run.diarize)
+            ))
+            .child(format!(
+                "{}  ·  {}",
+                words,
+                run.formats
+                    .iter()
+                    .map(|f| f.extension().to_uppercase())
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            ))
+            .child(
+                div().text_color(t.text_secondary).child(format!(
+                    "{}  ·  {:.1} MB  ·  {} chunks in {:.1}s",
+                    chrono::DateTime::parse_from_rfc3339(&run.finished_at)
+                        .map(|d| d
+                            .with_timezone(&chrono::Local)
+                            .format("%d %b %Y %H:%M")
+                            .to_string())
+                        .unwrap_or_default(),
+                    run.size_bytes as f64 / 1_000_000.,
+                    run.chunks,
+                    run.elapsed_ms as f64 / 1000.
+                )),
+            );
+    }
+    card
+}
+
+fn profile_picker(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    selected: Arc<Mutex<String>>,
+    translate: bool,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let current = selected.lock().clone();
+    let entries: Vec<(String, String)> = {
+        let s = app.state.lock();
+        if translate {
+            let mut entries = s.translator_combobox_entries();
+            if !entries.iter().any(|(id, _)| id == &current)
+                && s.profiles
+                    .translator_profiles
+                    .iter()
+                    .any(|p| p.id == current)
+            {
+                entries.insert(
+                    0,
+                    (
+                        current.clone(),
+                        s.resolve_translator_by_id(&current).1.dropdown_label(),
+                    ),
+                );
+            }
+            entries
+        } else {
+            s.ready_asr_profiles()
+                .into_iter()
+                .map(|p| (p.id.clone(), p.dropdown_label()))
+                .collect()
+        }
+    };
+    let label = entries
+        .iter()
+        .find(|(id, _)| id == &current)
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| {
+            if translate {
+                "Choose a method".into()
+            } else {
+                "Choose a ready model".into()
+            }
+        });
+    let options = entries
+        .into_iter()
+        .map(|(id, label)| {
+            let active = current == id;
+            DropdownOption::simple(id, label, active)
+        })
+        .collect::<Vec<_>>();
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(div().text_color(t.text_secondary).child(if translate {
+            "Translation method"
+        } else {
+            "Speech model"
+        }))
+        .child(
+            combo_trigger(t, label, false)
+                .id(if translate {
+                    "job-translator"
+                } else {
+                    "job-asr"
+                })
+                .w_full()
+                .h(px(32.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        let state = app.state.clone();
+                        if options.is_empty() {
+                            state.lock().set_notice(
+                                InfoSeverity::Warning,
+                                "Install a speech model or verify an API profile in Settings.",
+                            );
+                            return;
+                        }
+                        let selection = selected.clone();
+                        DropdownPopupWindow::open(
+                            state.clone(),
+                            DropdownRequest {
+                                screen_origin: popup_anchor_below_click(w, e.position, 330.),
+                                width: 330.,
+                                max_height: 360.,
+                                searchable: true,
+                                options: options.clone(),
+                                on_select: Arc::new(move |id| {
+                                    *selection.lock() = id;
+                                    state.lock().notify_ui();
+                                }),
+                            },
+                            cx,
+                        );
+                    }),
+                ),
+        )
+}
+
 fn language_picker(
     app: &SpeechTranslateApp,
     t: FluentTheme,
@@ -2282,10 +2946,25 @@ fn language_picker(
     let (langs, flags, codes) = {
         let s = app.state.lock();
         (
-            if target {
-                s.target_languages_for_active_translator()
+            if let Some(r) = &app.review {
+                if target {
+                    let id = r.translator.lock().clone();
+                    s.languages_for_translator_id(&id)
+                        .into_iter()
+                        .filter(|l| l.code != "auto")
+                        .collect()
+                } else {
+                    let id = r.model.lock().clone();
+                    s.profiles
+                        .asr_profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| s.registry.get(&p.model_id))
+                        .map(|m| st_core::languages_for_asr_model(&m.spec, &s.lang_cache))
+                        .unwrap_or_else(|| s.source_languages_for_active_asr())
+                }
             } else {
-                s.source_languages_for_active_asr()
+                Vec::new()
             },
             s.config.show_language_flags,
             s.config.show_language_codes,

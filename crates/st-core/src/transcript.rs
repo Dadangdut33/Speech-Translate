@@ -169,6 +169,8 @@ fn main_track() -> String {
 /// Canonical transcript document shared across Live Studio, Batch Files, Subtitle Editor, and IPC.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Transcript {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_run: Option<BatchRun>,
     #[serde(default = "main_track")]
     pub track_name: String,
     /// Canonical position of the editable track among the ordered inactive tracks.
@@ -197,6 +199,29 @@ pub struct Transcript {
     pub segments: Vec<Segment>,
 }
 
+/// Reproducible, non-secret job settings and observed processing details.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BatchRun {
+    pub asr_profile: String,
+    pub model: String,
+    pub translator_profile: Option<String>,
+    pub language: String,
+    pub target: Option<String>,
+    pub detected_language: Option<String>,
+    pub vad: bool,
+    pub align: bool,
+    pub diarize: bool,
+    pub speaker_labels: bool,
+    pub max_words_per_line: usize,
+    pub formats: Vec<crate::ExportFormat>,
+    pub accelerator: String,
+    pub elapsed_ms: u64,
+    pub finished_at: String,
+    pub size_bytes: u64,
+    pub chunks: usize,
+}
+
 impl Default for Transcript {
     fn default() -> Self {
         Self::new("Untitled Session", "auto")
@@ -208,6 +233,7 @@ impl Transcript {
 
     pub fn new(title: impl Into<String>, source_language: impl Into<String>) -> Self {
         Self {
+            batch_run: None,
             track_name: main_track(),
             active_track_index: 0,
             translation_name: translation_track(),
@@ -224,6 +250,11 @@ impl Transcript {
             speakers: Vec::new(),
             segments: Vec::new(),
         }
+    }
+
+    pub fn record_batch_run(&mut self, mut run: BatchRun) {
+        run.finished_at = Utc::now().to_rfc3339();
+        self.batch_run = Some(run);
     }
 
     pub fn track_index(&self) -> usize {

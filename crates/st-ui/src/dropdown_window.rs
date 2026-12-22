@@ -69,6 +69,7 @@ pub fn trigger_bounds_tracker() -> impl IntoElement {
 
 #[derive(Clone)]
 pub struct DropdownOption {
+    children: Vec<DropdownOption>,
     pub id: String,
     pub label: String,
     pub subtitle: Option<String>,
@@ -78,10 +79,18 @@ pub struct DropdownOption {
 }
 
 impl DropdownOption {
+    pub fn submenu(id: &str, label: &str, icon: &'static str, children: Vec<Self>) -> Self {
+        Self {
+            children,
+            ..Self::with_icon(id, label, icon, false)
+        }
+    }
+
     pub fn simple(id: impl Into<String>, label: impl Into<String>, selected: bool) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
+            children: Vec::new(),
             subtitle: None,
             icon: None,
             flag_code: None,
@@ -98,6 +107,7 @@ impl DropdownOption {
         Self {
             id: id.into(),
             label: label.into(),
+            children: Vec::new(),
             subtitle: None,
             icon: Some(icon),
             flag_code: None,
@@ -114,6 +124,7 @@ impl DropdownOption {
         Self {
             id: id.into(),
             label: label.into(),
+            children: Vec::new(),
             subtitle: Some(subtitle.into()),
             icon: None,
             flag_code: None,
@@ -139,6 +150,7 @@ impl DropdownOption {
             flag_code: if show_flag { Some(c.clone()) } else { None },
             id: c,
             label,
+            children: Vec::new(),
             subtitle: None,
             icon: None,
             selected,
@@ -324,6 +336,7 @@ pub struct DropdownPopupWindow {
     panel: Option<PopupPanel>,
     state: Arc<Mutex<AppState>>,
     options: Vec<DropdownOption>,
+    parents: Vec<(Vec<DropdownOption>, usize)>,
     searchable: bool,
     search_input: Entity<FluentTextInput>,
     scroll_handle: ScrollHandle,
@@ -343,6 +356,40 @@ pub struct DropdownPopupWindow {
 type PopupPanel = fn(FluentTheme, &Arc<Mutex<AppState>>, &mut Context<DropdownPopupWindow>) -> Div;
 
 impl DropdownPopupWindow {
+    // Keep keyboard focus and the monitor-aware popup while drilling into a submenu.
+    fn navigate(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if id == "__back" {
+            let Some((parent, index)) = self.parents.pop() else {
+                return false;
+            };
+            self.options = parent;
+            self.highlighted_idx = index;
+        } else {
+            let Some(index) = self
+                .options
+                .iter()
+                .position(|o| o.id == id && !o.children.is_empty())
+            else {
+                return false;
+            };
+            let parent = std::mem::take(&mut self.options);
+            let item = &parent[index];
+            self.options.push(DropdownOption::with_icon(
+                "__back",
+                item.label.clone(),
+                "chevrons-left",
+                false,
+            ));
+            self.options.extend(item.children.iter().cloned());
+            self.highlighted_idx = self.options.iter().position(|o| o.selected).unwrap_or(1);
+            self.parents.push((parent, index));
+        }
+        self.hovered_idx = None;
+        self.scroll_handle.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+        true
+    }
+
     /// Use the same monitor-aware anchoring, focus and dismissal as other Fluent popups.
     pub(crate) fn open_panel(
         state: Arc<Mutex<AppState>>,
@@ -533,6 +580,7 @@ impl DropdownPopupWindow {
                     state: st,
                     panel,
                     options: opts,
+                    parents: Vec::new(),
                     searchable,
                     search_input,
                     scroll_handle: ScrollHandle::new(),
@@ -663,7 +711,10 @@ impl Render for DropdownPopupWindow {
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, win, _| {
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            if this.navigate(&id_val, cx) {
+                                return;
+                            }
                             (this.on_select)(id_val.clone());
                             let mut s = this.state.lock();
                             s.dropdown_popup_win = None;
@@ -728,6 +779,9 @@ impl Render for DropdownPopupWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
+                                .when(!opt.children.is_empty(), |d| {
+                                    d.child(fluent_icon("chevron-right", 14., t.text_secondary))
+                                })
                                 .when_some(opt.subtitle.clone(), |d, sub| {
                                     d.child(
                                         div()
@@ -866,6 +920,10 @@ impl Render for DropdownPopupWindow {
             })
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, win, cx| {
                 let k = ev.keystroke.key.as_str();
+                if matches!(k, "escape" | "left") && this.navigate("__back", cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if k.eq_ignore_ascii_case("escape") {
                     this.state.lock().dropdown_popup_win = None;
                     crate::platform::hide_window_to_tray(win);
@@ -894,16 +952,22 @@ impl Render for DropdownPopupWindow {
                             .set_offset(point(px(0.0), px(-target_y.min(max_y))));
                         cx.notify();
                     }
-                } else if k.eq_ignore_ascii_case("enter") {
-                    if let Some(id_val) = filtered_ids.get(this.highlighted_idx).cloned() {
-                        (this.on_select)(id_val);
-                        let mut s = this.state.lock();
-                        s.dropdown_popup_win = None;
-                        s.notify_ui();
-                        drop(s);
-                        crate::platform::hide_window_to_tray(win);
-                        win.remove_window();
+                } else if matches!(k, "enter" | "right")
+                    && let Some(id_val) = filtered_ids.get(this.highlighted_idx).cloned()
+                {
+                    if k == "right" && id_val == "__back" {
+                        return;
                     }
+                    if this.navigate(&id_val, cx) || k == "right" {
+                        return;
+                    }
+                    (this.on_select)(id_val);
+                    let mut s = this.state.lock();
+                    s.dropdown_popup_win = None;
+                    s.notify_ui();
+                    drop(s);
+                    crate::platform::hide_window_to_tray(win);
+                    win.remove_window();
                 }
             }))
             .child(card)

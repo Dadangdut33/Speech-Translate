@@ -249,16 +249,61 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                     true,
                     "whisper".into(),
                     Some("Google".into()),
-                );
+                )
+                .expect("save demo project");
             }
             s.media_hub_tab = MediaHubTab::LibraryHub;
             drop(s);
             app.navigate_to_page(NavPage::BatchFiles, cx);
         });
         vcx.refresh().expect("render Subtitle Hub Library Hub");
+        let project = vcx.debug_bounds("hub-project").unwrap().center();
+        vcx.simulate_mouse_down(project, gpui::MouseButton::Right, Default::default());
+        vcx.simulate_mouse_up(project, gpui::MouseButton::Right, Default::default());
+        vcx.run_until_parked();
+        let menu = state.lock().dropdown_popup_win.expect("project menu");
+        let mut popup = gpui::VisualTestContext::from_window(menu, vcx);
+        popup.refresh().unwrap();
+        popup.simulate_keystrokes("down down down down down right");
+        assert!(state.lock().dropdown_popup_win.is_some());
+        popup.simulate_keystrokes("left right down enter");
+        assert!(state.lock().dropdown_popup_win.is_none());
+        let project_id = {
+            let mut s = state.lock();
+            let project = &s.media_projects[0];
+            assert_eq!(project.status, st_core::MediaProjectStatus::InProgress);
+            let id = project.id.clone();
+            s.reprocess_project = Some(id.clone());
+            id
+        };
+        app_view.update(vcx, |_, cx| cx.notify());
+        vcx.refresh()
+            .expect("review saved project with new options");
+        assert!(state.lock().reprocess_project.is_none());
+        let apply = vcx
+            .debug_bounds("apply-import")
+            .expect("visible apply button")
+            .center();
+        vcx.simulate_click(apply, Default::default());
+        {
+            let mut s = state.lock();
+            assert_eq!(s.media_hub_tab, MediaHubTab::BatchProcess);
+            assert_eq!(
+                s.batch_queue.last().unwrap().project_id.as_ref(),
+                Some(&project_id)
+            );
+            assert_eq!(s.media_projects.len(), 1);
+            s.media_hub_tab = MediaHubTab::LibraryHub;
+            s.reexport_project = Some(project_id);
+            s.media_projects[0].status = st_core::MediaProjectStatus::Unreviewed;
+        }
+        app_view.update(vcx, |_, cx| cx.notify());
+        vcx.refresh()
+            .expect("render re-export without a source file");
+        vcx.simulate_keystrokes("escape");
         app_view.update(vcx,|app,cx|{
             let mut s=app.state.lock();
-            s.media_hub_grid=!s.media_hub_grid;
+            s.media_hub_grid = !s.media_hub_grid;
             s.imports.push_back((tmp.0.join("sample.mkv"),true));
             drop(s);
             cx.notify();
@@ -276,6 +321,18 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             cx.notify();
         });
         vcx.refresh().expect("render Subtitle Hub Batch Process");
+        let position = gpui::point(gpui::px(450.), gpui::px(270.));
+        vcx.simulate_event(gpui::FileDropEvent::Entered {
+            position, paths: gpui::ExternalPaths([tmp.0.join("sample.mp4")].into_iter().collect()),
+        });
+        vcx.simulate_event(gpui::FileDropEvent::Pending { position });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("media-drop-indicator").unwrap().contains(&position));
+        vcx.simulate_event(gpui::FileDropEvent::Submit { position });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("media-drop-indicator").is_none());
+        assert!(vcx.debug_bounds("apply-import").is_some(), "review missing, waiting files: {:?}",state.lock().imports);
+        vcx.simulate_keystrokes("escape");
 
         // 8. Render Live Transcribe in ASR-only mode, Diarization strip + TTS ON pill, and floating Toast
         app_view.update(vcx, |app, cx| {

@@ -81,6 +81,7 @@ pub struct UiAnimator {
     pub page_enter: Tween,
     pub settings_enter: Tween,
     pub popup_enter: Tween,
+    pub hub_position: Tween,
     pub tab_enter: Tween,
 }
 
@@ -94,6 +95,7 @@ impl Default for UiAnimator {
             page_enter: Tween::settled(1.0),
             settings_enter: Tween::settled(1.0),
             popup_enter: Tween::settled(1.0),
+            hub_position: Tween::settled(0.0),
             tab_enter: Tween::settled(1.0),
         }
     }
@@ -108,6 +110,7 @@ impl UiAnimator {
             || self.page_enter.is_running()
             || self.settings_enter.is_running()
             || self.popup_enter.is_running()
+            || self.hub_position.is_running()
             || self.tab_enter.is_running()
     }
 
