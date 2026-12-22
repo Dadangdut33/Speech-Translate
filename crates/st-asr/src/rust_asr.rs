@@ -66,7 +66,7 @@ pub async fn recognize(
         .map_err(|_| fail("Speech runtime unavailable"))?;
     if req.translate_to_english {
         return Err(fail(
-            "Select a separate translator for Rust ASR. Native Whisper translation is unavailable.",
+            "Select a separate translator for this speech engine. Native Whisper translation is unavailable.",
         ));
     }
     let root = req
@@ -75,7 +75,7 @@ pub async fn recognize(
         .ok_or_else(|| fail("Missing runtime directory"))?;
     let exe = locate(engine, root, req.runtime_mode).ok_or_else(|| {
         fail(format!(
-            "Install {} in Speech & ASR → Rust ASR",
+            "Install {} in Settings → Speech & ASR",
             engine.binary()
         ))
     })?;
@@ -209,27 +209,50 @@ fn parse(engine: RustEngine, raw: &str, offset: u64, length: u64) -> Result<AsrO
                     .unwrap_or_default(),
             );
             let mut segments = Vec::new();
+            let time = |s: &str| {
+                s.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.)
+                    .map(|v| ((v * 1000.).round() as u64).min(length))
+            };
+            // Candle prints absolute chunk headers, then cue times relative to each chunk.
+            // Its final chunk can be padded beyond the actual audio duration.
+            let (mut start, mut end) = (0, length);
             for line in raw.lines() {
                 if line.starts_with("Error running at ") {
                     return Err(fail("Candle failed to decode this segment"));
                 }
-                let Some((a, rest)) = line.split_once("s -- ") else {
-                    continue;
-                };
-                let Some((b, words)) = rest.split_once("s: ") else {
-                    continue;
-                };
-                let time = |s: &str| {
-                    s.trim()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .map(|v| ((v * 1000.).round() as u64).min(length))
-                };
-                if let (Some(a), Some(b)) = (time(a), time(b))
-                    && b > a
-                    && !words.trim().is_empty()
+                let (a, b, words) = if let Some((a, rest)) = line.split_once("s -- ")
+                    && let Some(a) = time(a)
                 {
+                    if let Some(b) = rest.strip_suffix('s').and_then(time) {
+                        (start, end) = (a, b);
+                        continue;
+                    }
+                    // Older or timestamp-disabled builds print one cue per chunk.
+                    let Some((b, words)) = rest.split_once("s: ") else {
+                        continue;
+                    };
+                    let Some(b) = time(b) else { continue };
+                    (a, b, words)
+                } else {
+                    let Some((a, rest)) = line.trim_start().split_once("s-") else {
+                        continue;
+                    };
+                    let Some(a) = time(a) else { continue };
+                    let (b, words) = if let Some(words) = rest.strip_prefix("...: ") {
+                        (end, words)
+                    } else {
+                        let Some((b, words)) = rest.split_once("s: ") else {
+                            continue;
+                        };
+                        let Some(b) = time(b) else { continue };
+                        (start.saturating_add(b).min(end), words)
+                    };
+                    (start.saturating_add(a), b, words)
+                };
+                if b > a && !words.trim().is_empty() {
                     segments.push(Segment::new(offset + a, offset + b, words.trim()));
                 }
             }
@@ -266,10 +289,24 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires ST_TRIT_BIN, ST_MOONSHINE_DIR and ST_SPEECH_WAV"]
     async fn transcribe_local_speech_with_trit() {
+        transcribe_local(RustEngine::Trit, "ST_TRIT_BIN", "ST_MOONSHINE_DIR").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ST_CANDLE_PACK, ST_WHISPER_DIR and ST_SPEECH_WAV"]
+    async fn transcribe_local_speech_with_candle() {
+        transcribe_local(
+            RustEngine::CandleWhisper,
+            "ST_CANDLE_PACK",
+            "ST_WHISPER_DIR",
+        )
+        .await;
+    }
+
+    async fn transcribe_local(engine: RustEngine, binary: &str, model: &str) {
         let path = |name| PathBuf::from(std::env::var_os(name).expect("local test asset"));
-        let root = std::env::temp_dir().join(format!("st-trit-{}", uuid::Uuid::new_v4()));
-        let engine = RustEngine::Trit;
-        st_models::rust_asr::import(engine, &root, &path("ST_TRIT_BIN")).unwrap();
+        let root = std::env::temp_dir().join(format!("st-speech-{}", uuid::Uuid::new_v4()));
+        st_models::runtimes::import_speech_file(engine, &root, &path(binary)).unwrap();
         let audio = st_audio::decode::decode_file_to_16khz_mono(&path("ST_SPEECH_WAV")).unwrap();
         let request = AsrRequest {
             source_language: "en".into(),
@@ -279,13 +316,7 @@ mod tests {
             runtime_dir: Some(root.clone()),
             runtime_mode: st_core::RuntimeResolutionMode::AppOnly,
         };
-        let result = recognize(
-            engine,
-            &path("ST_MOONSHINE_DIR"),
-            &audio.pcm_16khz,
-            &request,
-        )
-        .await;
+        let result = recognize(engine, &path(model), &audio.pcm_16khz, &request).await;
         assert_eq!(
             std::fs::read_dir(root.join("rust-asr/scratch"))
                 .unwrap()
@@ -294,9 +325,35 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let result = result.unwrap();
-        assert_eq!(result.segments[0].start_ms, 1000);
+        assert!(result.segments[0].start_ms >= request.time_offset_ms);
+        assert!(
+            result.segments.last().unwrap().end_ms
+                <= request.time_offset_ms + result.audio_duration_ms
+        );
+        if engine == RustEngine::Trit {
+            assert_eq!(result.segments[0].start_ms, request.time_offset_ms);
+        }
         assert!(!result.segments[0].text.is_empty());
     }
+    #[test]
+    fn candle_cues_use_relative_times_and_trim_padded_audio() {
+        let raw = "Using device: Cpu\n0.0s -- 30.0s\n  0.0s-0.0s: \n  1.0s-4.0s: Hello\n  4.0s-...: world\n30.0s -- 60.0s\n  0.0s-...: Again";
+        let out = parse(RustEngine::CandleWhisper, raw, 2000, 32000).unwrap();
+        let cues: Vec<_> = out
+            .segments
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+            .collect();
+        assert_eq!(
+            cues,
+            [
+                (3000, 6000, "Hello"),
+                (6000, 32000, "world"),
+                (32000, 34000, "Again")
+            ]
+        );
+    }
+
     #[test]
     fn extracts_only_speech_with_absolute_times() {
         let out = parse(
