@@ -326,6 +326,13 @@ fn render_library_hub(
                 || p.media_path
                     .as_deref()
                     .is_some_and(|m| m.to_lowercase().contains(&q))
+                || p.asr_engine.to_lowercase().contains(&q)
+                || p.translator
+                    .as_ref()
+                    .is_some_and(|name| name.to_lowercase().contains(&q))
+                || p.batch_run
+                    .as_ref()
+                    .is_some_and(|run| run.model.to_lowercase().contains(&q))
                 || p.source_lang.to_lowercase().contains(&q)
                 || p.target_lang
                     .as_deref()
@@ -2085,6 +2092,119 @@ fn project_menu(
     );
 }
 
+/// Keep the recorded processing details independent of today's Live profiles.
+fn project_facts(p: &MediaProject) -> Vec<(&'static str, String)> {
+    let run = p.batch_run.as_ref();
+    let source = run
+        .and_then(|r| r.detected_language.as_deref())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&p.source_lang)
+        .to_uppercase();
+    let mut summary = vec![p.file_ext_badge()];
+    if p.duration_ms > 0 {
+        summary.push(fmt_duration_mmss(p.duration_ms));
+    }
+    summary.push(format!(
+        "{} {}",
+        p.cue_count,
+        if p.cue_count == 1 { "cue" } else { "cues" }
+    ));
+    if let Some(r) = run.filter(|r| r.size_bytes > 0) {
+        summary.push(format!("{:.1} MB", r.size_bytes as f64 / 1_000_000.));
+    }
+    let mut facts = vec![("info", summary.join(" · "))];
+    let model = run
+        .map(|r| r.model.as_str())
+        .filter(|id| !id.is_empty())
+        .or_else(|| (!p.asr_engine.is_empty()).then_some(p.asr_engine.as_str()))
+        .or_else(|| run.map(|r| r.asr_profile.as_str()))
+        .unwrap_or_default();
+    let model = match model {
+        "" | "Imported" if p.cue_count == 0 => "Media only".to_string(),
+        "" | "Imported" => "Imported subtitles".to_string(),
+        "Editor" => "Subtitle Editor".to_string(),
+        _ => format!("ASR · {model}"),
+    };
+    facts.push(("waveform", format!("{source} · {model}")));
+    if let Some(target) = p
+        .target_lang
+        .as_deref()
+        .or_else(|| run.and_then(|r| r.target.as_deref()))
+    {
+        let method = p
+            .translator
+            .as_deref()
+            .or_else(|| run.and_then(|r| r.translator_profile.as_deref()))
+            .unwrap_or("Translation");
+        facts.push((
+            "translate",
+            format!("{source} → {} · {method}", target.to_uppercase()),
+        ));
+    } else if run.is_some() {
+        facts.push(("translate", "Transcription only".into()));
+    }
+    let mut features = vec![];
+    if p.speaker_count > 0 {
+        features.push(format!(
+            "{} {}",
+            p.speaker_count,
+            if p.speaker_count == 1 {
+                "speaker"
+            } else {
+                "speakers"
+            }
+        ));
+    }
+    if let Some(r) = run {
+        if r.vad {
+            features.push("VAD".into());
+        }
+        if r.align {
+            features.push("Word timing".into());
+        }
+        if r.max_words_per_line > 0 {
+            features.push(format!("{} words/line", r.max_words_per_line));
+        }
+    }
+    if !features.is_empty() {
+        facts.push(("sliders", features.join(" · ")));
+    }
+    if let Some(r) = run {
+        let mut processing = vec![];
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&r.finished_at) {
+            processing.push(
+                dt.with_timezone(&chrono::Local)
+                    .format("%d %b %Y %H:%M")
+                    .to_string(),
+            );
+        }
+        if !r.accelerator.is_empty() {
+            processing.push(r.accelerator.clone());
+        }
+        if r.elapsed_ms > 0 {
+            processing.push(format!("{:.1}s", r.elapsed_ms as f64 / 1000.));
+        }
+        if !processing.is_empty() {
+            facts.push(("history", processing.join(" · ")));
+        }
+        let formats = p
+            .exported_paths
+            .iter()
+            .filter_map(|path| std::path::Path::new(path).extension()?.to_str())
+            .map(str::to_uppercase)
+            .collect::<BTreeSet<_>>();
+        facts.push((
+            "export",
+            if formats.is_empty() {
+                "Hub only".into()
+            } else {
+                formats.into_iter().collect::<Vec<_>>().join(" · ")
+            },
+        ));
+    }
+    facts
+}
+
 fn project_card(
     app: &SpeechTranslateApp,
     p: &MediaProject,
@@ -2101,12 +2221,34 @@ fn project_card(
     let id = p.id.clone();
     let fav = id.clone();
     let missing = p.has_missing_files();
-    let detail = format!(
-        "{}   ·   {} cues   ·   {}",
-        p.source_lang.to_uppercase(),
-        p.cue_count,
-        fmt_duration_mmss(p.duration_ms)
-    );
+    let details_id = id.clone();
+    let compact = !grid && app.state.lock().main_win_bounds.2 < 1040.;
+    let facts = project_facts(p);
+    let facts = facts
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (icon, text))| {
+            let color = if icon == "translate" && p.target_lang.is_some() {
+                t.accent
+            } else {
+                t.text_secondary
+            };
+            with_fluent_tooltip(
+                div()
+                    .id(SharedString::from(format!("fact-{}-{idx}", p.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w(px(0.))
+                    .text_color(color)
+                    .child(fluent_icon(icon, 12., color))
+                    .child(div().min_w(px(0.)).truncate().child(text.clone())),
+                t,
+                text,
+                false,
+            )
+        })
+        .collect::<Vec<_>>();
     div()
         .id(SharedString::from(format!("project-{id}")))
         .debug_selector(|| "hub-project".into())
@@ -2118,7 +2260,8 @@ fn project_card(
         .flex()
         .gap(px(10.0))
         .text_xs()
-        .when(grid, |d| d.w(px(218.0)).flex_col())
+        .flex_shrink_0()
+        .when(grid, |d| d.w(px(242.0)).max_w_full().flex_col())
         .when(!grid, |d| d.w_full().items_center())
         .on_mouse_down(
             MouseButton::Right,
@@ -2138,7 +2281,9 @@ fn project_card(
                 .overflow_hidden()
                 .flex_shrink_0()
                 .when(grid, |d| d.h(px(110.0)))
-                .when(!grid, |d| d.w(px(58.0)).h(px(52.0)))
+                .when(!grid, |d| {
+                    d.w(px(if compact { 66. } else { 106. })).h(px(78.0))
+                })
                 .when(cover.is_none(), |d| {
                     d.child(fluent_icon(
                         if p.media_path.is_some() {
@@ -2168,14 +2313,7 @@ fn project_card(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(p.title.clone()),
                 )
-                .child(div().truncate().text_color(t.text_secondary).child(detail))
-                .when_some(p.batch_run.as_ref(), |d, run| {
-                    d.child(div().truncate().text_color(t.text_muted).child(format!(
-                        "{} · {}",
-                        run.model,
-                        p.translator.as_deref().unwrap_or("Transcription only")
-                    )))
-                })
+                .children(facts)
                 .when(!p.tags.is_empty(), |d| {
                     d.child(
                         div()
@@ -2187,60 +2325,86 @@ fn project_card(
         )
         .child(
             div()
-                .text_color(if missing {
-                    t.warning
-                } else if p.status == MediaProjectStatus::Completed {
-                    t.success
-                } else {
-                    t.text_secondary
-                })
-                .child(if missing {
-                    "Missing file"
-                } else {
-                    p.status.label()
-                }),
-        )
-        .child(
-            div()
                 .flex()
-                .items_center()
-                .gap(px(6.0))
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(8.))
+                .when(grid, |d| d.mt_auto())
+                .when(!grid, |d| d.items_end())
                 .child(
-                    fluent_btn(t, grid)
-                        .id(SharedString::from(format!("edit-{id}")))
-                        .child("Edit")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            open_project(this.state.clone(), id.clone(), cx)
-                        })),
+                    div()
+                        .text_color(if missing {
+                            t.warning
+                        } else if p.status == MediaProjectStatus::Completed {
+                            t.success
+                        } else {
+                            t.text_secondary
+                        })
+                        .child(if missing {
+                            "Missing file"
+                        } else {
+                            p.status.label()
+                        }),
                 )
-                .child(guarded_icon_btn(
-                    t,
-                    SharedString::from(format!("fav-{fav}")),
-                    "star",
-                    p.favorite,
-                    ActionGuard::ready("Toggle favorite"),
-                    cx.listener(move |this, _, _, cx| {
-                        {
-                            let mut s = this.state.lock();
-                            if let Some(mut p) =
-                                s.media_projects.iter().find(|p| p.id == fav).cloned()
-                            {
-                                p.favorite = !p.favorite;
-                                s.save_media_project(p);
-                            }
-                        }
-                        cx.notify();
-                    }),
-                ))
                 .child(
-                    fluent_btn(t, false)
-                        .id(SharedString::from(format!("more-{}", p.id)))
-                        .child("•••")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, e: &MouseDownEvent, w, cx| {
-                                project_menu(this.state.clone(), more.clone(), e.position, w, cx)
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            fluent_btn(t, grid)
+                                .id(SharedString::from(format!("edit-{id}")))
+                                .child("Edit")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    open_project(this.state.clone(), id.clone(), cx)
+                                })),
+                        )
+                        .child(guarded_icon_btn(
+                            t,
+                            SharedString::from(format!("details-{details_id}")),
+                            "info",
+                            false,
+                            ActionGuard::ready("Project details and processing settings"),
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.lock().edit_hub_project = Some(details_id.clone());
+                                cx.notify();
                             }),
+                        ))
+                        .child(guarded_icon_btn(
+                            t,
+                            SharedString::from(format!("fav-{fav}")),
+                            "star",
+                            p.favorite,
+                            ActionGuard::ready("Toggle favorite"),
+                            cx.listener(move |this, _, _, cx| {
+                                {
+                                    let mut s = this.state.lock();
+                                    if let Some(mut p) =
+                                        s.media_projects.iter().find(|p| p.id == fav).cloned()
+                                    {
+                                        p.favorite = !p.favorite;
+                                        s.save_media_project(p);
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            fluent_btn(t, false)
+                                .id(SharedString::from(format!("more-{}", p.id)))
+                                .child("•••")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                                        project_menu(
+                                            this.state.clone(),
+                                            more.clone(),
+                                            e.position,
+                                            w,
+                                            cx,
+                                        )
+                                    }),
+                                ),
                         ),
                 ),
         )
@@ -2657,10 +2821,13 @@ mod tests {
         }
         // A completed job is persisted with its settings. Re-export only needs the saved cues.
         let mut transcript = st_core::Transcript::new("Custom title", "id");
+        transcript.target_language = Some("en".into());
         let mut cue = st_core::Segment::new(0, 960, "satu dua tiga");
         cue.translated_text = Some("one two three".into());
         transcript.segments.push(cue);
         transcript.record_batch_run(st_core::BatchRun {
+            accelerator: "CUDA".into(),
+            align: true,
             asr_profile: "model-a".into(),
             translator_profile: Some("web:google".into()),
             max_words_per_line: 2,
@@ -2690,6 +2857,16 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(project.tags, ["demo"]);
+        let facts = super::project_facts(&project);
+        for expected in [
+            "ASR · Model A",
+            "ID → EN · Google",
+            "Word timing",
+            "2 words/line",
+            "CUDA",
+        ] {
+            assert!(facts.iter().any(|(_, v)| v.contains(expected)), "{facts:?}");
+        }
         let run = project.batch_run.as_ref().unwrap();
         assert_eq!(run.asr_profile, "model-a");
         assert!(!run.finished_at.is_empty());
