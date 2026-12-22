@@ -1,6 +1,14 @@
-# Local Rust speech runtimes
+# Local speech runtimes
 
-Open **Settings → Speech & ASR → Rust ASR**. Choose a model with **Use**, download its weights with **Get**, and import the matching executable. The selected model and its runtime must both be available before the profile appears in Live and Batch. Duplicate a profile to keep several configurations available.
+1. Open **Settings → Speech & ASR** and choose **Qwen3-ASR**, **Candle**, **Kyutai** or **Trit**.
+2. Select **Auto** or **App only** for managed runtimes and click **Install**. The app checks releases for this OS and processor, verifies the archive digest and registers the executable. Use **Setup Log** to follow progress. **Cancel** stops the current install.
+3. Click **Get** on the model you want and **Use** to select it. Both the model and runtime must be available for the profile to appear in Live and Batch. Duplicate a profile to keep multiple configurations.
+
+Trit and the alternate Qwen ASR CLI use upstream releases. The alternate CLI is available for Linux x64 and Apple Silicon. On Windows use the standard Qwen3-ASR runtime.
+
+The release workflow builds CPU packs for Qwen3-ASR, Candle Whisper and Kyutai on Windows x64, Linux x64 and Apple Silicon. Draft assets become available to the installer only after publication. Until a compatible release exists, **Build** compiles the helper locally after confirmation. It needs Cargo, a native compiler, several GB of free space and an internet connection. Candle Whisper and Kyutai also need Git and Python 3. Kyutai needs CMake and a C++ compiler. On Windows start the app from an x64 Visual Studio developer shell for local builds.
+
+Alternatively, use **Import** with a trusted runtime ZIP or executable. **Verify** checks the installed files, **Update** checks releases again, and removing the runtime leaves its models intact.
 
 | Runtime | Executable | Models in Speech Translate | Device selection |
 | --- | --- | --- | --- |
@@ -10,11 +18,11 @@ Open **Settings → Speech & ASR → Rust ASR**. Choose a model with **Use**, do
 | [Candle](https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8) | `st-candle-whisper` | Whisper Tiny | CPU or a CUDA / Metal build |
 | [Kyutai STT](https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs) | `st-kyutai` | Kyutai STT 1B, English and French | CPU or a CUDA / Metal build |
 
-Windows executables have the additional `.exe` suffix. Import only software you trust. Import copies the executable to `<runtimes>/rust-asr/<name>/`. Put any required supporting libraries beside it. **System** mode searches PATH and **Auto** checks the app folder first. Click **Check again** after installing a tool manually. Model downloads go to the configured Models folder. Each catalog entry has its own folder, including entries using the same checkpoint with different engines.
+Windows executables have the additional `.exe` suffix. Import only software you trust. Import copies the executable to `<runtimes>/rust-asr/<name>/`. Put any required supporting libraries beside it. **System** mode searches PATH and **Auto** checks the app folder first. Rescan the runtime list after installing a tool manually. Model downloads go to the configured Models folder. Each catalog entry has its own folder, including entries using the same checkpoint with different engines.
 
 These integrations launch a process per completed speech segment. Each invocation loads its own weights. Large checkpoints can lag behind live speech, especially with short segments. Live uses completed segments, with no interim text. Choose a separate translation provider for translation. The app passes mono 16 kHz WAV audio to the runtime locally and removes the temporary input after inference. Kyutai resamples internally and detects English or French. Most engines return one cue per segment. Candle Whisper also reports time ranges.
 
-## Install or build an executable
+## Manual builds
 
 Run the following commands from the Speech Translate checkout. The extra builds are independent of the desktop workspace. For the smallest English setup, start with Trit and Moonshine Tiny.
 

@@ -5,7 +5,10 @@
 - Dictate transcripts or translations into another app, or copy each result to the clipboard.
 - Rename speakers during live transcription and customize the floating subtitles.
 - Choose local or cloud speech engines and manage model downloads in Settings.
-- Try local Rust speech runtimes with Qwen3-ASR, Kyutai, Candle Whisper and Trit.
+- Install Qwen3-ASR, Kyutai, Candle Whisper and Trit from their own speech engine tabs.
+- Choose a system font for the app in Appearance.
+- Collapse the microphone and speaker meters into a single row.
+- See current memory and storage totals before inspecting individual chart values.
 - Check the planned speech runtime and detected hardware before recording.
 - Inspect storage categories and memory samples by hovering over their charts.
 - Find open windows in the sidebar and resume recent projects from thumbnail previews.

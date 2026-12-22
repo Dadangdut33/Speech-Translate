@@ -16,7 +16,7 @@
 - **100% Transparent Model Hub & Named Profiles**: Inspect, modify, download (resumable + SHA-256 verified), delete, or add custom local/HuggingFace/Cloud models (`user_models.json`), and switch named presets (`profiles.json`) in one click or via IPC.
 - **Multi-Model Local & Cloud ASR (Beyond Whisper)**:
   - **Local `whisper.cpp` (GGML)**: Tiny → Large-v3-Turbo, Distil-Large-v3, Q4/Q5/Q8 quantized models (CPU / Vulkan / CUDA / Metal) (`#43`, `#97`).
-  - **[Rust ASR](runtimes/README.md)** runs external Qwen ASR, Qwen3-ASR, Candle Whisper, Kyutai STT and Trit executables with local model files. Use **Settings → Speech & ASR → Rust ASR** for setup.
+  - **[Qwen3-ASR, Candle, Kyutai and Trit](runtimes/README.md)** have separate tabs in **Settings → Speech & ASR**. Install the matching runtime and download model weights independently.
   - **Local ONNX (`ort`)**: NVIDIA Parakeet TDT, Canary, Moonshine, FunASR SenseVoice, Streaming Zipformer, Silero VAD, Wav2Vec2/CTC Forced Alignment (`#38`, `#86`), Pyannote/WeSpeaker Diarization (`#72`, `#94`), Offline NLLB/Opus-MT NMT, Kokoro-82M & Piper TTS (`#65`).
   - **Cloud & Remote**: Groq, OpenAI, Deepgram, AssemblyAI, and **Custom OpenAI-Compatible URLs** (Google Colab / self-hosted WhisperX, `#79`).
 - **Expanded Translators**: Google, **DeepL (Free/Pro)** (`#74`, `#86`), **Yandex** (`#74`), LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI / Gemini / Claude / Ollama), and Offline ONNX NMT.
@@ -126,6 +126,8 @@ cargo run -p st-cli -- model list
 ```
 
 ### Local whisper.cpp setup
+
+The app uses your OS interface font by default. Choose any installed family in **Settings → Appearance → Interface font**. Segoe UI is not bundled. If the chosen font is unavailable, the app uses the system default. Subtitle styles retain their own font choices.
 
 The default desktop build uses external whisper.cpp executables. You can change or update the runtime without rebuilding the app.
 
