@@ -138,10 +138,42 @@ jobs:
             dist/*.tar.gz
             dist/*-setup.exe
 
+  speech-packs:
+    name: Package ${{ matrix.engine }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        engine: [st-qwen3-asr, st-candle-whisper, st-kyutai]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Select Ninja on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja --yes --no-progress }
+          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+      - name: Build the same CPU pack as the in-app installer
+        run: cargo run --locked -p st-models --example build_speech_pack -- ${{ matrix.engine }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.engine }}-${{ matrix.os }}
+          if-no-files-found: error
+          path: dist/runtime-*.zip
+
   draft:
     permissions:
       contents: write
-    needs: build-release
+    needs: [build-release, speech-packs]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
