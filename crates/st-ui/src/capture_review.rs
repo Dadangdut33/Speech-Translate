@@ -190,9 +190,9 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode, plan: &str) -> Div {
         .collect::<Vec<_>>()
         .join(", ");
     let mut processing = group_box(t).p(px(3.)).flex().flex_col();
-    let stream = if cfg.true_live_streaming && p.backend.engine().is_none() {
+    let stream = if cfg.true_live_streaming {
         format!(
-            "Live updates every {} ms",
+            "Preview interval · {} ms",
             cfg.streaming_interval_ms.clamp(400, 2500)
         )
     } else {

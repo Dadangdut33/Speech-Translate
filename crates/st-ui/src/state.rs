@@ -1338,8 +1338,7 @@ impl AppState {
         if let Some(h) = &self.capture_handle {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg.clone());
             h.update_streaming(
-                self.config.true_live_streaming
-                    && self.profiles.active_asr().backend.engine().is_none(),
+                self.config.true_live_streaming,
                 self.config.streaming_interval_ms,
             );
         }

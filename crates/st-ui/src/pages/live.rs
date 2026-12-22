@@ -851,8 +851,13 @@ pub fn render_transcribe_page(
                 .child(drawer_toggle_row(
                     "drw-live-stream",
                     "zap",
-                    "True Live Streaming",
-                    format!("Predicts every {stream_interval_ms} ms while speaking"),
+                    "Live output",
+                    match live_last_inf_ms {
+                        Some(ms) => {
+                            format!("Target {stream_interval_ms} ms · Last inference {ms} ms")
+                        }
+                        None => format!("Preview interval · {stream_interval_ms} ms"),
+                    },
                     true_live_on,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {

@@ -1788,7 +1788,7 @@ impl SpeechTranslateApp {
                 s.config.audio.preferred_loopback_device.clone(),
                 vad_cfg,
                 pp_cfg,
-                s.config.true_live_streaming && s.profiles.active_asr().backend.engine().is_none(),
+                s.config.true_live_streaming,
                 s.config.streaming_interval_ms,
                 s.tokio_rt.clone(),
                 asr.dropdown_label(),
@@ -1916,33 +1916,60 @@ impl SpeechTranslateApp {
                             diar_cfg.max_speakers,
                         );
                         let mut seen_reset_gen = init_reset_gen;
+                        let mut queue = std::collections::VecDeque::new();
                         loop {
-                            tokio::select! {
-                                _ = cancel.cancelled() => break,
-                                maybe_seg = seg_rx.recv() => {
-                                    let Some(first) = maybe_seg else { break };
-                                    for captured in pending_speech(first, &mut seg_rx) {
-                                        if cancel.is_cancelled() {
-                                            break;
-                                        }
-                                        let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
-                                        if cur_gen != seen_reset_gen {
-                                            diarizer.reset();
-                                            loopback_diarizer.reset();
-                                            seen_reset_gen = cur_gen;
-                                        }
-                                        if captured.is_partial {
-                                            process_live_partial(&state_worker, captured, &cancel).await;
-                                        } else {
-                                            let clusterer = if captured.input_source == Some(AudioCaptureMode::SystemLoopback) {
-                                                &mut loopback_diarizer
-                                            } else {
-                                                &mut diarizer
-                                            };
-                                            process_live_segment(&state_worker, clusterer, captured, &cancel).await;
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            if queue.is_empty() {
+                                let first = tokio::select! {
+                                    _ = cancel.cancelled() => break,
+                                    chunk = seg_rx.recv() => match chunk { Some(chunk) => chunk, None => break },
+                                };
+                                queue.extend(pending_speech(first, &mut seg_rx));
+                            }
+                            while let Ok(chunk) = seg_rx.try_recv() {
+                                enqueue_speech(&mut queue, chunk);
+                            }
+                            let Some(captured) = queue.pop_front() else {
+                                continue;
+                            };
+                            let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
+                            if cur_gen != seen_reset_gen {
+                                diarizer.reset();
+                                loopback_diarizer.reset();
+                                seen_reset_gen = cur_gen;
+                            }
+                            if captured.is_partial {
+                                let external = state_worker
+                                    .lock()
+                                    .profiles
+                                    .active_asr()
+                                    .backend
+                                    .engine()
+                                    .is_some();
+                                let prediction = process_live_partial(&state_worker, captured, &cancel);
+                                tokio::pin!(prediction);
+                                loop {
+                                    tokio::select! {
+                                        _ = cancel.cancelled() => break,
+                                        _ = &mut prediction => break,
+                                        Some(chunk) = seg_rx.recv(), if external => {
+                                            let completed = !chunk.is_partial;
+                                            enqueue_speech(&mut queue, chunk);
+                                            // External helpers load weights per invocation. Drop the preview
+                                            // (kill_on_drop) instead of delaying a finalized utterance.
+                                            if completed { break; }
                                         }
                                     }
                                 }
+                            } else {
+                                let clusterer = if captured.input_source == Some(AudioCaptureMode::SystemLoopback) {
+                                    &mut loopback_diarizer
+                                } else {
+                                    &mut diarizer
+                                };
+                                process_live_segment(&state_worker, clusterer, captured, &cancel).await;
                             }
                         }
                         let mut s = state_worker.lock();
@@ -2832,23 +2859,41 @@ pub fn build_translator_config_from_profile(
     cfg
 }
 
+pub(crate) fn enqueue_speech(
+    queue: &mut std::collections::VecDeque<st_audio::CapturedSegment>,
+    chunk: st_audio::CapturedSegment,
+) {
+    // Only the tail can contain previews. Preserve finalized order, and both input lanes.
+    for i in (0..queue.len()).rev() {
+        if !queue[i].is_partial {
+            break;
+        }
+        if queue[i].input_source == chunk.input_source {
+            queue.remove(i);
+            break;
+        }
+    }
+    if chunk.is_partial {
+        queue.push_back(chunk);
+    } else {
+        let pos = queue
+            .iter()
+            .rposition(|c| !c.is_partial)
+            .map_or(0, |i| i + 1);
+        queue.insert(pos, chunk);
+    }
+}
+
 /// Keep all finalized utterances and only the newest pending prediction per input.
 pub(crate) fn pending_speech(
     first: st_audio::CapturedSegment,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<st_audio::CapturedSegment>,
 ) -> impl Iterator<Item = st_audio::CapturedSegment> + use<> {
-    let mut ready = Vec::new();
-    let mut latest = [None, None];
+    let mut queue = std::collections::VecDeque::new();
     for chunk in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
-        let slot = usize::from(chunk.input_source == Some(AudioCaptureMode::SystemLoopback));
-        if chunk.is_partial {
-            latest[slot] = Some(chunk);
-        } else {
-            latest[slot] = None;
-            ready.push(chunk);
-        }
+        enqueue_speech(&mut queue, chunk);
     }
-    ready.into_iter().chain(latest.into_iter().flatten())
+    queue.into_iter()
 }
 
 /// Runs a fast rolling hypothesis transcription on an in-progress utterance BEFORE silence ends it,
@@ -2874,7 +2919,8 @@ async fn process_live_partial(
         rt_mode,
     ) = {
         let mut s = state.lock();
-        if cancel.is_cancelled() || !s.is_recording || s.is_paused || !s.config.true_live_streaming || s.profiles.active_asr().backend.engine().is_some() {
+        if cancel.is_cancelled() || !s.is_recording || s.is_paused || !s.config.true_live_streaming
+        {
             return;
         }
         let mut asr_prof = s.profiles.active_asr().clone();
@@ -2968,7 +3014,12 @@ async fn process_live_partial(
         }
         let text = combined.join(" ");
         let mut s = state.lock();
-        if cancel.is_cancelled() || !s.is_recording || s.is_paused {
+        if cancel.is_cancelled()
+            || !s.is_recording
+            || s.is_paused
+            || !s.config.true_live_streaming
+            || s.profiles.active_asr().model_id != spec.id
+        {
             return;
         }
         s.live_last_inference_ms = Some(out.inference_ms);
