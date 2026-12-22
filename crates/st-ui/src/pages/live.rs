@@ -269,6 +269,11 @@ pub fn render_transcribe_page(
 
     // ---- Action Guards ----
     let [mic_guard, spk_guard, both_guard] = capture_guards;
+    let run_guard = match capture_mode {
+        AudioCaptureMode::Microphone => mic_guard,
+        AudioCaptureMode::SystemLoopback => spk_guard,
+        AudioCaptureMode::Both => both_guard,
+    };
 
     let clear_guard = ActionGuard::check(
         !segments.is_empty() || partial_text.is_some(),
@@ -998,19 +1003,34 @@ pub fn render_transcribe_page(
                 .child(div().flex().items_center().flex_shrink_0().bg(t.bg_input).rounded(px(7.))
                     .border_1().border_color(t.border_subtle).p(px(2.)).gap(px(2.))
                     .children([
-                        ("tb-mic","mic","Mic",AudioCaptureMode::Microphone,mic_guard),
-                        ("tb-spk","speaker","Speaker",AudioCaptureMode::SystemLoopback,spk_guard),
-                        ("tb-both","mic-speaker","Both",AudioCaptureMode::Both,both_guard),
-                    ].into_iter().map(|(id,icon,label,mode,guard)| {
-                        let active=is_recording && capture_mode==mode;
+                        ("tb-mic","mic","Mic",AudioCaptureMode::Microphone),
+                        ("tb-spk","speaker","Speaker",AudioCaptureMode::SystemLoopback),
+                        ("tb-both","mic-speaker","Both",AudioCaptureMode::Both),
+                    ].into_iter().map(|(id,icon,label,mode)| {
+                        let active = capture_mode == mode;
+                        let guard = ActionGuard::check(!is_recording || active,
+                            format!("Select {label} as the input, then press Start"),
+                            "Stop transcription before changing inputs");
                         let color=if active {t.accent_text} else if guard.enabled {t.text_primary} else {t.text_muted};
-                        guarded_btn(t,id,active,guard,cx.listener(move |a,_,_,cx|a.request_capture(mode,cx)))
+                        guarded_btn(t,id,active,guard,cx.listener(move |a,_,_,cx| {
+                            let mut s = a.state.lock();
+                            if s.is_recording {return;}
+                            s.config.capture_mode = mode;
+                            s.mark_save_dirty();
+                            s.notify_ui();
+                            drop(s);
+                            cx.notify();
+                        }))
+                            .debug_selector(move || id.into())
                             .h(px(28.)).px(px(8.)).gap(px(5.)).border_0()
                             .when(!active,|el|el.bg(gpui::transparent_black()))
-                            .child(fluent_icon(if active {"stop"} else {icon},15.,color))
-                            .child(if active && mode == AudioCaptureMode::Both {"Stop both"} else if active {"Stop"} else {label})
+                            .child(fluent_icon(icon,15.,color))
+                            .child(label)
                     })))
-                .child(crate::dictation::controls(t,&app.state,false))
+                .child(guarded_btn(t,"tb-run",true,run_guard,
+                    cx.listener(move |a,_,_,cx|a.request_capture(capture_mode,cx)))
+                    .gap(px(5.)).child(fluent_icon(if is_recording {"stop"} else {"play"},15.,t.accent_text))
+                    .child(if is_recording {"Stop"} else {"Start"}))
                 .child(guarded_icon_btn(
                     t,
                     "tb-pause",
@@ -1029,6 +1049,7 @@ pub fn render_transcribe_page(
                         this.toggle_live_pause(cx);
                     }),
                 ))
+                .child(crate::dictation::controls(t,&app.state,false))
                 .child(guarded_icon_btn(
                     t,
                     "tb-overlay",

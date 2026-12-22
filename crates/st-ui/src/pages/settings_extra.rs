@@ -1533,12 +1533,13 @@ pub fn render_overlay_toolbar_settings(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (items, editing_id, modal_tab) = {
+    let (items, editing_id, modal_tab, capture_mode) = {
         let s = app.state.lock();
         (
             s.overlay_toolbar.clone(),
             s.editing_toolbar_item_id.clone(),
             s.editing_toolbar_modal_tab,
+            s.config.capture_mode,
         )
     };
 
@@ -1603,7 +1604,19 @@ pub fn render_overlay_toolbar_settings(
                 }
                 _ => {
                     let is_primary = matches!(it.action, OverlayToolbarAction::RunTask);
-                    let is_mode_sel = matches!(it.action, OverlayToolbarAction::RecordMic);
+                    let is_mode_sel = matches!(
+                        (&it.action, capture_mode),
+                        (
+                            OverlayToolbarAction::RecordMic,
+                            st_core::AudioCaptureMode::Microphone
+                        ) | (
+                            OverlayToolbarAction::RecordSpeaker,
+                            st_core::AudioCaptureMode::SystemLoopback
+                        ) | (
+                            OverlayToolbarAction::RecordBoth,
+                            st_core::AudioCaptureMode::Both
+                        )
+                    );
                     let bg = if !it.bg_color_hex.is_empty() {
                         parse_hex_color(&it.bg_color_hex, t.bg_control)
                     } else if is_primary || is_mode_sel {

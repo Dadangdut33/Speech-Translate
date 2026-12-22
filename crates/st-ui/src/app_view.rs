@@ -36,11 +36,7 @@ use tokio_util::sync::CancellationToken;
 /// - Live 1-second worker RAM/CPU telemetry & auto-unload tick
 /// - ShareX-style Custom Task executor & multi-pack Hallucination Filtering
 pub struct SpeechTranslateApp {
-    pub pending_capture: Option<AudioCaptureMode>,
-    pub(crate) capture_focus: FocusHandle,
     pub(crate) recorder_focus: FocusHandle,
-    pub(crate) capture_scroll: ScrollHandle,
-    pub(crate) skip_capture_review: bool,
     pub state: Arc<Mutex<AppState>>,
     pub active_page: NavPage,
     pub nav_collapsed: bool,
@@ -449,12 +445,25 @@ impl SpeechTranslateApp {
                                         UiEvent::Refresh => {}
                                         UiEvent::CopyDictation(ticket, text) => this.copy_dictation(ticket,text,cx),
                                         UiEvent::CapturePressed(mode) => this.request_capture(mode, cx),
-                                        UiEvent::RecordToggle => this.toggle_live_recording(cx),
+                                        UiEvent::CaptureConfirmed(mode, skip) => {
+                                            let mut s = this.state.lock();
+                                            if s.is_recording { continue; }
+                                            if let Some(reason) = s.capture_readiness_reason(mode) {
+                                                s.set_notice(InfoSeverity::Error, reason);
+                                                continue;
+                                            }
+                                            s.config.capture_mode = mode;
+                                            if skip { s.config.confirm_transcription = false; }
+                                            s.mark_save_dirty();
+                                            drop(s);
+                                            this.toggle_live_recording(cx);
+                                        }
+                                        UiEvent::RecordToggle => this.request_current_capture(cx),
                                         UiEvent::RecordPauseToggle => this.toggle_live_pause(cx),
                                         UiEvent::ToggleMonitor => this.toggle_audio_monitor(cx),
                                         UiEvent::RecordStart => {
                                             if !this.state.lock().is_recording {
-                                                this.toggle_live_recording(cx);
+                                                this.request_current_capture(cx);
                                             }
                                         }
                                         UiEvent::RecordStop => {
@@ -669,11 +678,7 @@ impl SpeechTranslateApp {
         }
 
         let app = Self {
-            pending_capture: None,
-            capture_focus: cx.focus_handle(),
             recorder_focus: cx.focus_handle(),
-            capture_scroll: ScrollHandle::new(),
-            skip_capture_review: false,
             state,
             active_page: NavPage::Transcribe,
             nav_collapsed: true,
@@ -1342,7 +1347,7 @@ impl SpeechTranslateApp {
             SubtitleOverlayWindow::open(self.state.clone(), mode, cx);
         }
         if task.override_capture && !self.state.lock().is_recording {
-            self.toggle_live_recording(cx);
+            self.request_current_capture(cx);
         }
         if task.after_workflow.override_enabled {
             if task.after_workflow.copy_original {
@@ -1402,14 +1407,12 @@ impl SpeechTranslateApp {
                 }
                 CustomTaskStep::StartMicCapture => {
                     if !self.state.lock().is_recording {
-                        self.state.lock().config.capture_mode = AudioCaptureMode::Microphone;
-                        self.toggle_live_recording(cx);
+                        self.request_capture(AudioCaptureMode::Microphone, cx);
                     }
                 }
                 CustomTaskStep::StartSpeakerCapture => {
                     if !self.state.lock().is_recording {
-                        self.state.lock().config.capture_mode = AudioCaptureMode::SystemLoopback;
-                        self.toggle_live_recording(cx);
+                        self.request_capture(AudioCaptureMode::SystemLoopback, cx);
                     }
                 }
                 CustomTaskStep::StopCapture => {
@@ -1541,7 +1544,7 @@ impl SpeechTranslateApp {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
-            HotkeyAction::ToggleRecord => self.toggle_live_recording(cx),
+            HotkeyAction::ToggleRecord => self.request_current_capture(cx),
             HotkeyAction::ToggleOverlay => {
                 let _ = self.state.lock().ui_tx.send(UiEvent::ToggleOverlay);
             }
@@ -1680,19 +1683,20 @@ impl SpeechTranslateApp {
         cx.notify();
     }
 
+    fn request_current_capture(&mut self, cx: &mut Context<Self>) {
+        let mode = self.state.lock().config.capture_mode;
+        self.request_capture(mode, cx);
+    }
+
     pub fn request_capture(&mut self, mode: AudioCaptureMode, cx: &mut Context<Self>) {
         {
             let mut s = self.state.lock();
-            if self.pending_capture.is_some() || (s.is_recording && s.config.capture_mode != mode) {
+            if s.is_recording && s.config.capture_mode != mode {
                 return;
             }
             if !s.is_recording && s.config.confirm_transcription {
-                self.pending_capture = Some(mode);
-                self.skip_capture_review = false;
-                self.capture_scroll.set_offset(point(px(0.), px(0.)));
-                let _ = s.ui_tx.send(UiEvent::ShowMainWindow);
                 drop(s);
-                cx.notify();
+                crate::capture_review::CaptureReviewWindow::open(self.state.clone(), mode, cx);
                 return;
             }
             s.config.capture_mode = mode;
@@ -1701,7 +1705,6 @@ impl SpeechTranslateApp {
     }
 
     pub fn toggle_live_recording(&mut self, cx: &mut Context<Self>) {
-        self.pending_capture = None;
         let already_recording = self.state.lock().is_recording;
         if already_recording {
             let mut s = self.state.lock();
@@ -2172,12 +2175,6 @@ impl Render for SpeechTranslateApp {
             }
         }
         let review = pages::batch::review_modal(self, t, cx);
-        let capture_review = self.pending_capture.map(|mode| {
-            if !self.capture_focus.is_focused(window) {
-                window.focus(&self.capture_focus, cx);
-            }
-            self.capture_review(t, mode, window, cx).into_any_element()
-        });
         let is_settings = self.active_page == NavPage::Settings;
         let show_top_pill = self.active_page.top_slot_index().is_some();
 
@@ -2734,7 +2731,6 @@ impl Render for SpeechTranslateApp {
                         ),
                 )
             })
-            .when_some(capture_review, |d, card| d.child(card))
     }
 }
 

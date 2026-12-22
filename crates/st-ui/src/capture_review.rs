@@ -1,6 +1,11 @@
-use crate::{SpeechTranslateApp, fluent::*, state::AppState};
+use crate::{
+    fluent::*,
+    state::{AppState, InfoSeverity, UiEvent},
+};
 use gpui::{prelude::FluentBuilder, *};
+use parking_lot::Mutex;
 use st_core::{AsrBackendTab, AudioCaptureMode as Mode};
+use std::sync::Arc;
 
 fn row(t: FluentTheme, icon: &'static str, title: &'static str, value: String) -> Div {
     div()
@@ -190,32 +195,119 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode) -> Div {
     body
 }
 
-impl SpeechTranslateApp {
-    fn confirm_capture(&mut self, cx: &mut Context<Self>) {
-        let Some(mode) = self.pending_capture else {
-            return;
-        };
-        {
-            let mut s = self.state.lock();
-            if s.is_recording || s.capture_readiness_reason(mode).is_some() {
-                return;
+pub(crate) struct CaptureReviewWindow {
+    state: Arc<Mutex<AppState>>,
+    mode: Mode,
+    capture_focus: FocusHandle,
+    capture_scroll: ScrollHandle,
+    skip_capture_review: bool,
+}
+
+impl CaptureReviewWindow {
+    pub(crate) fn open(state: Arc<Mutex<AppState>>, mode: Mode, cx: &mut App) {
+        cx.defer(move |cx| {
+            let existing = state.lock().capture_review_win;
+            if let Some(handle) = existing {
+                if handle
+                    .update(cx, |_, win, _| {
+                        win.activate_window();
+                        crate::platform::focus_window_async(win);
+                    })
+                    .is_ok()
+                {
+                    return;
+                }
+                state.lock().capture_review_win = None;
             }
-            s.config.capture_mode = mode;
-            if self.skip_capture_review {
-                s.config.confirm_transcription = false;
+            {
+                let mut s = state.lock();
+                if s.opening_capture_review || s.is_recording {
+                    return;
+                }
+                s.opening_capture_review = true;
             }
-            s.mark_save_dirty();
-        }
-        self.toggle_live_recording(cx);
+            let st = state.clone();
+            let bounds = Bounds::centered(None, size(px(584.), px(572.)), cx);
+            let result = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(520.), px(300.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Review transcription".into()),
+                        ..Default::default()
+                    }),
+                    show: true,
+                    focus: true,
+                    ..Default::default()
+                },
+                move |win, cx| {
+                    let handle = win.window_handle();
+                    let floating = {
+                        let mut s = st.lock();
+                        s.capture_review_win = Some(handle);
+                        s.quick_control_win.is_some() || s.any_toolbar_open()
+                    };
+                    if floating {
+                        crate::platform::apply_overlay_window_flags(win, true, false);
+                    }
+                    cx.new(|cx| {
+                        let cleanup = st.clone();
+                        cx.on_release(move |_, _| {
+                            let mut s = cleanup.lock();
+                            if s.capture_review_win == Some(handle) {
+                                s.capture_review_win = None;
+                            }
+                        })
+                        .detach();
+                        let capture_focus = cx.focus_handle();
+                        win.focus(&capture_focus, cx);
+                        Self {
+                            state: st,
+                            mode,
+                            capture_focus,
+                            capture_scroll: ScrollHandle::new(),
+                            skip_capture_review: false,
+                        }
+                    })
+                },
+            );
+            cx.spawn(async move |_| {
+                let opened = result.await;
+                let mut s = state.lock();
+                s.opening_capture_review = false;
+                if let Err(err) = opened {
+                    s.set_notice(
+                        InfoSeverity::Error,
+                        format!("Could not open transcription review · {err}"),
+                    );
+                    s.notify_ui();
+                }
+            })
+            .detach();
+        });
     }
 
-    pub(crate) fn capture_review(
-        &self,
-        t: FluentTheme,
-        mode: Mode,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn confirm_capture(&self, win: &mut Window, cx: &mut Context<Self>) {
+        {
+            let s = self.state.lock();
+            if s.is_recording || s.capture_readiness_reason(self.mode).is_some() {
+                drop(s);
+                cx.notify();
+                return;
+            }
+            let _ = s.ui_tx.send(UiEvent::CaptureConfirmed(
+                self.mode,
+                self.skip_capture_review,
+            ));
+        }
+        win.remove_window();
+    }
+}
+
+impl Render for CaptureReviewWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::from_mode(self.state.lock().config.theme);
+        let mode = self.mode;
         let (body, reason) = {
             let s = self.state.lock();
             (details(&s, t, mode), s.capture_readiness_reason(mode))
@@ -236,31 +328,30 @@ impl SpeechTranslateApp {
                 },
             ),
         };
-        let h = f32::from(window.viewport_size().height);
         div()
             .id("capture-review")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(rgba(0x00000088))
-            .flex()
-            .items_center()
-            .justify_center()
+            .size_full()
+            .bg(t.bg_popup)
+            .text_color(t.text_primary)
+            .on_mouse_move(|ev, win, _| {
+                handle_scrollbar_drag_move(ev, win);
+            })
+            .on_mouse_up(MouseButton::Left, |_, _, _| {
+                end_scrollbar_drag();
+            })
             .text_xs()
             .track_focus(&self.capture_focus)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                cx.stop_propagation();
-                if e.keystroke.key.eq_ignore_ascii_case("escape") {
-                    this.pending_capture = None;
-                    cx.notify();
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, win, cx| {
+                match e.keystroke.key.as_str() {
+                    "escape" => win.remove_window(),
+                    "enter" => this.confirm_capture(win, cx),
+                    _ => return,
                 }
+                cx.stop_propagation();
             }))
             .child(
                 div()
-                    .w(px(554.))
-                    .max_w(relative(0.94))
-                    .rounded(px(12.))
-                    .shadow_lg()
+                    .size_full()
                     .bg(t.bg_popup)
                     .border_1()
                     .border_color(t.border_control)
@@ -303,7 +394,8 @@ impl SpeechTranslateApp {
                     .child(
                         div()
                             .relative()
-                            .max_h(px((h - 200.).max(100.)))
+                            .flex_1()
+                            .min_h(px(0.))
                             .flex()
                             .flex_col()
                             .child(
@@ -350,10 +442,7 @@ impl SpeechTranslateApp {
                                 fluent_btn(t, false)
                                     .id("capture-cancel")
                                     .child("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_capture = None;
-                                        cx.notify();
-                                    })),
+                                    .on_click(|_, win, _| win.remove_window()),
                             )
                             .child(
                                 guarded_btn(
@@ -361,7 +450,7 @@ impl SpeechTranslateApp {
                                     "capture-start",
                                     true,
                                     guard,
-                                    cx.listener(|this, _, _, cx| this.confirm_capture(cx)),
+                                    cx.listener(|this, _, win, cx| this.confirm_capture(win, cx)),
                                 )
                                 .child(fluent_icon("play", 14., t.accent_text))
                                 .child("Start transcription"),

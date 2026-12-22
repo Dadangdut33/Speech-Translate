@@ -143,6 +143,16 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         vcx.refresh().expect("render filter assignments");
         state.lock().filter_profiles_tab = false;
 
+        app_view.update(vcx, |app, cx| app.navigate_to_page(NavPage::Transcribe, cx));
+        vcx.refresh().unwrap();
+        let both = vcx.debug_bounds("tb-both").unwrap().center();
+        vcx.simulate_click(both, Default::default());
+        assert_eq!(
+            state.lock().config.capture_mode,
+            st_core::AudioCaptureMode::Both
+        );
+        assert!(state.lock().capture_review_win.is_none());
+        assert!(!state.lock().is_recording);
         let previous_mode = state.lock().config.capture_mode;
         for mode in [
             st_core::AudioCaptureMode::Both,
@@ -153,12 +163,18 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 app.navigate_to_page(NavPage::Transcribe, cx);
                 app.state.lock().config.confirm_transcription = true;
                 app.request_capture(mode, cx);
-                assert_eq!(app.pending_capture, Some(mode));
             });
-            vcx.refresh().expect("render transcription review");
-            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+            let handle = state
+                .lock()
+                .capture_review_win
+                .expect("separate review window");
+            let mut review = gpui::VisualTestContext::from_window(handle, vcx);
+            review.refresh().expect("render transcription review");
+            review.simulate_keystrokes("escape");
+            vcx.run_until_parked();
             app_view.update(vcx, |app, _| {
-                assert!(app.pending_capture.is_none());
+                assert!(state.lock().capture_review_win.is_none());
                 let s = app.state.lock();
                 assert!(!s.is_recording);
                 assert_eq!(s.config.capture_mode, previous_mode);
@@ -440,9 +456,9 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
 
     // Verify auto-compact toolbar width hysteresis
     assert!(auto_compact_for_width(500.0, false));
-    assert!(auto_compact_for_width(680.0, true));
-    assert!(!auto_compact_for_width(700.0, true));
-    assert!(!auto_compact_for_width(670.0, false));
+    assert!(auto_compact_for_width(750.0, true));
+    assert!(!auto_compact_for_width(780.0, true));
+    assert!(!auto_compact_for_width(750.0, false));
 
     // Verify independent overlay settings per mode (Combined / Separate Source / Separate Translated)
     {

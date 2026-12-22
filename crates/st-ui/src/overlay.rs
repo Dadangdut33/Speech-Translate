@@ -19,10 +19,10 @@ use st_core::{
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const TOOLBAR_WIDTH_COMPACT_LOGICAL: f32 = 508.0;
-const TOOLBAR_WIDTH_WIDE_LOGICAL: f32 = 696.0;
-const TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL: f32 = 664.0;
-const TOOLBAR_AUTO_COMPACT_EXIT_LOGICAL: f32 = 696.0;
+const TOOLBAR_WIDTH_COMPACT_LOGICAL: f32 = 544.0;
+const TOOLBAR_WIDTH_WIDE_LOGICAL: f32 = 768.0;
+const TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL: f32 = TOOLBAR_WIDTH_WIDE_LOGICAL - 32.;
+const TOOLBAR_AUTO_COMPACT_EXIT_LOGICAL: f32 = TOOLBAR_WIDTH_WIDE_LOGICAL;
 const TOOLBAR_HEIGHT_LOGICAL: f32 = 78.0;
 const TOOLBAR_GAP_LOGICAL: f32 = 6.0;
 
@@ -1017,17 +1017,18 @@ impl OverlayToolbarWindow {
                 let s = self.state.lock();
                 let _ = s.ui_tx.send(UiEvent::CapturePressed(s.config.capture_mode));
             }
-            OverlayToolbarAction::RecordMic => {
+            mode @ (OverlayToolbarAction::RecordMic
+            | OverlayToolbarAction::RecordSpeaker
+            | OverlayToolbarAction::RecordBoth) => {
                 let mut s = self.state.lock();
                 if s.is_recording { return; }
-                s.config.capture_mode = AudioCaptureMode::Microphone;
-                s.save_all();
-            }
-            OverlayToolbarAction::RecordSpeaker => {
-                let mut s = self.state.lock();
-                if s.is_recording { return; }
-                s.config.capture_mode = AudioCaptureMode::SystemLoopback;
-                s.save_all();
+                s.config.capture_mode = match mode {
+                    OverlayToolbarAction::RecordMic => AudioCaptureMode::Microphone,
+                    OverlayToolbarAction::RecordSpeaker => AudioCaptureMode::SystemLoopback,
+                    _ => AudioCaptureMode::Both,
+                };
+                s.mark_save_dirty();
+                s.notify_ui();
             }
             OverlayToolbarAction::ToggleSubtitleStyle => {
                 let mut s = self.state.lock();
@@ -1244,11 +1245,13 @@ impl Render for OverlayToolbarWindow {
             })
             .collect();
 
-        // Mode selector capsule groups RecordMic + RecordSpeaker strictly!
+        // Mode selector capsule groups all capture inputs
         let is_mode_selector = |it: &OverlayToolbarItem| {
             matches!(
                 it.action,
-                OverlayToolbarAction::RecordMic | OverlayToolbarAction::RecordSpeaker
+                OverlayToolbarAction::RecordMic
+                    | OverlayToolbarAction::RecordSpeaker
+                    | OverlayToolbarAction::RecordBoth
             )
         };
 
@@ -1291,7 +1294,7 @@ impl Render for OverlayToolbarWindow {
             let mut idx = 0usize;
             while idx < row_items.len() {
                 let it = row_items[idx];
-                // Group RecordMic & RecordSpeaker into the sleek mode-selector capsule (icon-only in compact, labeled in non-compact)
+                // Group all inputs into the sleek mode-selector capsule (icon-only in compact, labeled in non-compact)
                 if row_num == 1 && is_mode_selector(it) {
                     let mut group_end = idx;
                     while group_end < row_items.len() && is_mode_selector(row_items[group_end]) {
@@ -1312,6 +1315,9 @@ impl Render for OverlayToolbarWindow {
                                 OverlayToolbarAction::RecordMic => {
                                     capture_mode == AudioCaptureMode::Microphone
                                 }
+                                OverlayToolbarAction::RecordBoth => {
+                                    capture_mode == AudioCaptureMode::Both
+                                }
                                 OverlayToolbarAction::RecordSpeaker => {
                                     capture_mode == AudioCaptureMode::SystemLoopback
                                 }
@@ -1331,9 +1337,13 @@ impl Render for OverlayToolbarWindow {
                             let short_lbl: String = match &g.action {
                                 OverlayToolbarAction::RecordMic => "Mic".into(),
                                 OverlayToolbarAction::RecordSpeaker => "Speaker".into(),
+                                OverlayToolbarAction::RecordBoth => "Both".into(),
                                 _ => g.label.clone(),
                             };
                             let tip: String = match &g.action {
+                                OverlayToolbarAction::RecordBoth => {
+                                    "Select microphone and system audio, then press Start".into()
+                                }
                                 OverlayToolbarAction::RecordMic => {
                                     "Select Microphone capture mode (use Start button to begin)"
                                         .into()
@@ -1550,6 +1560,9 @@ impl Render for OverlayToolbarWindow {
                             OverlayToolbarAction::RunTask => true,
                             OverlayToolbarAction::RecordMic => {
                                 capture_mode == AudioCaptureMode::Microphone
+                            }
+                            OverlayToolbarAction::RecordBoth => {
+                                capture_mode == AudioCaptureMode::Both
                             }
                             OverlayToolbarAction::RecordSpeaker => {
                                 capture_mode == AudioCaptureMode::SystemLoopback

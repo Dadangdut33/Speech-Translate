@@ -568,13 +568,41 @@ impl AppDatabase {
                 items.push(it);
             }
         }
+        drop(stmt);
+        // Migrate old default mode selectors once. A later removal is intentional.
+        let add_both: bool = self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM kv_settings WHERE key = 'overlay_both_v1')",
+            [],
+            |row| row.get(0),
+        )?;
         if items.is_empty() {
-            let defaults = OverlayToolbarItem::default_toolbar();
-            self.save_overlay_toolbar(&defaults)?;
-            return Ok(defaults);
+            items = OverlayToolbarItem::default_toolbar();
+            migrated = true;
+        } else if add_both
+            && items
+                .iter()
+                .any(|i| i.id == "tb-mic" && i.action == OverlayToolbarAction::RecordMic)
+            && !items
+                .iter()
+                .any(|i| i.action == OverlayToolbarAction::RecordBoth || i.id == "tb-both")
+            && let Some(idx) = items
+                .iter()
+                .position(|i| i.id == "tb-spk" && i.action == OverlayToolbarAction::RecordSpeaker)
+            && let Some(mut both) = OverlayToolbarItem::default_toolbar()
+                .into_iter()
+                .find(|i| i.action == OverlayToolbarAction::RecordBoth)
+        {
+            both.row = items[idx].row;
+            both.enabled = items[idx].enabled;
+            both.show_text = items[idx].show_text;
+            items.insert(idx + 1, both);
+            migrated = true;
         }
         if migrated {
-            let _ = self.save_overlay_toolbar(&items);
+            self.save_overlay_toolbar(&items)?;
+        }
+        if add_both {
+            self.conn.execute("INSERT OR IGNORE INTO kv_settings (key, value_json, updated_at) VALUES ('overlay_both_v1', 'true', CURRENT_TIMESTAMP)", [])?;
         }
         Ok(items)
     }
@@ -632,6 +660,30 @@ impl AppDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_toolbar_keeps_custom_rows_and_respects_later_removal() {
+        let db = AppDatabase::open_in_memory().unwrap();
+        let mut legacy = OverlayToolbarItem::default_toolbar();
+        legacy.retain(|i| i.action != OverlayToolbarAction::RecordBoth);
+        legacy.iter_mut().find(|i| i.id == "tb-spk").unwrap().row = 3;
+        db.save_overlay_toolbar(&legacy).unwrap();
+        let upgraded = db.load_or_seed_overlay_toolbar().unwrap();
+        assert_eq!(upgraded.len(), legacy.len() + 1);
+        assert_eq!(
+            upgraded
+                .iter()
+                .find(|i| i.action == OverlayToolbarAction::RecordBoth)
+                .unwrap()
+                .row,
+            3
+        );
+        db.save_overlay_toolbar(&legacy).unwrap();
+        assert_eq!(
+            db.load_or_seed_overlay_toolbar().unwrap().len(),
+            legacy.len()
+        );
+    }
 
     #[test]
     fn sqlite_roundtrips_history_packs_toolbar_and_tasks() {
