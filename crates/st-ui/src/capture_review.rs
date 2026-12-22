@@ -251,6 +251,7 @@ impl CaptureReviewWindow {
                         crate::platform::apply_overlay_window_flags(win, true, false);
                     }
                     cx.new(|cx| {
+                        crate::platform::guard_window_input(win, cx);
                         let cleanup = st.clone();
                         cx.on_release(move |_, _| {
                             let mut s = cleanup.lock();

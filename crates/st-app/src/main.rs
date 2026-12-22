@@ -223,7 +223,10 @@ fn main() -> anyhow::Result<()> {
                             }
                         });
                         state_for_win.lock().main_window_handle = Some(window.window_handle());
-                        cx.new(|cx| SpeechTranslateApp::new(state_for_win, cx))
+                        cx.new(|cx| {
+                            st_ui::platform::guard_window_input(window, cx);
+                            SpeechTranslateApp::new(state_for_win, cx)
+                        })
                     },
                 );
                 match res.await {

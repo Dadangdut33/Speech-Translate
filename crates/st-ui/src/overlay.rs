@@ -197,7 +197,6 @@ impl SubtitleOverlayWindow {
         };
         for h in handles.into_iter().flatten() {
             let _ = h.update(cx, |_, win, _| {
-                hide_window_to_tray(win);
                 win.remove_window();
             });
         }
@@ -220,7 +219,6 @@ impl SubtitleOverlayWindow {
         };
         for h in handles.into_iter().flatten() {
             let _ = h.update(cx, |_, win, _| {
-                hide_window_to_tray(win);
                 win.remove_window();
             });
         }
@@ -280,10 +278,14 @@ impl SubtitleOverlayWindow {
             apply_overlay_window_flags(window, always_on_top, click_through);
 
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&state_clone);
                 cx.on_release(move |_: &mut SubtitleOverlayWindow, cx| {
                     let (tb_own, ctx_opt) = {
                         let mut s = st_drop.lock();
+                        if slot.overlay_handle(&s).is_some_and(|current| current != handle) {
+                            return;
+                        }
                         slot.set_overlay_handle(&mut s, None);
                         let tb = slot.take_toolbar_handle(&mut s);
                         let no_overlays_left = s.combined_overlay_win.is_none()
@@ -298,13 +300,11 @@ impl SubtitleOverlayWindow {
                     };
                     if let Some(tb) = tb_own {
                         let _ = tb.update(cx, |_, win, _| {
-                            hide_window_to_tray(win);
                             win.remove_window();
                         });
                     }
                     if let Some(ctx) = ctx_opt {
                         let _ = ctx.update(cx, |_, win, _| {
-                            hide_window_to_tray(win);
                             win.remove_window();
                         });
                     }
@@ -827,7 +827,6 @@ impl Render for SubtitleOverlayWindow {
                     }
                     if let Some(h) = this.state.lock().overlay_ctx_win.take() {
                         let _ = h.update(cx, |_, w, _| {
-                            hide_window_to_tray(w);
                             w.remove_window();
                         });
                     }
@@ -978,9 +977,13 @@ impl OverlayToolbarWindow {
                 set_window_rect_physical(window, px_x, px_y, px_w, px_h);
             }
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut OverlayToolbarWindow, _| {
                     let mut s = st_drop.lock();
+                    if slot.toolbar_handle(&s).is_some_and(|current| current != tb_handle) {
+                        return;
+                    }
                     slot.set_toolbar_handle(&mut s, None);
                     s.overlay_tb_hovered = false;
                 })
@@ -1147,12 +1150,10 @@ impl OverlayToolbarWindow {
                 if let Some(h) = ov_handle {
                     cx.defer(move |cx| {
                         let _ = h.update(cx, |_, w, _| {
-                            hide_window_to_tray(w);
                             w.remove_window();
                         });
                     });
                 }
-                hide_window_to_tray(window);
                 window.remove_window();
                 return;
             }
@@ -1753,7 +1754,6 @@ impl OverlayContextMenuWindow {
         let previous = state.lock().overlay_ctx_win.take();
         if let Some(prev) = previous {
             let _ = prev.update(cx, |_, win, _| {
-                hide_window_to_tray(win);
                 win.remove_window();
             });
         }
@@ -1785,6 +1785,7 @@ impl OverlayContextMenuWindow {
             }
             apply_overlay_window_flags(window, true, false);
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut OverlayContextMenuWindow, _| {
                     let mut s = st_drop.lock();
@@ -1803,7 +1804,6 @@ impl OverlayContextMenuWindow {
                         if win.is_window_active() {
                             this.had_focus = true;
                         } else if this.had_focus {
-                            hide_window_to_tray(win);
                             win.remove_window();
                         }
                     },
@@ -1908,7 +1908,6 @@ impl Render for OverlayContextMenuWindow {
             })
             .on_key_down(|ev, win, _| {
                 if ev.keystroke.key == "escape" {
-                    hide_window_to_tray(win);
                     win.remove_window();
                 }
             })
@@ -1919,7 +1918,6 @@ impl Render for OverlayContextMenuWindow {
                 true,
                 Box::new(cx.listener(move |this, _, win, cx| {
                     let st = this.state.clone();
-                    hide_window_to_tray(win);
                     win.remove_window();
                     cx.defer(move |cx| {
                         SubtitleOverlayWindow::close_slot(&st, slot, cx);
@@ -1933,7 +1931,6 @@ impl Render for OverlayContextMenuWindow {
                 true,
                 Box::new(cx.listener(|this, _, win, cx| {
                     let st = this.state.clone();
-                    hide_window_to_tray(win);
                     win.remove_window();
                     cx.defer(move |cx| {
                         SubtitleOverlayWindow::close_all(&st, cx);
@@ -1970,7 +1967,6 @@ impl Render for OverlayContextMenuWindow {
                                 "Combined window".into(),
                                 false,
                                 Box::new(cx.listener(|this, _, win, cx| {
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                     SubtitleOverlayWindow::open(
                                         this.state.clone(),
@@ -1985,7 +1981,6 @@ impl Render for OverlayContextMenuWindow {
                                 "Separate windows".into(),
                                 false,
                                 Box::new(cx.listener(|this, _, win, cx| {
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                     SubtitleOverlayWindow::open(
                                         this.state.clone(),
@@ -2007,7 +2002,6 @@ impl Render for OverlayContextMenuWindow {
                                     });
                                     s.save_all();
                                     drop(s);
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2037,12 +2031,10 @@ impl Render for OverlayContextMenuWindow {
                                                 return;
                                             };
                                             let _ = h.update(cx, |_, w, _| {
-                                                hide_window_to_tray(w);
                                                 w.remove_window();
                                             });
                                         }
                                     });
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2058,7 +2050,6 @@ impl Render for OverlayContextMenuWindow {
                                     });
                                     s.save_all();
                                     drop(s);
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2074,7 +2065,6 @@ impl Render for OverlayContextMenuWindow {
                                     });
                                     s.save_all();
                                     drop(s);
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2090,7 +2080,6 @@ impl Render for OverlayContextMenuWindow {
                                     });
                                     s.save_all();
                                     drop(s);
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2106,7 +2095,6 @@ impl Render for OverlayContextMenuWindow {
                                     });
                                     s.save_all();
                                     drop(s);
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2167,7 +2155,6 @@ impl Render for OverlayContextMenuWindow {
                                 false,
                                 Box::new(cx.listener(|this, _, win, _| {
                                     let _ = this.state.lock().ui_tx.send(UiEvent::ShowMainWindow);
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2181,7 +2168,6 @@ impl Render for OverlayContextMenuWindow {
                                         this.state.lock().ui_tx.send(UiEvent::OpenSettingsSection(
                                             SettingsSection::OverlayToolbar,
                                         ));
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))
@@ -2194,7 +2180,6 @@ impl Render for OverlayContextMenuWindow {
                                     let _ = this.state.lock().ui_tx.send(
                                         UiEvent::OpenSettingsSection(SettingsSection::Overlays),
                                     );
-                                    hide_window_to_tray(win);
                                     win.remove_window();
                                 })),
                             ))

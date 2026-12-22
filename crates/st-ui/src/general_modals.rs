@@ -89,6 +89,7 @@ impl ChangelogWindow {
                 };
                 apply_fluent_window_backdrop(window, is_dark, mica);
                 cx.new(|cx| {
+                    crate::platform::guard_window_input(window, cx);
                     let st_drop = Arc::clone(&st);
                     cx.on_release(move |_, _| {
                         st_drop.lock().changelog_win = None;
@@ -361,6 +362,7 @@ impl OnboardingWindow {
                 };
                 apply_fluent_window_backdrop(window, is_dark, mica);
                 cx.new(|cx| {
+                    crate::platform::guard_window_input(window, cx);
                     let st_drop = Arc::clone(&st);
                     cx.on_release(move |_, _| {
                         st_drop.lock().onboarding_win = None;

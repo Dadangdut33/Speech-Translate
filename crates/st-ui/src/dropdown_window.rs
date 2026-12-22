@@ -539,7 +539,8 @@ impl DropdownPopupWindow {
         let on_select = req.on_select;
 
         cx.open_window(options, move |window, cx| {
-            st.lock().dropdown_popup_win = Some(window.window_handle());
+            let handle = window.window_handle();
+            st.lock().dropdown_popup_win = Some(handle);
             apply_overlay_window_flags(window, true, false);
             if let Some((px_x, px_y, px_w, px_h)) = physical_rect {
                 set_window_rect_physical(window, px_x, px_y, px_w, px_h);
@@ -547,9 +548,14 @@ impl DropdownPopupWindow {
             window.activate_window();
 
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut DropdownPopupWindow, _| {
-                    st_drop.lock().dropdown_popup_win = None;
+                    let mut s = st_drop.lock();
+                    if s.dropdown_popup_win == Some(handle) {
+                        s.dropdown_popup_win = None;
+                        s.notify_ui();
+                    }
                 })
                 .detach();
 
@@ -564,13 +570,10 @@ impl DropdownPopupWindow {
                 }
 
                 // Auto-dismiss when the popup window loses OS activation (user clicked outside)
-                let st_blur = Arc::clone(&st);
                 cx.observe_window_activation(window, move |this, win, _cx| {
                     if win.is_window_active() {
                         this.had_focus = true;
                     } else if this.had_focus {
-                        st_blur.lock().dropdown_popup_win = None;
-                        crate::platform::hide_window_to_tray(win);
                         win.remove_window();
                     }
                 })
@@ -716,11 +719,6 @@ impl Render for DropdownPopupWindow {
                                 return;
                             }
                             (this.on_select)(id_val.clone());
-                            let mut s = this.state.lock();
-                            s.dropdown_popup_win = None;
-                            s.notify_ui();
-                            drop(s);
-                            crate::platform::hide_window_to_tray(win);
                             win.remove_window();
                         }))
                         .when(is_sel, |d| {
@@ -925,8 +923,6 @@ impl Render for DropdownPopupWindow {
                     return;
                 }
                 if k.eq_ignore_ascii_case("escape") {
-                    this.state.lock().dropdown_popup_win = None;
-                    crate::platform::hide_window_to_tray(win);
                     win.remove_window();
                 } else if k.eq_ignore_ascii_case("down") {
                     if !filtered_ids.is_empty() {
@@ -962,11 +958,6 @@ impl Render for DropdownPopupWindow {
                         return;
                     }
                     (this.on_select)(id_val);
-                    let mut s = this.state.lock();
-                    s.dropdown_popup_win = None;
-                    s.notify_ui();
-                    drop(s);
-                    crate::platform::hide_window_to_tray(win);
                     win.remove_window();
                 }
             }))

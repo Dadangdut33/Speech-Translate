@@ -84,6 +84,7 @@ impl RepoActivityWindow {
             st.lock().repo_activity_win = Some(window.window_handle());
 
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut RepoActivityWindow, _| {
                     st_drop.lock().repo_activity_win = None;

@@ -11,6 +11,22 @@ fn win32_hwnd(window: &Window) -> Option<*mut core::ffi::c_void> {
     }
 }
 
+/// Bind this to the window's root view. Hiding to tray keeps the view and its input alive.
+pub fn guard_window_input<V: 'static>(window: &Window, cx: &mut gpui::Context<V>) {
+    #[cfg(target_os = "windows")]
+    if let Some(hwnd) = win32_hwnd(window) {
+        closing_input::watch(hwnd, window.window_handle().window_id(), cx);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, cx);
+}
+
+// GPUI 0.3 removes the WindowId before WindowsWindow::drop asynchronously hides
+// and destroys its HWND. Windows can deliver queued input in between. Stop it
+// at the native boundary without filtering GPUI errors for live windows.
+#[cfg(target_os = "windows")]
+mod closing_input;
+
 const EMBEDDED_APP_ICON_ICO: &[u8] = include_bytes!("../../../assets/icon.ico");
 
 #[cfg(target_os = "windows")]

@@ -61,6 +61,7 @@ impl HistorySessionWindow {
                 apply_fluent_window_backdrop(window, is_dark, mica);
 
                 cx.new(|cx| {
+                    crate::platform::guard_window_input(window, cx);
                     let st_drop = Arc::clone(&st);
                     cx.on_release(move |_, _| {
                         let mut s = st_drop.lock();

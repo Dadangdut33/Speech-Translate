@@ -2,7 +2,7 @@ use crate::fluent::*;
 use crate::dropdown_window::{DropdownPopupWindow, DropdownRequest, popup_anchor_below_click, trigger_bounds_tracker};
 use crate::overlay::SubtitleOverlayWindow;
 use crate::platform::{
-    apply_overlay_window_flags, begin_native_window_drag, focus_window_async, hide_window_to_tray,
+    apply_overlay_window_flags, begin_native_window_drag, focus_window_async,
 };
 use crate::state::{AppState, UiEvent};
 use gpui::*;
@@ -30,7 +30,6 @@ impl QuickControlWindow {
         if let Some(h) = handle {
             cx.defer(move |cx| {
                 let _ = h.update(cx, |_, win, _| {
-                    hide_window_to_tray(win);
                     win.remove_window();
                 });
             });
@@ -84,9 +83,13 @@ impl QuickControlWindow {
             });
 
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut QuickControlWindow, _| {
-                    st_drop.lock().quick_control_win = None;
+                    let mut s = st_drop.lock();
+                    if s.quick_control_win == Some(handle) {
+                        s.quick_control_win = None;
+                    }
                 })
                 .detach();
 
@@ -226,7 +229,6 @@ impl Render for QuickControlWindow {
                         s.auto_pip_shown = false;
                         s.auto_pip_dismissed_this_hide = true;
                     }
-                    hide_window_to_tray(win);
                     win.remove_window();
                 } else if ev.keystroke.key == " " {
                     if this.state.lock().is_recording {
@@ -320,7 +322,6 @@ impl Render for QuickControlWindow {
                                             s.auto_pip_shown = false;
                                             s.auto_pip_dismissed_this_hide = true;
                                         }
-                                        hide_window_to_tray(win);
                                         win.remove_window();
                                     }),
                                 )

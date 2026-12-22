@@ -159,6 +159,7 @@ impl HotkeyTaskEditorWindow {
             st.lock().hotkey_editor_win = Some(window.window_handle());
 
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().hotkey_editor_win = None;
@@ -1156,6 +1157,7 @@ impl CustomTasksManagerWindow {
             st.lock().custom_tasks_win = Some(window.window_handle());
 
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().custom_tasks_win = None;
@@ -1500,6 +1502,7 @@ impl CustomTaskEditorWindow {
             st.lock().task_editor_win = Some(window.window_handle());
 
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().task_editor_win = None;
@@ -2506,6 +2509,7 @@ impl ToolbarItemEditorWindow {
         cx.open_window(options, move |window, cx| {
             st.lock().toolbar_editor_win = Some(window.window_handle());
             cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().toolbar_editor_win = None;

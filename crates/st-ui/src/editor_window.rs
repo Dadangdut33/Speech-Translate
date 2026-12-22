@@ -125,6 +125,7 @@ impl SubtitleEditorWindow {
                 apply_fluent_window_backdrop(window, is_dark, mica);
 
                 cx.new(|cx| {
+                    crate::platform::guard_window_input(window, cx);
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
                     let close = state_clone.clone();
