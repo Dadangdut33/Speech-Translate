@@ -357,6 +357,6 @@ mod tests {
         assert!(snap.app_ram_mb > 0.0);
         assert!(unloaded.is_empty());
         let packs = crate::runtimes::inspect_runtime_packs(Path::new("."));
-        assert_eq!(packs.len(), 5);
+        assert_eq!(packs.len(), crate::runtimes::RuntimePackId::all().len());
     }
 }

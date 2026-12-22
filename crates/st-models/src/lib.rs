@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod downloader;
 pub mod registry;
 pub mod runtimes;
+pub mod speech_build;
 pub mod rust_asr;
 pub mod telemetry;
 pub mod workers;

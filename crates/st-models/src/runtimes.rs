@@ -2,7 +2,7 @@ use chrono::Utc;
 use flate2::read::GzDecoder;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use st_core::RuntimeResolutionMode;
+use st_core::{RuntimeResolutionMode, RustEngine};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ pub enum RuntimePackId {
     WhisperCuda,
     OnnxCpu,
     OnnxGpu,
+    Speech(RustEngine),
 }
 
 impl RuntimePackId {
@@ -33,6 +34,11 @@ impl RuntimePackId {
             Self::WhisperCuda,
             Self::OnnxCpu,
             Self::OnnxGpu,
+            Self::Speech(RustEngine::QwenCandle),
+            Self::Speech(RustEngine::Qwen),
+            Self::Speech(RustEngine::CandleWhisper),
+            Self::Speech(RustEngine::Kyutai),
+            Self::Speech(RustEngine::Trit),
         ]
     }
 
@@ -43,24 +49,19 @@ impl RuntimePackId {
             Self::WhisperCuda => "whisper-cuda",
             Self::OnnxCpu => "onnx-cpu",
             Self::OnnxGpu => "onnx-gpu",
+            Self::Speech(engine) => engine.binary(),
         }
     }
 
     pub fn from_str_id(id: &str) -> Option<Self> {
-        match id {
-            "whisper-cpu" => Some(Self::WhisperCpu),
-            "whisper-vulkan" => Some(Self::WhisperVulkan),
-            "whisper-cuda" => Some(Self::WhisperCuda),
-            "onnx-cpu" => Some(Self::OnnxCpu),
-            "onnx-gpu" => Some(Self::OnnxGpu),
-            _ => None,
-        }
+        Self::all().iter().copied().find(|pack| pack.as_str() == id)
     }
 
     pub fn backend(self) -> &'static str {
         match self {
             Self::WhisperCpu | Self::WhisperVulkan | Self::WhisperCuda => "whisper",
             Self::OnnxCpu | Self::OnnxGpu => "onnx",
+            Self::Speech(engine) => engine.family(),
         }
     }
 
@@ -71,6 +72,11 @@ impl RuntimePackId {
             Self::WhisperCuda => "whisper/cuda",
             Self::OnnxCpu => "onnx/cpu",
             Self::OnnxGpu => "onnx/gpu",
+            Self::Speech(RustEngine::Qwen) => "rust-asr/qwen-asr",
+            Self::Speech(RustEngine::QwenCandle) => "rust-asr/st-qwen3-asr",
+            Self::Speech(RustEngine::CandleWhisper) => "rust-asr/st-candle-whisper",
+            Self::Speech(RustEngine::Kyutai) => "rust-asr/st-kyutai",
+            Self::Speech(RustEngine::Trit) => "rust-asr/trit",
         }
     }
 
@@ -81,6 +87,7 @@ impl RuntimePackId {
             Self::WhisperCuda => "whisper.cpp Runtime (NVIDIA CUDA)",
             Self::OnnxCpu => "ONNX Runtime (CPU)",
             Self::OnnxGpu => "ONNX Runtime (GPU)",
+            Self::Speech(e) => e.label(),
         }
     }
 
@@ -91,6 +98,7 @@ impl RuntimePackId {
             Self::WhisperCuda => "CUDA",
             Self::OnnxCpu => "CPU",
             Self::OnnxGpu => "GPU",
+            Self::Speech(_) => "CPU",
         }
     }
 
@@ -101,6 +109,7 @@ impl RuntimePackId {
             Self::WhisperCuda => 702,
             Self::OnnxCpu => 93,
             Self::OnnxGpu => 442,
+            Self::Speech(_) => 0,
         }
     }
 
@@ -109,6 +118,10 @@ impl RuntimePackId {
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
         match (self, os, arch) {
+            (Self::Speech(RustEngine::Trit), "linux", "aarch64") => true,
+            (Self::Speech(RustEngine::Qwen), "windows", _) => false,
+            (Self::Speech(_), "windows" | "linux", "x86_64")
+            | (Self::Speech(_), "macos", "aarch64") => true,
             (Self::WhisperCpu, "windows", "x86_64" | "aarch64") => true,
             (Self::WhisperCpu, "linux", "x86_64" | "aarch64") => true,
             (Self::WhisperCuda, "windows", "x86_64" | "aarch64") => true,
@@ -125,6 +138,9 @@ impl RuntimePackId {
         match self {
             Self::WhisperCpu | Self::WhisperVulkan | Self::WhisperCuda => "ggml-org/whisper.cpp",
             Self::OnnxCpu | Self::OnnxGpu => "microsoft/onnxruntime",
+            Self::Speech(RustEngine::Trit) => "Hi9841/trit",
+            Self::Speech(RustEngine::Qwen) => "huanglizhuo/QwenASR",
+            Self::Speech(_) => "Dadangdut33/Speech-Translate",
         }
     }
 
@@ -134,11 +150,19 @@ impl RuntimePackId {
                 "https://github.com/ggml-org/whisper.cpp/releases"
             }
             Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
+            Self::Speech(RustEngine::Trit) => "https://github.com/Hi9841/trit/releases",
+            Self::Speech(RustEngine::Qwen) => "https://github.com/huanglizhuo/QwenASR/releases",
+            Self::Speech(_) => "https://github.com/Dadangdut33/Speech-Translate/releases",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::Speech(RustEngine::Trit) => "CPU recognition for Moonshine, Parakeet, Canary, Whisper and Qwen.",
+            Self::Speech(RustEngine::Qwen) => "Alternate CPU runtime for Qwen3-ASR on Linux x64 and Apple Silicon.",
+            Self::Speech(RustEngine::QwenCandle) => "Qwen3-ASR 0.6B and 1.7B. Import a CUDA or Metal build for acceleration.",
+            Self::Speech(RustEngine::CandleWhisper) => "Multilingual Whisper Tiny using Candle.",
+            Self::Speech(RustEngine::Kyutai) => "English and French recognition using Kyutai STT 1B.",
             Self::WhisperCpu => {
                 "Standalone whisper-cli executable for offline GGML speech transcription on CPU."
             }
@@ -276,6 +300,8 @@ pub struct GitHubAsset {
     pub name: String,
     pub browser_download_url: String,
     #[serde(default)]
+    pub digest: Option<String>,
+    #[serde(default)]
     pub size: u64,
 }
 
@@ -327,6 +353,9 @@ fn is_onnx_dylib_filename(name: &str) -> bool {
 }
 
 fn is_primary_file_for_pack(pack_id: RuntimePackId, filename: &str) -> bool {
+    if let RuntimePackId::Speech(engine) = pack_id {
+        return filename == crate::rust_asr::binary_name(engine);
+    }
     match pack_id.backend() {
         "whisper" => is_whisper_cli_filename(filename),
         _ => is_onnx_dylib_filename(filename),
@@ -424,6 +453,9 @@ pub fn dir_total_size_bytes(dir: &Path) -> u64 {
 }
 
 fn find_in_system_path(pack_id: RuntimePackId) -> Option<PathBuf> {
+    if let RuntimePackId::Speech(engine) = pack_id {
+        return crate::rust_asr::locate(engine, Path::new(""), RuntimeResolutionMode::System);
+    }
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         if let Some(found) = find_primary_file_in_dir(&dir, pack_id, 0) {
@@ -451,7 +483,8 @@ fn inspect_single_pack(
     let target_dir = pack_dir(runtimes_dir, pack_id);
     let embedded = match pack_id.backend() {
         "whisper" => embedded_whisper,
-        _ => embedded_onnx,
+        "onnx" => embedded_onnx,
+        _ => false,
     };
 
     let check_app = matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto);
@@ -567,7 +600,7 @@ fn inspect_single_pack(
     }
 }
 
-/// Inspects all 5 managed runtime packs with full awareness of resolution mode and embedded Cargo features.
+/// Inspects all managed runtime packs with full awareness of resolution mode and embedded Cargo features.
 pub fn inspect_runtime_packs_full(
     runtimes_dir: &Path,
     mode: RuntimeResolutionMode,
@@ -736,6 +769,23 @@ pub fn select_release_asset_for_platform(
     };
 
     let found = match (pack_id, os, arch) {
+        (RuntimePackId::Speech(RustEngine::Trit), _, _) => {
+            let ext = if os == "windows" { "zip" } else { "tar.gz" };
+            let suffix = format!("-{arch}-{os}.{ext}");
+            assets.iter().find(|a| a.name.starts_with("trit-v") && a.name.ends_with(&suffix))
+        }
+        (RuntimePackId::Speech(RustEngine::Qwen), _, _) => {
+            let suffix = match (os, arch) {
+                ("linux", "x86_64") => "-x86_64-unknown-linux-gnu.tar.gz",
+                ("macos", "aarch64") => "-aarch64-apple-darwin.tar.gz",
+                _ => return None,
+            };
+            assets.iter().find(|a| a.name.starts_with("qwen-asr-") && a.name.ends_with(suffix))
+        }
+        (RuntimePackId::Speech(engine), _, _) => {
+            let name = format!("runtime-{}-{os}-{arch}.zip", engine.binary());
+            assets.iter().find(|a| a.name == name)
+        }
         (RuntimePackId::WhisperCpu, "windows", "x86_64") => assets.iter().find(|a| {
             let l = a.name.to_lowercase();
             l == "whisper-bin-x64.zip"
@@ -979,6 +1029,102 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Accept the same ZIPs produced by our release job or a standalone executable.
+pub fn import_speech_file(
+    engine: RustEngine,
+    root: &Path,
+    source: &Path,
+) -> Result<RuntimeMarker, String> {
+    if source
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("zip"))
+    {
+        return install_speech_binary(engine, root, source, "local-import", "local");
+    }
+    let temp = root.join(".tmp").join(format!("import-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    let result = extract_zip_archive(source, &temp).and_then(|_| {
+        let primary = find_primary_file_in_dir(&temp, RuntimePackId::Speech(engine), 3)
+            .ok_or_else(|| format!("The archive does not contain {}", engine.binary()))?;
+        install_speech_binary(engine, root, &primary, "local-import", "local-archive")
+    });
+    let _ = std::fs::remove_dir_all(temp);
+    result
+}
+
+/// Stage the complete pack before replacing the active directory. A failed update
+/// must leave an existing working engine intact.
+pub fn install_speech_binary(
+    engine: RustEngine,
+    root: &Path,
+    source: &Path,
+    version: &str,
+    origin: &str,
+) -> Result<RuntimeMarker, String> {
+    use std::fs;
+    let id = RuntimePackId::Speech(engine);
+    let name = crate::rust_asr::binary_name(engine);
+    if source.file_name() != Some(std::ffi::OsStr::new(&name))
+        || !source.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+    {
+        return Err(format!("Select a valid {name} executable."));
+    }
+    let dest = pack_dir(root, id);
+    let tmp = root.join(".tmp");
+    let stage = tmp.join(format!("pack-{}", Uuid::new_v4()));
+    let backup = tmp.join(format!("old-{}", Uuid::new_v4()));
+    let install = || -> Result<RuntimeMarker, String> {
+        fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+        let binary = stage.join(&name);
+        // Only copy neighboring files from our own extracted archives.
+        if source.starts_with(&tmp) && (origin == "local-archive" || origin.starts_with("https://"))
+        {
+            copy_dir_recursive(source.parent().ok_or("Missing archive folder")?, &stage)?;
+        } else {
+            fs::copy(source, &binary).map_err(|e| e.to_string())?;
+        }
+        #[cfg(unix)]
+        ensure_executable(&binary);
+        let marker = RuntimeMarker {
+            pack_id: id.as_str().into(),
+            version: version.into(),
+            backend: id.backend().into(),
+            device: id.device_label().into(),
+            installed_at: Utc::now().to_rfc3339(),
+            source_url: origin.into(),
+            primary_file: name.clone(),
+            files: collect_relative_files(&stage, 128),
+            size_bytes: dir_total_size_bytes(&stage),
+        };
+        write_marker(&stage, &marker)?;
+        fs::create_dir_all(root.join("rust-asr")).map_err(|e| e.to_string())?;
+        if dest.exists() {
+            fs::rename(&dest, &backup).map_err(|e| {
+                format!(
+                    "Cannot update {}. Stop active jobs and retry. {e}",
+                    engine.label()
+                )
+            })?;
+        }
+        if let Err(err) = fs::rename(&stage, &dest) {
+            if backup.exists() {
+                fs::rename(&backup, &dest)
+                    .map_err(|e| format!("Restore {} manually. {e}", backup.display()))?;
+            }
+            return Err(err.to_string());
+        }
+        if backup.exists() {
+            let _ = fs::remove_dir_all(&backup);
+        }
+        Ok(marker)
+    };
+    let result = install();
+    if stage.exists() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}
+
 /// Imports an already-downloaded/unpacked local folder into `{runtimes_dir}/{pack_subdir}` and writes `st-runtime.json`.
 pub fn import_runtime_folder(
     pack_id: RuntimePackId,
@@ -990,6 +1136,10 @@ pub fn import_runtime_folder(
             "Selected path is not a folder: {}",
             source_folder.display()
         ));
+    }
+    if let RuntimePackId::Speech(engine) = pack_id {
+        let src = source_folder.join(crate::rust_asr::binary_name(engine));
+        return install_speech_binary(engine, runtimes_dir, &src, "local-import", "local");
     }
     if find_primary_file_in_dir(source_folder, pack_id, 3).is_none() {
         let expected = match pack_id.backend() {
@@ -1083,6 +1233,7 @@ pub async fn install_runtime_pack(
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
+    let mut expected_digest = None;
     let (asset_name, download_url, version_tag, expected_size) = if let Some(url) =
         custom_url.filter(|u| !u.trim().is_empty())
     {
@@ -1125,6 +1276,9 @@ pub async fn install_runtime_pack(
         let Some((tag, name, url, sz)) =
             pick_latest_release_with_asset(pack_id, &releases, os, arch)
         else {
+            if let RuntimePackId::Speech(engine) = pack_id && engine.has_source_build() {
+                return Err(format!("No published {} pack for {os}/{arch} yet. Choose Build to compile locally or import an executable.", engine.label()));
+            }
             return Err(format!(
                 "No prebuilt {} archive found in recent {} releases for {}/{}. Use 'Import...' with a local folder or switch Runtime Resolution Mode to 'Auto (App then System)'.",
                 pack_id.display_name(),
@@ -1133,6 +1287,14 @@ pub async fn install_runtime_pack(
                 arch
             ));
         };
+        if matches!(pack_id, RuntimePackId::Speech(_)) {
+            let digest = releases.iter().flat_map(|r| &r.assets)
+                .find(|asset| asset.browser_download_url == url)
+                .and_then(|a| a.digest.as_deref())
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .ok_or("Release asset has no SHA-256 digest. Import a verified local copy.")?;
+            expected_digest = Some(digest.to_owned());
+        }
         emit_log(format!(
             "Selected release asset {} ({}, {:.1} MB).",
             name,
@@ -1165,6 +1327,8 @@ pub async fn install_runtime_pack(
         .await
         .map_err(|e| format!("Failed to create temp archive: {e}"))?;
 
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let started = Instant::now();
@@ -1192,6 +1356,7 @@ pub async fn install_runtime_pack(
             let _ = std::fs::remove_file(&archive_path);
             format!("Download stream error: {e}")
         })?;
+        if expected_digest.is_some() { digest.update(&chunk); }
         out_file.write_all(&chunk).await.map_err(|e| {
             let _ = std::fs::remove_file(&archive_path);
             format!("Disk write error: {e}")
@@ -1226,6 +1391,10 @@ pub async fn install_runtime_pack(
         .map_err(|e| format!("Failed to flush archive: {e}"))?;
     drop(out_file);
 
+    if expected_digest.is_some_and(|hash| !hash.eq_ignore_ascii_case(&hex::encode(digest.finalize()))) {
+        let _ = std::fs::remove_file(&archive_path);
+        return Err("Runtime download failed SHA-256 verification.".into());
+    }
     emit_log(format!(
         "Downloaded {:.1} MB. Extracting archive...",
         downloaded as f64 / (1024.0 * 1024.0)
@@ -1257,6 +1426,19 @@ pub async fn install_runtime_pack(
         return Err(e);
     }
 
+    if let RuntimePackId::Speech(engine) = pack_id {
+        let installed = if cancel.is_cancelled() {
+            Err("Cancelled".into())
+        } else {
+            find_primary_file_in_dir(&staging, pack_id, 4)
+                .ok_or_else(|| format!("Missing {} in downloaded archive", engine.binary()))
+                .and_then(|src| install_speech_binary(engine, &runtimes_dir, &src, &version_tag, &download_url))
+        };
+        let _ = std::fs::remove_dir_all(staging);
+        let marker = installed?;
+        let _ = tx.send(RuntimeInstallEvent::Completed(marker.clone()));
+        return Ok(marker);
+    }
     if find_primary_file_in_dir(&staging, pack_id, 4).is_none() {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(format!(
@@ -1332,10 +1514,83 @@ mod tests {
     }
 
     #[test]
+    fn imported_runtime_zip_preserves_companion_files_and_rejects_wrong_engine() {
+        use std::io::Write;
+        let root = temp_rt_dir();
+        let zip_path = root.join("runtime.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let engine = RustEngine::Kyutai;
+        let name = crate::rust_asr::binary_name(engine);
+        for file in [name.as_str(), "LICENSE"] {
+            zip.start_file(
+                format!("pack/{file}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(b"fixture").unwrap();
+        }
+        drop(zip.finish().unwrap());
+        assert!(import_speech_file(RustEngine::Trit, &root, &zip_path).is_err());
+        let marker = import_speech_file(engine, &root, &zip_path).unwrap();
+        assert_eq!(marker.primary_file, name);
+        assert!(marker.files.contains(&"LICENSE".to_string()));
+        assert!(crate::rust_asr::locate(engine, &root, RuntimeResolutionMode::AppOnly).is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn speech_pack_lifecycle_and_platform_selection() {
+        let root = temp_rt_dir();
+        for engine in RustEngine::ALL {
+            let id = RuntimePackId::Speech(engine);
+            assert_eq!(RuntimePackId::from_str_id(id.as_str()), Some(id));
+            let name = crate::rust_asr::binary_name(engine);
+            let input = root.join(&name);
+            std::fs::write(&input, b"test executable").unwrap();
+            let mode = RuntimeResolutionMode::AppOnly;
+            install_speech_binary(engine, &root, &input, "test", "local").unwrap();
+            let info = verify_runtime_pack(id, &root, mode, true, true);
+            assert!(info.ready);
+            let exe = crate::rust_asr::locate(engine, &root, mode).unwrap();
+            assert_eq!(exe, pack_dir(&root, id).join(&name));
+            std::fs::write(&input, b"").unwrap();
+            assert!(install_speech_binary(engine, &root, &input, "broken", "local").is_err());
+            assert_eq!(std::fs::read(&exe).unwrap(), b"test executable");
+            uninstall_runtime_pack(id, &root).unwrap();
+            assert!(crate::rust_asr::locate(engine, &root, mode).is_none());
+        }
+        let assets = [
+            "trit-v0.27.4-x86_64-windows.zip.sha256",
+            "trit-v0.27.4-x86_64-windows.zip",
+            "qwen-asr-0.10.4-aarch64-apple-darwin.tar.gz",
+            "runtime-st-kyutai-linux-x86_64.zip",
+        ]
+        .map(|name| GitHubAsset {
+            name: name.into(),
+            browser_download_url: "fixture".into(),
+            digest: None,
+            size: 3,
+        });
+        let choose = |e, os, arch| {
+            select_release_asset_for_platform(RuntimePackId::Speech(e), &assets, os, arch)
+        };
+        assert_eq!(
+            choose(RustEngine::Trit, "windows", "x86_64").unwrap().0,
+            assets[1].name
+        );
+        assert!(choose(RustEngine::Trit, "windows", "aarch64").is_none());
+        assert!(choose(RustEngine::Qwen, "macos", "aarch64").is_some());
+        assert!(choose(RustEngine::Qwen, "windows", "x86_64").is_none());
+        assert!(choose(RustEngine::Kyutai, "linux", "x86_64").is_some());
+        assert!(choose(RustEngine::QwenCandle, "linux", "x86_64").is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn marker_roundtrip_and_missing_file_detection() {
         let dir = temp_rt_dir();
         let packs_empty = inspect_runtime_packs_full(&dir, RuntimeResolutionMode::AppOnly, false, false);
-        assert_eq!(packs_empty.len(), 5);
+        assert_eq!(packs_empty.len(), RuntimePackId::all().len());
         assert!(packs_empty.iter().all(|p| !p.ready));
 
         // Write a marker referencing a missing executable -> MissingFiles
@@ -1408,21 +1663,25 @@ mod tests {
         let assets = vec![
             GitHubAsset {
                 name: "whisper-bin-x64.zip".into(),
+                digest: None,
                 browser_download_url: "https://example/w-cpu.zip".into(),
                 size: 10,
             },
             GitHubAsset {
                 name: "whisper-cublas-12.4.0-bin-x64.zip".into(),
+                digest: None,
                 browser_download_url: "https://example/w-cuda.zip".into(),
                 size: 20,
             },
             GitHubAsset {
                 name: "onnxruntime-win-x64-1.20.1.zip".into(),
+                digest: None,
                 browser_download_url: "https://example/ort-cpu.zip".into(),
                 size: 30,
             },
             GitHubAsset {
                 name: "onnxruntime-win-x64-gpu-1.20.1.zip".into(),
+                digest: None,
                 browser_download_url: "https://example/ort-gpu.zip".into(),
                 size: 40,
             },
@@ -1461,11 +1720,13 @@ mod tests {
                 assets: vec![
                     GitHubAsset {
                         name: "whisper-bin-win-cuda-12.4.0-x64.zip".into(),
+                        digest: None,
                         browser_download_url: "https://example/w-b5907-cuda12.zip".into(),
                         size: 700_000_000,
                     },
                     GitHubAsset {
                         name: "whisper-bin-ubuntu-x64.tar.gz".into(),
+                        digest: None,
                         browser_download_url: "https://example/w-b5907-linux.tar.gz".into(),
                         size: 10_000_000,
                     },
@@ -1499,6 +1760,7 @@ mod tests {
                 draft: false,
                 assets: vec![GitHubAsset {
                     name: "cuda_ep_cuda12_0.4.0_win-x64.zip".into(),
+                    digest: None,
                     browser_download_url: "https://example/ep.zip".into(),
                     size: 100,
                 }],
@@ -1509,11 +1771,13 @@ mod tests {
                 assets: vec![
                     GitHubAsset {
                         name: "onnxruntime-win-x64-1.32.0.zip".into(),
+                        digest: None,
                         browser_download_url: "https://example/ort-132-cpu.zip".into(),
                         size: 92_000_000,
                     },
                     GitHubAsset {
                         name: "onnxruntime-win-x64-gpu_cuda12-1.32.0.zip".into(),
+                        digest: None,
                         browser_download_url: "https://example/ort-132-cuda12.zip".into(),
                         size: 441_000_000,
                     },

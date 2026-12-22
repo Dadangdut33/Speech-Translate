@@ -75,6 +75,17 @@ impl RustEngine {
         Self::CandleWhisper,
         Self::Kyutai,
     ];
+    pub fn has_source_build(self) -> bool {
+        matches!(self, Self::QwenCandle | Self::CandleWhisper | Self::Kyutai)
+    }
+    pub fn family(self) -> &'static str {
+        match self {
+            Self::Qwen | Self::QwenCandle => "qwen",
+            Self::Trit => "trit",
+            Self::Kyutai => "kyutai",
+            Self::CandleWhisper => "candle",
+        }
+    }
     pub fn binary(self) -> &'static str {
         match self {
             Self::Qwen => "qwen-asr",
@@ -86,8 +97,8 @@ impl RustEngine {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Qwen => "Qwen ASR · CPU",
-            Self::QwenCandle => "Qwen3-ASR · Candle",
+            Self::Qwen => "Qwen ASR CLI",
+            Self::QwenCandle => "Qwen3-ASR",
             Self::Trit => "Trit",
             Self::CandleWhisper => "Candle Whisper",
             Self::Kyutai => "Kyutai STT · Moshi",
