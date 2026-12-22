@@ -276,13 +276,50 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             vcx.refresh().expect("render ASR tab");
             if let Some(engine) = asr_tab.engine() {
                 let install = match engine {
-                    st_core::RustEngine::QwenCandle => "runtime-install-st-qwen3-asr",
+                    st_core::RustEngine::QwenCandle => "runtime-build-st-qwen3-asr",
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
-                    st_core::RustEngine::Kyutai => "runtime-install-st-kyutai",
+                    st_core::RustEngine::Kyutai => "runtime-build-st-kyutai",
                     st_core::RustEngine::Trit => "runtime-install-trit",
-                    st_core::RustEngine::CandleWhisper => "runtime-install-st-candle-whisper",
+                    st_core::RustEngine::CandleWhisper => "runtime-build-st-candle-whisper",
                 };
                 assert!(vcx.debug_bounds(install).is_some(), "{install}");
+                if engine.has_source_build() {
+                    let disabled = match engine {
+                        st_core::RustEngine::Kyutai => "runtime-install-st-kyutai",
+                        st_core::RustEngine::CandleWhisper => "runtime-install-st-candle-whisper",
+                        _ => "runtime-install-st-qwen3-asr",
+                    };
+                    assert!(vcx.debug_bounds(disabled).is_none());
+                    app_view.update(vcx, |app, cx| {
+                        app.runtime_dialog = Some(st_ui::pages::runtimes_ui::RuntimeDialog::Build(
+                            st_models::RuntimePackId::Speech(engine),
+                            st_models::speech_build::BuildDevice::Cpu,
+                        ));
+                        cx.notify();
+                    });
+                    vcx.refresh().unwrap();
+                    assert!(
+                        vcx.debug_bounds("settings-dialog").unwrap().size.height > gpui::px(120.)
+                    );
+                    vcx.simulate_keystrokes("escape");
+                }
+                app_view.update(vcx, |app, cx| {
+                    app.runtime_dialog = Some(st_ui::pages::runtimes_ui::RuntimeDialog::Import(
+                        st_models::RuntimePackId::Speech(engine),
+                    ));
+                    cx.notify();
+                });
+                vcx.refresh().unwrap();
+                vcx.simulate_keystrokes("escape");
+                app_view.update(vcx, |app, cx| {
+                    assert!(app.runtime_dialog.is_none());
+                    app.state.lock().custom_model_modal_open = true;
+                    cx.notify();
+                });
+                vcx.refresh().unwrap();
+                assert!(vcx.debug_bounds("settings-dialog").unwrap().size.height > gpui::px(120.));
+                vcx.simulate_keystrokes("escape");
+                assert!(!state.lock().custom_model_modal_open);
             }
         }
 

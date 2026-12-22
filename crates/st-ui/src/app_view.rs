@@ -85,6 +85,7 @@ pub struct SpeechTranslateApp {
     pub custom_model_notes_input: Entity<FluentTextInput>,
     pub hal_tag_input: Entity<FluentTextInput>,
     pub hal_rule_search_input: Entity<FluentTextInput>,
+    pub catalog_online: bool,
     pub runtime_dialog: Option<pages::runtimes_ui::RuntimeDialog>,
     pub runtime_url_input: Entity<FluentTextInput>,
     pub settings_search_input: Entity<FluentTextInput>,
@@ -763,6 +764,7 @@ impl SpeechTranslateApp {
             custom_model_notes_input,
             hal_tag_input,
             hal_rule_search_input,
+            catalog_online: start_services,
             runtime_dialog: None,
             runtime_url_input,
             settings_search_input,
@@ -803,6 +805,9 @@ impl SpeechTranslateApp {
             live_drawer_pinned: false,
             runtime_log_last_len: 0,
         };
+        if start_services {
+            pages::settings::read_cached_listings(&app);
+        }
         if start_services && check_upd_on_start {
             app.check_for_updates(false);
         }
@@ -841,6 +846,10 @@ impl SpeechTranslateApp {
         if self.active_page != NavPage::Settings {
             self.active_page = NavPage::Settings;
             self.animator.trigger_page_switch(None, &anim_cfg);
+        }
+        if section == SettingsSection::SpeechAsr {
+            let tab = self.state.lock().settings_asr_tab;
+            pages::settings::refresh_listing(self, tab, false);
         }
         self.animator.trigger_settings_switch(&anim_cfg);
         self.load_selected_settings_profiles_into_inputs(cx);
@@ -959,6 +968,11 @@ impl SpeechTranslateApp {
             s.tokio_rt.clone()
         };
         let state = self.state.clone();
+        let (template, method) = {
+            let s = self.state.lock();
+            (s.model_template.clone(), s.settings_asr_tab)
+        };
+        let requested_url = raw.clone();
         let name_inp = self.custom_model_name_input.clone();
         let file_inp = self.custom_model_file_input.clone();
         let docs_inp = self.custom_model_docs_input.clone();
@@ -1112,19 +1126,25 @@ impl SpeechTranslateApp {
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
 
-            let _ = weak.update(cx, |_, cx| match fetched {
+            let _ = weak.update(cx, |this, cx| {
+                {
+                    let s=state.lock();
+                    if !s.custom_model_modal_open || s.model_template!=template || method!=s.settings_asr_tab || requested_url!=this.custom_model_url_input.read(cx).value().trim(){return;}
+                }
+                match fetched {
                 Ok((disp, files, docs, note)) => {
                     name_inp.update(cx, |i, cx| i.set_value(disp, cx));
-                    file_inp.update(cx, |i, cx| i.set_value(files, cx));
+                    let use_template=method.engine().is_some() && matches!(st_models::parse_model_source_url(&requested_url),st_models::ParsedModelUrl::HuggingFaceRepo{..});
+                    file_inp.update(cx, |i, cx| i.set_value(if use_template {String::new()}else{files}, cx));
                     docs_inp.update(cx, |i, cx| i.set_value(docs, cx));
                     notes_inp.update(cx, |i, cx| i.set_value(note.clone(), cx));
-                    state.lock().custom_model_fetch_status = format!("Fetched: {note}");
+                    state.lock().custom_model_fetch_status = if use_template{"Repository found. Leave files empty to use the selected template.".into()}else{format!("Fetched: {note}")};
                     cx.notify();
                 }
                 Err(e) => {
                     state.lock().custom_model_fetch_status = format!("Fetch failed: {e}");
                     cx.notify();
-                }
+                }}
             });
         })
         .detach();
@@ -2092,7 +2112,7 @@ impl Render for SpeechTranslateApp {
         let family = self.state.lock().config.ui_font_family.clone();
         crate::fluent::sync_interface_font(family, window, cx);
         let has_settings_dialog =
-            self.runtime_dialog.is_some();
+            self.runtime_dialog.is_some() || self.state.lock().custom_model_modal_open;
         let (
             theme_mode,
             mica,
@@ -2361,7 +2381,7 @@ impl Render for SpeechTranslateApp {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-                    if this.runtime_dialog.is_some() {
+                    if this.runtime_dialog.is_some() || this.state.lock().custom_model_modal_open {
                         pages::runtimes_ui::dismiss(this, cx);
                         cx.stop_propagation();
                         return;

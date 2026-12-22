@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{
     AsrBackendTab, AsrEngineProfile, ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime,
-    ModelSource, ModelSpec, Quantization, ThemeMode, TranslatorKind, TranslatorProfile,
+    ModelSource, ThemeMode, TranslatorKind, TranslatorProfile,
     TranslatorTab, VoicePreprocessingConfig, VoicePreprocessingPreset, languages_for_asr_model, languages_for_asr_runtime, languages_for_translator,
 };
 use st_models::{DownloadEvent, InstalledState, ModelDownloader};
@@ -424,8 +424,6 @@ fn render_speech_asr(
         models,
         downloads,
         models_dir,
-        vram_total,
-        custom_model_modal_open,
         lang_cache,
         models_page,
         lang_page,
@@ -496,8 +494,6 @@ fn render_speech_asr(
             filtered,
             s.active_downloads.clone(),
             s.paths.models_dir.clone(),
-            s.telemetry_snapshot.primary_gpu().and_then(|g| g.vram_total_mb),
-            s.custom_model_modal_open,
             s.lang_cache.clone(),
             s.models_table_page,
             s.model_lang_page,
@@ -508,6 +504,17 @@ fn render_speech_asr(
         )
     };
 
+    let (refreshing, catalog_label) = {
+        let s = app.state.lock();
+        let key = tab.default_model();
+        (
+            s.catalog_loading.contains(key),
+            s.catalog_status
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| "Built-in list".to_owned()),
+        )
+    };
     let downloaded_count = models
         .iter()
         .filter(|m| m.state.is_ready())
@@ -722,12 +729,13 @@ fn render_speech_asr(
                                     false,
                                     ActionGuard::ready("Edit custom model details"),
                                     cx.listener(move |this, _, _, cx| {
-                                        let src_url = spec_for_edit
-                                            .source_web_url()
-                                            .unwrap_or_else(|| match &spec_for_edit.source {
-                                                ModelSource::LocalPath { path } => path.clone(),
-                                                _ => String::new(),
-                                            });
+                                        let src_url = match &spec_for_edit.source {
+                                            ModelSource::LocalPath{path}=>path.clone(),
+                                            ModelSource::DirectUrl{url,..}=>url.clone(),
+                                            ModelSource::HuggingFace{repo_id,revision,files} if revision!="main" && !files.is_empty()=>format!("https://huggingface.co/{repo_id}/resolve/{revision}/{}",files[0]),
+                                            ModelSource::HuggingFace{repo_id,..}=>repo_id.clone(),
+                                            _=>String::new(),
+                                        };
                                         let files_str = match &spec_for_edit.source {
                                             ModelSource::HuggingFace { files, .. } => {
                                                 files.join(", ")
@@ -756,9 +764,11 @@ fn render_speech_asr(
                                             i.set_value(spec_for_edit.description.clone(), cx)
                                         });
                                         let mut s = this.state.lock();
+                                        s.model_template=spec_for_edit.tags.iter().find_map(|t|t.strip_prefix("template:")).unwrap_or(tab.default_model()).to_string();
                                         s.editing_custom_model_id = Some(mid_edit.clone());
                                         s.custom_model_modal_open = true;
                                         s.custom_model_fetch_status.clear();
+                                        drop(s);
                                         cx.notify();
                                     }),
                                 )
@@ -980,8 +990,8 @@ fn render_speech_asr(
                 ),
                 AsrBackendTab::OnnxLocal => (
                     "ONNX Local Models (Parakeet / SenseVoice / Moonshine)",
-                    "Best for: Fast low-latency local speech recognition using NVIDIA Parakeet TDT, SenseVoice (CJK+EN), and Moonshine.",
-                    "Requires the ONNX Runtime shared library (onnxruntime.dll / libonnxruntime.so / libonnxruntime.dylib) in your Runtimes folder plus ONNX model files downloaded from HuggingFace into your Models folder.",
+                    "Manage ONNX checkpoints here. This build lacks the ONNX speech decoder. For Parakeet or Moonshine transcription, choose Trit.",
+                    "The shared ONNX Runtime library and model files are managed separately.",
                     vec![
                         ("ONNX Runtime Releases", "https://github.com/microsoft/onnxruntime/releases"),
                         ("Parakeet TDT (HuggingFace)", "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"),
@@ -2232,10 +2242,11 @@ fn render_speech_asr(
                             div()
                                 .flex()
                                 .gap(px(6.0))
-                                .when(tab.engine().is_none(),|d|d.child(
+                                .child(
                                     fluent_btn(t, true)
-                                        .id("asr-add-custom-modal")
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .id("asr-add-custom-modal").debug_selector(||"asr-add-custom-modal".into())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.settings_dialog_scroll=ScrollHandle::new();
                                             this.custom_model_url_input.update(cx, |i, cx| i.set_value("", cx));
                                             this.custom_model_name_input.update(cx, |i, cx| i.set_value("", cx));
                                             this.custom_model_file_input.update(cx, |i, cx| i.set_value("", cx));
@@ -2243,23 +2254,15 @@ fn render_speech_asr(
                                             this.custom_model_notes_input.update(cx, |i, cx| i.set_value("", cx));
                                             let mut s = this.state.lock();
                                             s.editing_custom_model_id = None;
-                                            s.custom_model_modal_open = !s.custom_model_modal_open;
+                                            s.model_template=tab.default_model().into();
+                                            s.custom_model_modal_open = true;
                                             s.custom_model_fetch_status.clear();
+                                            drop(s);
                                             cx.notify();
                                         }))
                                         .child(fluent_icon("plus", 12.0, t.accent_text))
                                         .child("Add Custom Model"),
                                 )
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id("asr-import-local")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            import_local_model_dialog(this);
-                                            cx.notify();
-                                        }))
-                                        .child(fluent_icon("folder", 12.0, t.text_primary))
-                                        .child("Import Local File..."),
-                                ))
                                 .child(
                                     fluent_btn(t, false)
                                         .id("asr-browse-dir")
@@ -2300,13 +2303,14 @@ fn render_speech_asr(
                 )
                 .child(div().flex().items_center().gap(px(8.0))
                     .id("asr-search-row").anchor_scroll(Some(app.model_list_anchor.clone()))
-                    .child(div().flex_1().child(app.model_search_input.clone()))
+                    .child(div().flex_1().min_w(px(0.)).child(app.model_search_input.clone()))
+                    .child(div().text_xs().text_color(t.text_muted).child(if refreshing {"Checking catalog…".into()}else{catalog_label}))
+                    .child(guarded_btn(t,"refresh-default-models",false,ActionGuard::check(!refreshing,"Check the default catalog for updates","Already refreshing"),
+                        cx.listener(move|this,_,_,cx|{refresh_listing(this,tab,true);cx.notify();})).child("Refresh"))
                     .child(div().text_xs().text_color(t.text_secondary).child(format!("{total_models} of {}",models.len())))
                     .when(!query.is_empty(),|d|d.child(fluent_btn(t,false).id("asr-clear-filter").child("Clear")
                         .on_click(cx.listener(|this,_,_,cx|this.model_search_input.update(cx,|input,cx|input.set_value("",cx)))))))
-                .when(custom_model_modal_open, |d| {
-                    d.child(settings_more::render_custom_model_modal(app, t, cx))
-                })
+                .child(div().text_xs().text_color(t.text_muted).child("VRAM estimates are model references. A dash means no reliable figure is available. Download size is disk space."))
                 .when(!downloads.is_empty(), |d| d.child(dl_cards))
                 .child(
                     div()
@@ -7625,11 +7629,134 @@ fn form_row_top(t: FluentTheme, label: &str, control: impl IntoElement) -> Div {
         .child(div().flex_1().min_w(px(0.0)).child(control))
 }
 
+pub(crate) fn read_cached_listings(app: &SpeechTranslateApp) {
+    let state = app.state.clone();
+    let (dir, rt) = {
+        let s = state.lock();
+        (s.paths.cache_dir.clone(), s.tokio_rt.clone())
+    };
+    rt.spawn(async move {
+        for tab in [AsrBackendTab::WhisperCpp, AsrBackendTab::OnnxLocal]
+            .into_iter()
+            .chain(AsrBackendTab::SPEECH_ENGINES)
+        {
+            let path = st_models::listing::file(&dir, tab);
+            if let Ok(bytes) = tokio::fs::read(path).await
+                && let Ok(listing) = serde_json::from_slice::<st_models::listing::Listing>(&bytes)
+            {
+                let mut s = state.lock();
+                if s.paths.cache_dir != dir {
+                    return;
+                }
+                if !s.catalog_status.contains_key(tab.default_model())
+                    && !s.catalog_loading.contains(tab.default_model())
+                {
+                    listing.apply(&mut s.registry, tab);
+                    s.catalog_status
+                        .insert(tab.default_model().into(), catalog_date(listing.timestamp));
+                    s.notify_ui();
+                }
+            }
+        }
+    });
+}
+
+fn catalog_date(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|d| {
+            format!(
+                "Checked {}",
+                d.with_timezone(&chrono::Local).format("%b %d · %H:%M")
+            )
+        })
+        .unwrap_or_else(|| "Cached".into())
+}
+
+pub(crate) fn refresh_listing(app: &SpeechTranslateApp, tab: AsrBackendTab, force: bool) {
+    if !app.catalog_online || tab == AsrBackendTab::CloudOpenAi {
+        return;
+    }
+    let state = app.state.clone();
+    let key = tab.default_model();
+    let (dir, rt, reg, proxy) = {
+        let mut s = state.lock();
+        if !s.catalog_loading.insert(key.into()) {
+            return;
+        }
+        (
+            s.paths.cache_dir.clone(),
+            s.tokio_rt.clone(),
+            s.registry.clone(),
+            s.config
+                .proxy
+                .first_proxy_url(&s.config.proxy.asr_downloads),
+        )
+    };
+    rt.spawn(async move {
+        use st_models::listing::{self, Listing};
+        let path = listing::file(&dir, tab);
+        let old = tokio::fs::read(&path)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok());
+        let fresh = old.as_ref().is_some_and(|cache| {
+            (0..86400).contains(&(chrono::Utc::now().timestamp() - cache.timestamp))
+        });
+        let mut warning = None;
+        let current = if fresh && !force {
+            old
+        } else {
+            match listing::refresh(&reg, tab, proxy).await {
+                Ok(mut data) => {
+                    if let Some(old) = old {
+                        data.merge_previous(old);
+                    }
+                    let tmp = path.with_extension("tmp");
+                    let saved = if let Ok(bytes) = serde_json::to_vec(&data) {
+                        tokio::fs::create_dir_all(&dir).await.is_ok()
+                            && tokio::fs::write(&tmp, bytes).await.is_ok()
+                            && tokio::fs::rename(&tmp, &path).await.is_ok()
+                    } else {
+                        false
+                    };
+                    if !saved {
+                        warning = Some("Updated for this session only".to_string());
+                    }
+                    Some(data)
+                }
+                Err(_) => {
+                    warning = Some(if old.is_some() {
+                        "Offline · cached list".into()
+                    } else {
+                        "Offline · built-in list".into()
+                    });
+                    old
+                }
+            }
+        };
+        let mut s = state.lock();
+        s.catalog_loading.remove(key);
+        if s.paths.cache_dir != dir {
+            return;
+        }
+        if let Some(listing) = current {
+            listing.apply(&mut s.registry, tab);
+            s.catalog_status
+                .insert(key.to_string(), catalog_date(listing.timestamp));
+        }
+        if let Some(msg) = warning {
+            s.catalog_status.insert(key.to_string(), msg);
+        }
+        s.notify_ui();
+    });
+}
+
 pub(super) fn switch_asr_tab(
     app: &mut SpeechTranslateApp,
     tab: AsrBackendTab,
     cx: &mut Context<SpeechTranslateApp>,
 ) {
+    refresh_listing(app, tab, false);
     app.model_search_input
         .update(cx, |i, cx| i.set_value("", cx));
     let anim_cfg = {
@@ -7651,60 +7778,6 @@ pub(super) fn switch_asr_tab(
     app.animator.trigger_tab_switch(&anim_cfg);
     app.load_selected_settings_profiles_into_inputs(cx);
     cx.notify();
-}
-
-fn import_local_model_dialog(app: &SpeechTranslateApp) {
-    let st = app.state.clone();
-    std::thread::spawn(move || {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Import Local Model Weights (.bin, .gguf, .onnx)")
-            .add_filter("Model Weights", &["bin", "gguf", "onnx"])
-            .pick_file()
-        {
-            let fname = path
-                .file_stem()
-                .map(|x| x.to_string_lossy().to_string())
-                .unwrap_or_else(|| "local-model".into());
-            let ext = path
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            let runtime = if ext == "onnx" {
-                ModelRuntime::OnnxSenseVoice
-            } else {
-                ModelRuntime::WhisperCpp
-            };
-            let mut s = st.lock();
-            let id = format!("local-{fname}");
-            let spec = ModelSpec {
-                id: id.clone(),
-                display_name: format!("Local · {fname}"),
-                description: format!("Imported from {}", path.display()),
-                kind: ModelKind::Asr,
-                runtime,
-                quantization: Quantization::Custom("Local".into()),
-                source: ModelSource::LocalPath {
-                    path: path.display().to_string(),
-                },
-                sha256: None,
-                original_url: None,
-                size_mb: (std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) / (1024 * 1024))
-                    as u32,
-                vram_mb: 0,
-                languages: vec!["multilingual".into()],
-                supports_translate_to_en: true,
-                supports_word_timestamps: true,
-                supports_streaming: false,
-                params: ModelInferenceParams::default(),
-                is_user_defined: true,
-                is_modified: false,
-                tags: vec!["local".into()],
-            };
-            let _ = s.registry.add_custom_model(spec);
-            s.set_notice(InfoSeverity::Success, format!("Imported local model '{id}'"));
-            s.notify_ui();
-        }
-    });
 }
 
 fn start_model_download(app: &SpeechTranslateApp, model_id: &str) {

@@ -8,8 +8,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_audio::{BUILTIN_SOUNDS, play_sound_cue, sound_label};
 use st_core::{
-    AsrBackendTab, ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime, ModelSource,
-    ModelSpec, ProxyCollection, Quantization, default_sound_actions, resolve_language_key,
+    AsrBackendTab, ComputeDevice, ModelRuntime, ProxyCollection, default_sound_actions,
+    resolve_language_key,
 };
 use st_translate::translate_texts;
 use std::sync::Arc;
@@ -2333,6 +2333,32 @@ pub fn render_custom_model_modal(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
+    let (tab, base, options) = {
+        let s = app.state.lock();
+        let tab = s.settings_asr_tab;
+        let mut templates = s.registry.templates(tab);
+        let base = templates
+            .find(|spec| spec.id == s.model_template)
+            .or_else(|| s.registry.templates(tab).next())
+            .cloned();
+        let opts = s
+            .registry
+            .templates(tab)
+            .map(|spec| {
+                DropdownOption::simple(
+                    spec.id.clone(),
+                    spec.display_name.clone(),
+                    spec.id == s.model_template,
+                )
+            })
+            .collect::<Vec<_>>();
+        (tab, base, opts)
+    };
+    let Some(base) = base else {
+        return div().child("Choose a local speech method first.");
+    };
+    let folder = matches!(base.runtime, ModelRuntime::RustAsr(_));
+    let state = app.state.clone();
     let (fetch_status, editing_id) = {
         let s = app.state.lock();
         (
@@ -2344,49 +2370,24 @@ pub fn render_custom_model_modal(
     let url_empty = app.custom_model_url_input.read(cx).value().trim().is_empty();
     let name_empty = app.custom_model_name_input.read(cx).value().trim().is_empty();
 
-    group_box(t)
-        .border_color(t.accent)
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child(if is_editing {
-                                    "Edit Custom ASR Model"
-                                } else {
-                                    "Add Custom ASR Model"
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .child("Paste a HuggingFace file/repo URL, GitHub URL, or direct .bin/.onnx link and click Fetch info."),
-                        ),
-                ),
-        )
+    div().flex().flex_col().gap_3().text_color(t.text_primary)
+        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(format!("{} model · {}",if is_editing{"Edit"}else{"Add"},tab.label())))
+        .child(div().text_xs().text_color(t.text_secondary).child("Choose the architecture your weights use. A repository inherits its template’s filenames unless you specify them below."))
+        .child(combo_trigger(t,base.display_name.clone(),false).id("model-template").w_full().on_mouse_down(MouseButton::Left,
+            cx.listener(move|this,ev:&MouseDownEvent,win,cx|{
+                cx.stop_propagation();
+                let out=state.clone();
+                DropdownPopupWindow::open(this.state.clone(),DropdownRequest{
+                    screen_origin:popup_anchor_below_click(win,ev.position,410.),width:410.,max_height:360.,searchable:true,
+                    options:options.clone(),on_select:Arc::new(move|v|{let mut s=out.lock();s.model_template=v;s.notify_ui();})
+                },cx)
+            })))
+        .child(div().text_xs().child("Hugging Face repository, file URL or local path"))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().w(px(110.0)).text_xs().text_color(t.text_secondary).child("URL or Model ID:"))
                 .child(div().flex_1().child(app.custom_model_url_input.clone()))
                 .child(
                     guarded_btn(
@@ -2406,6 +2407,28 @@ pub fn render_custom_model_modal(
                     .child("Fetch info"),
                 ),
         )
+        .child(fluent_btn(t,false).id("model-browse-local").child(fluent_icon("folder",14.,t.text_primary))
+            .child(if folder{"Choose model folder…"}else{"Choose local weights…"})
+            .on_click(cx.listener(move|_,_,_,cx|{
+                let (send,receive)=tokio::sync::oneshot::channel();
+                std::thread::spawn(move||{
+                    let dialog=rfd::FileDialog::new();
+                    let path=if folder {dialog.pick_folder()}else if tab==AsrBackendTab::WhisperCpp{dialog.add_filter("GGML",&["bin"]).pick_file()}else{dialog.add_filter("ONNX",&["onnx"]).pick_file()};
+                    let _=send.send(path);
+                });
+                cx.spawn(async move|weak,cx|{
+                    if let Ok(Some(path))=receive.await {
+                        let _=weak.update(cx,|this,cx|{
+                            if !this.state.lock().custom_model_modal_open {return;}
+                            this.custom_model_url_input.update(cx,|i,cx|i.set_value(path.display().to_string(),cx));
+                            let name=path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                            this.custom_model_name_input.update(cx,|i,cx|i.set_value(name,cx));
+                            this.custom_model_file_input.update(cx,|i,cx|i.set_value("",cx));
+                            this.custom_model_docs_input.update(cx,|i,cx|i.set_value("",cx));
+                        });
+                    }
+                }).detach();
+            })))
         .child(prx_row(t, "Display name:", app.custom_model_name_input.clone()))
         .child(prx_row(t, "Weight file(s):", app.custom_model_file_input.clone()))
         .child(prx_row(t, "Original / Docs URL:", app.custom_model_docs_input.clone()))
@@ -2425,6 +2448,7 @@ pub fn render_custom_model_modal(
                             let mut s = this.state.lock();
                             s.custom_model_modal_open = false;
                             s.editing_custom_model_id = None;
+                            drop(s);
                             cx.notify();
                         }))
                         .child("Cancel"),
@@ -2443,151 +2467,39 @@ pub fn render_custom_model_modal(
                             },
                             "Fill in both URL/Model ID and Display name",
                         ),
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(move |this, _, _, cx| {
                             let raw_url = this.custom_model_url_input.read(cx).value().trim().to_string();
                             let name = this.custom_model_name_input.read(cx).value().trim().to_string();
                             let file_in = this.custom_model_file_input.read(cx).value().trim().to_string();
                             let docs_in = this.custom_model_docs_input.read(cx).value().trim().to_string();
                             let notes = this.custom_model_notes_input.read(cx).value().trim().to_string();
 
-                            let parsed = st_models::parse_model_source_url(&raw_url);
-                            let runtime = if file_in.to_lowercase().ends_with(".onnx")
-                                || raw_url.to_lowercase().contains(".onnx")
-                            {
-                                ModelRuntime::OnnxSenseVoice
-                            } else {
-                                ModelRuntime::WhisperCpp
-                            };
-
-                            let file_list = |fallback: &str| -> Vec<String> {
-                                if file_in.is_empty() {
-                                    vec![fallback.to_string()]
-                                } else {
-                                    file_in
-                                        .split(',')
-                                        .map(|x| x.trim().to_string())
-                                        .filter(|x| !x.is_empty())
-                                        .collect()
-                                }
-                            };
-
-                            let (source, saved_orig_url) = match parsed {
-                                st_models::ParsedModelUrl::HuggingFaceFile {
-                                    repo_id,
-                                    revision,
-                                    file,
-                                    original_url,
-                                } => (
-                                    ModelSource::HuggingFace {
-                                        repo_id,
-                                        revision,
-                                        files: file_list(&file),
-                                    },
-                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
-                                ),
-                                st_models::ParsedModelUrl::HuggingFaceRepo {
-                                    repo_id,
-                                    original_url,
-                                } => (
-                                    ModelSource::HuggingFace {
-                                        repo_id,
-                                        revision: "main".into(),
-                                        files: file_list("model.bin"),
-                                    },
-                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
-                                ),
-                                st_models::ParsedModelUrl::GitHubFile {
-                                    download_url,
-                                    filename,
-                                    original_url,
-                                    ..
-                                } => (
-                                    ModelSource::DirectUrl {
-                                        url: download_url,
-                                        filename: if file_in.is_empty() {
-                                            filename
-                                        } else {
-                                            file_in
-                                        },
-                                    },
-                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
-                                ),
-                                st_models::ParsedModelUrl::GitHubRepo { original_url, .. } => (
-                                    ModelSource::DirectUrl {
-                                        url: raw_url.clone(),
-                                        filename: if file_in.is_empty() {
-                                            "model.bin".into()
-                                        } else {
-                                            file_in
-                                        },
-                                    },
-                                    Some(if !docs_in.is_empty() { docs_in } else { original_url }),
-                                ),
-                                st_models::ParsedModelUrl::DirectFile { url, filename } => (
-                                    ModelSource::DirectUrl {
-                                        url: url.clone(),
-                                        filename: if file_in.is_empty() {
-                                            filename
-                                        } else {
-                                            file_in
-                                        },
-                                    },
-                                    Some(if !docs_in.is_empty() { docs_in } else { url }),
-                                ),
-                            };
-
+                            let model = st_models::custom::custom_model(
+                                &base, &name, &raw_url, &file_in, &docs_in, &notes,
+                            );
                             let mut s = this.state.lock();
-                            let editing_existing = s.editing_custom_model_id.take();
-                            let id = editing_existing.clone().unwrap_or_else(|| {
-                                let slug: String = name
-                                    .to_lowercase()
-                                    .chars()
-                                    .map(|c| {
-                                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                                            c
-                                        } else {
-                                            '-'
-                                        }
-                                    })
-                                    .collect();
-                                format!("custom-{}", slug.trim_matches('-'))
-                            });
-                            let spec = ModelSpec {
-                                id: id.clone(),
-                                display_name: name,
-                                description: if notes.is_empty() {
-                                    "Custom user-added ASR model".into()
+                            let result = model.and_then(|mut spec| {
+                                if let Some(id) = s.editing_custom_model_id.clone() {
+                                    spec.id = id;
+                                    s.registry.update_model(spec)
                                 } else {
-                                    notes
-                                },
-                                kind: ModelKind::Asr,
-                                runtime,
-                                quantization: Quantization::Custom("Custom".into()),
-                                source,
-                                original_url: saved_orig_url,
-                                sha256: None,
-                                size_mb: 0,
-                                vram_mb: 0,
-                                languages: vec!["multilingual".into()],
-                                supports_translate_to_en: true,
-                                supports_word_timestamps: true,
-                                supports_streaming: false,
-                                params: ModelInferenceParams::default(),
-                                is_user_defined: true,
-                                is_modified: false,
-                                tags: vec!["custom".into()],
-                            };
-                            let msg = if editing_existing.is_some() {
-                                let _ = s.registry.update_model(spec);
-                                format!("Updated custom model '{id}'.")
-                            } else {
-                                match s.registry.add_custom_model(spec) {
-                                    Ok(()) => format!("Added custom model '{id}'."),
-                                    Err(e) => format!("Could not add model: {e}"),
+                                    s.registry.add_custom_model(spec)
+                                }.map_err(|e| e.to_string())
+                            });
+                            let saved = result.is_ok();
+                            match result {
+                                Ok(()) => {
+                                    s.custom_model_modal_open = false;
+                                    s.editing_custom_model_id = None;
+                                    s.models_table_page = 0;
+                                    s.set_notice(InfoSeverity::Success, format!("Saved {name} in {}.", tab.label()));
                                 }
-                            };
-                            s.custom_model_modal_open = false;
-                            s.set_notice(InfoSeverity::Success, msg);
+                                Err(error) => s.custom_model_fetch_status = error,
+                            }
+                            drop(s);
+                            if saved {
+                                this.model_search_input.update(cx, |i, cx| i.set_value(name, cx));
+                            }
                             cx.notify();
                         }),
                     )
