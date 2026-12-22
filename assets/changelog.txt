@@ -5,6 +5,11 @@
 - Dictate transcripts or translations into another app, or copy each result to the clipboard.
 - Rename speakers during live transcription and customize the floating subtitles.
 - Choose local or cloud speech engines and manage model downloads in Settings.
+- Try local Rust speech runtimes with Qwen3-ASR, Kyutai, Candle Whisper and Trit.
+- Check the planned speech runtime and detected hardware before recording.
+- Inspect storage categories and memory samples by hovering over their charts.
+- Find open windows in the sidebar and resume recent projects from thumbnail previews.
+- Review identical files before importing them, even after a rename or move.
 - Organize media in the Hub and choose languages, tasks and export formats for each file in a batch.
 - Edit multiple subtitle tracks alongside a fullscreen video preview. Keep translations in sync or copy them to an independent track.
 - Review release notes in About and download verified upgrades for installed Windows copies.
