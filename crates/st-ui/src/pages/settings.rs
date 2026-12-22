@@ -1071,8 +1071,7 @@ fn render_speech_asr(
                                         let mut s = this.state.lock();
                                         let sel = s.settings_selected_asr_profile_id.clone();
                                         if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                            p.params.device = if tab.engine().is_none() { ComputeDevice::Auto }
-                                                else { ComputeDevice::Gpu };
+                                            p.params.device = ComputeDevice::Gpu;
                                         }
                                         s.save_all();
                                         drop(s);
@@ -1175,6 +1174,8 @@ fn render_speech_asr(
                                             },
                                             params: if tab.engine().is_some() {
                                                 ModelInferenceParams { device: ComputeDevice::Cpu, ..Default::default() }
+                                            } else if tab==AsrBackendTab::WhisperCpp {
+                                                ModelInferenceParams {device:ComputeDevice::Gpu,..Default::default()}
                                             } else { ModelInferenceParams::default() },
                                             enable_vad: true,
                                             enable_forced_alignment: false,

@@ -299,6 +299,7 @@ impl AsrEngineProfile {
     pub fn dropdown_label(&self) -> String {
         let dev = match self.params.device {
             ComputeDevice::Cpu => "CPU",
+            ComputeDevice::Auto if self.backend == AsrBackendTab::WhisperCpp => "GPU",
             ComputeDevice::Auto if self.backend != AsrBackendTab::CloudOpenAi => "Auto",
             ComputeDevice::Gpu
             | ComputeDevice::Auto
@@ -460,7 +461,10 @@ impl Default for ProfileStore {
                 base_url: String::new(),
                 api_key: String::new(),
                 remote_model: String::new(),
-                params: ModelInferenceParams::default(),
+                params: ModelInferenceParams {
+                    device: ComputeDevice::Gpu,
+                    ..Default::default()
+                },
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
@@ -476,7 +480,10 @@ impl Default for ProfileStore {
                 base_url: String::new(),
                 api_key: String::new(),
                 remote_model: String::new(),
-                params: ModelInferenceParams::default(),
+                params: ModelInferenceParams {
+                    device: ComputeDevice::Gpu,
+                    ..Default::default()
+                },
                 enable_vad: true,
                 enable_forced_alignment: true,
                 enable_diarization: false,
@@ -492,7 +499,10 @@ impl Default for ProfileStore {
                 base_url: String::new(),
                 api_key: String::new(),
                 remote_model: String::new(),
-                params: ModelInferenceParams::default(),
+                params: ModelInferenceParams {
+                    device: ComputeDevice::Gpu,
+                    ..Default::default()
+                },
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
@@ -787,6 +797,11 @@ impl ProfileStore {
                     }
                     // Older profiles shared one tab. Keep IDs, parameters and custom names.
                     for p in &mut store.asr_profiles {
+                        if p.backend == AsrBackendTab::WhisperCpp
+                            && matches!(p.params.device, ComputeDevice::Auto)
+                        {
+                            p.params.device = ComputeDevice::Gpu;
+                        }
                         // Legacy automatic selection allowed CPU fallback on the standard packs.
                         if p.backend.engine().is_some()
                             && matches!(p.params.device, ComputeDevice::Auto)
@@ -966,6 +981,34 @@ impl ProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_whisper_auto_prefers_gpu_and_explicit_cpu_survives_reload() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join("profiles.json");
+        let mut store = ProfileStore::default();
+        let mut whisper = store
+            .asr_profiles
+            .iter_mut()
+            .filter(|p| p.backend == AsrBackendTab::WhisperCpp);
+        whisper.next().unwrap().params.device = ComputeDevice::Auto;
+        whisper.next().unwrap().params.device = ComputeDevice::Cpu;
+        std::fs::create_dir_all(&root).unwrap();
+        store.save(&path).unwrap();
+        let loaded = ProfileStore::load_or_create(&path);
+        let mut whisper = loaded
+            .asr_profiles
+            .iter()
+            .filter(|p| p.backend == AsrBackendTab::WhisperCpp);
+        let first = whisper.next().unwrap();
+        assert!(matches!(first.params.device, ComputeDevice::Gpu));
+        assert!(first.dropdown_label().contains("· GPU]"));
+        assert!(matches!(
+            whisper.next().unwrap().params.device,
+            ComputeDevice::Cpu
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn per_engine_profiles_populate_dropdowns() {

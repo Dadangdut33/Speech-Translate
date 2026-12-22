@@ -59,8 +59,6 @@ fn planned_runtime(
             let prefer_gpu = !matches!(p.params.device, st_core::ComputeDevice::Cpu);
             let policy = if !prefer_gpu {
                 "CPU forced"
-            } else if matches!(p.params.device, st_core::ComputeDevice::Auto) {
-                "Automatic"
             } else {
                 "GPU preferred"
             };

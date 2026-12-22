@@ -583,9 +583,14 @@ pub async fn transcribe_whisper_cpp(
                             ));
                         }
                     }
-                    let accelerator = match session.label.as_str() {
+                    let accelerator = match if prefer_gpu {
+                        session.label.as_str()
+                    } else {
+                        "CPU"
+                    } {
                         "CUDA" => RuntimeAccelerator::Cuda,
                         "Vulkan" => RuntimeAccelerator::Vulkan,
+                        "Metal" => RuntimeAccelerator::Metal,
                         _ => RuntimeAccelerator::Cpu,
                     };
                     return Ok(AsrOutput {
@@ -740,9 +745,14 @@ pub async fn transcribe_whisper_cpp(
         }
     }
 
-    let accelerator = match dev_label.as_str() {
+    let accelerator = match if prefer_gpu {
+        dev_label.as_str()
+    } else {
+        "CPU"
+    } {
         "CUDA" => RuntimeAccelerator::Cuda,
         "Vulkan" => RuntimeAccelerator::Vulkan,
+        "Metal" => RuntimeAccelerator::Metal,
         _ => RuntimeAccelerator::Cpu,
     };
 
