@@ -81,30 +81,202 @@ pub fn render_settings_page(
                     .h(px(24.0)),
                 ),
         )
-        .when(show_labels, |d| d.child(section_label(t, "CORE")))
-        .child(settings_nav_item(t, section, SettingsSection::General, "settings", "General", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::Appearance, "sliders", "Appearance", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::Sound, "speaker", "Sound", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::Animations, "sparkles", "Animations", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::AudioVad, "mic", "Audio & VAD", show_labels, cx))
-        .when(show_labels, |d| d.child(section_label(t, "SPEECH & MODELS")))
-        .child(settings_nav_item(t, section, SettingsSection::SpeechAsr, "waveform", "Speech & ASR", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::KeyOverrides, "sliders", "Key Overrides", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::HallucinationFilters, "shield", "Filters", show_labels, cx))
-        .when(show_labels, |d| d.child(section_label(t, "TRANSLATION & TTS")))
-        .child(settings_nav_item(t, section, SettingsSection::Translation, "translate", "Translation", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::TtsS2s, "headphones", "TTS / S2S", show_labels, cx))
-        .when(show_labels, |d| d.child(section_label(t, "NETWORK")))
-        .child(settings_nav_item(t, section, SettingsSection::Proxy, "globe", "Proxy", show_labels, cx))
-        .when(show_labels, |d| d.child(section_label(t, "SHORTCUTS & OVERLAYS")))
-        .child(settings_nav_item(t, section, SettingsSection::Hotkeys, "keyboard", "Hotkeys", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::Overlays, "overlay", "Subtitle Overlay", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::OverlayToolbar, "layout", "Overlay Toolbar", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::IpcBridge, "terminal", "IPC & OBS Bridge", show_labels, cx))
-        .when(show_labels, |d| d.child(section_label(t, "DATA & DIAGNOSTICS")))
-        .child(settings_nav_item(t, section, SettingsSection::Performance, "gauge", "Performance", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::Storage, "storage", "Storage", show_labels, cx))
-        .child(settings_nav_item(t, section, SettingsSection::HardwareDebug, "cpu", "Hardware & Audio", show_labels, cx));
+        .when(show_labels, |d| {
+            d.child(
+                div()
+                    .px_1()
+                    .py_1()
+                    .flex_shrink_0()
+                    .child(app.settings_search_input.clone()),
+            )
+        });
+    let mut sidebar_inner = sidebar_inner;
+    let query = if show_labels {
+        app.settings_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase()
+    } else {
+        String::new()
+    };
+    let mut prior = "";
+    for (group, target, icon, title, keywords) in [
+        (
+            "CORE",
+            SettingsSection::General,
+            "settings",
+            "General",
+            "language flags codes tray window size base directory updates onboarding changelog",
+        ),
+        (
+            "CORE",
+            SettingsSection::Startup,
+            "zap",
+            "Startup & permissions",
+            "permissions administrator elevated background windows",
+        ),
+        (
+            "CORE",
+            SettingsSection::Appearance,
+            "sliders",
+            "Appearance",
+            "theme font size dark light colors",
+        ),
+        (
+            "CORE",
+            SettingsSection::Sound,
+            "speaker",
+            "Sound",
+            "feedback batch",
+        ),
+        (
+            "CORE",
+            SettingsSection::Animations,
+            "sparkles",
+            "Animations",
+            "",
+        ),
+        (
+            "CORE",
+            SettingsSection::AudioVad,
+            "mic",
+            "Audio & VAD",
+            "microphone speaker silence threshold both noise detection audio input",
+        ),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::Transcription,
+            "mic",
+            "Transcription",
+            "live output streaming timing interval text processing formatting newline punctuation whitespace tags capitalize quick control confirm before transcription utterances",
+        ),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::SpeechAsr,
+            "waveform",
+            "Speech & ASR",
+            "speech recognition whisper trit qwen candle kyutai gpu cpu runtime model build import recommendations",
+        ),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::KeyOverrides,
+            "sliders",
+            "Key Overrides",
+            "languages",
+        ),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::HallucinationFilters,
+            "shield",
+            "Filters",
+            "hallucination duplicates",
+        ),
+        (
+            "TRANSLATION & TTS",
+            SettingsSection::Translation,
+            "translate",
+            "Translation",
+            "translator google deepl language provider openai",
+        ),
+        (
+            "TRANSLATION & TTS",
+            SettingsSection::TtsS2s,
+            "headphones",
+            "TTS / S2S",
+            "speech voice synthesis piper kokoro",
+        ),
+        (
+            "NETWORK",
+            SettingsSection::Proxy,
+            "globe",
+            "Proxy",
+            "network internet",
+        ),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::Hotkeys,
+            "keyboard",
+            "Hotkeys",
+            "keyboard shortcuts",
+        ),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::Overlays,
+            "overlay",
+            "Subtitle Overlay",
+            "floating subtitles opacity size",
+        ),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::OverlayToolbar,
+            "layout",
+            "Overlay Toolbar",
+            "",
+        ),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::IpcBridge,
+            "terminal",
+            "IPC & OBS Bridge",
+            "ipc obs caption logs",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::Performance,
+            "gauge",
+            "Performance",
+            "memory vram workers unload",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::Storage,
+            "storage",
+            "Storage",
+            "disk cache files",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::Logging,
+            "terminal",
+            "Logging",
+            "logs directory rotation debug level",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::HardwareDebug,
+            "cpu",
+            "Hardware & Audio",
+            "",
+        ),
+    ] {
+        let haystack = format!("{title} {keywords}").to_lowercase();
+        if !query.split_whitespace().all(|word| haystack.contains(word)) {
+            continue;
+        }
+        if show_labels && group != prior {
+            sidebar_inner = sidebar_inner.child(section_label(t, group));
+        }
+        prior = group;
+        sidebar_inner = sidebar_inner.child(settings_nav_item(
+            t,
+            section,
+            target,
+            icon,
+            title,
+            show_labels,
+            cx,
+        ));
+    }
+    if prior.is_empty() {
+        sidebar_inner = sidebar_inner.child(
+            div()
+                .px_2()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child("No matching settings."),
+        );
+    }
 
     let sidebar = div()
         .relative()
@@ -119,6 +291,9 @@ pub fn render_settings_page(
 
     let content = match section {
         SettingsSection::General => render_general(app, t, cx),
+        SettingsSection::Transcription => render_transcription(app, t, cx),
+        SettingsSection::Logging => render_logging(app, t, cx),
+        SettingsSection::Startup => render_startup(app, t, cx),
         SettingsSection::Appearance => render_appearance(app, t, cx),
         SettingsSection::Sound => settings_more::render_sound_settings(app, t, cx),
         SettingsSection::Animations => settings_extra::render_animations_settings(app, t, cx),
@@ -4096,40 +4271,6 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
-            "shield",
-            "Filters",
-            "Filter silence hallucinations using per-model filter packs and deduplicate looped phrases.",
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    fluent_btn(t, false)
-                        .id("gen-open-hal")
-                        .h(px(26.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.navigate_to_settings_section(
-                                SettingsSection::HallucinationFilters,
-                                cx,
-                            );
-                        }))
-                        .child("Manage filters"),
-                )
-                .child(
-                    div()
-                        .id("gen-halluc")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.enable_hallucination_filter = !s.config.enable_hallucination_filter;
-                            s.config.enable_repetition_removal = s.config.enable_hallucination_filter;
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child(fluent_switch(t, cfg.enable_hallucination_filter)),
-                ),
-        ))
-        .child(setting_card(
-            t,
             "globe",
             "Show language flags",
             "Display country/language flags next to language names in dropdowns and toolbar triggers.",
@@ -4298,23 +4439,6 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
-            "mic-speaker",
-            "Confirm before transcription",
-            "Review devices, languages and processing options when starting from Transcribe, Quick Control or the overlay. Hotkeys and IPC start immediately.",
-            div()
-                .id("gen-confirm-capture")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    {
-                        let mut s = this.state.lock();
-                        s.config.confirm_transcription = !s.config.confirm_transcription;
-                        s.mark_save_dirty();
-                    }
-                    cx.notify();
-                }))
-                .child(fluent_switch(t, cfg.confirm_transcription)),
-        ))
-        .child(setting_card(
-            t,
             "overlay",
             "Close to system tray",
             "Keep Speech Translate running quietly in the system tray when clicking the window close button (X).",
@@ -4345,25 +4469,81 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
-            "gauge",
-            "Auto-show Quick Control (PIP)",
-            "Show Quick Control while transcribing when the main window is minimized or hidden in the tray.",
+            "sparkles",
+            "Setup & Onboarding",
+            "Re-open the guided setup wizard to review speech engines, runtimes, audio devices, and overlay modes.",
+            fluent_btn(t, false)
+                .id("gen-redo-onboard")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    crate::general_modals::OnboardingWindow::open(this.state.clone(), cx);
+                }))
+                .child("Redo onboarding..."),
+        ))
+        .child(setting_card(
+            t,
+            "terminal",
+            "Release Notes & Changelog",
+            "Browse Speech Translate version history, new features, and fixes in a timeline viewer.",
+            fluent_btn(t, false)
+                .id("gen-view-changelog")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    crate::general_modals::ChangelogWindow::open(this.state.clone(), cx);
+                }))
+                .child("View Changelog..."),
+        ))
+        .child(setting_card(
+            t,
+            "download",
+            "Check for updates on launch",
+            "Automatically check GitHub Releases for newer Speech Translate versions when the app starts.",
             div()
-                .id("gen-auto-pip")
-                .cursor_pointer()
+                .id("gen-check-upd")
                 .on_click(cx.listener(|this, _, _, cx| {
                     let mut s = this.state.lock();
-                    s.config.auto_pip_quick_control = !s.config.auto_pip_quick_control;
+                    s.config.check_updates_on_start = !s.config.check_updates_on_start;
                     s.save_all();
                     cx.notify();
                 }))
-                .child(fluent_switch(t, cfg.auto_pip_quick_control)),
+                .child(fluent_switch(t, cfg.check_updates_on_start)),
+        ))
+}
+
+fn render_transcription(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let (cfg, _paths) = {
+        let s = app.state.lock();
+        (s.config.clone(), s.paths.clone())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(div().text_lg().font_weight(FontWeight::BOLD).child("Transcription"))
+        .child(setting_card(
+            t,
+            "mic-speaker",
+            "Confirm before transcription",
+            "Review devices, languages and processing options when starting from Transcribe, Quick Control or the overlay. Hotkeys and IPC start immediately.",
+            div()
+                .id("gen-confirm-capture")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    {
+                        let mut s = this.state.lock();
+                        s.config.confirm_transcription = !s.config.confirm_transcription;
+                        s.mark_save_dirty();
+                    }
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.confirm_transcription)),
         ))
         .child(setting_card(
             t,
             "waveform",
-            "True live streaming transcription",
-            "Emit rolling predictions while speaking so text appears in real time before silence finishes each utterance.",
+            "Live output",
+            "Preview speech before silence. The interval sets how often previews are requested. Changes take effect on the next recording. Trit and other external engines reload weights for each preview. Use a smaller model if inference takes longer.",
             div()
                 .flex()
                 .items_center()
@@ -4490,42 +4670,53 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         ))
         .child(setting_card(
             t,
-            "sparkles",
-            "Setup & Onboarding",
-            "Re-open the guided setup wizard to review speech engines, runtimes, audio devices, and overlay modes.",
-            fluent_btn(t, false)
-                .id("gen-redo-onboard")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    crate::general_modals::OnboardingWindow::open(this.state.clone(), cx);
-                }))
-                .child("Redo onboarding..."),
-        ))
-        .child(setting_card(
-            t,
-            "terminal",
-            "Release Notes & Changelog",
-            "Browse Speech Translate version history, new features, and fixes in a timeline viewer.",
-            fluent_btn(t, false)
-                .id("gen-view-changelog")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    crate::general_modals::ChangelogWindow::open(this.state.clone(), cx);
-                }))
-                .child("View Changelog..."),
-        ))
-        .child(setting_card(
-            t,
-            "download",
-            "Check for updates on launch",
-            "Automatically check GitHub Releases for newer Speech Translate versions when the app starts.",
+            "gauge",
+            "Auto-show Quick Control (PIP)",
+            "Show Quick Control while transcribing when the main window is minimized or hidden in the tray.",
             div()
-                .id("gen-check-upd")
+                .id("gen-auto-pip")
+                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     let mut s = this.state.lock();
-                    s.config.check_updates_on_start = !s.config.check_updates_on_start;
+                    s.config.auto_pip_quick_control = !s.config.auto_pip_quick_control;
                     s.save_all();
                     cx.notify();
                 }))
-                .child(fluent_switch(t, cfg.check_updates_on_start)),
+                .child(fluent_switch(t, cfg.auto_pip_quick_control)),
+        ))
+        .child(setting_card(
+            t,
+            "shield",
+            "Filters",
+            "Filter silence hallucinations using per-model filter packs and deduplicate looped phrases.",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    fluent_btn(t, false)
+                        .id("gen-open-hal")
+                        .h(px(26.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate_to_settings_section(
+                                SettingsSection::HallucinationFilters,
+                                cx,
+                            );
+                        }))
+                        .child("Manage filters"),
+                )
+                .child(
+                    div()
+                        .id("gen-halluc")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.enable_hallucination_filter = !s.config.enable_hallucination_filter;
+                            s.config.enable_repetition_removal = s.config.enable_hallucination_filter;
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(fluent_switch(t, cfg.enable_hallucination_filter)),
+                ),
         ))
         // ---- Text Processing (Speech & Subtitle Cleanup) ----
         .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Text Processing"))
@@ -4619,8 +4810,22 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 }))
                 .child(fluent_switch(t, cfg.text_processing.auto_capitalize)),
         ))
-        // ---- Logging ----
-        .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Logging"))
+}
+
+fn render_logging(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let (cfg, paths) = {
+        let s = app.state.lock();
+        (s.config.clone(), s.paths.clone())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(div().text_lg().font_weight(FontWeight::BOLD).child("Logging"))
         .child(setting_card(
             t,
             "terminal",
@@ -4794,6 +4999,22 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         .child("+"),
                 ),
         ))
+}
+
+fn render_startup(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let (cfg, _paths) = {
+        let s = app.state.lock();
+        (s.config.clone(), s.paths.clone())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(div().text_lg().font_weight(FontWeight::BOLD).child("Startup & permissions"))
         // ---- Administrator Mode ----
         .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Administrator mode"))
         .child({

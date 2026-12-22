@@ -85,6 +85,7 @@ pub struct SpeechTranslateApp {
     pub custom_model_notes_input: Entity<FluentTextInput>,
     pub hal_tag_input: Entity<FluentTextInput>,
     pub hal_rule_search_input: Entity<FluentTextInput>,
+    pub settings_search_input: Entity<FluentTextInput>,
     pub model_search_input: Entity<FluentTextInput>,
     pub model_search_query: String,
     pub model_list_anchor: ScrollAnchor,
@@ -330,6 +331,9 @@ impl SpeechTranslateApp {
             FluentTextInput::new("", "Search phrases...", false, cx)
         });
         let settings_scroll_handle = ScrollHandle::new();
+        let settings_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Search settings", false, cx));
+        cx.observe(&settings_search_input, |_, _, cx| cx.notify()).detach();
         let model_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search models or repositories…", false, cx));
         cx.observe(&model_search_input, |this, input, cx| {
@@ -745,6 +749,7 @@ impl SpeechTranslateApp {
             custom_model_notes_input,
             hal_tag_input,
             hal_rule_search_input,
+            settings_search_input,
             model_search_input,
             model_search_query: String::new(),
             model_list_anchor: ScrollAnchor::for_handle(settings_scroll_handle.clone()),
@@ -2208,6 +2213,7 @@ impl Render for SpeechTranslateApp {
             &self.custom_model_notes_input,
             &self.hal_tag_input,
             &self.hal_rule_search_input,
+            &self.settings_search_input,
             &self.model_search_input,
             &self.model_lang_search_input,
             &self.hub_search_input,

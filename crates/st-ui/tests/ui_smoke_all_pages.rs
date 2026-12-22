@@ -80,6 +80,9 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
 
     let all_sections = [
         SettingsSection::General,
+        SettingsSection::Startup,
+        SettingsSection::Logging,
+        SettingsSection::Transcription,
         SettingsSection::Appearance,
         SettingsSection::Sound,
         SettingsSection::Animations,

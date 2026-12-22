@@ -53,6 +53,9 @@ impl NavPage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     General,
+    Transcription,
+    Logging,
+    Startup,
     Appearance,
     Animations,
     Sound,
