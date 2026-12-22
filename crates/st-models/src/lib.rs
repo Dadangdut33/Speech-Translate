@@ -1,5 +1,7 @@
 mod checkpoints;
 pub mod catalog;
+pub mod listing;
+pub mod custom;
 pub mod downloader;
 pub mod registry;
 pub mod runtimes;

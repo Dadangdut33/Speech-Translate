@@ -70,7 +70,7 @@ struct UserModelOverlay {
 /// Transparent, user-editable Model Registry merging curated built-ins with `user_models.json`.
 #[derive(Debug, Clone)]
 pub struct ModelRegistry {
-    builtins: Vec<ModelSpec>,
+    builtins: std::sync::Arc<Vec<ModelSpec>>,
     overlay: UserModelOverlay,
     user_file: PathBuf,
     models_dir: PathBuf,
@@ -87,7 +87,7 @@ impl ModelRegistry {
             UserModelOverlay::default()
         };
         Self {
-            builtins: builtin_catalog(),
+            builtins: std::sync::Arc::new(builtin_catalog()),
             overlay,
             user_file,
             models_dir,
@@ -134,6 +134,32 @@ impl ModelRegistry {
                 spec: spec.clone(),
             })
             .collect()
+    }
+
+    pub(crate) fn merge_default(&mut self, spec: ModelSpec) {
+        if self.overlay.custom_models.iter().any(|m| m.id == spec.id) {
+            return;
+        }
+        let builtin = std::sync::Arc::make_mut(&mut self.builtins);
+        if let Some(original) = builtin.iter_mut().find(|m| m.id == spec.id) {
+            if original.runtime == spec.runtime {
+                original.size_mb = spec.size_mb;
+            }
+        } else {
+            builtin.push(spec);
+        }
+    }
+
+    pub fn templates(&self, tab: st_core::AsrBackendTab) -> impl Iterator<Item = &ModelSpec> {
+        self.builtins.iter().filter(move |spec| {
+            spec.kind == ModelKind::Asr
+                && match &spec.runtime {
+                    st_core::ModelRuntime::RustAsr(e) => Some(*e) == tab.engine(),
+                    st_core::ModelRuntime::WhisperCpp => tab == st_core::AsrBackendTab::WhisperCpp,
+                    st_core::ModelRuntime::CloudOpenAi => false,
+                    _ => tab == st_core::AsrBackendTab::OnnxLocal,
+                }
+        })
     }
 
     pub fn spec(&self, id: &str) -> Option<&ModelSpec> {
@@ -272,8 +298,14 @@ impl ModelRegistry {
             ModelSource::CloudApi { .. } => InstalledState::CloudReady,
             ModelSource::LocalPath { path } => {
                 let p = PathBuf::from(path);
-                if p.exists() {
-                    let bytes = dir_or_file_size(&p);
+                if p.is_file()
+                    || (matches!(spec.runtime, st_core::ModelRuntime::RustAsr(_)) && p.is_dir())
+                {
+                    let bytes = p
+                        .metadata()
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map_or(0, |m| m.len());
                     InstalledState::Installed {
                         path: p,
                         total_bytes: bytes,

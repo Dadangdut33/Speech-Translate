@@ -74,8 +74,16 @@ pub async fn transcribe_with_spec(
 
     let mut out = match &spec.runtime {
         ModelRuntime::RustAsr(engine) => {
-            let dir=registry.model_dir_for(spec);
-            rust_asr::recognize(*engine, &spec.id, &dir, pcm_16khz, req).await?
+            let dir = match &spec.source {
+                st_core::ModelSource::LocalPath { path } => std::path::PathBuf::from(path),
+                _ => registry.model_dir_for(spec),
+            };
+            let model_id = spec
+                .tags
+                .iter()
+                .find_map(|tag| tag.strip_prefix("template:"))
+                .unwrap_or(&spec.id);
+            rust_asr::recognize(*engine, model_id, &dir, pcm_16khz, req).await?
         }
         ModelRuntime::WhisperCpp => {
             let path = registry
