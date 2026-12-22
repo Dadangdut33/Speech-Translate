@@ -183,9 +183,8 @@ pub fn modal(
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.recommendations_open = false;
                             super::settings::switch_asr_tab(this, p.tab, cx);
-                            this.model_search_input.update(cx, |input, cx| {
-                                input.set_value(exact_name.clone(), cx)
-                            });
+                            this.model_search_input
+                                .update(cx, |input, cx| input.set_value(exact_name.clone(), cx));
                             this.model_list_anchor.scroll_to(window, cx);
                             cx.notify();
                         })),
