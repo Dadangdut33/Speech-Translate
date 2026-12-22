@@ -16,7 +16,7 @@
 - **100% Transparent Model Hub & Named Profiles**: Inspect, modify, download (resumable + SHA-256 verified), delete, or add custom local/HuggingFace/Cloud models (`user_models.json`), and switch named presets (`profiles.json`) in one click or via IPC.
 - **Multi-Model Local & Cloud ASR (Beyond Whisper)**:
   - **Local `whisper.cpp` (GGML)**: Tiny → Large-v3-Turbo, Distil-Large-v3, Q4/Q5/Q8 quantized models (CPU / Vulkan / CUDA / Metal) (`#43`, `#97`).
-  - **[Qwen3-ASR, Candle, Kyutai and Trit](runtimes/README.md)** have separate tabs in **Settings → Speech & ASR**. Install the matching runtime and download model weights independently.
+  - **[Qwen3-ASR, Candle, Kyutai and Trit](runtimes/README.md)** have separate tabs in **Settings → Speech & ASR**. Install an upstream binary, build locally or import a trusted runtime. Download weights or add a custom model on the corresponding tab.
   - **Local ONNX (`ort`)**: NVIDIA Parakeet TDT, Canary, Moonshine, FunASR SenseVoice, Streaming Zipformer, Silero VAD, Wav2Vec2/CTC Forced Alignment (`#38`, `#86`), Pyannote/WeSpeaker Diarization (`#72`, `#94`), Offline NLLB/Opus-MT NMT, Kokoro-82M & Piper TTS (`#65`).
   - **Cloud & Remote**: Groq, OpenAI, Deepgram, AssemblyAI, and **Custom OpenAI-Compatible URLs** (Google Colab / self-hosted WhisperX, `#79`).
 - **Expanded Translators**: Google, **DeepL (Free/Pro)** (`#74`, `#86`), **Yandex** (`#74`), LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI / Gemini / Claude / Ollama), and Offline ONNX NMT.
@@ -131,8 +131,8 @@ The app uses your OS interface font by default. Choose any installed family in *
 
 The default desktop build uses external whisper.cpp executables. You can change or update the runtime without rebuilding the app.
 
-1. Open **Settings → Performance → Managed Model Runtimes** and install the appropriate CPU or GPU runtime pack for your platform. If you already have a system installation, select the system runtime mode and make sure `whisper-cli` is on your PATH.
-2. Download a compatible GGML model and select it in the transcription settings. The runtime and model are separate downloads.
+1. Open **Settings → Speech & ASR → whisper.cpp** and install or build a compatible CPU or GPU runtime. See [local runtime setup](runtimes/README.md) for compiler requirements and import options. If you already have a system installation, select the system runtime mode and make sure `whisper-cli` is on your PATH.
+2. Download a compatible GGML model and select it in the transcription settings. Whisper profiles that used Auto now prefer GPU. Explicit CPU profiles keep their selection.
 3. Choose the device in your ASR profile. When available, the app uses `whisper-server` to keep the model loaded between requests. It can fall back to `whisper-cli`.
 
 The optional Cargo features `whisper-vulkan`, `whisper-cuda` and `whisper-metal` compile an embedded backend for developers. Leave them off for the managed runtime workflow.

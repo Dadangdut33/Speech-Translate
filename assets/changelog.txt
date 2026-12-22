@@ -5,8 +5,10 @@
 - Dictate transcripts or translations into another app, or copy each result to the clipboard.
 - Rename speakers during live transcription and customize the floating subtitles.
 - Choose local or cloud speech engines and manage model downloads in Settings.
-- Install Qwen3-ASR, Kyutai, Candle Whisper and Trit from their own speech engine tabs.
-- Browse speech models by name or repository and compare recommendations with your available memory.
+- Install upstream runtimes, import a trusted archive or build compatible CPU and GPU runtimes locally.
+- Add custom models by speech engine and refresh the cached model catalog.
+- Search Settings and manage live previews in Transcription.
+- Compare CPU and GPU model recommendations against your available memory.
 - Follow runtime source links and choose a compatible release before installing.
 - Choose a system font for the app in Appearance.
 - Collapse the microphone and speaker meters into a single row.

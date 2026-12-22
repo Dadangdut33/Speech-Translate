@@ -1,16 +1,19 @@
 # Local speech runtimes
 
-1. Open **Settings → Speech & ASR** and choose **Qwen3-ASR**, **Candle**, **Kyutai** or **Trit**.
-2. Select **Auto** or **App only** for managed runtimes and click **Install**. **Latest** selects the newest compatible pack. Choose **Download version** to select another compatible tag from the 100 most recent releases. This choice lasts until you quit or select Latest. Published pack versions can differ from the engine version. The project link leads to the upstream code and the archive link identifies the distributor. The app checks releases for this OS and processor, verifies the archive digest and registers the executable. Use **Setup Log** to follow progress. **Cancel** stops the current install.
-3. Click **Get** on the model you want and **Use** to select it. Both the model and runtime must be available for the profile to appear in Live and Batch. Duplicate a profile to keep multiple configurations.
+1. In **Settings → Speech & ASR**, select the speech engine. Choose **Auto** or **App only** for managed runtimes.
+2. **Install** downloads a compatible upstream release. **Latest** is the default. Use the version selector to pin a different release for this session. **Build** compiles from pinned source when a supported upstream binary is unavailable. Qwen3-ASR, Candle Whisper and Kyutai use local builds.
+3. **Import** accepts a trusted HTTPS archive link (ZIP, TGZ or TAR.GZ). You can also browse for a local runtime. Imported executables run with your account permissions. Verify the publisher before importing.
+4. Select **Get** to download weights and **Use** to select a model. **Add custom model** associates files with a compatible architecture on the current engine tab. For multi-file checkpoints, select the folder containing the weights, configuration and tokenizer.
 
-Use **Model recommendations** at the top of Speech & ASR to compare current free RAM and the selected source language with [Trit’s CPU measurements](https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#select-a-model) and [whisper.cpp memory estimates](https://github.com/ggml-org/whisper.cpp#memory-usage). Allow extra space for translation, long inputs and other applications. **View model** filters the catalog without changing your active profile. **Clear** restores the whole tab.
+The app loads cached catalog data offline. Opening an engine checks for updates after 24 hours. **Refresh** requests a fresh listing. The app checks file sizes on Hugging Face, discovers new whisper.cpp checkpoints and reads the [Trit catalog](https://hi9841.github.io/trit/models/). Your custom models and edits take precedence.
 
-Trit and the alternate Qwen ASR CLI use upstream releases. The alternate CLI is available for Linux x64 and Apple Silicon. On Windows use the standard Qwen3-ASR runtime.
+**Model recommendations** has separate CPU and GPU views. Compare [Trit CPU measurements](https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#select-a-model), [whisper.cpp RAM estimates](https://github.com/ggml-org/whisper.cpp#memory-usage) and [OpenAI's reference VRAM figures](https://github.com/openai/whisper#available-models-and-languages). Quantization, backend, audio length and other applications affect actual memory use. A dash means no documented estimate is available.
 
-The release workflow builds CPU packs for Qwen3-ASR, Candle Whisper and Kyutai on Windows x64, Linux x64 and Apple Silicon. Draft assets become available to the installer only after publication. Until a compatible release exists, **Build** compiles the helper locally after confirmation. It needs Cargo, a native compiler, several GB of free space and an internet connection. Candle Whisper and Kyutai also need Git and Python 3. Kyutai needs CMake and a C++ compiler. On Windows start the app from an x64 Visual Studio developer shell for local builds.
+### Local build requirements
 
-Alternatively, use **Import** with a trusted runtime ZIP or executable. **Verify** checks the installed files, **Update** checks releases again, and removing the runtime leaves its models intact.
+Install Rust with Cargo and a native C++ toolchain. Allow several GB of free space and internet access. Candle and Kyutai also need Git and Python 3. Kyutai and whisper.cpp need CMake. On Windows, launch from an x64 Visual Studio developer shell. On Linux, install the distribution's development tools. On macOS, install Xcode and the command line tools.
+
+For Qwen3-ASR, Candle and Kyutai, choose CPU, CUDA on NVIDIA Windows/Linux x64 systems with the CUDA toolkit, or Metal on Apple Silicon with the Metal compiler. Select the corresponding profile device. The whisper.cpp Vulkan build also needs the Vulkan SDK. The release workflow checks CPU builds on Windows x64, Linux x64 and Apple Silicon. It does not publish runtime binaries.
 
 | Runtime | Executable | Models in Speech Translate | Device selection |
 | --- | --- | --- | --- |
@@ -22,7 +25,11 @@ Alternatively, use **Import** with a trusted runtime ZIP or executable. **Verify
 
 Windows executables have the additional `.exe` suffix. Import only software you trust. Import copies the executable to `<runtimes>/rust-asr/<name>/`. Put any required supporting libraries beside it. **System** mode searches PATH and **Auto** checks the app folder first. Rescan the runtime list after installing a tool manually. Model downloads go to the configured Models folder. Each catalog entry has its own folder, including entries using the same checkpoint with different engines.
 
-These integrations launch a process per completed speech segment. Each invocation loads its own weights. Large checkpoints can lag behind live speech, especially with short segments. Live uses completed segments, with no interim text. Choose a separate translation provider for translation. The app passes mono 16 kHz WAV audio to the runtime locally and removes the temporary input after inference. Kyutai resamples internally and detects the language automatically. For the standard managed helpers choose CPU. Select GPU after importing a CUDA or Metal build. Older automatic profiles for these engines now start in CPU mode. Trit uses its own GPU selection and can still run parts of a model on the CPU. Most engines return one cue per segment. Candle Whisper also reports time ranges.
+### Live output
+
+With rolling previews enabled in **Settings → Transcription**, these command-line engines load model weights on each invocation. Final segments take priority and newer previews replace pending previews. Check inference time on Live. If previews fall behind, try a smaller model, a longer preview interval or completed segments only. [Trit](https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#gpu) can use the CPU for short clips even with GPU selected.
+
+The app passes temporary mono 16 kHz WAV files to local tools. Kyutai resamples internally and detects the language automatically. Most engines return one cue per segment. Candle Whisper also reports time ranges. Choose a separate translation provider for translation.
 
 ## Manual builds
 
