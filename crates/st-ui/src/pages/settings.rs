@@ -275,38 +275,34 @@ fn render_speech_asr(
             .or_else(|| matching.first().cloned())
             .unwrap_or_else(|| s.profiles.active_asr().clone());
 
-        let all_models = s.registry.list(None);
-        let filtered: Vec<_> = all_models
-            .into_iter()
-            .filter(|m| match tab {
-                AsrBackendTab::WhisperCpp => {
-                    m.spec.runtime == ModelRuntime::WhisperCpp
-                        || m.spec.kind == ModelKind::Vad
-                        || m.spec.kind == ModelKind::Alignment
-                        || m.spec.kind == ModelKind::Diarization
-                }
-                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => {
-                    matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(engine)
-                        if tab.engine().is_some_and(|e| e.family() == engine.family())
-                            && (engine != st_core::RustEngine::Qwen
-                                || st_models::RuntimePackId::Speech(engine).has_official_prebuilt()
-                                || s.rust_runtimes.contains_key(&engine)
-                                || sel.model_id == m.spec.id))
-                },
-                AsrBackendTab::OnnxLocal => matches!(
-                    m.spec.runtime,
-                    ModelRuntime::OnnxParakeet
-                        | ModelRuntime::OnnxCanary
-                        | ModelRuntime::OnnxMoonshine
-                        | ModelRuntime::OnnxSenseVoice
-                        | ModelRuntime::OnnxZipformerStreaming
-                        | ModelRuntime::OnnxSileroVad
-                        | ModelRuntime::OnnxWav2Vec2Align
-                        | ModelRuntime::OnnxPyannoteDiarize
-                ),
-                AsrBackendTab::CloudOpenAi => false,
-            })
-            .collect();
+        let filtered = s.registry.list_matching(|spec| match tab {
+            AsrBackendTab::WhisperCpp => {
+                spec.runtime == ModelRuntime::WhisperCpp
+                    || spec.kind == ModelKind::Vad
+                    || spec.kind == ModelKind::Alignment
+                    || spec.kind == ModelKind::Diarization
+            }
+            AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => {
+                matches!(spec.runtime, st_core::ModelRuntime::RustAsr(engine)
+                    if tab.engine().is_some_and(|e| e.family() == engine.family())
+                        && (engine != st_core::RustEngine::Qwen
+                            || st_models::RuntimePackId::Speech(engine).has_official_prebuilt()
+                            || s.rust_runtimes.contains_key(&engine)
+                            || sel.model_id == spec.id))
+            },
+            AsrBackendTab::OnnxLocal => matches!(
+                spec.runtime,
+                ModelRuntime::OnnxParakeet
+                    | ModelRuntime::OnnxCanary
+                    | ModelRuntime::OnnxMoonshine
+                    | ModelRuntime::OnnxSenseVoice
+                    | ModelRuntime::OnnxZipformerStreaming
+                    | ModelRuntime::OnnxSileroVad
+                    | ModelRuntime::OnnxWav2Vec2Align
+                    | ModelRuntime::OnnxPyannoteDiarize
+            ),
+            AsrBackendTab::CloudOpenAi => false,
+        });
 
         let whisper_installed = s.whisper_runtime_ready();
         let onnx_installed = s.onnx_runtime_ready();
@@ -354,14 +350,24 @@ fn render_speech_asr(
 
     // Paginated Models Table (10 per page)
     let models_per_page = 10usize;
-    let total_models = models.len();
+    let search = app.model_search_query.clone();
+    let query = search.as_str();
+    let matches: Vec<_> = models.iter().filter(|item| {
+        let spec = &item.spec;
+        if let Some(name) = query.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            return spec.display_name.to_lowercase() == name;
+        }
+        query.is_empty() || spec.id.contains(query) || spec.display_name.to_lowercase().contains(query)
+            || matches!(&spec.source, ModelSource::HuggingFace { repo_id, .. } if repo_id.to_lowercase().contains(query))
+    }).collect();
+    let total_models = matches.len();
     let total_model_pages = total_models.div_ceil(models_per_page).max(1);
     let safe_models_page = models_page.min(total_model_pages - 1);
     let m_start = safe_models_page * models_per_page;
     let m_end = (m_start + models_per_page).min(total_models);
 
     let mut model_rows = div().flex().flex_col();
-    for item in &models[m_start..m_end] {
+    for item in &matches[m_start..m_end] {
         let spec = &item.spec;
         let mid = spec.id.clone();
         let is_bound = selected_prof.model_id == spec.id;
@@ -374,7 +380,10 @@ fn render_speech_asr(
             (v, None) => format!("{v} MB"),
         };
 
-        let fixed_cpu = matches!(spec.runtime, ModelRuntime::RustAsr(st_core::RustEngine::Qwen));
+        let fixed_cpu = matches!(
+            spec.runtime,
+            ModelRuntime::RustAsr(st_core::RustEngine::Qwen)
+        );
         let mid_use = mid.clone();
         let mid_dl = mid.clone();
         let mid_cancel = mid.clone();
@@ -724,11 +733,15 @@ fn render_speech_asr(
         .flex_col()
         .gap(px(12.0))
         .child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::BOLD)
-                .text_color(t.text_primary)
-                .child("Speech & ASR"),
+            div().flex().items_center().justify_between()
+                .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Speech & ASR"))
+                .child(fluent_btn(t,false).id("asr-recommendations").debug_selector(||"asr-recommendations".into())
+                    .child(fluent_icon("cpu",15.,t.text_primary)).child("Model recommendations")
+                    .on_click(cx.listener(|this,_,_,cx|{
+                        this.recommendations_scroll = ScrollHandle::new();
+                        this.recommendations_open = true;
+                        cx.notify();
+                    }))),
         )
         // Top Active ASR Backend Summary (Image #11)
         .child(setting_card(
@@ -2100,6 +2113,12 @@ fn render_speech_asr(
                         .text_color(t.text_muted)
                         .child(format!("Location: {}", models_dir.display())),
                 )
+                .child(div().flex().items_center().gap(px(8.0))
+                    .id("asr-search-row").anchor_scroll(Some(app.model_list_anchor.clone()))
+                    .child(div().flex_1().child(app.model_search_input.clone()))
+                    .child(div().text_xs().text_color(t.text_secondary).child(format!("{total_models} of {}",models.len())))
+                    .when(!query.is_empty(),|d|d.child(fluent_btn(t,false).id("asr-clear-filter").child("Clear")
+                        .on_click(cx.listener(|this,_,_,cx|this.model_search_input.update(cx,|input,cx|input.set_value("",cx)))))))
                 .when(custom_model_modal_open, |d| {
                     d.child(settings_more::render_custom_model_modal(app, t, cx))
                 })
@@ -2129,6 +2148,7 @@ fn render_speech_asr(
                                 .child(div().w(px(130.0)).child("Status"))
                                 .child(div().w(px(100.0)).child("Action")),
                         )
+                        .when(total_models == 0, |d| d.child(div().p_3().text_xs().text_color(t.text_secondary).child("No models match your search.")))
                         .child(model_rows)
                         .child(fluent_pagination_bar(
                             t,
@@ -7373,10 +7393,17 @@ fn form_row_top(t: FluentTheme, label: &str, control: impl IntoElement) -> Div {
         .child(div().flex_1().min_w(px(0.0)).child(control))
 }
 
-fn switch_asr_tab(app: &mut SpeechTranslateApp, tab: AsrBackendTab, cx: &mut Context<SpeechTranslateApp>) {
+pub(super) fn switch_asr_tab(
+    app: &mut SpeechTranslateApp,
+    tab: AsrBackendTab,
+    cx: &mut Context<SpeechTranslateApp>,
+) {
+    app.model_search_input
+        .update(cx, |i, cx| i.set_value("", cx));
     let anim_cfg = {
         let mut s = app.state.lock();
         s.settings_asr_tab = tab;
+        s.models_table_page = 0;
         s.open_dropdown = None;
         if let Some(first) = s
             .profiles

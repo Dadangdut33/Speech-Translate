@@ -117,35 +117,26 @@ impl ModelRegistry {
 
     /// Return all visible models (built-ins with user overrides applied + user custom models).
     pub fn list(&self, kind_filter: Option<ModelKind>) -> Vec<ModelWithStatus> {
-        let mut items = Vec::new();
-        for b in &self.builtins {
-            if self.overlay.hidden_builtins.contains(&b.id) {
-                continue;
-            }
-            let spec = self
-                .overlay
-                .overrides
-                .get(&b.id)
-                .cloned()
-                .unwrap_or_else(|| b.clone());
-            if kind_filter.is_none_or(|k| spec.kind == k) {
-                let state = self.installed_state(&spec);
-                items.push(ModelWithStatus { spec, state });
-            }
-        }
-        for c in &self.overlay.custom_models {
-            if kind_filter.is_none_or(|k| c.kind == k) {
-                let state = self.installed_state(c);
-                items.push(ModelWithStatus {
-                    spec: c.clone(),
-                    state,
-                });
-            }
-        }
-        items
+        self.list_matching(|spec| kind_filter.is_none_or(|kind| spec.kind == kind))
     }
 
-    pub fn get(&self, id: &str) -> Option<ModelWithStatus> {
+    /// Filter metadata before checking local files. Opening another engine's
+    /// tab should never probe the entire Trit catalog.
+    pub fn list_matching(&self, include: impl Fn(&ModelSpec) -> bool) -> Vec<ModelWithStatus> {
+        self.builtins
+            .iter()
+            .filter(|item| !self.overlay.hidden_builtins.contains(&item.id))
+            .map(|item| self.overlay.overrides.get(&item.id).unwrap_or(item))
+            .chain(&self.overlay.custom_models)
+            .filter(|spec| include(spec))
+            .map(|spec| ModelWithStatus {
+                state: self.installed_state(spec),
+                spec: spec.clone(),
+            })
+            .collect()
+    }
+
+    pub fn spec(&self, id: &str) -> Option<&ModelSpec> {
         // Profile pickers query individual IDs. Avoid probing every installed model
         // (including unrelated model directories) for each lookup.
         let builtin = self
@@ -153,7 +144,11 @@ impl ModelRegistry {
             .iter()
             .find(|m| m.id == id && !self.overlay.hidden_builtins.contains(id))
             .map(|m| self.overlay.overrides.get(id).unwrap_or(m));
-        let spec = builtin.or_else(|| self.overlay.custom_models.iter().find(|m| m.id == id))?;
+        builtin.or_else(|| self.overlay.custom_models.iter().find(|m| m.id == id))
+    }
+
+    pub fn get(&self, id: &str) -> Option<ModelWithStatus> {
+        let spec = self.spec(id)?;
         Some(ModelWithStatus {
             spec: spec.clone(),
             state: self.installed_state(spec),

@@ -85,6 +85,11 @@ pub struct SpeechTranslateApp {
     pub custom_model_notes_input: Entity<FluentTextInput>,
     pub hal_tag_input: Entity<FluentTextInput>,
     pub hal_rule_search_input: Entity<FluentTextInput>,
+    pub model_search_input: Entity<FluentTextInput>,
+    pub model_search_query: String,
+    pub model_list_anchor: ScrollAnchor,
+    pub recommendations_open: bool,
+    pub recommendations_scroll: ScrollHandle,
     pub model_lang_search_input: Entity<FluentTextInput>,
     pub(crate) thumbnails: pages::batch::Thumbnails,
     pub(crate) review: Option<pages::batch::Review>,
@@ -324,6 +329,17 @@ impl SpeechTranslateApp {
         let hal_rule_search_input = cx.new(|cx| {
             FluentTextInput::new("", "Search phrases...", false, cx)
         });
+        let settings_scroll_handle = ScrollHandle::new();
+        let model_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Search models or repositories…", false, cx));
+        cx.observe(&model_search_input, |this, input, cx| {
+            let query = input.read(cx).value().trim().to_lowercase();
+            if this.model_search_query != query {
+                this.model_search_query = query;
+                this.state.lock().models_table_page = 0;
+                cx.notify();
+            }
+        }).detach();
         let model_lang_search_input = cx.new(|cx| {
             FluentTextInput::new("", "Filter languages...", false, cx)
         });
@@ -729,6 +745,11 @@ impl SpeechTranslateApp {
             custom_model_notes_input,
             hal_tag_input,
             hal_rule_search_input,
+            model_search_input,
+            model_search_query: String::new(),
+            model_list_anchor: ScrollAnchor::for_handle(settings_scroll_handle.clone()),
+            recommendations_open: false,
+            recommendations_scroll: ScrollHandle::new(),
             model_lang_search_input,
             thumbnails: Default::default(),
             review: None,
@@ -743,7 +764,7 @@ impl SpeechTranslateApp {
             history_search_input,
             speaker_rename_input,
             tp_newline_repl_input,
-            settings_scroll_handle: ScrollHandle::new(),
+            settings_scroll_handle,
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
             release_scroll: ScrollHandle::new(),
@@ -2160,6 +2181,7 @@ impl Render for SpeechTranslateApp {
             &self.custom_model_notes_input,
             &self.hal_tag_input,
             &self.hal_rule_search_input,
+            &self.model_search_input,
             &self.model_lang_search_input,
             &self.hub_search_input,
             &self.history_search_input,
@@ -2285,6 +2307,12 @@ impl Render for SpeechTranslateApp {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    if this.recommendations_open {
+                        this.recommendations_open = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     if this.state.lock().pending_confirm.is_none() && pages::batch::cancel_review(this) {
                         cx.notify();
                         return;
@@ -2649,6 +2677,9 @@ impl Render for SpeechTranslateApp {
                     ),
             )
             .when_some(review, |d, modal| d.child(modal))
+            .when(self.recommendations_open, |d| {
+                d.child(pages::recommendations::modal(self, t, cx))
+            })
             // Global window-level confirmation dialog overlay (Delete, Clear All, Duplicate, Reset)
             .when_some(pending_confirm, |d, pc| {
                 let on_ok = pc.on_confirm.clone();

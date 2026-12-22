@@ -221,6 +221,34 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
         });
+        state.lock().telemetry_snapshot.ram_total_mb = 8192;
+        state.lock().telemetry_snapshot.ram_used_mb = 4096;
+        state.lock().config.source_language = "en".into();
+        vcx.refresh().expect("render recommendations trigger");
+        let open = vcx.debug_bounds("asr-recommendations").unwrap().center();
+        vcx.simulate_click(open, Default::default());
+        vcx.refresh().expect("render model recommendations");
+        assert!(vcx.debug_bounds("recommendations-dialog").is_some());
+        let view = vcx
+            .debug_bounds("recommend-trit-parakeet")
+            .unwrap()
+            .center();
+        let dialog = vcx.debug_bounds("recommendations-dialog").unwrap();
+        assert!(
+            dialog.contains(&view),
+            "Button {view:?} outside dialog {dialog:?}"
+        );
+        vcx.simulate_click(view, Default::default());
+        vcx.refresh().expect("open recommended model");
+        app_view.update(vcx, |app, _| {
+            assert!(!app.recommendations_open, "View model click at {view:?}")
+        });
+        assert_eq!(state.lock().settings_asr_tab, AsrBackendTab::Trit);
+        app_view.update(vcx, |app, cx| {
+            assert_eq!(app.model_search_query, r#""trit · parakeet redux""#);
+            app.model_search_input
+                .update(cx, |input, cx| input.set_value("", cx));
+        });
         for asr_tab in all_asr_tabs {
             app_view.update(vcx, |app, cx| {
                 app.state.lock().settings_asr_tab = asr_tab;
