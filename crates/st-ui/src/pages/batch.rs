@@ -993,6 +993,7 @@ fn start_batch(app: &SpeechTranslateApp) {
                     let proj = s.save_batch_result(
                         pending,
                         Some(origin),
+                        item.source_sha256,
                         item.tags,
                         fname.clone(),
                         Some(file_path.clone()),
@@ -1315,6 +1316,7 @@ pub(crate) fn review_modal(
     let theme = app.state.lock().config.theme;
     let editing_import = app.import_queue.active.is_some() && app.import_queue.multiple;
     let duplicate = app.import_queue.duplicate(&app.state.lock());
+    let checking = !editing_import && app.import_queue.checking();
     let blocked = duplicate.is_some() && !r.allow_duplicate;
     for input in [&r.title, &r.tags] {
         input.update(cx, |i, _| i.set_theme_mode(theme));
@@ -1763,6 +1765,8 @@ pub(crate) fn review_modal(
                                     "Uses the saved transcript without running speech recognition."
                                 } else if reprocess {
                                     "Your existing result stays in Hub."
+                                } else if checking {
+                                    "Checking file contents for duplicates…"
                                 } else if editing_import {
                                     "Changes apply when you run the import queue."
                                 } else if !sub && r.queue {
@@ -1785,7 +1789,11 @@ pub(crate) fn review_modal(
                                     t,
                                     "apply-import",
                                     true,
-                                    if blocked && !editing_import {
+                                    if checking {
+                                        ActionGuard::disabled(
+                                            "Checking file contents for duplicates…",
+                                        )
+                                    } else if blocked && !editing_import {
                                         ActionGuard::disabled(
                                             "Check Import again to confirm this duplicate",
                                         )
@@ -1838,6 +1846,7 @@ pub(crate) fn review_modal(
                                                         tags,
                                                         path: path.display().to_string(),
                                                         options: r.options,
+                                                        source_sha256: p.source_sha256,
                                                         project_id: Some(p.id),
                                                         ..Default::default()
                                                     },
@@ -1883,6 +1892,7 @@ pub(crate) fn review_modal(
 fn import_file(
     state: &Arc<Mutex<AppState>>,
     mut path: PathBuf,
+    source_sha256: Option<String>,
     title: String,
     tags: Vec<String>,
     queue: bool,
@@ -1935,6 +1945,7 @@ fn import_file(
         enqueue(
             &mut s,
             BatchQueueItem {
+                source_sha256,
                 title,
                 tags,
                 copy,
@@ -1954,6 +1965,7 @@ fn import_file(
     s.save_batch_result(
         None,
         Some(origin),
+        source_sha256,
         tags,
         title,
         (!sub).then(|| source.clone()),
@@ -1992,11 +2004,12 @@ fn enqueue(s: &mut AppState, mut job: BatchQueueItem) {
 
 pub(crate) use import_queue::enqueue_linked;
 
-fn queue_linked(s: &mut AppState, path: PathBuf) {
+fn queue_linked(s: &mut AppState, path: PathBuf, source_sha256: Option<String>) {
     let options = BatchOptions::from_state(s);
     enqueue(
         s,
         BatchQueueItem {
+            source_sha256,
             title: file_title(&path),
             path: path.display().to_string(),
             options,
@@ -2069,6 +2082,31 @@ fn reexport(st: Arc<Mutex<AppState>>, p: MediaProject, options: BatchOptions) {
             Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),
         }
         s.notify_ui();
+    });
+}
+
+fn confirm_edit(st: &Arc<Mutex<AppState>>, id: String) {
+    let mut s = st.lock();
+    let Some(project) = s.media_projects.iter().find(|p| p.id == id) else {
+        return;
+    };
+    let body = format!(
+        "Open “{}” in the Subtitle Editor? This will switch away from the current project.",
+        project.title
+    );
+    let state = Arc::downgrade(st);
+    s.request_confirm("Edit Hub project?", body, "Open editor", false, move |_| {
+        // Confirmation runs under the state lock. Load only once it has been released.
+        let id = id.clone();
+        let Some(state) = state.upgrade() else { return };
+        std::thread::spawn(move || {
+            if AppState::open_media_project_in_editor(state.clone(), id) {
+                let _ = state
+                    .lock()
+                    .ui_tx
+                    .send(crate::state::UiEvent::OpenSubtitleEditor);
+            }
+        });
     });
 }
 
@@ -2149,12 +2187,7 @@ fn project_menu(
                     "details" => s.edit_hub_project = Some(p.id),
                     "edit" => {
                         drop(s);
-                        if AppState::open_media_project_in_editor(st.clone(), p.id) {
-                            let _ = st
-                                .lock()
-                                .ui_tx
-                                .send(crate::state::UiEvent::OpenSubtitleEditor);
-                        }
+                        confirm_edit(&st, p.id);
                         return;
                     }
                     "folder" => {
@@ -2458,9 +2491,11 @@ fn project_card(
                         .child(
                             fluent_btn(t, grid)
                                 .id(SharedString::from(format!("edit-{id}")))
+                                .debug_selector(|| "hub-edit".into())
                                 .child("Edit")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    open_project(this.state.clone(), id.clone(), cx)
+                                    confirm_edit(&this.state, id.clone());
+                                    cx.notify();
                                 })),
                         )
                         .child(guarded_icon_btn(
@@ -2874,6 +2909,7 @@ mod tests {
         import_file(
             &st,
             path.clone(),
+            None,
             "Custom title".into(),
             vec!["demo".into()],
             true,
@@ -2941,6 +2977,7 @@ mod tests {
         let project = {
             let mut s = st.lock();
             s.save_batch_result(
+                None,
                 None,
                 None,
                 vec!["demo".into()],

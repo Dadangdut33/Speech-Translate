@@ -238,6 +238,7 @@ impl BatchOptions {
 
 #[derive(Debug, Clone, Default)]
 pub struct BatchQueueItem {
+    pub source_sha256: Option<String>,
     pub title: String,
     pub tags: Vec<String>,
     pub copy: bool,
@@ -1618,6 +1619,7 @@ impl AppState {
         self.save_batch_result(
             None,
             None,
+            None,
             Vec::new(),
             title,
             media_path,
@@ -1634,6 +1636,7 @@ impl AppState {
         &mut self,
         existing: Option<MediaProject>,
         import_path: Option<String>,
+        source_sha256: Option<String>,
         tags: Vec<String>,
         title: String,
         media_path: Option<String>,
@@ -1661,6 +1664,7 @@ impl AppState {
         let now = chrono::Utc::now().to_rfc3339();
         let mut proj = MediaProject {
             import_path,
+            source_sha256,
             batch_run: transcript.batch_run.clone(),
             id,
             title,
@@ -1937,6 +1941,7 @@ impl AppState {
         let now = chrono::Utc::now().to_rfc3339();
         let mut project = previous.unwrap_or_else(|| MediaProject {
             import_path: None,
+            source_sha256: None,
             batch_run: tr.batch_run.clone(),
             id: format!("proj-{}", Transcript::new("", "").id.simple()),
             title: tr.title.clone(),

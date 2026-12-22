@@ -85,7 +85,83 @@ enum Status {
     Failed(String),
 }
 
+type Fingerprint = Arc<std::sync::OnceLock<Option<String>>>;
+
+fn fingerprint(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut file, &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+// Older projects have no stored digest. Only read plausible candidates, off the UI thread.
+fn identify(state: &Arc<Mutex<AppState>>, path: &Path) -> Option<String> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let size = meta.len();
+    let hash = fingerprint(path).ok()?;
+    let legacy: Vec<_> = state
+        .lock()
+        .media_projects
+        .iter()
+        .filter(|p| p.source_sha256.is_none())
+        .map(|p| (p.id.clone(), [p.media_path.clone(), p.import_path.clone()]))
+        .collect();
+    for (id, candidates) in legacy {
+        // Prefer the managed copy. If it is missing, try the original import path.
+        let original = candidates
+            .iter()
+            .flatten()
+            .map(Path::new)
+            .find(|p| p.is_file());
+        if let Some(original) = original
+            && original.metadata().is_ok_and(|m| m.len() == size)
+            && let Some(value) = if original == path {
+                Some(hash.clone())
+            } else {
+                fingerprint(original).ok()
+            }
+        {
+            let mut s = state.lock();
+            if let Some(mut p) = s
+                .media_projects
+                .iter()
+                .find(|p| p.id == id && p.source_sha256.is_none())
+                .cloned()
+            {
+                p.source_sha256 = Some(value);
+                s.save_media_project(p);
+            }
+        }
+    }
+    Some(hash)
+}
+
+fn known_hashes(s: &AppState) -> HashMap<String, String> {
+    let mut hashes = HashMap::new();
+    for p in &s.media_projects {
+        if let Some(hash) = &p.source_sha256 {
+            hashes.insert(hash.clone(), format!("Same content in Hub · {}", p.title));
+        }
+    }
+    for j in &s.batch_queue {
+        if j.transcript.is_none()
+            && let Some(hash) = &j.source_sha256
+        {
+            hashes.insert(
+                hash.clone(),
+                format!("Same content in Batch Process · {}", j.title),
+            );
+        }
+    }
+    hashes
+}
+
 struct Entry {
+    hash: Fingerprint,
     draft: Draft,
     status: Status,
 }
@@ -98,6 +174,7 @@ impl Entry {
 
 enum Update {
     Started(usize),
+    Identified(usize, String),
     Finished(usize, Result<(), String>),
 }
 
@@ -177,24 +254,48 @@ fn known_files(s: &AppState) -> HashMap<PathBuf, String> {
 }
 
 /// Keep the noninteractive IPC path for new files. Duplicates require review.
-pub(crate) fn enqueue_linked(s: &mut AppState, paths: Vec<String>) -> usize {
-    let mut known = known_files(s);
+pub(crate) fn enqueue_linked(state: &Arc<Mutex<AppState>>, paths: Vec<String>) -> usize {
     let mut review = 0;
     for name in paths {
         let path = PathBuf::from(name);
-        if known.insert(key(&path), String::new()).is_some() {
+        let hash = identify(state, &path);
+        let mut s = state.lock();
+        if known_files(&s).contains_key(&key(&path))
+            || hash
+                .as_ref()
+                .is_some_and(|h| known_hashes(&s).contains_key(h))
+        {
             s.imports.push_back((path, true));
             review += 1;
         } else {
-            queue_linked(s, path);
+            queue_linked(&mut s, path, hash);
         }
     }
     review
 }
 
 impl ImportQueue {
+    pub(super) fn checking(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.pending() && r.hash.get().is_none())
+    }
+    fn check_new(&self, start: usize, state: Arc<Mutex<AppState>>) {
+        let work: Vec<_> = self.rows[start..]
+            .iter()
+            .map(|e| (e.draft.path.clone(), Arc::downgrade(&e.hash)))
+            .collect();
+        std::thread::spawn(move || {
+            for (path, weak) in work {
+                let Some(cell) = weak.upgrade() else { continue };
+                cell.get_or_init(|| identify(&state, &path));
+                state.lock().notify_ui();
+            }
+        });
+    }
     fn duplicates(&self, s: &AppState) -> Vec<Option<String>> {
         let mut known = known_files(s);
+        let mut hashes = known_hashes(s);
         self.rows
             .iter()
             .enumerate()
@@ -202,11 +303,14 @@ impl ImportQueue {
                 if !row.pending() {
                     return None;
                 }
+                let same = row.hash.get().and_then(Option::as_ref).and_then(|hash| {
+                    hashes.insert(hash.clone(), format!("Same content as item {}", idx + 1))
+                });
                 match known.entry(key(&row.draft.path)) {
                     std::collections::hash_map::Entry::Occupied(e) => Some(e.get().clone()),
                     std::collections::hash_map::Entry::Vacant(e) => {
                         e.insert(format!("Same file as item {}", idx + 1));
-                        None
+                        same
                     }
                 }
             })
@@ -223,6 +327,11 @@ impl ImportQueue {
         loop {
             match run.events.try_recv() {
                 Ok(Update::Started(i)) => self.rows[i].status = Status::Working,
+                Ok(Update::Identified(i, hash)) => {
+                    let row = &mut self.rows[i];
+                    row.hash = Arc::new(std::sync::OnceLock::from(Some(hash)));
+                    row.status = Status::Pending;
+                }
                 Ok(Update::Finished(i, result)) => {
                     self.rows[i].status = match result {
                         Ok(()) => Status::Done,
@@ -250,7 +359,7 @@ impl ImportQueue {
     }
 
     fn start(&mut self, state: Arc<Mutex<AppState>>) {
-        if self.running.is_some() {
+        if self.running.is_some() || self.checking() {
             return;
         }
         let duplicates = self.duplicates(&state.lock());
@@ -259,7 +368,7 @@ impl ImportQueue {
             .iter()
             .enumerate()
             .filter(|(i, r)| r.pending() && (duplicates[*i].is_none() || r.draft.allow_duplicate))
-            .map(|(i, r)| (i, r.draft.clone()))
+            .map(|(i, r)| (i, r.draft.clone(), r.hash.get().cloned().flatten()))
             .collect();
         if jobs.is_empty() {
             self.multiple = true;
@@ -274,14 +383,35 @@ impl ImportQueue {
         std::thread::spawn(move || {
             let mut done = 0;
             let mut failed = 0;
-            for (index, draft) in jobs {
+            for (index, draft, hash) in jobs {
                 if cancel.is_cancelled() || tx.send(Update::Started(index)).is_err() {
                     break;
                 }
                 state.lock().notify_ui();
+                // A retry can follow a missing or temporarily unreadable source.
+                let hash = if let Some(hash) = hash {
+                    hash
+                } else if let Some(hash) = identify(&state, &draft.path) {
+                    let _ = tx.send(Update::Identified(index, hash.clone()));
+                    if !draft.allow_duplicate && known_hashes(&state.lock()).contains_key(&hash) {
+                        continue;
+                    }
+                    hash
+                } else {
+                    failed += 1;
+                    let _ = tx.send(Update::Finished(
+                        index,
+                        Err(
+                            "Cannot read the source file. Check the path and access permissions."
+                                .into(),
+                        ),
+                    ));
+                    continue;
+                };
                 let result = import_file(
                     &state,
                     draft.path,
+                    Some(hash),
                     draft.title,
                     draft.tags,
                     draft.queue,
@@ -385,17 +515,22 @@ pub(super) fn append_drop(
 pub(super) fn prepare(app: &mut SpeechTranslateApp, cx: &mut Context<SpeechTranslateApp>) {
     let q = &mut app.import_queue;
     q.poll();
+    let start = q.rows.len();
     {
         let mut s = app.state.lock();
         if !s.imports.is_empty() {
             let options = BatchOptions::from_state(&s);
             q.rows
                 .extend(s.imports.drain(..).map(|(path, batch)| Entry {
+                    hash: Default::default(),
                     draft: Draft::new(path, batch, options.clone()),
                     status: Status::Pending,
                 }));
             q.multiple |= q.rows.len() > 1;
         }
+    }
+    if q.rows.len() > start {
+        q.check_new(start, app.state.clone());
     }
     if q.rows.len() == 1 && !q.multiple && q.running.is_none() {
         edit_file(app, 0, cx);
@@ -416,10 +551,8 @@ pub(super) fn save(app: &mut SpeechTranslateApp, draft: Draft, apply: bool) {
             }
         }
     }
-    q.rows[i] = Entry {
-        draft,
-        status: Status::Pending,
-    };
+    q.rows[i].draft = draft;
+    q.rows[i].status = Status::Pending;
     if !q.multiple {
         q.start(app.state.clone());
     }
@@ -597,7 +730,10 @@ pub(super) fn render(
                 }),
         );
     }
-    let heading = if running {
+    let checking = q.checking();
+    let heading = if checking {
+        "Checking file contents for duplicates…".into()
+    } else if running {
         format!("Importing · {done} complete · {failed} failed · {skipped} excluded")
     } else if done == total {
         format!("{done} imported")
@@ -770,9 +906,13 @@ pub(super) fn render(
                             "import-ready",
                             true,
                             ActionGuard::check(
-                                ready > 0,
+                                ready > 0 && !checking,
                                 "Import all included files",
-                                "Allow a duplicate or add new files first",
+                                if checking {
+                                    "Checking file contents…"
+                                } else {
+                                    "Allow a duplicate or add new files first"
+                                },
                             ),
                             cx.listener(|this, _, _, cx| {
                                 this.import_queue.start(this.state.clone());
@@ -810,11 +950,17 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests {
     use super::{
-        AppState, Arc, BatchOptions, Draft, Entry, ImportQueue, Mutex, Path, Status, key,
-        known_files,
+        AppState, Arc, BatchOptions, Draft, Entry, ImportQueue, Mutex, Path, Status, fingerprint,
+        identify, key, known_files, known_hashes,
     };
 
     fn run(queue: &mut ImportQueue, state: &Arc<Mutex<AppState>>) {
+        queue.check_new(0, state.clone());
+        let started = std::time::Instant::now();
+        while queue.checking() {
+            assert!(started.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         queue.start(state.clone());
         let start = std::time::Instant::now();
         while queue.running.is_some() {
@@ -836,9 +982,8 @@ mod tests {
         let other = dir.join("another/sample.mp4");
         let missing = dir.join("missing.mp4");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
-        for path in [&source, &other] {
-            std::fs::write(path, b"reference").unwrap();
-        }
+        std::fs::write(&source, b"reference").unwrap();
+        std::fs::write(&other, b"different").unwrap();
         let mut queue = ImportQueue {
             multiple: true,
             ..Default::default()
@@ -850,6 +995,7 @@ mod tests {
             &missing,
         ] {
             queue.rows.push(Entry {
+                hash: Default::default(),
                 draft: Draft::new(path.clone(), path == &other, BatchOptions::default()),
                 status: Status::Pending,
             });
@@ -876,6 +1022,7 @@ mod tests {
                 Some(source.as_path())
             );
             assert_ne!(saved.media_path, saved.import_path);
+            assert_eq!(saved.source_sha256, Some(fingerprint(&source).unwrap()));
             let known = known_files(&s);
             assert!(known[&key(&other)].contains("Batch Process"));
             assert!(queue.duplicates(&s)[1].as_ref().unwrap().contains("Hub"));
@@ -888,13 +1035,43 @@ mod tests {
         assert!(queue.rows.iter().all(|r| matches!(r.status, Status::Done)));
         assert_eq!(state.lock().media_projects.len(), 3);
         assert_eq!(state.lock().batch_queue.len(), 1);
-        let mut s = state.lock();
+        assert!(
+            state
+                .lock()
+                .media_projects
+                .iter()
+                .all(|p| p.source_sha256.is_some())
+        );
+        let moved = dir.join("another/renamed.mp4");
+        std::fs::rename(&source, &moved).unwrap();
+        let mut moved_queue = ImportQueue::default();
+        moved_queue.rows.push(Entry {
+            hash: Default::default(),
+            draft: Draft::new(moved.clone(), false, Default::default()),
+            status: Status::Pending,
+        });
+        run(&mut moved_queue, &state);
+        assert!(moved_queue.rows[0].pending());
+        assert!(
+            moved_queue.duplicates(&state.lock())[0]
+                .as_ref()
+                .is_some_and(|s| s.contains("Same content in Hub"))
+        );
+        // A project saved before fingerprints existed still has a managed copy.
+        {
+            let mut s = state.lock();
+            for project in &mut s.media_projects {
+                project.source_sha256 = None;
+            }
+        }
+        let hash = identify(&state, &moved).unwrap();
+        assert!(known_hashes(&state.lock()).contains_key(&hash));
         let new = dir.join("new.mp4").display().to_string();
-        let known = source.display().to_string();
         assert_eq!(
-            super::enqueue_linked(&mut s, vec![known, new.clone(), new]),
+            super::enqueue_linked(&state, vec![moved.display().to_string(), new.clone(), new]),
             2
         );
+        let s = state.lock();
         assert_eq!(s.imports.len(), 2);
         assert_eq!(s.batch_queue.len(), 2);
         drop(s);

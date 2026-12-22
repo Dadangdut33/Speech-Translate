@@ -288,6 +288,12 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             app.navigate_to_page(NavPage::BatchFiles, cx);
         });
         vcx.refresh().expect("render Subtitle Hub Library Hub");
+        let edit = vcx.debug_bounds("hub-edit").unwrap().center();
+        vcx.simulate_click(edit, Default::default());
+        vcx.refresh().unwrap();
+        assert!(state.lock().pending_confirm.is_some());
+        vcx.simulate_keystrokes("escape");
+        assert!(state.lock().pending_confirm.is_none());
         let project = vcx.debug_bounds("hub-project").unwrap().center();
         vcx.simulate_mouse_down(project, gpui::MouseButton::Right, Default::default());
         vcx.simulate_mouse_up(project, gpui::MouseButton::Right, Default::default());

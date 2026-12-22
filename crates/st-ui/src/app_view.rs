@@ -3400,16 +3400,17 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
             IpcResponse::err(format!("Profile '{profile_id}' not found"))
         }
         IpcCommand::OpenFiles { paths } => {
-            let mut s = state.lock();
             let total = paths.len();
-            let review = pages::batch::enqueue_linked(&mut s, paths);
-            let mut message = format!("Queued {} file(s)", total - review);
-            if review > 0 {
-                let _ = s.ui_tx.send(UiEvent::ShowMainWindow);
-                message.push_str(&format!(" · {review} duplicate(s) awaiting confirmation"));
-            }
-            s.notify_ui();
-            IpcResponse::ok(message, None)
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let review = pages::batch::enqueue_linked(&state, paths);
+                let s = state.lock();
+                if review > 0 {
+                    let _ = s.ui_tx.send(UiEvent::ShowMainWindow);
+                }
+                s.notify_ui();
+            });
+            IpcResponse::ok(format!("Checking {total} file(s) before queueing"), None)
         }
         IpcCommand::RecordStart => {
             let _ = state.lock().ui_tx.send(UiEvent::RecordStart);

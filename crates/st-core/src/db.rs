@@ -97,6 +97,9 @@ pub struct MediaProject {
     /// Original selection retained even when the project links to a managed copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_path: Option<String>,
+    /// SHA-256 of the original bytes. Independent of the file name or location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_run: Option<crate::BatchRun>,
     pub id: String,
@@ -754,6 +757,7 @@ mod tests {
 
         let proj = MediaProject {
             import_path: None,
+            source_sha256: None,
             batch_run: None,
             id: "proj-1".into(),
             title: "Demo".into(),
