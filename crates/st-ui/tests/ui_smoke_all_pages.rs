@@ -629,6 +629,49 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.refresh().expect("render all secondary & modal windows (non-compact toolbar)");
 
+    // Resolve a release list after the popup opens without contacting GitHub.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let output = Arc::clone(&state);
+    cx.update(|app| {
+        DropdownPopupWindow::open_loading(
+            Arc::clone(&state),
+            DropdownRequest {
+                screen_origin: gpui::point(gpui::px(100.), gpui::px(100.)),
+                width: 390.,
+                max_height: 360.,
+                searchable: true,
+                options: vec![DropdownOption::with_sub("", "Latest", "Loading", true)],
+                on_select: Arc::new(move |tag| {
+                    output.lock().runtime_versions.insert("trit".into(), tag);
+                }),
+            },
+            receive,
+            app,
+        );
+    });
+    cx.run_until_parked();
+    let menu = state.lock().dropdown_popup_win.expect("version menu");
+    let mut versions = gpui::VisualTestContext::from_window(menu, cx);
+    versions.refresh().unwrap();
+    assert!(
+        send.send(vec![
+            DropdownOption::with_sub("", "Latest", "v2", true),
+            DropdownOption::with_sub("v1", "v1", "runtime.zip", false),
+        ])
+        .is_ok()
+    );
+    versions.run_until_parked();
+    versions.refresh().unwrap();
+    versions.simulate_keystrokes("down enter");
+    assert_eq!(
+        state
+            .lock()
+            .runtime_versions
+            .get("trit")
+            .map(String::as_str),
+        Some("v1")
+    );
+
     let overlay = state.lock().combined_overlay_win.expect("combined overlay");
     let mut overlay_view = gpui::VisualTestContext::from_window(overlay, cx);
     overlay_view.refresh().unwrap();

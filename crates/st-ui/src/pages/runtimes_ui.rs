@@ -9,7 +9,7 @@ use gpui::*;
 use st_core::RuntimeResolutionMode;
 use st_models::{
     RuntimeInstallEvent, RuntimePackId, RuntimePackState, import_runtime_folder,
-    install_runtime_pack, pack_dir, uninstall_runtime_pack, verify_runtime_pack,
+    pack_dir, uninstall_runtime_pack, verify_runtime_pack,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -500,7 +500,7 @@ pub fn render_runtime_packs_section(
             pack.has_official_prebuilt && !blocked
                 && !is_installing
                 && !matches!(pack.state, RuntimePackState::Embedded),
-            "Download and install the latest prebuilt release archive for this OS/CPU",
+            "Download the selected release for this OS and processor",
             if blocked {
                 "Switch to Auto or App only to install a managed runtime"
             } else if !pack.has_official_prebuilt {
@@ -529,6 +529,42 @@ pub fn render_runtime_packs_section(
         let rt_dir_verify = rt_dir.clone();
         let pack_folder_open = pack_dir(&rt_dir, pack_enum);
         let rel_url = pack.source_page_url.clone();
+        let version = app.state.lock().runtime_versions.get(&pid_str).cloned();
+        let pinned = version.is_some();
+        let release_url = format!("https://github.com/{}/releases", pack_enum.release_repo());
+        let artifact = pack
+            .installed_source
+            .as_deref()
+            .filter(|url| {
+                url.starts_with(&format!(
+                    "https://github.com/{}/releases/download/",
+                    pack_enum.release_repo()
+                ))
+            })
+            .map(str::to_owned);
+        let provider = if artifact.is_some() {
+            "Installed archive"
+        } else if pack_enum.upstream_repo() != pack_enum.release_repo() {
+            "Speech Translate packs"
+        } else {
+            "Releases"
+        };
+        let source_link = |key: &str, label: String, url: String| {
+            div()
+                .id(SharedString::from(format!("{id_prefix}-{key}-{pid_str}")))
+                .flex()
+                .gap(px(4.0))
+                .items_center()
+                .text_xs()
+                .text_color(t.accent)
+                .cursor_pointer()
+                .hover(move |d| d.text_color(t.accent_hover))
+                .child(fluent_icon("globe", 12.0, t.accent))
+                .child(label)
+                .on_click(move |_, _, _| {
+                    let _ = open::that(&url);
+                })
+        };
         let pid_cancel = pid_str.clone();
         let pack_name_uninst = pack.name.clone();
         let pack_name_verify = pack.name.clone();
@@ -633,6 +669,8 @@ pub fn render_runtime_packs_section(
                                     .debug_selector(move || format!("runtime-install-{}", pack_enum.as_str()))
                                     .child(if !pack.has_official_prebuilt {
                                         "Manual"
+                                    } else if pinned {
+                                        "Install version"
                                     } else if pack.installed {
                                         "Update"
                                     } else {
@@ -764,20 +802,6 @@ pub fn render_runtime_packs_section(
                             .child(
                                 guarded_icon_btn(
                                     t,
-                                    SharedString::from(format!("{id_prefix}-rel-{pid_str}")),
-                                    "globe",
-                                    false,
-                                    ActionGuard::ready("Open official GitHub Releases page"),
-                                    move |_, _, _| {
-                                        let _ = open::that(&rel_url);
-                                    },
-                                )
-                                .w(px(26.0))
-                                .h(px(26.0)),
-                            )
-                            .child(
-                                guarded_icon_btn(
-                                    t,
                                     SharedString::from(format!("{id_prefix}-del-{pid_str}")),
                                     "trash",
                                     false,
@@ -805,6 +829,63 @@ pub fn render_runtime_packs_section(
                                 .w(px(26.0))
                                 .h(px(26.0)),
                             ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(source_link(
+                        "source",
+                        pack_enum.upstream_repo().into(),
+                        rel_url,
+                    ))
+                    .when(pack.has_official_prebuilt, |d| {
+                        d.child(source_link(
+                            "release",
+                            provider.into(),
+                            artifact.unwrap_or(release_url),
+                        ))
+                    })
+                    .when(
+                        pack.has_official_prebuilt
+                            && !blocked
+                            && !is_installing
+                            && !matches!(pack.state, RuntimePackState::Embedded),
+                        |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child("Download version")
+                                    .child(
+                                        combo_trigger(
+                                            t,
+                                            version.unwrap_or_else(|| "Latest".into()),
+                                            false,
+                                        )
+                                        .id(SharedString::from(format!(
+                                            "{id_prefix}-version-{pid_str}"
+                                        )))
+                                        .w(px(155.))
+                                        .h(px(28.))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, win, cx| {
+                                                    cx.stop_propagation();
+                                                    choose_version(this, pack_enum, ev, win, cx);
+                                                },
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        },
                     ),
             );
 
@@ -1084,6 +1165,89 @@ fn request_source_build(
     );
 }
 
+fn choose_version(
+    app: &SpeechTranslateApp,
+    pack: RuntimePackId,
+    ev: &MouseDownEvent,
+    win: &mut Window,
+    cx: &mut Context<SpeechTranslateApp>,
+) {
+    let (rt, proxy, selected) = {
+        let s = app.state.lock();
+        (
+            s.tokio_rt.clone(),
+            s.config
+                .proxy
+                .first_proxy_url(&s.config.proxy.asr_downloads),
+            s.runtime_versions.get(pack.as_str()).cloned(),
+        )
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let loading = DropdownOption::with_sub(
+        "",
+        "Latest",
+        "Checking compatible releases…",
+        selected.is_none(),
+    );
+    rt.spawn(async move {
+        let (detail, releases) = match st_models::runtimes::runtime_versions(pack, proxy).await {
+            Ok(items) => (
+                items
+                    .first()
+                    .map(|(tag, _)| format!("Newest compatible pack · {tag}"))
+                    .unwrap_or_else(|| match pack {
+                        RuntimePackId::Speech(e) if e.has_source_build() => {
+                            "No published pack yet. Use Build or Import.".into()
+                        }
+                        _ => "No compatible release found for this platform".into(),
+                    }),
+                items,
+            ),
+            Err(_) => (
+                "Could not load releases. Reopen to retry.".into(),
+                Vec::new(),
+            ),
+        };
+        let mut options = vec![DropdownOption::with_sub(
+            "",
+            "Latest",
+            detail,
+            selected.is_none(),
+        )];
+        for (tag, filename) in releases {
+            options.push(DropdownOption::with_sub(
+                tag.clone(),
+                tag.clone(),
+                filename,
+                selected.as_ref() == Some(&tag),
+            ));
+        }
+        let _ = tx.send(options);
+    });
+    let state = app.state.clone();
+    DropdownPopupWindow::open_loading(
+        state.clone(),
+        DropdownRequest {
+            screen_origin: popup_anchor_below_click(win, ev.position, 390.0),
+            width: 390.0,
+            max_height: 360.0,
+            searchable: true,
+            options: vec![loading],
+            on_select: Arc::new(move |value| {
+                let mut s = state.lock();
+                if value.is_empty() {
+                    s.runtime_versions.remove(pack.as_str());
+                } else {
+                    s.runtime_versions.insert(pack.as_str().into(), value);
+                }
+                s.notify_ui();
+            }),
+        },
+        rx,
+        cx,
+    );
+}
+
 fn spawn_runtime_install(
     state: Arc<parking_lot::Mutex<crate::state::AppState>>,
     pack_id: RuntimePackId,
@@ -1091,7 +1255,7 @@ fn spawn_runtime_install(
     build: bool,
 ) {
     let cancel = CancellationToken::new();
-    let (rt, proxy_url) = {
+    let (rt, proxy_url, version) = {
         let mut s = state.lock();
         let key = pack_id.as_str().to_string();
         if s.runtime_installs.contains_key(&key) {
@@ -1113,7 +1277,7 @@ fn spawn_runtime_install(
         );
         s.push_runtime_log(format!("Starting install for {}...", pack_id.display_name()));
         let proxy = s.config.proxy.first_proxy_url(&s.config.proxy.asr_downloads);
-        (s.tokio_rt.clone(), proxy)
+        (s.tokio_rt.clone(), proxy, s.runtime_versions.get(pack_id.as_str()).cloned())
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1171,7 +1335,18 @@ fn spawn_runtime_install(
             RuntimePackId::Speech(engine) if build => {
                 st_models::speech_build::build_and_install(engine, &runtimes_dir, cancel, tx).await
             }
-            _ => install_runtime_pack(pack_id, runtimes_dir, None, proxy_url, cancel, tx).await,
+            _ => {
+                st_models::runtimes::install_runtime_pack_version(
+                    pack_id,
+                    runtimes_dir,
+                    None,
+                    proxy_url,
+                    cancel,
+                    tx,
+                    version,
+                )
+                .await
+            }
         };
         if let Err(err) = result {
             if err != "Cancelled" {

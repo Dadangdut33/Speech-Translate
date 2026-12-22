@@ -98,6 +98,7 @@ impl RuntimePackId {
             Self::WhisperCuda => "CUDA",
             Self::OnnxCpu => "CPU",
             Self::OnnxGpu => "GPU",
+            Self::Speech(RustEngine::Trit) => "CPU / GPU",
             Self::Speech(_) => "CPU",
         }
     }
@@ -144,6 +145,15 @@ impl RuntimePackId {
         }
     }
 
+    pub fn upstream_repo(self) -> &'static str {
+        match self {
+            Self::Speech(RustEngine::QwenCandle) => "alan890104/qwen3-asr-rs",
+            Self::Speech(RustEngine::CandleWhisper) => "huggingface/candle",
+            Self::Speech(RustEngine::Kyutai) => "kyutai-labs/delayed-streams-modeling",
+            _ => self.release_repo(),
+        }
+    }
+
     pub fn release_page_url(self) -> &'static str {
         match self {
             Self::WhisperCpu | Self::WhisperVulkan | Self::WhisperCuda => {
@@ -152,17 +162,25 @@ impl RuntimePackId {
             Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
             Self::Speech(RustEngine::Trit) => "https://github.com/Hi9841/trit/releases",
             Self::Speech(RustEngine::Qwen) => "https://github.com/huanglizhuo/QwenASR/releases",
-            Self::Speech(_) => "https://github.com/Dadangdut33/Speech-Translate/releases",
+            Self::Speech(RustEngine::QwenCandle) => "https://github.com/alan890104/qwen3-asr-rs",
+            Self::Speech(RustEngine::CandleWhisper) => {
+                "https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8/candle-examples/examples/whisper"
+            }
+            Self::Speech(RustEngine::Kyutai) => {
+                "https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs"
+            }
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Speech(RustEngine::Trit) => "CPU recognition for Moonshine, Parakeet, Canary, Whisper and Qwen.",
+            Self::Speech(RustEngine::Trit) => "Speech recognition with optional GPU acceleration on supported models.",
             Self::Speech(RustEngine::Qwen) => "Alternate CPU runtime for Qwen3-ASR on Linux x64 and Apple Silicon.",
             Self::Speech(RustEngine::QwenCandle) => "Qwen3-ASR 0.6B and 1.7B. Import a CUDA or Metal build for acceleration.",
-            Self::Speech(RustEngine::CandleWhisper) => "Multilingual Whisper Tiny using Candle.",
-            Self::Speech(RustEngine::Kyutai) => "English and French recognition using Kyutai STT 1B.",
+            Self::Speech(RustEngine::CandleWhisper) => "Whisper and Distil-Whisper using Candle.",
+            Self::Speech(RustEngine::Kyutai) => {
+                "Kyutai STT 1B (English and French) and 2.6B (English)."
+            }
             Self::WhisperCpu => {
                 "Standalone whisper-cli executable for offline GGML speech transcription on CPU."
             }
@@ -250,6 +268,8 @@ pub struct RuntimePackInfo {
     pub path: String,
     pub primary_file: Option<String>,
     pub source_page_url: String,
+    #[serde(default)]
+    pub installed_source: Option<String>,
     pub description: String,
     pub has_official_prebuilt: bool,
     pub state: RuntimePackState,
@@ -490,12 +510,14 @@ fn inspect_single_pack(
     let check_app = matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto);
     let check_system = matches!(mode, RuntimeResolutionMode::System | RuntimeResolutionMode::Auto);
 
+    let mut installed_source = None;
     let state = if embedded {
         RuntimePackState::Embedded
     } else if check_app {
         if let Some(marker) = read_marker(&target_dir) {
             let primary_path = target_dir.join(&marker.primary_file);
             if primary_path.is_file() {
+                installed_source = Some(marker.source_url);
                 let bytes = if marker.size_bytes > 0 {
                     marker.size_bytes
                 } else {
@@ -593,6 +615,7 @@ fn inspect_single_pack(
         size_bytes,
         path: disp_path,
         primary_file,
+        installed_source,
         source_page_url: pack_id.release_page_url().into(),
         description: pack_id.description().into(),
         has_official_prebuilt: pack_id.has_official_prebuilt(),
@@ -1214,25 +1237,133 @@ pub async fn install_runtime_pack(
     cancel: CancellationToken,
     tx: mpsc::UnboundedSender<RuntimeInstallEvent>,
 ) -> Result<RuntimeMarker, String> {
-    let emit_log = |msg: String| {
-        let _ = tx.send(RuntimeInstallEvent::Log(msg));
-    };
+    install_runtime_pack_version(
+        pack_id,
+        runtimes_dir,
+        custom_url,
+        proxy_url,
+        cancel,
+        tx,
+        None,
+    )
+    .await
+}
 
+fn release_client(proxy_url: Option<String>) -> Result<reqwest::Client, String> {
     let mut client_builder = reqwest::Client::builder()
         .user_agent("SpeechTranslate-v2/2.0")
         .connect_timeout(Duration::from_secs(20));
-    if let Some(ref p) = proxy_url {
-        if !p.trim().is_empty() {
-            let proxy = reqwest::Proxy::all(p.trim())
-                .map_err(|e| format!("Invalid proxy URL '{p}': {e}"))?;
-            client_builder = client_builder.proxy(proxy);
-            emit_log(format!("Using configured proxy for download."));
-        }
+    if let Some(p) = proxy_url.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let proxy = reqwest::Proxy::all(p).map_err(|_| "Invalid proxy URL".to_string())?;
+        client_builder = client_builder.proxy(proxy);
     }
     let client = client_builder
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
+    Ok(client)
+}
+
+async fn query_releases(
+    client: &reqwest::Client,
+    pack_id: RuntimePackId,
+) -> Result<Vec<GitHubRelease>, String> {
+    let api_url = format!(
+        "https://api.github.com/repos/{}/releases?per_page=100",
+        pack_id.release_repo()
+    );
+
+    let resp = client
+        .get(&api_url)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to query GitHub Releases: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "GitHub Releases API returned HTTP {} for {}",
+            resp.status(),
+            pack_id.release_repo()
+        ));
+    }
+    let releases: Vec<GitHubRelease> = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub releases JSON: {e}"))?;
+    Ok(releases)
+}
+
+// Both the picker and installer use the same platform, archive and digest requirements.
+fn compatible_releases(
+    pack: RuntimePackId,
+    releases: &[GitHubRelease],
+    os: &str,
+    arch: &str,
+) -> Vec<(String, String, String, u64)> {
+    releases
+        .iter()
+        .filter_map(|rel| {
+            let item = pick_latest_release_with_asset(pack, std::slice::from_ref(rel), os, arch)?;
+            if matches!(pack, RuntimePackId::Speech(_))
+                && !rel.assets.iter().any(|a| {
+                    a.browser_download_url == item.2
+                        && a.digest
+                            .as_deref()
+                            .and_then(|d| d.strip_prefix("sha256:"))
+                            .is_some_and(|hash| {
+                                hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                            })
+                })
+            {
+                return None;
+            }
+            Some(item)
+        })
+        .collect()
+}
+
+fn select_version<'a>(
+    items: &'a [(String, String, String, u64)],
+    version: Option<&str>,
+) -> Option<&'a (String, String, String, u64)> {
+    items
+        .iter()
+        .find(|(tag, ..)| version.is_none_or(|wanted| wanted == tag))
+}
+
+pub async fn runtime_versions(
+    pack: RuntimePackId,
+    proxy_url: Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let releases = query_releases(&release_client(proxy_url)?, pack).await?;
+    Ok(compatible_releases(
+        pack,
+        &releases,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .into_iter()
+    .map(|(tag, name, _, _)| (tag, name))
+    .collect())
+}
+
+pub async fn install_runtime_pack_version(
+    pack_id: RuntimePackId,
+    runtimes_dir: PathBuf,
+    custom_url: Option<String>,
+    proxy_url: Option<String>,
+    cancel: CancellationToken,
+    tx: mpsc::UnboundedSender<RuntimeInstallEvent>,
+    version: Option<String>,
+) -> Result<RuntimeMarker, String> {
+    let emit_log = |msg: String| {
+        let _ = tx.send(RuntimeInstallEvent::Log(msg));
+    };
+
+    let client = release_client(proxy_url)?;
+    if custom_url.is_some() && version.is_some() {
+        return Err("Choose either a custom archive or a release version.".into());
+    }
     let mut expected_digest = None;
     let (asset_name, download_url, version_tag, expected_size) = if let Some(url) =
         custom_url.filter(|u| !u.trim().is_empty())
@@ -1249,33 +1380,24 @@ pub async fn install_runtime_pack(
         emit_log(format!("Using custom runtime archive URL: {fname}"));
         (fname, trimmed, "custom".to_string(), None)
     } else {
-        let api_url = format!(
-            "https://api.github.com/repos/{}/releases?per_page=20",
+        emit_log(format!(
+            "Checking releases from {}...",
             pack_id.release_repo()
-        );
-        emit_log(format!("Checking releases from {}...", pack_id.release_repo()));
-        let resp = client
-            .get(&api_url)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to query GitHub Releases: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "GitHub Releases API returned HTTP {} for {}",
-                resp.status(),
-                pack_id.release_repo()
-            ));
-        }
-        let releases: Vec<GitHubRelease> = resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse GitHub releases JSON: {e}"))?;
+        ));
+        let releases = tokio::select! {
+            _ = cancel.cancelled() => return Err("Cancelled".into()),
+            result = query_releases(&client,pack_id) => result?,
+        };
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
-        let Some((tag, name, url, sz)) =
-            pick_latest_release_with_asset(pack_id, &releases, os, arch)
+        let candidates = compatible_releases(pack_id, &releases, os, arch);
+        let Some((tag, name, url, sz)) = select_version(&candidates, version.as_deref()).cloned()
         else {
+            if let Some(wanted) = version {
+                return Err(format!(
+                    "Release {wanted} is unavailable for {os}/{arch}. Select a different version."
+                ));
+            }
             if let RuntimePackId::Speech(engine) = pack_id && engine.has_source_build() {
                 return Err(format!("No published {} pack for {os}/{arch} yet. Choose Build to compile locally or import an executable.", engine.label()));
             }
@@ -1536,6 +1658,41 @@ mod tests {
         assert!(marker.files.contains(&"LICENSE".to_string()));
         assert!(crate::rust_asr::locate(engine, &root, RuntimeResolutionMode::AppOnly).is_some());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn release_picker_and_installer_agree_on_compatible_versions() {
+        let pack = RuntimePackId::Speech(RustEngine::Trit);
+        let make = |tag: &str, platform: &str, draft: bool, signed: bool| GitHubRelease {
+            tag_name: tag.into(),
+            draft,
+            assets: vec![GitHubAsset {
+                name: format!("trit-{tag}-{platform}.zip"),
+                browser_download_url: format!("https://example.invalid/{tag}"),
+                digest: signed.then(|| format!("sha256:{}", "0".repeat(64))),
+                size: 42,
+            }],
+        };
+        let releases = [
+            make("v5", "x86_64-windows", true, true),
+            make("v4", "aarch64-windows", false, true),
+            make("v3", "x86_64-windows", false, false),
+            make("v2", "x86_64-windows", false, true),
+            make("v1", "x86_64-windows", false, true),
+        ];
+        let candidates = compatible_releases(pack, &releases, "windows", "x86_64");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(select_version(&candidates, None).unwrap().0, "v2");
+        assert_eq!(
+            select_version(&candidates, Some("v1")).unwrap().2,
+            "https://example.invalid/v1"
+        );
+        assert!(select_version(&candidates, Some("v3")).is_none());
+        for engine in RustEngine::ALL {
+            let pack = RuntimePackId::Speech(engine);
+            assert!(pack.release_page_url().contains(pack.upstream_repo()));
+            assert!(!pack.release_page_url().contains("Speech-Translate"));
+        }
     }
 
     #[test]

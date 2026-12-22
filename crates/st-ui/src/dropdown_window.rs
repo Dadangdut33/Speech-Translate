@@ -408,7 +408,7 @@ impl DropdownPopupWindow {
             options: Vec::new(),
             on_select: Arc::new(|_| {}),
         };
-        cx.defer(move |cx| Self::open_now(state, request, anchor, Some(panel), cx));
+        cx.defer(move |cx| Self::open_now(state, request, anchor, Some(panel), None, cx));
     }
 
     pub fn close(state: &Arc<Mutex<AppState>>, cx: &mut App) {
@@ -424,8 +424,20 @@ impl DropdownPopupWindow {
         // Defer window close/open/activate outside GPUI's `on_input` mutable `App` borrow
         // so synchronous Win32 `WM_ACTIVATE`/`WM_NCHITTEST` callbacks NEVER panic with `RefCell already borrowed`.
         cx.defer(move |cx| {
-            Self::open_now(state, req, anchor, None, cx);
+            Self::open_now(state, req, anchor, None, None, cx);
         });
+    }
+
+    /// Consume the trigger anchor synchronously. Results belong only to this popup,
+    /// so a slow request cannot reopen a dismissed menu or replace a newer one.
+    pub fn open_loading(
+        state: Arc<Mutex<AppState>>,
+        req: DropdownRequest,
+        results: tokio::sync::oneshot::Receiver<Vec<DropdownOption>>,
+        cx: &mut App,
+    ) {
+        let anchor = PENDING_ANCHOR.with(|cell| cell.borrow_mut().take());
+        cx.defer(move |cx| Self::open_now(state, req, anchor, None, Some(results), cx));
     }
 
     fn open_now(
@@ -433,6 +445,7 @@ impl DropdownPopupWindow {
         req: DropdownRequest,
         anchor: Option<PopupAnchorMeta>,
         panel: Option<PopupPanel>,
+        results: Option<tokio::sync::oneshot::Receiver<Vec<DropdownOption>>>,
         cx: &mut App,
     ) {
         Self::close(&state, cx);
@@ -448,7 +461,7 @@ impl DropdownPopupWindow {
             req.width,
             avail_monitor_w.min(680.0),
         );
-        let raw_h = if panel.is_some() {
+        let raw_h = if panel.is_some() || results.is_some() {
             req.max_height
         } else if anchor.is_some_and(|a| a.trig_width_logical == 0.0) {
             // Rows are 16px high with 6px vertical padding, separated by 2px.
@@ -549,6 +562,20 @@ impl DropdownPopupWindow {
 
             cx.new(|cx| {
                 crate::platform::guard_window_input(window, cx);
+                if let Some(results) = results {
+                    cx.spawn(async move |weak, cx| {
+                        if let Ok(options) = results.await {
+                            let _ = weak.update(cx, |this: &mut Self, cx| {
+                                this.highlighted_idx =
+                                    options.iter().position(|opt| opt.selected).unwrap_or(0);
+                                this.hovered_idx = None;
+                                this.options = options;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut DropdownPopupWindow, _| {
                     let mut s = st_drop.lock();
@@ -561,6 +588,9 @@ impl DropdownPopupWindow {
 
                 let search_input =
                     cx.new(|cx| FluentTextInput::new("", "Search...", false, cx));
+                if searchable {
+                    cx.observe(&search_input, |_, _, cx| cx.notify()).detach();
+                }
                 let fh = cx.focus_handle();
                 if searchable {
                     let sfh = search_input.read(cx).focus_handle(cx);
@@ -916,8 +946,16 @@ impl Render for DropdownPopupWindow {
             .on_mouse_up(MouseButton::Left, |_, _, _| {
                 end_scrollbar_drag();
             })
-            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, win, cx| {
+            // Search inputs consume Enter on key-down. Handle list navigation first
+            // and leave text editing (including the horizontal arrows) to the input.
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, win, cx| {
                 let k = ev.keystroke.key.as_str();
+                if this.searchable && matches!(k, "left" | "right") {
+                    return;
+                }
+                if matches!(k, "enter" | "up" | "down" | "escape") {
+                    cx.stop_propagation();
+                }
                 if matches!(k, "escape" | "left") && this.navigate("__back", cx) {
                     cx.stop_propagation();
                     return;
