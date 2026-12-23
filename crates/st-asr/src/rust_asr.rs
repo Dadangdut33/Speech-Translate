@@ -16,9 +16,18 @@ fn fail(message: impl Into<String>) -> AsrError {
     AsrError::Inference(message.into())
 }
 
+fn trit_device(device: &ComputeDevice) -> (&'static str, Device) {
+    // The text CLI reports no per-operation backend. A GPU request may still
+    // use CPU kernels, particularly on short clips.
+    match device {
+        ComputeDevice::Cpu => ("cpu", Device::Cpu),
+        ComputeDevice::Auto => ("auto", Device::Auto),
+        _ => ("gpu", Device::GpuRequested),
+    }
+}
+
 pub async fn recognize(
     engine: RustEngine,
-    _model_id: &str,
     dir: &Path,
     pcm: &[f32],
     req: &AsrRequest,
@@ -54,8 +63,8 @@ pub async fn recognize(
         .stdin(std::process::Stdio::null());
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let cpu = matches!(req.params.device, ComputeDevice::Cpu | ComputeDevice::Auto);
-    if !cpu && engine == RustEngine::Qwen {
+    let (mode, accelerator) = trit_device(&req.params.device);
+    if mode == "gpu" && engine == RustEngine::Qwen {
         return Err(fail(
             "Qwen ASR CLI requires CPU. Select a Qwen3-ASR model in Trit for GPU support.",
         ));
@@ -77,12 +86,7 @@ pub async fn recognize(
                 .arg(&audio.0)
                 .arg("--model")
                 .arg(dir)
-                .args([
-                    "--device",
-                    if cpu { "cpu" } else { "gpu" },
-                    "--format",
-                    "text",
-                ])
+                .args(["--device", mode, "--format", "text"])
                 .env_remove("TRIT_DEVICE");
         }
     }
@@ -98,7 +102,7 @@ pub async fn recognize(
             ))
         })??;
     if !output.status.success() {
-        if !cpu {
+        if mode == "gpu" {
             return Err(fail(format!(
                 "{} failed in GPU mode ({}). Check GPU support for this runtime and model, or select CPU.",
                 engine.label(),
@@ -113,15 +117,20 @@ pub async fn recognize(
     }
     let stdout = std::str::from_utf8(&output.stdout)
         .map_err(|_| fail("The speech runtime returned invalid text"))?;
-    let mut result = parse(engine, stdout, req.time_offset_ms, pcm.len() as u64 / 16)?;
-    if !cpu {
-        // The text CLI does not report the backend actually used by each encoder.
-        result.accelerator = Device::GpuRequested;
-    }
-    Ok(result)
+    let accelerator = if engine == RustEngine::Trit {
+        accelerator
+    } else {
+        Device::Cpu
+    };
+    Ok(parse(
+        accelerator,
+        stdout,
+        req.time_offset_ms,
+        pcm.len() as u64 / 16,
+    ))
 }
 
-fn parse(_engine: RustEngine, raw: &str, offset: u64, length: u64) -> Result<AsrOutput, AsrError> {
+fn parse(accelerator: Device, raw: &str, offset: u64, length: u64) -> AsrOutput {
     let text = raw.trim().to_owned();
     let segments = if text.is_empty() {
         Vec::new()
@@ -129,13 +138,13 @@ fn parse(_engine: RustEngine, raw: &str, offset: u64, length: u64) -> Result<Asr
         let segment = Segment::new(offset, offset.saturating_add(length), text);
         vec![segment]
     };
-    Ok(AsrOutput {
+    AsrOutput {
         segments,
-        accelerator: Device::Cpu,
+        accelerator,
         detected_language: None,
         inference_ms: 0,
         audio_duration_ms: length,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -157,18 +166,14 @@ mod tests {
             source_language: "en".into(),
             translate_to_english: false,
             time_offset_ms: 1000,
-            params: Default::default(),
+            params: st_core::ModelInferenceParams {
+                device: ComputeDevice::Gpu,
+                ..Default::default()
+            },
             runtime_dir: Some(root.clone()),
             runtime_mode: st_core::RuntimeResolutionMode::AppOnly,
         };
-        let result = recognize(
-            engine,
-            "trit-moonshine",
-            &path(model),
-            &audio.pcm_16khz,
-            &request,
-        )
-        .await;
+        let result = recognize(engine, &path(model), &audio.pcm_16khz, &request).await;
         assert_eq!(
             std::fs::read_dir(root.join("rust-asr/scratch"))
                 .unwrap()
@@ -177,6 +182,7 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let result = result.unwrap();
+        assert_eq!(result.accelerator, Device::GpuRequested);
         assert!(result.segments[0].start_ms >= request.time_offset_ms);
         assert!(
             result.segments.last().unwrap().end_ms
@@ -188,9 +194,16 @@ mod tests {
         assert!(!result.segments[0].text.is_empty());
     }
     #[test]
-    fn text_output_uses_segment_offset() {
-        for engine in [RustEngine::Trit, RustEngine::Qwen] {
-            let out = parse(engine, "Hello world\n", 10, 200).unwrap();
+    fn trit_modes_and_segment_offsets() {
+        for (device, mode, expected) in [
+            (ComputeDevice::Auto, "auto", Device::Auto),
+            (ComputeDevice::Gpu, "gpu", Device::GpuRequested),
+            (ComputeDevice::Cpu, "cpu", Device::Cpu),
+        ] {
+            let (flag, report) = trit_device(&device);
+            assert_eq!(flag, mode);
+            let out = parse(report, "Hello world", 10, 200);
+            assert_eq!(out.accelerator, expected);
             assert_eq!(out.segments[0].end_ms, 210);
         }
     }

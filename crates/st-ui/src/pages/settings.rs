@@ -474,11 +474,8 @@ fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
-    let is_gpu = !matches!(selected_prof.params.device, ComputeDevice::Cpu)
-        && !(tab.engine().is_some() && matches!(selected_prof.params.device, ComputeDevice::Auto));
-    let cpu_pack = tab
-        .engine()
-        .is_some_and(|engine| app.state.lock().cpu_only_pack(engine));
+    let is_auto = tab == AsrBackendTab::Trit && selected_prof.params.device == ComputeDevice::Auto;
+    let is_gpu = !is_auto && selected_prof.params.device != ComputeDevice::Cpu;
 
     let asr_prof_opts: Vec<DropdownOption> = tab_profiles
         .iter()
@@ -1152,74 +1149,31 @@ fn render_speech_asr(
                 cx,
             ).locate(app,t,"runtime"))
         })
-        // Compute Device Segmented Toggle (Image #12: [ CPU | GPU ])
-        .when(tab != AsrBackendTab::CloudOpenAi && !bound_spec.as_ref().is_some_and(|spec|matches!(spec.runtime,ModelRuntime::RustAsr(st_core::RustEngine::Qwen))), |d| {
-            d.child(
-                group_box(t)
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Compute Device").locate(app,t,"compute-device"))
-                    .child(
-                        div()
-                            .flex()
-                            .rounded(px(5.0))
-                            .bg(t.bg_input)
-                            .border_1()
-                            .border_color(t.border_subtle)
-                            .p(px(2.0))
-                            .child(
-                                div()
-                                    .id("asr-dev-cpu")
-                                    .flex_1()
-                                    .h(px(28.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .when(!is_gpu, |d| d.bg(t.bg_control).text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD))
-                                    .when(is_gpu, |d| d.text_color(t.text_muted))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let sel = s.settings_selected_asr_profile_id.clone();
-                                        if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                            p.params.device = ComputeDevice::Cpu;
-                                        }
-                                        s.save_all();
-                                        drop(s);
-                                        cx.notify();
-                                    }))
-                                    .child("CPU"),
-                            )
-                            .child(
-                                guarded_btn(t, "asr-dev-gpu", false,
-                                    ActionGuard::check(!cpu_pack, "Use GPU acceleration",
-                                        "The installed runtime uses CPU. Import a GPU build to enable this option."),
-                                    cx.listener(move |this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let sel = s.settings_selected_asr_profile_id.clone();
-                                        if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                            p.params.device = ComputeDevice::Gpu;
-                                        }
-                                        s.save_all();
-                                        drop(s);
-                                        cx.notify();
-                                    }))
-                                    .flex_1().h(px(28.0)).rounded(px(4.0))
-                                    .when(is_gpu, |d| d.bg(t.bg_control).text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD))
-                                    .when(!is_gpu, |d| d.bg(t.bg_input).text_color(t.text_muted))
-                                    .child("GPU"),
-                            ),
-                    )
-                    .when(tab.engine().is_some(), |d| d.child(div().text_xs().text_color(t.text_secondary).child(
-                        if is_gpu && cpu_pack { "GPU is selected but this runtime uses CPU. Select CPU or import a GPU build." }
-                        else if tab == AsrBackendTab::Trit { "Trit chooses the graphics backend in GPU mode. Acceleration depends on the model and audio length." }
-                        else if cfg!(target_os = "macos") { "For GPU, build locally with Metal or import a compatible executable." }
-                        else { "For GPU, build locally with CUDA or import a compatible executable." }
-                    ))),
-            )
+        .when(!matches!(tab, AsrBackendTab::CloudOpenAi | AsrBackendTab::Qwen), |d| {
+            let mut choices = vec![("asr-dev-cpu", "CPU", ComputeDevice::Cpu, !is_gpu && !is_auto),
+                                ("asr-dev-gpu", "GPU", ComputeDevice::Gpu, is_gpu)];
+            if tab == AsrBackendTab::Trit {
+                choices.push(("asr-dev-auto", "Auto", ComputeDevice::Auto, is_auto));
+            }
+            d.child(group_box(t).flex().flex_col().gap_2()
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Compute Device").locate(app,t,"compute-device"))
+                .child(div().flex().gap_1().children(choices.into_iter().map(|(id,label,device,active)| {
+                    fluent_btn(t,active).id(id).flex_1().justify_center().child(label)
+                        .on_click(cx.listener(move |this,_,_,cx| {
+                            {
+                                let mut s = this.state.lock();
+                                let sel = s.settings_selected_asr_profile_id.clone();
+                                if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
+                                    p.params.device = device.clone();
+                                }
+                                s.save_all();
+                            }
+                            cx.notify();
+                        }))
+                })))
+                .when(tab == AsrBackendTab::Trit, |d| d.child(div().text_xs().text_color(t.text_secondary).child(
+                    "Auto lets Trit choose by model and hardware. GPU requires a compatible adapter. Some operations and short clips can still run on CPU."
+                ))))
         })
         // PER-ENGINE PROFILES BOX (EXACTLY like Images #9 & #10!)
         .child(

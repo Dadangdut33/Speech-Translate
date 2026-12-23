@@ -818,15 +818,14 @@ impl ProfileStore {
                         store.tts_profiles = Self::default().tts_profiles;
                         store.active_tts_profile_id = store.tts_profiles[0].id.clone();
                     }
-                    // Older profiles shared one tab. Keep IDs, parameters and custom names.
+
                     for p in &mut store.asr_profiles {
                         if p.backend == AsrBackendTab::WhisperCpp
                             && matches!(p.params.device, ComputeDevice::Auto)
                         {
                             p.params.device = ComputeDevice::Gpu;
                         }
-                        // Legacy automatic selection allowed CPU fallback on the standard packs.
-                        if p.backend.engine().is_some()
+                        if p.backend == AsrBackendTab::Qwen
                             && matches!(p.params.device, ComputeDevice::Auto)
                         {
                             p.params.device = ComputeDevice::Cpu;

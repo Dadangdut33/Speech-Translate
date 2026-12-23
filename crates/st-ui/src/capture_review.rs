@@ -43,11 +43,11 @@ fn planned_runtime(
                 return "Choose a speech model in Settings".into();
             };
             let device = if matches!(engine, st_core::RustEngine::Qwen)
-                || matches!(
-                    p.params.device,
-                    st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto
-                ) {
+                || matches!(p.params.device, st_core::ComputeDevice::Cpu)
+            {
                 "CPU"
+            } else if p.params.device == st_core::ComputeDevice::Auto {
+                "Automatic"
             } else {
                 "GPU requested"
             };
