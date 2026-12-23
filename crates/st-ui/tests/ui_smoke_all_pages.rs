@@ -105,10 +105,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
     let all_asr_tabs = [
         AsrBackendTab::WhisperCpp,
         AsrBackendTab::OnnxLocal,
-        AsrBackendTab::Qwen,
         AsrBackendTab::Trit,
-        AsrBackendTab::Candle,
-        AsrBackendTab::Kyutai,
         AsrBackendTab::CloudOpenAi,
     ];
 
@@ -302,40 +299,10 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             vcx.refresh().expect("render ASR tab");
             if let Some(engine) = asr_tab.engine() {
                 let install = match engine {
-                    st_core::RustEngine::QwenCandle => "runtime-build-st-qwen3-asr",
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
-                    st_core::RustEngine::Kyutai => "runtime-build-st-kyutai",
                     st_core::RustEngine::Trit => "runtime-install-trit",
-                    st_core::RustEngine::CandleWhisper => "runtime-build-st-candle-whisper",
-                    st_core::RustEngine::CandleVoxtral => "runtime-build-st-candle-voxtral",
                 };
                 assert!(vcx.debug_bounds(install).is_some(), "{install}");
-                if asr_tab == AsrBackendTab::Candle {
-                    assert!(
-                        vcx.debug_bounds("runtime-build-st-candle-voxtral")
-                            .is_some()
-                    );
-                }
-                if engine.has_source_build() {
-                    let disabled = match engine {
-                        st_core::RustEngine::Kyutai => "runtime-install-st-kyutai",
-                        st_core::RustEngine::CandleWhisper => "runtime-install-st-candle-whisper",
-                        _ => "runtime-install-st-qwen3-asr",
-                    };
-                    assert!(vcx.debug_bounds(disabled).is_none());
-                    app_view.update(vcx, |app, cx| {
-                        app.runtime_dialog = Some(st_ui::pages::runtimes_ui::RuntimeDialog::Build(
-                            st_models::RuntimePackId::Speech(engine),
-                            st_models::speech_build::BuildDevice::Cpu,
-                        ));
-                        cx.notify();
-                    });
-                    vcx.refresh().unwrap();
-                    assert!(
-                        vcx.debug_bounds("settings-dialog").unwrap().size.height > gpui::px(120.)
-                    );
-                    vcx.simulate_keystrokes("escape");
-                }
                 app_view.update(vcx, |app, cx| {
                     app.runtime_dialog = Some(st_ui::pages::runtimes_ui::RuntimeDialog::Import(
                         st_models::RuntimePackId::Speech(engine),

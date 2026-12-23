@@ -259,14 +259,14 @@ mod tests {
             crate::AppState::init_in_dir(tokio::runtime::Handle::current(), Some(root.clone()));
         {
             let mut s = state.lock();
-            s.profiles.active_asr_mut().model_id = "kyutai-26b".into();
+            s.profiles.active_asr_mut().model_id = "trit-moonshine".into();
             s.config.source_language = "fr".into();
             s.ensure_source_language();
             assert_eq!(s.config.source_language, "en");
             s.config.target_language = "fr".into();
             s.swap_languages();
             assert_eq!(s.config.source_language, "en");
-            s.profiles.active_asr_mut().model_id = "kyutai-1b".into();
+            s.profiles.active_asr_mut().model_id = "trit-qwen-06".into();
             s.swap_languages();
             assert_eq!(s.config.source_language, "fr");
             assert_eq!(s.config.target_language, "en");

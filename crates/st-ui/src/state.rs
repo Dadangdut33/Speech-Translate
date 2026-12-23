@@ -1190,12 +1190,6 @@ impl AppState {
 
     pub fn cpu_only_pack(&self, engine: st_core::RustEngine) -> bool {
         engine == st_core::RustEngine::Qwen
-            || (engine.has_source_build()
-                && self.runtime_packs.iter().any(|pack| {
-                    pack.id == engine.binary()
-                        && pack.installed
-                        && pack.version.as_deref() == Some("CPU build")
-                }))
     }
 
     /// Returns only ASR profiles that are actually usable in the main ComboBox:

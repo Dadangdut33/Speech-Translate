@@ -414,10 +414,7 @@ fn render_speech_asr(
                     || spec.kind == ModelKind::Alignment
                     || spec.kind == ModelKind::Diarization
             }
-            AsrBackendTab::Qwen
-            | AsrBackendTab::Trit
-            | AsrBackendTab::Kyutai
-            | AsrBackendTab::Candle => {
+            AsrBackendTab::Qwen | AsrBackendTab::Trit => {
                 matches!(spec.runtime, st_core::ModelRuntime::RustAsr(engine)
                     if tab.engine().is_some_and(|e| e.family() == engine.family())
                         && (engine != st_core::RustEngine::Qwen
@@ -477,7 +474,6 @@ fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
-    let downloaded_count = models.iter().filter(|m| m.state.is_ready()).count();
     let is_gpu = !matches!(selected_prof.params.device, ComputeDevice::Cpu)
         && !(tab.engine().is_some() && matches!(selected_prof.params.device, ComputeDevice::Auto));
     let cpu_pack = tab
@@ -536,7 +532,7 @@ fn render_speech_asr(
         } else if spec.vram_mb > 0 {
             format!("~{} MB", spec.vram_mb)
         } else {
-            "â€”".to_string()
+            "—".to_string()
         };
 
         let fixed_cpu = matches!(
@@ -552,10 +548,12 @@ fn render_speech_asr(
         let is_custom = spec.is_user_defined;
         let source_url_opt = spec.source_web_url();
         let source_sub_lbl = match &spec.source {
-            ModelSource::HuggingFace { repo_id, .. } => format!("HuggingFace Â· {repo_id}"),
-            ModelSource::DirectUrl { url, .. } => url.clone(),
-            ModelSource::LocalPath { path } => format!("Local Â· {path}"),
-            ModelSource::CloudApi { base_url, .. } => format!("API Â· {base_url}"),
+            ModelSource::HuggingFace { repo_id, .. } => format!("Hugging Face · {repo_id}"),
+            ModelSource::DirectUrl { .. } => "Direct download".to_string(),
+            ModelSource::LocalPath { .. } => "Local files".to_string(),
+            ModelSource::CloudApi {
+                remote_model_name, ..
+            } => format!("API · {remote_model_name}"),
         };
         let spec_for_edit = spec.clone();
 
@@ -625,7 +623,7 @@ fn render_speech_asr(
                                         .on_click(move |_, _, _| {
                                             let _ = open::that(&url_open);
                                         })
-                                        .child(url),
+                                        .child(source_sub_lbl.clone()),
                                     t,
                                     "Click to open source URL in browser",
                                     false,
@@ -642,7 +640,7 @@ fn render_speech_asr(
                         }),
                 )
                 .child(div().w(models_cols.width(2)).flex_shrink_0().text_color(t.text_secondary).child(spec.quantization.label()))
-                .child(div().w(models_cols.width(3)).flex_shrink_0().text_color(t.text_secondary).child(if spec.size_mb==0{"â€”".to_owned()}else{format!("{} MB",spec.size_mb)}))
+                .child(div().w(models_cols.width(3)).flex_shrink_0().text_color(t.text_secondary).child(if spec.size_mb==0{"—".to_owned()}else{format!("{} MB",spec.size_mb)}))
                 .child(div().w(models_cols.width(4)).flex_shrink_0().text_color(t.text_secondary).child(vram_note))
                 .child(
                     div()
@@ -818,9 +816,9 @@ fn render_speech_asr(
         let tot_mb = prog.total_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
         let pct = prog.fraction();
         let detail = if tot_mb > 0.0 {
-            format!("{done_mb:.1} MB / {tot_mb:.1} MB Â· {}", prog.filename)
+            format!("{done_mb:.1} MB / {tot_mb:.1} MB · {}", prog.filename)
         } else {
-            format!("{done_mb:.1} MB Â· {}", prog.filename)
+            format!("{done_mb:.1} MB · {}", prog.filename)
         };
         let pill = if pct >= 0.999 {
             "Complete".to_string()
@@ -861,12 +859,9 @@ fn render_speech_asr(
     } else {
         let rt = match tab {
             AsrBackendTab::WhisperCpp => ModelRuntime::WhisperCpp,
-            AsrBackendTab::Qwen
-            | AsrBackendTab::Trit
-            | AsrBackendTab::Kyutai
-            | AsrBackendTab::Candle => st_core::ModelRuntime::RustAsr(
-                tab.engine().unwrap_or(st_core::RustEngine::QwenCandle),
-            ),
+            AsrBackendTab::Qwen | AsrBackendTab::Trit => {
+                st_core::ModelRuntime::RustAsr(tab.engine().unwrap_or(st_core::RustEngine::Qwen))
+            }
             AsrBackendTab::OnnxLocal => ModelRuntime::OnnxParakeet,
             AsrBackendTab::CloudOpenAi => ModelRuntime::CloudOpenAi,
         };
@@ -883,7 +878,7 @@ fn render_speech_asr(
         .and_then(|spec| lang_cache.cached_model_languages(spec))
     {
         format!(
-            "Cached {} Â· {}",
+            "Cached {} · {}",
             record
                 .checked
                 .with_timezone(&chrono::Local)
@@ -897,7 +892,7 @@ fn render_speech_asr(
     } else if lang_count == 0 {
         "The model does not list individual language options.".to_string()
     } else if refresh_source.is_none() {
-        "Bundled model specification Â· No online language list".to_string()
+        "Bundled model specification · No online language list".to_string()
     } else {
         "Bundled model specification".to_string()
     };
@@ -1021,88 +1016,30 @@ fn render_speech_asr(
                         })),
                 ),
         )
-        // Engine Info, Sources & Documentation Card (mirrors Screen Translate neural_ocr.py / vision.py)
+        // ASR information card: upstream-derived title and one concise description.
         .child({
-            let (title, best_for, source_note, docs): (&str, &str, &str, Vec<(&str, &str)>) = match tab {
+            let (title, description): (&str, &str) = match tab {
                 AsrBackendTab::WhisperCpp => (
-                    "whisper.cpp (Local Â· Free)",
-                    "Offline transcription on CPU or GPU. Language support depends on the checkpoint.",
-                    "Uses a separate managed whisper-cli runtime pack in your Runtimes folder so the main app stays small, plus standard GGML .bin model files downloaded from HuggingFace into your Models folder.",
-                    vec![
-                        ("whisper.cpp GitHub", "https://github.com/ggml-org/whisper.cpp"),
-                        ("GGML Models (HuggingFace)", "https://huggingface.co/ggerganov/whisper.cpp"),
-                    ],
+                    "whisper.cpp",
+                    "Port of OpenAI’s Whisper model in C/C++.",
                 ),
                 AsrBackendTab::OnnxLocal => (
-                    "ONNX Local Models (Parakeet / SenseVoice / Moonshine)",
-                    "Manage ONNX checkpoints here. This build lacks the ONNX speech decoder. For Parakeet or Moonshine transcription, choose Trit.",
-                    "The shared ONNX Runtime library and model files are managed separately.",
-                    vec![
-                        ("ONNX Runtime Releases", "https://github.com/microsoft/onnxruntime/releases"),
-                        ("Parakeet TDT (HuggingFace)", "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"),
-                        ("SenseVoice (HuggingFace)", "https://huggingface.co/FunAudioLLM/SenseVoiceSmall"),
-                        ("Moonshine (HuggingFace)", "https://huggingface.co/UsefulSensors/moonshine"),
-                    ],
+                    "ONNX ASR",
+                    "ONNX ASR models are unavailable because model-specific decoding is not implemented in this build.",
                 ),
                 AsrBackendTab::Qwen => (
-                    "Qwen3-ASR", "Multilingual transcription with the 0.6B or 1.7B checkpoint.",
-                    "Build Qwen3-ASR locally or import a compatible executable, then download a model.",
-                    vec![("Model card", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B")],
+                    "Qwen3-ASR",
+                    "Supports language identification and speech recognition for 30 languages and 22 Chinese dialects.",
                 ),
                 AsrBackendTab::Trit => (
-                    "Trit", "Local transcription with Moonshine, Parakeet, Canary, Qwen, Whisper and more.",
-                    "For a small English model choose Moonshine Tiny.",
-                    vec![("Project", "https://github.com/Hi9841/trit")],
-                ),
-                AsrBackendTab::Candle => (
-                    "Candle Whisper", "Whisper and Distil-Whisper checkpoints from Tiny to Large.",
-                    "Choose CPU or a supported GPU when building Candle Whisper.",
-                    vec![("Project", "https://github.com/huggingface/candle")],
-                ),
-                AsrBackendTab::Kyutai => (
-                    "Kyutai STT", "1B for English and French, 2.6B for English.",
-                    "The recognizer detects the spoken language automatically.",
-                    vec![("Model card", "https://huggingface.co/kyutai/stt-1b-en_fr-candle")],
+                    "Trit",
+                    "Offline speech-to-text and text-to-speech engine written in Rust.",
                 ),
                 AsrBackendTab::CloudOpenAi => (
-                    "Cloud / OpenAI-Compatible Speech API",
-                    "Best for: Sending audio to a remote cloud provider (OpenAI, Groq, Deepgram) or a local OpenAI-compatible Whisper server (faster-whisper-server / whisper.cpp server).",
-                    "No local model weights or runtime downloads are needed. Configure your endpoint below and click 'Test connection' â€” a profile only becomes Ready in Live Transcribe after the connection test succeeds.",
-                    vec![
-                        ("OpenAI Audio API Docs", "https://platform.openai.com/docs/guides/speech-to-text"),
-                        ("Groq Speech-to-Text Docs", "https://console.groq.com/docs/speech-to-text"),
-                        ("faster-whisper-server (Local)", "https://github.com/speaches-ai/speaches"),
-                    ],
+                    "Cloud / OpenAI-Compatible STT/ASR API",
+                    "Transcribe audio using a hosted or OpenAI-compatible speech API.",
                 ),
             };
-            let mut links_row = div().flex().items_center().gap(px(8.0)).flex_wrap().pt(px(2.0));
-            for (li, (lbl, url)) in docs.into_iter().enumerate() {
-                let u = url.to_string();
-                links_row = links_row.child(
-                    div()
-                        .id(SharedString::from(format!("asr-doc-{tab:?}-{li}")))
-                        .h(px(26.0))
-                        .px(px(10.0))
-                        .rounded(px(5.0))
-                        .bg(t.bg_control)
-                        .border_1()
-                        .border_color(t.border_control)
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_primary)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.bg_control_hover).border_color(t.accent))
-                        .on_click(move |_, _, _| {
-                            let _ = open::that(&u);
-                        })
-                        .child(fluent_icon("globe", 12.0, t.accent))
-                        .child(lbl)
-                        .child(fluent_icon("export", 10.5, t.text_muted)),
-                );
-            }
             group_box(t)
                 .w_full()
                 .min_w(px(0.0))
@@ -1117,7 +1054,6 @@ fn render_speech_asr(
                         .min_w(px(0.0))
                         .flex()
                         .items_start()
-                        .justify_between()
                         .gap(px(10.0))
                         .child(
                             div()
@@ -1127,40 +1063,6 @@ fn render_speech_asr(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
                                 .child(title),
-                        )
-                        .child(
-                            div().flex_shrink_0().child(match tab {
-                                AsrBackendTab::WhisperCpp => badge(
-                                    if whisper_rt_installed && downloaded_count > 0 { t.success_bg } else { t.bg_control },
-                                    if whisper_rt_installed && downloaded_count > 0 { t.success } else { t.warning },
-                                    if whisper_rt_installed && downloaded_count > 0 {
-                                        format!("Ready Â· {downloaded_count} model(s)")
-                                    } else if whisper_rt_installed {
-                                        "Runtime ready Â· Download a model".into()
-                                    } else {
-                                        "Set up whisper.cpp below".into()
-                                    },
-                                ),
-                                AsrBackendTab::OnnxLocal => badge(
-                                    if onnx_rt_installed && downloaded_count > 0 { t.success_bg } else { t.bg_control },
-                                    if onnx_rt_installed && downloaded_count > 0 { t.success } else { t.warning },
-                                    if onnx_rt_installed {
-                                        format!("ONNX Runtime ready Â· {downloaded_count} model(s)")
-                                    } else {
-                                        "ONNX Runtime needed".into()
-                                    },
-                                ),
-                                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => badge(t.bg_control,t.text_secondary,format!("{downloaded_count} models installed")),
-                                AsrBackendTab::CloudOpenAi => badge(
-                                    if selected_prof.verified { t.success_bg } else { t.bg_control },
-                                    if selected_prof.verified { t.success } else { t.warning },
-                                    if selected_prof.verified {
-                                        "Verified & Ready"
-                                    } else {
-                                        "Not tested yet"
-                                    },
-                                ),
-                            }),
                         ),
                 )
                 .child(
@@ -1169,17 +1071,8 @@ fn render_speech_asr(
                         .min_w(px(0.0))
                         .text_xs()
                         .text_color(t.text_secondary)
-                        .child(best_for),
+                        .child(description),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child(source_note),
-                )
-                .child(links_row)
         })
         // 3-Step Setup Flow Banner + Managed Runtime Packs (mirrors Screen Translate)
         .when(tab != AsrBackendTab::CloudOpenAi, |d| {
@@ -1209,9 +1102,7 @@ fn render_speech_asr(
                 "Download a model below".into()
             };
             let all_ok = rt_ready && model_ready;
-            d.when(tab.engine().is_some(), |d| d.child(div().text_xs().text_color(t.text_secondary)
-                .child("Each completed segment loads the model again. Live text appears after a pause in speech.")))
-            .child(setup_flow_banner(
+            d.child(setup_flow_banner(
                 t,
                 vec![
                     SetupFlowStep {
@@ -1507,7 +1398,7 @@ fn render_speech_asr(
                             div().locate(app,t,"speech-controls")
                                 .text_size(px(11.0))
                                 .text_color(t.text_muted)
-                                .child("Profile defaults (saved per profile Â· can be overridden temporarily from the main window for the current session):"),
+                                .child("Profile defaults (saved per profile · can be overridden temporarily from the main window for the current session):"),
                         )
                         .child(
                             div()
@@ -1781,7 +1672,7 @@ fn render_speech_asr(
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text_primary)
-                                        .child(format!("Voice Preprocessing Â· {sel_pp_name}")),
+                                        .child(format!("Voice Preprocessing · {sel_pp_name}")),
                                 ),
                         )
                         .child(
@@ -2351,7 +2242,7 @@ fn render_speech_asr(
                 .child(div().locate(app,t,"model-list").flex().items_center().gap(px(8.0))
                     .id("asr-search-row").anchor_scroll(Some(app.model_list_anchor.clone()))
                     .child(div().flex_1().min_w(px(0.)).child(app.model_search_input.clone()))
-                    .child(div().text_xs().text_color(t.text_muted).child(if refreshing {"Checking catalogâ€¦".into()}else{catalog_label}))
+                    .child(div().text_xs().text_color(t.text_muted).child(if refreshing {"Checking catalog…".into()}else{catalog_label}))
                     .child(guarded_btn(t,"refresh-default-models",false,ActionGuard::check(!refreshing,"Check the default catalog for updates","Already refreshing"),
                         cx.listener(move|this,_,_,cx|{refresh_listing(this,tab,true);cx.notify();})).child("Refresh"))
                     .child(div().text_xs().text_color(t.text_secondary).child(format!("{total_models} of {}",models.len())))
@@ -2427,7 +2318,7 @@ fn render_speech_asr(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
                                 .child(format!(
-                                    "Languages Â· {bound_label} ({lang_count})",
+                                    "Languages · {bound_label} ({lang_count})",
                                 )),
                         )
                         .child(div().w(px(220.0)).child(app.model_lang_search_input.clone())),
@@ -2441,14 +2332,14 @@ fn render_speech_asr(
                                 .on_click(move |_, _, _| { let _ = open::that(&url); }))
                             .child(guarded_btn(t, "model-language-refresh", false,
                                 ActionGuard::check(!refreshing_languages,
-                                    "Read language support from this checkpointâ€™s metadata",
+                                    "Read language support from this checkpoint’s metadata",
                                     "Language refresh in progress"),
                                 cx.listener(move |this, _, _, cx| {
                                     crate::model_languages::refresh(this, Some(refresh_id.clone()), false);
                                     cx.notify();
                                 }))
                                 .child(fluent_icon("refresh", 12.0, t.text_primary))
-                                .child(if refreshing_languages { "Checkingâ€¦" } else { "Refresh languages" }))
+                                .child(if refreshing_languages { "Checking…" } else { "Refresh languages" }))
                         }),
                 )
                 .child(
@@ -2614,7 +2505,7 @@ fn render_translation(
                             TranslatorTab::OpenRouter => "LLM translation via OpenRouter. Prompt templates support {{source_language}}, {{target_language}}, and {{text}}.",
                             TranslatorTab::OpenAiCompatible => "Any OpenAI-compatible chat-completions API (OpenAI, Gemini, DeepSeek, Groq, local Ollama / llama.cpp).",
                             TranslatorTab::LibreTranslate => "Self-hosted or public LibreTranslate REST endpoint.",
-                            TranslatorTab::OfflineOnnxNmt => "Local offline NLLB-200 / Opus-MT neural translation via ONNX Runtime â€” runs 100% locally with no URL or API key.",
+                            TranslatorTab::OfflineOnnxNmt => "Local offline NLLB-200 / Opus-MT neural translation via ONNX Runtime — runs 100% locally with no URL or API key.",
                             TranslatorTab::WebTranslators => "Built-in web translators (39 engines) available directly in the main Translator dropdown. Configure shared request behavior below.",
                         }),
                 ),
@@ -3088,7 +2979,7 @@ fn render_translation(
                     )),
             )
         })
-        // ---- TAB 2: OFFLINE ONNX NMT (100% LOCAL â€” NO BASE URL, NO API KEY!) ----
+        // ---- TAB 2: OFFLINE ONNX NMT (100% LOCAL — NO BASE URL, NO API KEY!) ----
         .when(tab == TranslatorTab::OfflineOnnxNmt, |d| {
             let is_gpu = !matches!(nmt_cfg.compute_device, ComputeDevice::Cpu);
             let nmt_dir = models_dir.clone();
@@ -3823,14 +3714,14 @@ fn storage_graph(
     }
     let detail = if let Some(i) = hover {
         format!(
-            "{}   Â·   {}   Â·   {:.2}%   Â·   {} bytes",
+            "{}   ·   {}   ·   {:.2}%   ·   {} bytes",
             names[i],
             fmt_bytes(values[i]),
             values[i] as f64 * 100. / total.max(1) as f64,
             values[i]
         )
     } else if app.storage_chart.totals.lock().is_none() {
-        "Calculating storage usageâ€¦".into()
+        "Calculating storage usage…".into()
     } else {
         let (largest, bytes) = values
             .iter()
@@ -3841,7 +3732,7 @@ fn storage_graph(
             "Total 0 bytes".into()
         } else {
             format!(
-                "Total {}   Â·   Largest category   {}   Â·   {} ({:.1}%)",
+                "Total {}   ·   Largest category   {}   ·   {} ({:.1}%)",
                 fmt_bytes(total),
                 names[largest],
                 fmt_bytes(*bytes),
@@ -4049,7 +3940,7 @@ fn render_storage(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .child(format!("Storage Usage  Â·  {} total", fmt_bytes(total))),
+                                .child(format!("Storage Usage  ·  {} total", fmt_bytes(total))),
                         )
                         .child(
                             fluent_btn(t, true)
@@ -4077,7 +3968,7 @@ fn render_storage(
             "storage",
             "App Base Data Directory",
             format!(
-                "{} Â· Sub-folders follow this base directory unless overridden below",
+                "{} · Sub-folders follow this base directory unless overridden below",
                 base_dir.display()
             ),
             div()
@@ -4235,7 +4126,7 @@ fn render_hardware_debug(
                         .child(
                             d.sample_rate
                                 .map(|r| format!("{r} Hz"))
-                                .unwrap_or_else(|| "â€”".into()),
+                                .unwrap_or_else(|| "—".into()),
                         ),
                 )
                 .child(
@@ -4246,7 +4137,7 @@ fn render_hardware_debug(
                         .child(
                             d.channels
                                 .map(|c| format!("{c} ch"))
-                                .unwrap_or_else(|| "â€”".into()),
+                                .unwrap_or_else(|| "—".into()),
                         ),
                 )
                 .child(
@@ -4295,7 +4186,7 @@ fn render_hardware_debug(
                         .text_size(px(11.0))
                         .text_color(t.text_muted)
                         .child(format!(
-                            "CPU: {} ({} threads) â€¢ RAM: {:.1}/{:.1} GB â€¢ Note: Windows Task Manager's default 3D graph often shows ~2% when CUDA/Compute is active.",
+                            "CPU: {} ({} threads) • RAM: {:.1}/{:.1} GB • Note: Windows Task Manager's default 3D graph often shows ~2% when CUDA/Compute is active.",
                             snap.cpu_brand,
                             snap.cpu_cores,
                             snap.ram_used_mb as f32 / 1024.0,
@@ -4373,7 +4264,7 @@ fn render_general(
             "storage",
             "App Base Data Directory",
             format!(
-                "{} Â· Sub-folders automatically follow {{base_dir}}/{{feature}}/{{sub}}",
+                "{} · Sub-folders automatically follow {{base_dir}}/{{feature}}/{{sub}}",
                 paths.base_dir.display()
             ),
             guarded_btn(
@@ -5215,7 +5106,7 @@ fn render_startup(
                     None => "Could not check process privileges",
                 },
                 if is_admin {
-                    "Elevated session active â€” global shortcuts also work over elevated apps."
+                    "Elevated session active — global shortcuts also work over elevated apps."
                 } else {
                     "Administrator mode can help global shortcuts work while an elevated Windows app has focus."
                 },
@@ -5283,7 +5174,7 @@ fn render_startup(
         ).locate(app,t,"warn-when-an-elevated-app-is-active"))
         )
         .when(cfg!(target_os = "macos"), |d| d.child(div().text_sm().child(
-            "Manage Speech Translate in System Settings â†’ General â†’ Login Items."
+            "Manage Speech Translate in System Settings → General → Login Items."
         )))
         .when(cfg!(any(windows, target_os = "linux")), |d| d
         .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("System Integration"))
@@ -5561,7 +5452,7 @@ fn render_audio_vad(
             "mic",
             "Strict 512-Sample Framed VAD Gate",
             format!(
-                "Threshold: {:.2} â€¢ Energy gate: {:.0} dB â€¢ Max segment: {}s",
+                "Threshold: {:.2} • Energy gate: {:.0} dB • Max segment: {}s",
                 vad.threshold, vad.energy_gate_db, vad.max_segment_secs
             ),
             div()
@@ -6169,13 +6060,13 @@ fn render_hotkeys(
                             div().locate(app,t,"keyboard-shortcuts")
                                 .text_xs()
                                 .text_color(t.text_secondary)
-                                .child("System-wide shortcuts work in the background â€” even when Speech Translate is minimized or behind other apps. Enable any shortcut below to trigger capture, overlay, or custom tasks from anywhere. You can also trigger tasks from scripts or launchers with `stctl --action <name>`."),
+                                .child("System-wide shortcuts work in the background — even when Speech Translate is minimized or behind other apps. Enable any shortcut below to trigger capture, overlay, or custom tasks from anywhere. You can also trigger tasks from scripts or launchers with `stctl --action <name>`."),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(t.text_muted)
-                                .child(format!("{active_count} shortcuts selected Â· {}", if hk.enabled { "Global shortcuts on" } else { "Global shortcuts off" })),
+                                .child(format!("{active_count} shortcuts selected · {}", if hk.enabled { "Global shortcuts on" } else { "Global shortcuts off" })),
                         ),
                 )
                 .child(
@@ -6191,7 +6082,7 @@ fn render_hotkeys(
                         .child(fluent_switch(t, hk.enabled)),
                 ),
         )
-        // Action Toolbar (Image #5: + Add | Remove | Edit | Duplicate | ^ | v   ...   â˜† Custom Tasks | Reset)
+        // Action Toolbar (Image #5: + Add | Remove | Edit | Duplicate | ^ | v   ...   ☆ Custom Tasks | Reset)
         .child(
             div()
                 .flex()
@@ -6770,7 +6661,7 @@ fn render_overlays(
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text_primary)
-                                        .child(format!("Preview Â· {}", style_key.label())),
+                                        .child(format!("Preview · {}", style_key.label())),
                                 )
                                 .child(
                                     div()
@@ -7597,7 +7488,7 @@ fn render_ipc(
             "terminal",
             "Local IPC Server (stctl CLI)",
             format!(
-                "Socket: {} Â· Restart app after changing toggle or socket name.",
+                "Socket: {} · Restart app after changing toggle or socket name.",
                 ipc.socket_name
             ),
             div()
@@ -7625,7 +7516,7 @@ fn render_ipc(
             t,
             "overlay",
             "OBS Browser Source SSE Caption Bridge",
-            format!("URL: {obs_url} Â· Restart app after changing toggle or port."),
+            format!("URL: {obs_url} · Restart app after changing toggle or port."),
             div()
                 .flex()
                 .items_center()
@@ -7964,7 +7855,7 @@ fn catalog_date(seconds: i64) -> String {
         .map(|d| {
             format!(
                 "Checked {}",
-                d.with_timezone(&chrono::Local).format("%b %d Â· %H:%M")
+                d.with_timezone(&chrono::Local).format("%b %d · %H:%M")
             )
         })
         .unwrap_or_else(|| "Cached".into())
@@ -8024,9 +7915,9 @@ pub(crate) fn refresh_listing(app: &SpeechTranslateApp, tab: AsrBackendTab, forc
                 }
                 Err(_) => {
                     warning = Some(if old.is_some() {
-                        "Offline Â· cached list".into()
+                        "Offline · cached list".into()
                     } else {
-                        "Offline Â· built-in list".into()
+                        "Offline · built-in list".into()
                     });
                     old
                 }
@@ -8121,7 +8012,7 @@ fn start_model_download(app: &SpeechTranslateApp, model_id: &str) {
                         s.download_cancels.remove(&model_id);
                         s.set_notice(
                             InfoSeverity::Success,
-                            format!("Downloaded '{model_id}' â†’ {}", path.display()),
+                            format!("Downloaded '{model_id}' → {}", path.display()),
                         );
                     }
                     DownloadEvent::Failed { model_id, error } => {
@@ -8190,7 +8081,7 @@ fn check_deepl_quota(app: &SpeechTranslateApp) {
                     let mut s = state.lock();
                     s.deepl_quota_fraction = frac;
                     s.deepl_quota_status = format!(
-                        "DeepL Quota: {used} / {limit} chars ({:.1}% used Â· {} remaining)",
+                        "DeepL Quota: {used} / {limit} chars ({:.1}% used · {} remaining)",
                         frac * 100.0,
                         limit.saturating_sub(used)
                     );

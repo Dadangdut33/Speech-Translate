@@ -24,23 +24,27 @@ pub enum ProfileError {
 pub enum AsrBackendTab {
     WhisperCpp,
     OnnxLocal,
-    #[serde(alias = "rust_local")]
     Qwen,
-    Candle,
-    Kyutai,
     Trit,
     CloudOpenAi,
 }
 
 impl AsrBackendTab {
-    pub const SPEECH_ENGINES: [Self; 4] = [Self::Qwen, Self::Candle, Self::Kyutai, Self::Trit];
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    pub const SPEECH_ENGINES: [Self; 2] = [Self::Trit, Self::Qwen];
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    pub const SPEECH_ENGINES: [Self; 1] = [Self::Trit];
 
     pub fn engine(self) -> Option<crate::RustEngine> {
         use crate::RustEngine::*;
         match self {
-            Self::Qwen => Some(QwenCandle),
-            Self::Candle => Some(CandleWhisper),
-            Self::Kyutai => Some(Kyutai),
+            Self::Qwen => Some(Qwen),
             Self::Trit => Some(Trit),
             _ => None,
         }
@@ -51,9 +55,7 @@ impl AsrBackendTab {
             Self::WhisperCpp => "whisper-small-q5_1",
             Self::OnnxLocal => "onnx-parakeet-tdt-0.6b-v2-int8",
             Self::CloudOpenAi => "cloud-custom-openai",
-            Self::Qwen => "candle-qwen-06",
-            Self::Candle => "candle-whisper",
-            Self::Kyutai => "kyutai-1b",
+            Self::Qwen => "qwen-06",
             Self::Trit => "trit-moonshine",
         }
     }
@@ -62,9 +64,7 @@ impl AsrBackendTab {
         match self {
             Self::WhisperCpp => "whisper.cpp",
             Self::Qwen => "Qwen3-ASR",
-            Self::Kyutai => "Kyutai",
             Self::Trit => "Trit",
-            Self::Candle => "Candle",
             Self::OnnxLocal => "ONNX (Parakeet / SenseVoice / Moonshine)",
             Self::CloudOpenAi => "Cloud / OpenAI-Compatible",
         }
@@ -74,9 +74,7 @@ impl AsrBackendTab {
         match self {
             Self::WhisperCpp => "whisper.cpp",
             Self::Qwen => "Qwen3-ASR",
-            Self::Kyutai => "Kyutai",
             Self::Trit => "Trit",
-            Self::Candle => "Candle",
             Self::OnnxLocal => "ONNX",
             Self::CloudOpenAi => "Cloud",
         }
@@ -333,21 +331,14 @@ impl AsrEngineProfile {
         };
         if self.backend.engine().is_some() {
             let model = match self.model_id.as_str() {
-                "candle-qwen-06" => "0.6B",
-                "candle-qwen-17" => "1.7B",
                 "qwen-06" => "CLI 0.6B",
                 "qwen-17" => "CLI 1.7B",
-                "kyutai-1b" => "STT 1B",
-                "kyutai-26b" => "STT 2.6B",
-                "trit-whisper" | "candle-whisper" => "Whisper Tiny",
+                "trit-whisper" => "Whisper Tiny",
                 "trit-moonshine" => "Moonshine Tiny",
                 "trit-canary" => "Canary 1B v2",
                 "trit-parakeet" => "Parakeet Redux",
                 "trit-qwen-06" => "Qwen3-ASR 0.6B",
-                id => id
-                    .strip_prefix("trit-")
-                    .or_else(|| id.strip_prefix("candle-"))
-                    .unwrap_or(id),
+                id => id.strip_prefix("trit-").unwrap_or(id),
             };
             if self.name == self.backend.label() {
                 return format!("[{} · {dev}] {model}", self.name);
@@ -839,21 +830,6 @@ impl ProfileStore {
                             && matches!(p.params.device, ComputeDevice::Auto)
                         {
                             p.params.device = ComputeDevice::Cpu;
-                        }
-                        if p.backend == AsrBackendTab::Qwen {
-                            p.backend = match p.model_id.as_str() {
-                                "candle-whisper" => AsrBackendTab::Candle,
-                                "kyutai-1b" => AsrBackendTab::Kyutai,
-                                id if id.starts_with("trit-") => AsrBackendTab::Trit,
-                                _ => AsrBackendTab::Qwen,
-                            };
-                            if p.id == "rust-local" && p.name == "Rust ASR" {
-                                p.name = p.backend.label().into();
-                                #[cfg(windows)]
-                                if p.model_id == "qwen-06" {
-                                    p.model_id = p.backend.default_model().into();
-                                }
-                            }
                         }
                     }
                     for profile in Self::default().asr_profiles {

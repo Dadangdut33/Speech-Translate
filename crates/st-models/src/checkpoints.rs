@@ -110,26 +110,6 @@ pub(super) const TRIT: &[Checkpoint] = &[
     ("trit-cohere-transcribe-2.0-nano-q8_0", "Cohere Transcribe 2.0 Nano · Q8_0", "handy-computer/cohere-transcribe-2.0-nano-gguf", "cohere-transcribe-2.0-nano-Q8_0.gguf", 528, "en fr de it es pt el nl pl zh ja ko vi ar"),
 ];
 
-/// Candle example model argument, repository and download MB.
-#[rustfmt::skip]
-pub(super) const CANDLE: &[(&str, &str, u32)] = &[
-    ("tiny", "openai/whisper-tiny", 154),
-    ("tiny.en", "openai/whisper-tiny.en", 154),
-    ("base", "openai/whisper-base", 293),
-    ("base.en", "openai/whisper-base.en", 293),
-    ("small", "openai/whisper-small", 970),
-    ("small.en", "openai/whisper-small.en", 970),
-    ("medium", "openai/whisper-medium", 3059),
-    ("medium.en", "openai/whisper-medium.en", 3058),
-    ("large", "openai/whisper-large", 6176),
-    ("large-v2", "openai/whisper-large-v2", 6176),
-    ("large-v3", "openai/whisper-large-v3", 3090),
-    ("large-v3-turbo", "openai/whisper-large-v3-turbo", 1621),
-    ("distil-medium.en", "distil-whisper/distil-medium.en", 792),
-    ("distil-large-v2", "distil-whisper/distil-large-v2", 1515),
-    ("distil-large-v3", "distil-whisper/distil-large-v3", 1516),
-];
-
 /// Standard and quantized GGML weights published by ggerganov/whisper.cpp.
 #[rustfmt::skip]
 pub(super) const GGML: &[(&str, u32)] = &[

@@ -352,10 +352,7 @@ pub fn render_key_overrides_settings(
             .into_iter()
             .filter(|m| match tab {
                 AsrBackendTab::WhisperCpp => m.spec.runtime == st_core::ModelRuntime::WhisperCpp,
-                AsrBackendTab::Qwen
-                | AsrBackendTab::Trit
-                | AsrBackendTab::Kyutai
-                | AsrBackendTab::Candle => {
+                AsrBackendTab::Qwen | AsrBackendTab::Trit => {
                     matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(engine)
                         if tab.engine().is_some_and(|e| e.family() == engine.family()))
                 }
@@ -390,11 +387,8 @@ pub fn render_key_overrides_settings(
         } else {
             let rt = match tab {
                 AsrBackendTab::WhisperCpp => st_core::ModelRuntime::WhisperCpp,
-                AsrBackendTab::Qwen
-                | AsrBackendTab::Trit
-                | AsrBackendTab::Kyutai
-                | AsrBackendTab::Candle => st_core::ModelRuntime::RustAsr(
-                    tab.engine().unwrap_or(st_core::RustEngine::QwenCandle),
+                AsrBackendTab::Qwen | AsrBackendTab::Trit => st_core::ModelRuntime::RustAsr(
+                    tab.engine().unwrap_or(st_core::RustEngine::Qwen),
                 ),
                 AsrBackendTab::OnnxLocal => st_core::ModelRuntime::OnnxParakeet,
                 AsrBackendTab::CloudOpenAi => st_core::ModelRuntime::CloudOpenAi,
@@ -2694,9 +2688,9 @@ pub fn render_tts_studio_settings(
                 .child(tts_tab("edge", "Edge TTS (Free)", cx))
                 .child(tts_tab("cloud", "Cloud TTS", cx)),
         )
-        // Engine-specific controls
+        // Engine-specific model and voice selection
         .child(engine_body)
-        // Shared Live S2S Output & Voice Preview Card
+        // Keep playback and preview controls adjacent to the selected voice/model.
         .child(
             group_box(t)
                 .flex()

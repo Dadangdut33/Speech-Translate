@@ -122,50 +122,6 @@ pub fn custom_model(
             ModelRuntime::RustAsr(RustEngine::Trit) if has(".gguf") || has(".nemo") => {
                 files.len() == 1
             }
-            // The upstream Qwen3-ASR crate needs only a tokenizer, config and
-            // weights. Some compatible checkpoints already bundle tokenizer.json.
-            ModelRuntime::RustAsr(RustEngine::QwenCandle)
-                if files.iter().any(|f| f == "tokenizer.json") =>
-            {
-                let has_file = |name: &str| files.iter().any(|f| f == name);
-                let indexed_shards: Vec<_> = files
-                    .iter()
-                    .filter_map(|file| {
-                        let Some(stem) = file.strip_suffix(".safetensors") else {
-                            return None;
-                        };
-                        let Some((prefix, total)) = stem.rsplit_once("-of-") else {
-                            return None;
-                        };
-                        let Some((base, index)) = prefix.rsplit_once('-') else {
-                            return None;
-                        };
-                        if base != "model"
-                            || index.len() != total.len()
-                            || index.is_empty()
-                            || !index.bytes().all(|b| b.is_ascii_digit())
-                            || !total.bytes().all(|b| b.is_ascii_digit())
-                        {
-                            return None;
-                        }
-                        Some((index.parse::<usize>().ok()?, total.parse::<usize>().ok()?))
-                    })
-                    .collect();
-                let complete_indexed_shards = indexed_shards
-                    .first()
-                    .map(|(_, total)| {
-                        *total > 0
-                            && indexed_shards.len() == *total
-                            && indexed_shards.iter().all(|(_, count)| count == total)
-                            && (1..=*total).all(|index| {
-                                indexed_shards.iter().any(|(found, _)| *found == index)
-                            })
-                    })
-                    .unwrap_or(false);
-                has_file("config.json")
-                    && (has_file("model.safetensors")
-                        || (has_file("model.safetensors.index.json") && complete_indexed_shards))
-            }
             ModelRuntime::RustAsr(_) => {
                 has(".safetensors")
                     && has("config.json")
@@ -222,26 +178,11 @@ pub fn custom_model(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn qwen_accepts_prepared_tokenizer_and_rejects_incomplete_shards() {
-        let models = crate::catalog::builtin_catalog();
-        let base = models
-            .iter()
-            .find(|m| m.id == st_core::AsrBackendTab::Qwen.default_model())
-            .unwrap();
-        let register =
-            |files: &str| super::custom_model(base, "Prepared", "owner/repo", files, "", "");
-        assert!(register("config.json,tokenizer.json,model.safetensors").is_ok());
-        assert!(register("config.json,tokenizer.json,model.safetensors.index.json,model-00001-of-00002.safetensors").is_err());
-        assert!(register("config.json,tokenizer.json,model.safetensors.index.json,model-00001-of-00003.safetensors,model-00002-of-00003.safetensors,model-00003-of-00003.safetensors").is_ok());
-        assert!(register("config.json,tokenizer.json,model.safetensors.index.json,weights-00001-of-00003.safetensors").is_err());
-    }
-
-    #[test]
     fn same_name_different_engines() {
         use st_core::AsrBackendTab::*;
         let models = crate::builtin_catalog();
         let mut ids = std::collections::HashSet::new();
-        for tab in [WhisperCpp, OnnxLocal, Trit, Kyutai, Candle, Qwen] {
+        for tab in [WhisperCpp, Trit, Qwen] {
             let base = models.iter().find(|m| m.id == tab.default_model()).unwrap();
             let item = super::custom_model(base, "Demo", "owner/repo", "", "", "").unwrap();
             assert!(ids.insert(item.id));

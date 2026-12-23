@@ -58,10 +58,15 @@ pub fn catalog() -> Vec<ModelSpec> {
         list.push(ModelSpec {
             id: id.into(),
             display_name: name.into(),
-            description: format!(
-                "{} · External runtime · Segment recognition",
-                engine.label()
-            ),
+            description: match engine {
+                RustEngine::Qwen => format!(
+                    "30 listed languages · {} checkpoint",
+                    if id.ends_with("-06") { "0.6B" } else { "1.7B" }
+                ),
+                RustEngine::Trit => {
+                    format!("Trit adapter · {}", name.trim_start_matches("Trit · "))
+                }
+            },
             kind: ModelKind::Asr,
             runtime: ModelRuntime::RustAsr(engine),
             quantization: if files.ends_with(".gguf") {
@@ -82,7 +87,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             vram_mb: 0,
             languages: langs.split_whitespace().map(String::from).collect(),
             supports_translate_to_en: false,
-            supports_word_timestamps: engine == RustEngine::Kyutai,
+            supports_word_timestamps: false,
             supports_streaming: false,
             params,
             is_user_defined: false,
@@ -90,28 +95,40 @@ pub fn catalog() -> Vec<ModelSpec> {
             tags: vec!["rust".into(), engine.binary().into()],
         });
     };
-    let common = "config.json tokenizer.json model.safetensors";
     let qwen = "config.json tokenizer_config.json merges.txt vocab.json preprocessor_config.json generation_config.json";
     let languages = "zh en yue ar de fr es pt id it ko ru th vi ja tr hi ms nl sv da fi pl cs fil fa el ro hu mk";
-    for (engine, prefix) in [(Qwen, "qwen"), (QwenCandle, "candle-qwen")] {
-        add(
-            engine,
-            &format!("{prefix}-06"),
-            &format!("{} · 0.6B", engine.label()),
-            "Qwen/Qwen3-ASR-0.6B",
-            &format!("{qwen} model.safetensors"),
-            1880,
-            languages,
-        );
-        add(
-            engine,
-            &format!("{prefix}-17"),
-            &format!("{} · 1.7B", engine.label()),
-            "Qwen/Qwen3-ASR-1.7B",
-            &format!(
-                "{qwen} model.safetensors.index.json model-00001-of-00002.safetensors model-00002-of-00002.safetensors"
-            ),
+    let (engine, prefix) = (Qwen, "qwen");
+    for (suffix, size, shards) in [
+        ("06", 1880, ""),
+        (
+            "17",
             4703,
+            " model.safetensors.index.json model-00001-of-00002.safetensors model-00002-of-00002.safetensors",
+        ),
+    ] {
+        add(
+            engine,
+            &format!("{prefix}-{suffix}"),
+            &format!(
+                "{} · {}",
+                engine.label(),
+                if suffix == "06" { "0.6B" } else { "1.7B" }
+            ),
+            if suffix == "06" {
+                "Qwen/Qwen3-ASR-0.6B"
+            } else {
+                "Qwen/Qwen3-ASR-1.7B"
+            },
+            &format!(
+                "{qwen}{}{}",
+                if suffix == "06" {
+                    " model.safetensors"
+                } else {
+                    ""
+                },
+                shards
+            ),
+            size,
             languages,
         );
     }
@@ -125,54 +142,6 @@ pub fn catalog() -> Vec<ModelSpec> {
         };
         add(Trit, id, &format!("Trit · {name}"), repo, files, mb, langs);
     }
-    for &(model, repo, mb) in crate::checkpoints::CANDLE {
-        let id = if model == "tiny" {
-            "candle-whisper".into()
-        } else {
-            format!("candle-whisper-{model}")
-        };
-        add(
-            CandleWhisper,
-            &id,
-            &format!("Candle · Whisper {model}"),
-            repo,
-            common,
-            mb,
-            if model.ends_with(".en") || model.starts_with("distil-") {
-                "en"
-            } else {
-                "multilingual"
-            },
-        );
-    }
-    // Candle's Voxtral prompt explicitly encodes lang:en.
-    add(
-        CandleVoxtral,
-        "candle-voxtral-mini",
-        "Candle · Voxtral Mini 3B (2507)",
-        "mistralai/Voxtral-Mini-3B-2507",
-        "config.json tekken.json model-00001-of-00002.safetensors model-00002-of-00002.safetensors",
-        9372,
-        "en",
-    );
-    add(
-        Kyutai,
-        "kyutai-26b",
-        "Kyutai STT 2.6B · English",
-        "kyutai/stt-2.6b-en-candle",
-        "config.json tokenizer_en_audio_4000.model mimi-pytorch-e351c8d8@125.safetensors model.safetensors",
-        5620,
-        "en",
-    );
-    add(
-        Kyutai,
-        "kyutai-1b",
-        "Kyutai STT 1B · English and French",
-        "kyutai/stt-1b-en_fr-candle",
-        "config.json tokenizer_en_fr_audio_8000.model mimi-pytorch-e351c8d8@125.safetensors model.safetensors",
-        2365,
-        "en fr",
-    );
     list
 }
 
@@ -195,12 +164,7 @@ mod tests {
                 matches!(&spec.source,ModelSource::HuggingFace{files,..} if files.iter().any(|name|name.ends_with(".safetensors") || name.ends_with(".gguf") || name.ends_with(".nemo")))
             );
         }
-        for (engine, count) in [
-            (RustEngine::Trit, 92),
-            (RustEngine::CandleWhisper, 15),
-            (RustEngine::CandleVoxtral, 1),
-            (RustEngine::Kyutai, 2),
-        ] {
+        for (engine, count) in [(RustEngine::Trit, 92), (RustEngine::Qwen, 2)] {
             assert_eq!(
                 models
                     .iter()

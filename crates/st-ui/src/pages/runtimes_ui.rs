@@ -25,6 +25,10 @@ fn devices(app: &SpeechTranslateApp, pack: RuntimePackId) -> Vec<BuildDevice> {
         .any(|g| g.accelerator == st_models::RuntimeAccelerator::Cuda);
     BuildDevice::options(pack, nvidia)
 }
+
+fn speech_pack(pack: RuntimePackId) -> bool {
+    matches!(pack, RuntimePackId::Speech(_))
+}
 use st_models::{
     RuntimeInstallEvent, RuntimePackId, RuntimePackState, import_runtime_folder, pack_dir,
     uninstall_runtime_pack, verify_runtime_pack,
@@ -402,9 +406,7 @@ pub fn render_runtime_packs_section(
                                     Some("onnx") => "ONNX Runtime Packs",
                                     Some("pocket-tts") => "Pocket TTS runtime",
                                     Some("qwen") => "Qwen3-ASR runtimes",
-                                    Some("kyutai") => "Kyutai runtime",
                                     Some("trit") => "Trit runtime",
-                                    Some("candle") => "Candle runtime",
                                     _ => "Runtime Packs",
                                 }),
                         )
@@ -479,10 +481,7 @@ pub fn render_runtime_packs_section(
             continue;
         };
         let speech = matches!(pack_enum, RuntimePackId::Speech(_));
-        let build_device = (!pack.has_official_prebuilt)
-            .then(|| devices(app, pack_enum).first().copied())
-            .flatten();
-        let can_build = build_device.is_some();
+        let build_device = devices(app, pack_enum).first().copied();
         let blocked = system_only && (speech || pack_enum == RuntimePackId::PocketTts);
         let pid_str = pack.id.clone();
         let active_prog = installs.get(&pack.id).cloned();
@@ -527,11 +526,7 @@ pub fn render_runtime_packs_section(
                         format!("Not installed (~{} MB)", pack.approx_size_mb)
                     }
                 } else {
-                    if can_build {
-                        "Local build available".into()
-                    } else {
-                        "Local import only".into()
-                    }
+                    "Not installed".into()
                 },
             ),
         };
@@ -555,7 +550,7 @@ pub fn render_runtime_packs_section(
             if blocked {
                 "Switch to Auto or App only to install a managed runtime"
             } else if !pack.has_official_prebuilt {
-                "No official prebuilt archive is published for this backend/platform — use 'Import...' with a local build"
+                "No managed release archive is currently available for this platform"
             } else if is_installing {
                 "Installation already in progress"
             } else {
@@ -621,6 +616,9 @@ pub fn render_runtime_packs_section(
         let pid_cancel = pid_str.clone();
         let pack_name_uninst = pack.name.clone();
         let pack_name_verify = pack.name.clone();
+        let pack_name_install = pack.name.clone();
+        let install_version = version.clone();
+        let install_dir = rt_dir_install.clone();
 
         let mut row = div()
             .px(px(14.0))
@@ -715,16 +713,78 @@ pub fn render_runtime_packs_section(
                                     guarded_btn(
                                         t,
                                         SharedString::from(format!("{id_prefix}-inst-{pid_str}")),
-                                        pack.has_official_prebuilt && !pack.installed,
+                                        pack.has_official_prebuilt
+                                            && !blocked
+                                            && !is_installing
+                                            && !matches!(pack.state, RuntimePackState::Embedded),
                                         install_guard,
                                         cx.listener(move |this, _, _, cx| {
-                                            spawn_runtime_install(
-                                                this.state.clone(),
-                                                pack_enum,
-                                                rt_dir_install.clone(),
-                                                None,
-                                                None,
-                                            );
+                                            let st = this.state.clone();
+                                            let title = pack_name_install.clone();
+                                            let version = install_version.clone().unwrap_or_else(|| "Latest".into());
+                                            let dir = install_dir.clone();
+                                            let installed_version = pack.version.clone();
+                                            let installed = pack.installed;
+                                            let (rt, proxy) = {
+                                                let s = st.lock();
+                                                (
+                                                    s.tokio_rt.clone(),
+                                                    s.config.proxy.first_proxy_url(&s.config.proxy.asr_downloads),
+                                                )
+                                            };
+                                            rt.spawn(async move {
+                                                let releases = if pinned {
+                                                    Vec::new()
+                                                } else {
+                                                    match st_models::runtimes::runtime_versions(pack_enum, proxy).await {
+                                                        Ok(versions) => versions,
+                                                        Err(err) => {
+                                                            st.lock().set_notice(InfoSeverity::Warning, format!("Could not check compatible runtime releases: {err}"));
+                                                            return;
+                                                        }
+                                                    }
+                                                };
+                                                let latest = releases.first().map(|(tag, _)| tag.clone());
+                                                let update_available = installed
+                                                    && installed_version.as_ref().is_some_and(|current| {
+                                                        releases.iter().position(|(tag, _)| tag == current).is_some_and(|index| index > 0)
+                                                    });
+                                                let action = if pinned {
+                                                    "Install Version"
+                                                } else if update_available {
+                                                    "Update"
+                                                } else {
+                                                    "Install"
+                                                };
+                                                let prompt = if pinned {
+                                                    "Install Runtime Version?"
+                                                } else if update_available {
+                                                    "Update Runtime?"
+                                                } else {
+                                                    "Install Runtime?"
+                                                };
+                                                let body = if pinned {
+                                                    format!("Download {title} version {version} and replace the managed runtime files?")
+                                                } else if update_available {
+                                                    format!("A newer compatible {title} release ({}) is available. Replace the installed runtime?", latest.as_deref().unwrap_or_default())
+                                                } else {
+                                                    format!("Install the latest compatible {title} release and replace the managed runtime files?")
+                                                };
+                                                let state = st.clone();
+                                                st.lock().request_confirm(
+                                                    prompt,
+                                                    body,
+                                                    action,
+                                                    true,
+                                                    move |_| {
+                                                        let state = state.clone();
+                                                        let dir = dir.clone();
+                                                        std::thread::spawn(move || {
+                                                            spawn_runtime_install(state, pack_enum, dir, None, None);
+                                                        });
+                                                    },
+                                                );
+                                            });
                                             cx.notify();
                                         }),
                                     )
@@ -733,13 +793,7 @@ pub fn render_runtime_packs_section(
                                     .debug_selector(move || {
                                         format!("runtime-install-{}", pack_enum.as_str())
                                     })
-                                    .child(if pinned {
-                                        "Install version"
-                                    } else if pack.installed {
-                                        "Update"
-                                    } else {
-                                        "Install"
-                                    }),
+                                    .child(if pinned { "Install version" } else if pack.installed { "Check for update" } else { "Install" }),
                                 )
                             })
                             .when_some(
@@ -795,7 +849,7 @@ pub fn render_runtime_packs_section(
                                 guarded_btn(
                                     t,
                                     SharedString::from(format!("{id_prefix}-imp-{pid_str}")),
-                                    !pack.has_official_prebuilt && !can_build && !pack.installed,
+                                    false,
                                     import_guard,
                                     cx.listener(move |this, _, _, cx| {
                                         this.runtime_dialog =
@@ -925,11 +979,12 @@ pub fn render_runtime_packs_section(
                             d.child(
                                 div()
                                     .flex()
+                                    .flex_shrink_0()
                                     .items_center()
                                     .gap(px(6.0))
                                     .text_xs()
                                     .text_color(t.text_secondary)
-                                    .child("Download version")
+                                    .child(div().flex_shrink_0().whitespace_nowrap().child("Download version"))
                                     .child(
                                         combo_trigger(
                                             t,
@@ -939,7 +994,8 @@ pub fn render_runtime_packs_section(
                                         .id(SharedString::from(format!(
                                             "{id_prefix}-version-{pid_str}"
                                         )))
-                                        .w(px(155.))
+                                        .w(px(190.))
+                                        .flex_shrink_0()
                                         .h(px(28.))
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -1314,30 +1370,11 @@ pub fn settings_dialog(
                             })),
                     );
                 }
-                let tools = match pack {
-                    RuntimePackId::Speech(st_core::RustEngine::QwenCandle) => {
-                        "Cargo and a native compiler"
-                    }
-                    RuntimePackId::Speech(st_core::RustEngine::Kyutai) => {
-                        "Cargo, Git, CMake and a C++ compiler"
-                    }
-                    RuntimePackId::Speech(_) => "Cargo, Git and a native compiler",
-                    _ => "CMake, Git and a C++ compiler",
-                };
+                let tools = "CMake, Git and a C++ compiler";
                 let extra = match device {
                     BuildDevice::Cuda => "CUDA Toolkit (nvcc), NVIDIA driver and compatible GPU",
                     BuildDevice::Metal => "Apple Silicon with Xcode and the Metal toolchain",
                     BuildDevice::Vulkan => "Vulkan SDK with glslc and a Vulkan graphics driver",
-                    BuildDevice::Cpu
-                        if pack == RuntimePackId::Speech(st_core::RustEngine::CandleVoxtral) =>
-                    {
-                        "Voxtral supports CPU and CUDA. CUDA requires an NVIDIA GPU on x64 Windows or Linux."
-                    }
-                    BuildDevice::Cpu
-                        if choices.len() == 1 && matches!(pack, RuntimePackId::Speech(_)) =>
-                    {
-                        "No supported GPU detected. CUDA builds need NVIDIA on 64-bit Windows or Linux. Metal needs Apple Silicon."
-                    }
                     BuildDevice::Cpu => "Runs on the processor without graphics drivers.",
                 };
                 card=card.child(format!("Source · {}",pack.upstream_repo())).child(row)
@@ -1357,7 +1394,7 @@ pub fn settings_dialog(
                     .child(format!("Use a direct HTTPS link to a ZIP or tar.gz for {} · {}.",std::env::consts::OS,std::env::consts::ARCH))
                     .child(fluent_divider(t)).child(fluent_btn(t,false).id("runtime-from-disk")
                         .child(fluent_icon("folder",14.,t.text_primary))
-                        .child(if matches!(pack,RuntimePackId::Speech(_)){"Choose executable or ZIP…"}else{"Choose extracted folder…"})
+                        .child(if speech_pack(pack){"Choose executable or ZIP…"}else{"Choose extracted folder…"})
                         .on_click(cx.listener(move |this,_,_,cx|{dismiss(this,cx);import_from_disk(this,pack);})))
                     .child(div().text_color(t.warning).child("Only import trusted binaries. A custom download has no publisher verification and replaces the installed runtime."));
             }
@@ -1461,9 +1498,6 @@ fn choose_version(
                     .first()
                     .map(|(tag, _)| format!("Newest compatible release · {tag}"))
                     .unwrap_or_else(|| match pack {
-                        RuntimePackId::Speech(e) if e.has_source_build() => {
-                            "No compatible upstream release found. You can import a trusted runtime.".into()
-                        }
                         _ => "No compatible release found for this platform".into(),
                     }),
                 items,

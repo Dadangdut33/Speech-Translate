@@ -37,9 +37,8 @@ fn whisper_checkpoint(spec: &ModelSpec) -> Option<&str> {
     let suffix = id
         .strip_prefix("whisper-")
         .or_else(|| id.strip_prefix("trit-whisper-"))
-        .or_else(|| id.strip_prefix("candle-whisper-"))
         .or_else(|| id.strip_prefix("cloud-groq-whisper-"))
-        .or_else(|| matches!(id, "trit-whisper" | "candle-whisper").then_some("tiny"))?;
+        .or_else(|| matches!(id, "trit-whisper").then_some("tiny"))?;
     let name = suffix.split("-q").next()?;
     let name = if name == "large-v1" { "large" } else { name };
     matches!(
@@ -64,14 +63,6 @@ pub fn model_language_source(spec: &ModelSpec) -> Option<String> {
         return Some(format!(
             "https://huggingface.co/openai/whisper-{name}/raw/main/generation_config.json"
         ));
-    }
-    // The Candle adapter for Voxtral only accepts English. The model card
-    // covers other implementations whose language controls are different.
-    if matches!(
-        spec.runtime,
-        ModelRuntime::RustAsr(crate::RustEngine::CandleVoxtral)
-    ) {
-        return None;
     }
     let ModelSource::HuggingFace {
         repo_id, revision, ..

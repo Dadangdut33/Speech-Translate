@@ -61,54 +61,27 @@ pub enum ModelRuntime {
 #[serde(rename_all = "snake_case")]
 pub enum RustEngine {
     Qwen,
-    QwenCandle,
     Trit,
-    CandleWhisper,
-    CandleVoxtral,
-    Kyutai,
 }
 
 impl RustEngine {
-    pub const ALL: [Self; 6] = [
-        Self::Qwen,
-        Self::QwenCandle,
-        Self::Trit,
-        Self::CandleWhisper,
-        Self::CandleVoxtral,
-        Self::Kyutai,
-    ];
-    pub fn has_source_build(self) -> bool {
-        matches!(
-            self,
-            Self::QwenCandle | Self::CandleWhisper | Self::CandleVoxtral | Self::Kyutai
-        )
-    }
+    pub const ALL: [Self; 2] = [Self::Qwen, Self::Trit];
     pub fn family(self) -> &'static str {
         match self {
-            Self::Qwen | Self::QwenCandle => "qwen",
+            Self::Qwen => "qwen",
             Self::Trit => "trit",
-            Self::Kyutai => "kyutai",
-            Self::CandleWhisper | Self::CandleVoxtral => "candle",
         }
     }
     pub fn binary(self) -> &'static str {
         match self {
             Self::Qwen => "qwen-asr",
-            Self::QwenCandle => "st-qwen3-asr",
             Self::Trit => "trit",
-            Self::CandleWhisper => "st-candle-whisper",
-            Self::CandleVoxtral => "st-candle-voxtral",
-            Self::Kyutai => "st-kyutai",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::Qwen => "Qwen ASR CLI",
-            Self::QwenCandle => "Qwen3-ASR",
             Self::Trit => "Trit",
-            Self::CandleWhisper => "Candle Whisper",
-            Self::CandleVoxtral => "Candle Voxtral",
-            Self::Kyutai => "Kyutai STT · Moshi",
         }
     }
 }

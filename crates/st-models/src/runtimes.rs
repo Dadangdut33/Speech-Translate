@@ -41,11 +41,7 @@ impl RuntimePackId {
             Self::PocketTts,
             Self::OnnxCpu,
             Self::OnnxGpu,
-            Self::Speech(RustEngine::QwenCandle),
             Self::Speech(RustEngine::Qwen),
-            Self::Speech(RustEngine::CandleWhisper),
-            Self::Speech(RustEngine::CandleVoxtral),
-            Self::Speech(RustEngine::Kyutai),
             Self::Speech(RustEngine::Trit),
         ]
     }
@@ -88,10 +84,6 @@ impl RuntimePackId {
             Self::OnnxCpu => "onnx/cpu",
             Self::OnnxGpu => "onnx/gpu",
             Self::Speech(RustEngine::Qwen) => "rust-asr/qwen-asr",
-            Self::Speech(RustEngine::QwenCandle) => "rust-asr/st-qwen3-asr",
-            Self::Speech(RustEngine::CandleWhisper) => "rust-asr/st-candle-whisper",
-            Self::Speech(RustEngine::CandleVoxtral) => "rust-asr/st-candle-voxtral",
-            Self::Speech(RustEngine::Kyutai) => "rust-asr/st-kyutai",
             Self::Speech(RustEngine::Trit) => "rust-asr/trit",
         }
     }
@@ -141,7 +133,6 @@ impl RuntimePackId {
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
         match (self, os, arch) {
-            (Self::Speech(e), _, _) if e.has_source_build() => false,
             (Self::Speech(RustEngine::Trit), "linux", "aarch64") => true,
             (Self::Speech(RustEngine::Qwen), "windows", _) => false,
             (Self::Speech(_), "windows" | "linux", "x86_64")
@@ -169,10 +160,6 @@ impl RuntimePackId {
             Self::OnnxCpu | Self::OnnxGpu => "microsoft/onnxruntime",
             Self::Speech(RustEngine::Trit) => "Hi9841/trit",
             Self::Speech(RustEngine::Qwen) => "huanglizhuo/QwenASR",
-            Self::Speech(RustEngine::QwenCandle) => "alan890104/qwen3-asr-rs",
-            Self::Speech(RustEngine::CandleWhisper) => "huggingface/candle",
-            Self::Speech(RustEngine::CandleVoxtral) => "huggingface/candle",
-            Self::Speech(RustEngine::Kyutai) => "kyutai-labs/delayed-streams-modeling",
         }
     }
 
@@ -189,16 +176,6 @@ impl RuntimePackId {
             Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
             Self::Speech(RustEngine::Trit) => "https://github.com/Hi9841/trit/releases",
             Self::Speech(RustEngine::Qwen) => "https://github.com/huanglizhuo/QwenASR/releases",
-            Self::Speech(RustEngine::QwenCandle) => "https://github.com/alan890104/qwen3-asr-rs",
-            Self::Speech(RustEngine::CandleWhisper) => {
-                "https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8/candle-examples/examples/whisper"
-            }
-            Self::Speech(RustEngine::CandleVoxtral) => {
-                "https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8/candle-examples/examples/voxtral"
-            }
-            Self::Speech(RustEngine::Kyutai) => {
-                "https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs"
-            }
         }
     }
 
@@ -209,18 +186,6 @@ impl RuntimePackId {
             }
             Self::Speech(RustEngine::Qwen) => {
                 "Alternate CPU runtime for Qwen3-ASR on Linux x64 and Apple Silicon."
-            }
-            Self::Speech(RustEngine::QwenCandle) => {
-                "qwen3-asr 0.2.2 · 0.6B and 1.7B · CPU, CUDA or Metal."
-            }
-            Self::Speech(RustEngine::CandleWhisper) => {
-                "Whisper and Distil-Whisper · CPU, CUDA or Metal."
-            }
-            Self::Speech(RustEngine::CandleVoxtral) => {
-                "Voxtral Mini 3B · English transcription · CPU or CUDA."
-            }
-            Self::Speech(RustEngine::Kyutai) => {
-                "kyutai-stt-rs · English and French (1B) or English (2.6B) · Word timestamps."
             }
             Self::WhisperCpu => {
                 "Standalone whisper-cli executable for offline GGML speech transcription on CPU."
@@ -697,14 +662,7 @@ fn inspect_single_pack(
         id: pack_id.as_str().into(),
         name: pack_id.display_name().into(),
         backend: pack_id.backend().into(),
-        device_label: match version.as_deref() {
-            Some("CUDA build") => "CUDA".into(),
-            Some("Metal build") => "Metal".into(),
-            Some("local-import" | "custom") if matches!(pack_id, RuntimePackId::Speech(e) if e.has_source_build()) => {
-                "Imported".into()
-            }
-            _ => pack_id.device_label().into(),
-        },
+        device_label: pack_id.device_label().into(),
         subdir: pack_id.subdir().into(),
         approx_size_mb: pack_id.approx_size_mb(),
         installed,
@@ -940,7 +898,6 @@ pub fn select_release_asset_for_platform(
                 .iter()
                 .find(|a| a.name.starts_with("qwen-asr-") && a.name.ends_with(suffix))
         }
-        (RuntimePackId::Speech(_), _, _) => None,
         (RuntimePackId::WhisperCpu, "windows", "x86_64") => assets.iter().find(|a| {
             let l = a.name.to_lowercase();
             l == "whisper-bin-x64.zip"
@@ -1470,9 +1427,6 @@ async fn query_releases(
     client: &reqwest::Client,
     pack_id: RuntimePackId,
 ) -> Result<Vec<GitHubRelease>, String> {
-    if matches!(pack_id,RuntimePackId::Speech(e) if e.has_source_build()) {
-        return Err("Build this runtime locally or import a compatible executable.".into());
-    }
     let api_url = format!(
         "https://api.github.com/repos/{}/releases?per_page=100",
         pack_id.release_repo()
@@ -1840,7 +1794,7 @@ mod tests {
         let root = temp_rt_dir();
         let zip_path = root.join("runtime.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
-        let engine = RustEngine::Kyutai;
+        let engine = RustEngine::Qwen;
         let name = crate::rust_asr::binary_name(engine);
         for file in [name.as_str(), "LICENSE"] {
             zip.start_file(
@@ -1871,9 +1825,6 @@ mod tests {
             "https://example.org/web",
         ] {
             assert!(runtime_archive_url(url).is_err());
-        }
-        for e in RustEngine::ALL.into_iter().filter(|e| e.has_source_build()) {
-            assert!(!RuntimePackId::Speech(e).has_official_prebuilt());
         }
     }
     #[test]
@@ -1936,7 +1887,6 @@ mod tests {
             "trit-v0.27.4-x86_64-windows.zip.sha256",
             "trit-v0.27.4-x86_64-windows.zip",
             "qwen-asr-0.10.4-aarch64-apple-darwin.tar.gz",
-            "runtime-st-kyutai-linux-x86_64.zip",
         ]
         .map(|name| GitHubAsset {
             name: name.into(),
@@ -1954,8 +1904,6 @@ mod tests {
         assert!(choose(RustEngine::Trit, "windows", "aarch64").is_none());
         assert!(choose(RustEngine::Qwen, "macos", "aarch64").is_some());
         assert!(choose(RustEngine::Qwen, "windows", "x86_64").is_none());
-        assert!(choose(RustEngine::Kyutai, "linux", "x86_64").is_none());
-        assert!(choose(RustEngine::QwenCandle, "linux", "x86_64").is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 

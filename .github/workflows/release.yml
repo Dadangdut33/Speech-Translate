@@ -138,30 +138,6 @@ jobs:
             dist/*.tar.gz
             dist/*-setup.exe
 
-  speech-build-check:
-    name: Test local build of ${{ matrix.engine }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        engine: [st-qwen3-asr, st-candle-whisper, st-candle-voxtral, st-kyutai]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
-      - name: Select Ninja on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (!(Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja --yes --no-progress }
-          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
-      - name: Verify the in-app CPU build without publishing runtimes
-        run: cargo run --locked -p st-models --example check_speech_build -- ${{ matrix.engine }}
-
   draft:
     permissions:
       contents: write
