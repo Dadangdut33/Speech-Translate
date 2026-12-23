@@ -3,12 +3,80 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::state::SettingsSection;
+use crate::state::{AppState, SettingsSection};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_audio::AudioDeviceKind;
 use st_core::S2sSpeakSource;
 use std::sync::Arc;
+
+/// Resolve the selected Pocket runtime from the app's last scan. A missing binary
+/// keeps the selection intact and produces a setup error instead of using OS speech.
+pub(crate) fn pocket_tts(s: &AppState) -> Option<st_tts::pocket::PocketTts> {
+    let t = &s.config.tts_studio;
+    if t.active_engine != "pocket" {
+        return None;
+    }
+    let executable = s.runtime_packs.iter()
+        .find(|pack| pack.id == "pocket-tts" && pack.ready)
+        .and_then(|pack| pack.primary_file.as_deref())
+        .map(std::path::PathBuf::from);
+    Some(st_tts::pocket::PocketTts {
+        executable,
+        model: t.pocket_model.clone(),
+        voice: t.pocket_voice.clone(),
+        home: s.paths.models_dir.join("tts").join("pocket-tts"),
+        quantize: t.pocket_quantize,
+        proxy: s.config.proxy.first_proxy_url(&s.config.proxy.asr_downloads),
+    })
+}
+
+pub(crate) enum SpeechOutput {
+    Pocket(st_tts::pocket::PocketTts),
+    Profile(Box<st_core::ModelSpec>, String, Option<String>),
+}
+
+impl SpeechOutput {
+    pub(crate) fn selected(s: &AppState) -> Option<Self> {
+        if let Some(engine) = pocket_tts(s) {
+            return Some(Self::Pocket(engine));
+        }
+        let profile = s.profiles.active_tts();
+        let spec = s.registry.spec(&profile.model_id)?.clone();
+        let key = if !profile.api_key.is_empty() {
+            Some(profile.api_key.clone())
+        } else {
+            let keys = &s.config.translator.cloud_api_keys;
+            match spec.runtime {
+                st_core::ModelRuntime::CloudOpenAi => keys.get("openai_api_key").cloned(),
+                st_core::ModelRuntime::CloudElevenLabs => keys.get("elevenlabs_api_key").cloned(),
+                _ => None,
+            }
+        };
+        Some(Self::Profile(Box::new(spec), profile.voice.clone(), key))
+    }
+
+    pub(crate) fn voice(&self) -> &str {
+        match self {
+            Self::Pocket(engine) => &engine.voice,
+            Self::Profile(_, voice, _) => voice,
+        }
+    }
+
+    pub(crate) async fn speak(
+        &self,
+        text: &str,
+        speed: f32,
+        output: Option<String>,
+    ) -> Result<(), st_tts::TtsError> {
+        match self {
+            Self::Pocket(engine) => engine.speak(text, speed, output).await,
+            Self::Profile(spec, voice, key) => {
+                st_tts::speak_to_device(spec, key.as_deref(), text, Some(voice), speed, output).await
+            }
+        }
+    }
+}
 
 /// Speech-to-Speech & Text-to-Speech studio with explicit signal flow so it is always clear
 /// what text is spoken, which voice/engine runs, and where audio is routed.
@@ -52,6 +120,7 @@ pub fn render_s2s_studio(
 
     let (preview, tts_ready) = super::settings_more::preview_button(app, t, true, cx);
     let voice = match tts_studio.active_engine.as_str() {
+        "pocket" => &tts_studio.pocket_voice,
         "system" => &tts_studio.system_voice,
         "cloud" => &tts_studio.cloud_voice,
         "piper" => &tts_studio.piper_voice_model,
@@ -369,7 +438,9 @@ pub fn render_s2s_studio(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(div().w(px(180.0)).text_xs().text_color(t.text_secondary).child("Speaking speed:"))
+                        .child(div().w(px(180.0)).text_xs().text_color(t.text_secondary).child(
+                            if tts_studio.active_engine == "pocket" { "Playback rate and pitch" } else { "Speaking speed:" }
+                        ))
                         .child(fluent_slider(
                             "s2s-speed-sl",
                             t,
@@ -457,4 +528,31 @@ pub fn render_s2s_studio(
                         ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pocket_selection_never_falls_back_to_system_speech() {
+        let root = std::env::temp_dir().join(format!("st-pocket-{}", uuid::Uuid::new_v4()));
+        let state = AppState::init_in_dir(tokio::runtime::Handle::current(), Some(root.clone()));
+        {
+            let mut s = state.lock();
+            s.config.tts_studio.active_engine = "pocket".into();
+            s.config.tts_studio.pocket_model = "french".into();
+            s.config.tts_studio.pocket_voice = "estelle".into();
+            s.runtime_packs.clear();
+            let Some(SpeechOutput::Pocket(tts)) = SpeechOutput::selected(&s) else {
+                panic!("Pocket TTS must remain selected even before installation");
+            };
+            assert_eq!(tts.model, "french");
+            assert_eq!(tts.voice, "estelle");
+            assert!(tts.home.starts_with(&s.paths.models_dir));
+            assert!(tts.validate().is_err());
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

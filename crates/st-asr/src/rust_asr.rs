@@ -81,7 +81,7 @@ pub async fn recognize(
         .ok_or_else(|| fail("Missing runtime directory"))?;
     let exe = locate(engine, root, req.runtime_mode).ok_or_else(|| {
         fail(format!(
-            "Set up {} in Settings → Speech & ASR",
+            "Set up {} in Settings → STT / ASR",
             engine.binary()
         ))
     })?;
@@ -96,6 +96,14 @@ pub async fn recognize(
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let cpu = matches!(req.params.device, ComputeDevice::Cpu | ComputeDevice::Auto);
+    // Candle uses Rayon. Scope thread limits to the isolated helper process.
+    if engine.has_source_build() && req.params.cpu_threads > 0 {
+        let cap = std::thread::available_parallelism().map_or(1, |n| n.get());
+        command.env(
+            "RAYON_NUM_THREADS",
+            (req.params.cpu_threads as usize).min(cap).to_string(),
+        );
+    }
     command.env_remove("ST_REQUIRE_GPU");
     if !cpu {
         if engine == RustEngine::Qwen {
@@ -139,21 +147,28 @@ pub async fn recognize(
                 .args(["--model", candle_model(model_id), "--input"])
                 .arg(&audio.0);
         }
-        RustEngine::Kyutai => {
+        RustEngine::CandleVoxtral => {
+            if !matches!(lang, "auto" | "en") {
+                return Err(fail("Candle Voxtral supports English transcription only."));
+            }
             command.env("ST_MODEL_DIR", dir).arg(&audio.0);
         }
+        RustEngine::Kyutai => {
+            command.env("ST_MODEL_DIR", dir).arg(&audio.0);
+            if req.params.word_timestamps {
+                command.arg("--timestamps");
+            }
+        }
     }
-    if cpu
-        && matches!(
-            engine,
-            RustEngine::CandleWhisper | RustEngine::Kyutai | RustEngine::QwenCandle
-        )
-    {
+    if cpu && engine.has_source_build() {
         command.arg("--cpu");
     }
     if lang != "auto"
         && !(engine == RustEngine::CandleWhisper && model_id.ends_with(".en"))
-        && !matches!(engine, RustEngine::Kyutai | RustEngine::QwenCandle)
+        && !matches!(
+            engine,
+            RustEngine::Kyutai | RustEngine::QwenCandle | RustEngine::CandleVoxtral
+        )
     {
         command.args(["--language", lang]);
     }
@@ -206,9 +221,72 @@ fn device(name: &str) -> Device {
     }
 }
 
+/// Kyutai's word boundaries include configurable leading silence. Its last
+/// word may have no stop time. Keep older helpers' untimed output readable.
+fn kyutai_words(
+    text: &str,
+    offset: u64,
+    length: u64,
+) -> Result<(String, Vec<st_core::Word>), AsrError> {
+    let mut lines = text.trim().lines().peekable();
+    let time = |seconds: &str| {
+        seconds
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .map(|v| (v * 1000.).round() as u64)
+    };
+    let prefix = if let Some(value) = lines
+        .peek()
+        .and_then(|l| l.strip_prefix("ST_AUDIO_PREFIX "))
+    {
+        let prefix = time(value).ok_or_else(|| fail("Invalid Kyutai prefix"))?;
+        lines.next();
+        prefix
+    } else {
+        0
+    };
+    let mut words = Vec::new();
+    let mut transcript = Vec::new();
+    for line in lines.map(str::trim).filter(|line| !line.is_empty()) {
+        let Some(((start, end), word)) = line
+            .strip_prefix('[')
+            .and_then(|s| s.split_once("] "))
+            .and_then(|(span, word)| Some((span.split_once('-')?, word)))
+        else {
+            transcript.push(line);
+            continue;
+        };
+        let timestamp = |raw: &str| {
+            time(raw)
+                .map(|t| offset.saturating_add(length.min(t.saturating_sub(prefix))))
+                .ok_or_else(|| fail("Invalid Kyutai word timestamp"))
+        };
+        let start_ms = timestamp(start)?;
+        let end_ms = if end.trim().is_empty() {
+            offset.saturating_add(length)
+        } else {
+            timestamp(end)?
+        };
+        if end_ms > start_ms && !word.trim().is_empty() {
+            transcript.push(word.trim());
+            words.push(st_core::Word {
+                word: word.trim().into(),
+                start_ms,
+                end_ms,
+                probability: 1.,
+                speaker_id: None,
+            });
+        }
+    }
+    Ok((transcript.join(" "), words))
+}
+
 fn parse(engine: RustEngine, raw: &str, offset: u64, length: u64) -> Result<AsrOutput, AsrError> {
     let mut accelerator = Device::Cpu;
     let mut detected_language = None;
+    let mut words = Vec::new();
     let text = match engine {
         RustEngine::Qwen | RustEngine::Trit => raw.trim().to_string(),
         RustEngine::QwenCandle => {
@@ -241,7 +319,24 @@ fn parse(engine: RustEngine, raw: &str, offset: u64, length: u64) -> Result<AsrO
                     .find(|l| l.starts_with("Using device:"))
                     .unwrap_or_default(),
             );
-            text.trim().to_string()
+            let (text, times) = kyutai_words(text, offset, length)?;
+            words = times;
+            text
+        }
+        RustEngine::CandleVoxtral => {
+            let line = raw
+                .lines()
+                .rev()
+                .find_map(|l| l.strip_prefix("ST_VOXTRAL "))
+                .ok_or_else(|| fail("Expected the offline Candle Voxtral helper"))?;
+            let data: serde_json::Value =
+                serde_json::from_str(line).map_err(|_| fail("Invalid Candle Voxtral response"))?;
+            accelerator = device(data["device"].as_str().unwrap_or_default());
+            data["text"]
+                .as_str()
+                .ok_or_else(|| fail("Candle Voxtral returned no transcript"))?
+                .trim()
+                .to_string()
         }
         RustEngine::CandleWhisper => {
             accelerator = device(
@@ -312,7 +407,9 @@ fn parse(engine: RustEngine, raw: &str, offset: u64, length: u64) -> Result<AsrO
     let segments = if text.is_empty() {
         Vec::new()
     } else {
-        vec![Segment::new(offset, offset + length, text)]
+        let mut segment = Segment::new(offset, offset.saturating_add(length), text);
+        segment.words = words;
+        vec![segment]
     };
     Ok(AsrOutput {
         segments,
@@ -436,6 +533,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.segments[0].text, "bonjour");
+        let out = parse(RustEngine::Kyutai, "Using device: Cuda\nRunning inference\nST_AUDIO_PREFIX 1\n[ 1.20- 1.50] Hello\n[ 1.60-     ] world\n", 1500, 1200).unwrap();
+        assert_eq!(out.segments[0].text, "Hello world");
+        let words = &out.segments[0].words;
+        assert_eq!((words[0].start_ms, words[0].end_ms), (1700, 2000));
+        assert_eq!((words[1].start_ms, words[1].end_ms), (2100, 2700));
+        let out = parse(
+            RustEngine::CandleVoxtral,
+            "ignored\nST_VOXTRAL {\"text\":\"Welcome\",\"device\":\"cuda\"}\n",
+            100,
+            750,
+        )
+        .unwrap();
+        assert_eq!(out.accelerator, Device::Cuda);
+        assert_eq!(out.segments[0].text, "Welcome");
         let out = parse(
             RustEngine::QwenCandle,
             r#"{"text":"teste","language":"Portuguese","device":"metal"}"#,

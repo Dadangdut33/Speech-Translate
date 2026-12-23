@@ -23,7 +23,7 @@ use st_ipc::{
     IpcCommand, IpcResponse, start_ipc_server_with_debug, start_obs_caption_bridge_with_debug,
 };
 use st_models::WorkerRole;
-use st_translate::{build_client, fetch_dynamic_languages, translate_texts};
+use st_translate::translate_texts;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -44,6 +44,7 @@ pub struct SpeechTranslateApp {
     pub settings_sidebar_manual_pin: Option<bool>,
     pub animator: UiAnimator,
     // Transcribe top/bottom split-pane drag state
+    pub columns: crate::columns::Columns,
     pub dragging_split: bool,
     pub split_drag_start_y: f32,
     pub split_drag_start_ratio: f32,
@@ -88,6 +89,7 @@ pub struct SpeechTranslateApp {
     pub catalog_online: bool,
     pub runtime_dialog: Option<pages::runtimes_ui::RuntimeDialog>,
     pub runtime_url_input: Entity<FluentTextInput>,
+    pub setting_jump: Option<pages::settings_search::Jump>,
     pub settings_search_input: Entity<FluentTextInput>,
     pub settings_dialog_scroll: ScrollHandle,
     pub model_search_input: Entity<FluentTextInput>,
@@ -342,7 +344,6 @@ impl SpeechTranslateApp {
             cx.new(|cx| FluentTextInput::new("", "Search settings", false, cx));
         for input in [
             &runtime_url_input,
-            &settings_search_input,
             &custom_model_url_input,
             &custom_model_name_input,
             &custom_model_file_input,
@@ -351,6 +352,10 @@ impl SpeechTranslateApp {
         }
         let model_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search models or repositories…", false, cx));
+        cx.observe(&settings_search_input, |this,_,cx| {
+            this.settings_scroll_handle.set_offset(point(px(0.),px(0.)));
+            cx.notify();
+        }).detach();
         cx.observe(&model_search_input, |this, input, cx| {
             let query = input.read(cx).value().trim().to_lowercase();
             if this.model_search_query != query {
@@ -724,6 +729,7 @@ impl SpeechTranslateApp {
             settings_sidebar_collapsed: false,
             settings_sidebar_manual_pin: None,
             animator: UiAnimator::default(),
+            columns: Default::default(),
             dragging_split: false,
             split_drag_start_y: 0.0,
             split_drag_start_ratio: 0.50,
@@ -767,6 +773,7 @@ impl SpeechTranslateApp {
             catalog_online: start_services,
             runtime_dialog: None,
             runtime_url_input,
+            setting_jump: None,
             settings_search_input,
             settings_dialog_scroll: ScrollHandle::new(),
             model_search_input,
@@ -839,6 +846,7 @@ impl SpeechTranslateApp {
     ) {
         let anim_cfg = {
             let mut s = self.state.lock();
+            self.setting_jump = None;
             s.settings_section = section;
             s.open_dropdown = None;
             s.config.animations.clone()
@@ -924,36 +932,9 @@ impl SpeechTranslateApp {
         s.save_all();
     }
 
-    /// Dynamically refreshes supported language list from online providers and persists to local cache.
     pub fn refresh_dynamic_languages_cache(&self) {
-        let (cfg, rt, cache_path) = {
-            let mut s = self.state.lock();
-            s.set_notice(InfoSeverity::Info, "Refreshing language catalog...");
-            (
-                s.config.translator.clone(),
-                s.tokio_rt.clone(),
-                s.paths.cache_dir.join("languages.json"),
-            )
-        };
-        let state = self.state.clone();
-        rt.spawn(async move {
-            let Ok(client) = build_client(&cfg) else {
-                return;
-            };
-            let fetched = fetch_dynamic_languages(&client, &cfg, "google").await;
-            let count = fetched.len();
-            if count > 0 {
-                let mut s = state.lock();
-                s.lang_cache.update_provider("default", fetched.clone());
-                s.lang_cache.update_provider("web:google", fetched);
-                let _ = s.lang_cache.save(&cache_path);
-                s.set_notice(
-                    InfoSeverity::Success,
-                    format!("Refreshed {count} languages and updated local cache."),
-                );
-                s.notify_ui();
-            }
-        });
+        let model = self.state.lock().profiles.active_asr().model_id.clone();
+        crate::model_languages::refresh(self, Some(model), true);
     }
 
     /// Queries HuggingFace or GitHub API to auto-fill Display Name, exact weight filename(s), Docs/Original URL, and Notes.
@@ -1307,6 +1288,7 @@ impl SpeechTranslateApp {
                         p.verified = true;
                     }
                     let _ = s.profiles.set_active_asr(&prof_id);
+                    s.ensure_source_language();
                     s.cloud_asr_test_status = format!(
                         "Verified & Ready (HTTP {} · model '{}'). Now available in the main ASR dropdown.",
                         resp.status().as_u16(),
@@ -1384,6 +1366,7 @@ impl SpeechTranslateApp {
             let mut s = self.state.lock();
             if task.override_asr && !task.asr_profile_id.is_empty() {
                 let _ = s.profiles.set_active_asr(&task.asr_profile_id);
+                s.ensure_source_language();
             }
             if task.override_translator && !task.translator_id.is_empty() {
                 s.profiles.active_translator_profile_id = task.translator_id.clone();
@@ -1470,6 +1453,7 @@ impl SpeechTranslateApp {
                 CustomTaskStep::SwitchAsrProfile { profile_id } => {
                     let mut s = self.state.lock();
                     let _ = s.profiles.set_active_asr(profile_id);
+                    s.ensure_source_language();
                     s.save_all();
                 }
                 CustomTaskStep::SwitchTranslatorProfile { profile_id } => {
@@ -1526,7 +1510,7 @@ impl SpeechTranslateApp {
                     }
                 }
                 CustomTaskStep::SpeakLatestTranslated => {
-                    let (phrase, spec_opt, api_key, voice, speed, out_dev, rt) = {
+                    let (phrase, speech, speed, out_dev, rt) = {
                         let s = self.state.lock();
                         let text = s
                             .live_transcript
@@ -1534,33 +1518,23 @@ impl SpeechTranslateApp {
                             .last()
                             .and_then(|x| x.translated_text.clone().or_else(|| Some(x.text.clone())))
                             .unwrap_or_default();
-                        let tts = s.profiles.active_tts();
-                        let spec = s.registry.get(&tts.model_id).map(|m| m.spec);
-                        let key = (!tts.api_key.is_empty()).then(|| tts.api_key.clone());
                         (
                             text,
-                            spec,
-                            key,
-                            tts.voice.clone(),
+                            pages::s2s::SpeechOutput::selected(&s),
                             s.config.s2s.speed,
                             s.config.s2s.output_device.clone(),
                             s.tokio_rt.clone(),
                         )
                     };
-                    if !phrase.is_empty() {
-                        if let Some(spec) = spec_opt {
-                            rt.spawn(async move {
-                                let _ = st_tts::speak_to_device(
-                                    &spec,
-                                    api_key.as_deref(),
-                                    &phrase,
-                                    Some(&voice),
-                                    speed,
-                                    out_dev,
-                                )
-                                .await;
-                            });
-                        }
+                    if !phrase.is_empty() && let Some(speech) = speech {
+                        let state = self.state.clone();
+                        rt.spawn(async move {
+                            if let Err(e) = speech.speak(&phrase, speed, out_dev).await {
+                                let mut s = state.lock();
+                                s.last_s2s_status = format!("TTS error: {e}");
+                                s.notify_ui();
+                            }
+                        });
                     }
                 }
                 CustomTaskStep::DelayMs { .. } => {}
@@ -2316,6 +2290,7 @@ impl Render for SpeechTranslateApp {
                 }
             })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.columns.move_to(ev) { cx.notify(); return; }
                 if this.dragging_split {
                     let dy = f32::from(ev.position.y) - this.split_drag_start_y;
                     let delta = dy / this.split_drag_avail_h.max(150.0);
@@ -2327,6 +2302,7 @@ impl Render for SpeechTranslateApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.columns.release();
                     end_scrollbar_drag();
                     let slider_ended = end_slider_drag();
                     let flushed = this.state.lock().flush_dirty_save();
@@ -3108,9 +3084,7 @@ async fn process_live_segment(
         target_lang,
         enable_translate,
         s2s_cfg,
-        tts_profile,
-        tts_spec,
-        tts_api_key,
+        speech_output,
         hal_packs,
         use_filter,
         use_dedupe,
@@ -3134,7 +3108,6 @@ async fn process_live_segment(
         let active_tl_id = s.profiles.active_translator_profile_id.clone();
         let (tl_kind_resolved, mut tl_prof) = s.resolve_translator_by_id(&active_tl_id);
         tl_prof.kind = tl_kind_resolved;
-        let tts_prof = s.profiles.active_tts().clone();
 
         let Some(mut model) = s.registry.get(&asr_prof.model_id) else {
             return;
@@ -3167,17 +3140,6 @@ async fn process_live_segment(
         };
 
         let effective_tl_cfg = build_translator_config_from_profile(&s.config.translator, &tl_prof);
-        let tts_sp = s.registry.get(&tts_prof.model_id).map(|m| m.spec);
-        let tts_key = if !tts_prof.api_key.is_empty() {
-            Some(tts_prof.api_key.clone())
-        } else {
-            s.config
-                .translator
-                .cloud_api_keys
-                .get("openai_api_key")
-                .cloned()
-        };
-
         let src_lang = resolve_language_key(
             &s.config.language_key_overrides,
             asr_prof.backend.short_tag(),
@@ -3202,9 +3164,7 @@ async fn process_live_segment(
             tgt_lang,
             s.config.enable_translate,
             s.config.s2s.clone(),
-            tts_prof,
-            tts_sp,
-            tts_key,
+            pages::s2s::SpeechOutput::selected(&s),
             s.hallucination_packs.clone(),
             s.config.enable_hallucination_filter,
             s.config.enable_repetition_removal,
@@ -3407,7 +3367,7 @@ async fn process_live_segment(
                 crate::dictation::deliver(state, ticket, initial_destination, text).await;
             }
             if s2s_cfg.enabled && !speak_batch.is_empty() {
-                if let Some(tts_model) = tts_spec {
+                if let Some(output) = speech_output {
                     let combined = speak_batch.join(" ");
                     let dest_name = s2s_cfg
                         .output_device
@@ -3418,19 +3378,14 @@ async fn process_live_segment(
                         if cancel.is_cancelled() {
                             return;
                         }
-                        s.last_s2s_status = format!("Speaking via {} -> {dest_name}", tts_profile.voice);
+                        s.last_s2s_status = format!("Speaking via {} → {dest_name}", output.voice());
                         s.last_s2s_spoken = Some(combined.clone());
                         s.notify_ui();
                     }
-                    let res = st_tts::speak_to_device(
-                        &tts_model,
-                        tts_api_key.as_deref(),
-                        &combined,
-                        Some(&tts_profile.voice),
-                        s2s_cfg.speed,
-                        s2s_cfg.output_device,
-                    )
-                    .await;
+                    let res = tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        res = output.speak(&combined, s2s_cfg.speed, s2s_cfg.output_device) => res,
+                    };
                     let mut s = state.lock();
                     if cancel.is_cancelled() {
                         return;
@@ -3538,6 +3493,7 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
             let mut s = state.lock();
             if let Ok(p) = s.profiles.set_active_asr(&profile_id) {
                 let label = p.dropdown_label();
+                s.ensure_source_language();
                 s.save_all();
                 s.notify_ui();
                 return IpcResponse::ok(format!("Switched ASR profile to '{label}'"), None);

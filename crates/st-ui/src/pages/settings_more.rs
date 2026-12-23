@@ -1,3 +1,4 @@
+use super::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -25,6 +26,7 @@ pub fn render_sound_settings(
 ) -> Div {
     let sound = app.state.lock().config.sound.clone();
 
+    let sounds_cols=app.columns.table("sounds",1,[(36.,32.),(0.,120.),(246.,200.)]);
     let mut action_rows = div().flex().flex_col();
     for (idx, act) in sound.actions.iter().enumerate() {
         let snd_id = act.sound_id.clone();
@@ -52,7 +54,7 @@ pub fn render_sound_settings(
                 .child(
                     div()
                         .id(SharedString::from(format!("snd-en-{idx}")))
-                        .w(px(36.0))
+                        .w(sounds_cols.width(0)).flex_shrink_0()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
                             if let Some(a) = s.config.sound.actions.get_mut(idx) {
@@ -64,9 +66,7 @@ pub fn render_sound_settings(
                         .child(fluent_checkbox(t, act.enabled, "")),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                    sounds_cols.cell(1)
                         .text_color(t.text_primary)
                         .child(act.label.clone()),
                 )
@@ -74,7 +74,7 @@ pub fn render_sound_settings(
                     let cur_snd = snd_id.clone();
                     combo_trigger(t, display_snd, false)
                         .id(SharedString::from(format!("snd-pick-{idx}")))
-                        .w(px(170.0))
+                        .w(sounds_cols.width(2)-px(76.)).flex_shrink_0()
                         .h(px(28.0))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -184,7 +184,7 @@ pub fn render_sound_settings(
                 ),
         )
         .child(
-            group_box(t)
+            group_box(t).locate(app,t,"sound-feedback")
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -296,9 +296,7 @@ pub fn render_sound_settings(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .child(div().w(px(36.0)).child("Play"))
-                        .child(div().flex_1().child("Action"))
-                        .child(div().w(px(246.0)).child("Sound")),
+                        .children(sounds_cols.header(t,cx,["Play".into(), "Action".into(), "Sound".into()])),
                 )
                 .child(action_rows),
         )
@@ -459,6 +457,7 @@ pub fn render_key_overrides_settings(
     let ko_start = safe_ko_page * per_page;
     let ko_end = (ko_start + per_page).min(total_ko);
 
+    let overrides_cols=app.columns.table("overrides",1,[(72.,50.),(0.,120.),(120.,80.),(160.,90.)]);
     let mut rows = div().flex().flex_col();
     for entry in &filtered[ko_start..ko_end] {
         let ov_map_key = format!("{asr_key}:{tl_prov}:{}", entry.code.to_lowercase());
@@ -488,17 +487,17 @@ pub fn render_key_overrides_settings(
                         .update(cx, |i, cx| i.set_value(cur_ov_for_input.clone(), cx));
                     cx.notify();
                 }))
-                .child(div().w(px(72.0)).text_color(t.text_secondary).child(entry.code.to_uppercase()))
-                .child(div().flex_1().text_color(t.text_primary).child(entry.name.clone()))
+                .child(div().w(overrides_cols.width(0)).flex_shrink_0().text_color(t.text_secondary).child(entry.code.to_uppercase()))
+                .child(overrides_cols.cell(1).text_color(t.text_primary).child(entry.name.clone()))
                 .child(
                     div()
-                        .w(px(120.0))
+                        .w(overrides_cols.width(2)).flex_shrink_0()
                         .text_color(if compatible { t.accent } else { t.warning })
                         .child(resolved),
                 )
                 .child(
                     div()
-                        .w(px(160.0))
+                        .w(overrides_cols.width(3)).flex_shrink_0()
                         .text_color(if ov_val.is_empty() { t.text_muted } else { t.success })
                         .child(if ov_val.is_empty() { "(none)".into() } else { ov_val }),
                 ),
@@ -548,7 +547,7 @@ pub fn render_key_overrides_settings(
                 .flex_col()
                 .gap(px(10.0))
                 .child(
-                    div()
+                    div().locate(app,t,"language-keys")
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
@@ -754,10 +753,7 @@ pub fn render_key_overrides_settings(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .child(div().w(px(72.0)).child("Code"))
-                                .child(div().flex_1().child("Name"))
-                                .child(div().w(px(120.0)).child("Resolved"))
-                                .child(div().w(px(160.0)).child(format!("{asr_key} Key Override"))),
+                                .children(overrides_cols.header(t,cx,["Code".into(), "Name".into(), "Resolved".into(), format!("{asr_key} Key Override").into()])),
                         )
                         .child(rows)
                         .child(fluent_pagination_bar(
@@ -914,7 +910,7 @@ pub fn render_proxy_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, proxy.enabled)),
-        ))
+        ).locate(app,t,"enable-proxy-routing"))
         // Proxy Collections Card (Image #4)
         .child(
             group_box(t)
@@ -922,7 +918,7 @@ pub fn render_proxy_settings(
                 .flex_col()
                 .gap(px(10.0))
                 .child(
-                    div()
+                    div().locate(app,t,"proxy-collections")
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
@@ -1116,7 +1112,7 @@ pub fn render_proxy_settings(
                     );
                 }),
             ),
-        ))
+        ).locate(app,t,"huggingface-download-mirror"))
 }
 
 fn prx_row(t: FluentTheme, label: &str, ctrl: impl IntoElement) -> Div {
@@ -1139,6 +1135,120 @@ fn prx_row(t: FluentTheme, label: &str, ctrl: impl IntoElement) -> Div {
 // 4. PER-ENGINE TTS & SPEECH-TO-SPEECH SETTINGS
 // Each tab renders strictly the real controls belonging to that engine!
 // ---------------------------------------------------------------------------
+fn pocket_controls(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    tts: &st_core::TtsStudioSettings,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    use st_tts::pocket::{MODELS, voices};
+
+    let models: Vec<_> = MODELS.iter()
+        .map(|&(id, name)| DropdownOption::simple(id, name, tts.pocket_model == id))
+        .collect();
+    let label = MODELS.iter().find(|(id, _)| *id == tts.pocket_model)
+        .map_or("Choose a model", |(_, name)| *name);
+    let model_dir = app.state.lock().paths.models_dir.join("tts").join("pocket-tts");
+    let voices_for_model = voices(&tts.pocket_model);
+    let voice_options: Vec<_> = voices_for_model.iter()
+        .map(|&id| DropdownOption::simple(id, id, tts.pocket_voice == id))
+        .collect();
+
+    let model = combo_trigger(t, label, false)
+        .id("pocket-model")
+        .debug_selector(|| "pocket-model".into())
+        .w_full()
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+            cx.stop_propagation();
+            let state = this.state.clone();
+            DropdownPopupWindow::open(state.clone(), DropdownRequest {
+                screen_origin: popup_anchor_below_click(win, ev.position, 240.0),
+                width: 240.0,
+                max_height: 320.0,
+                searchable: true,
+                options: models.clone(),
+                on_select: Arc::new(move |value| {
+                    let mut s = state.lock();
+                    let tts = &mut s.config.tts_studio;
+                    let available = voices(&value);
+                    if !available.contains(&tts.pocket_voice.as_str()) {
+                        tts.pocket_voice = available[0].into();
+                    }
+                    tts.pocket_model = value;
+                    s.save_all();
+                    s.notify_ui();
+                }),
+            }, cx);
+        }));
+    let voice = combo_trigger(t, tts.pocket_voice.clone(), false)
+        .id("pocket-voice")
+        .debug_selector(|| "pocket-voice".into())
+        .w_full()
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+            cx.stop_propagation();
+            let state = this.state.clone();
+            DropdownPopupWindow::open(state.clone(), DropdownRequest {
+                screen_origin: popup_anchor_below_click(win, ev.position, 220.0),
+                width: 220.0,
+                max_height: 320.0,
+                searchable: voice_options.len() > 5,
+                options: voice_options.clone(),
+                on_select: Arc::new(move |value| {
+                    let mut s = state.lock();
+                    s.config.tts_studio.pocket_voice = value;
+                    s.save_all();
+                    s.notify_ui();
+                }),
+            }, cx);
+        }));
+    let field = |name: &'static str| div().flex_1().min_w(px(130.))
+        .flex().flex_col().gap_1().text_xs().text_color(t.text_secondary).child(name);
+    let link = |label: &'static str, url: &'static str| {
+        fluent_btn(t, false).id(label).child(label).on_click(move |_, _, _| {
+            let _ = open::that(url);
+        })
+    };
+    div().flex().flex_col().gap_3()
+        .child(group_box(t).flex().flex_col().gap_2()
+            .child(div().flex().items_center().gap_2().flex_wrap()
+                .child(field("Spoken language and model").child(model))
+                .child(field("Voice").child(voice))
+                .when(st_tts::pocket::supports_int8(&tts.pocket_model), |row| row.child(field("Reduce memory use").child(
+                    div().id("pocket-quantize").cursor_pointer().flex().items_center().gap_2().h(px(30.))
+                        .child(fluent_switch(t, tts.pocket_quantize)).child("INT8")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            let tts = &mut s.config.tts_studio;
+                            tts.pocket_quantize = !tts.pocket_quantize;
+                            s.save_all();
+                            drop(s);
+                            cx.notify();
+                        }))
+                ))))
+            .child(div().text_xs().text_color(t.text_secondary)
+                .child("Choose the language of the text to read aloud. The first preview downloads weights and voice data from Hugging Face. Speech runs locally on CPU."))
+            .child(div().flex().gap_2().flex_wrap()
+                .child(fluent_btn(t, false).id("pocket-open-models")
+                    .child(fluent_icon("folder", 12.0, t.text_primary))
+                    .child("Model folder")
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        let path = model_dir.clone();
+                        let state = this.state.clone();
+                        std::thread::spawn(move || {
+                            if let Err(err) = std::fs::create_dir_all(&path).and_then(|_| open::that(&path)) {
+                                let mut s = state.lock();
+                                s.set_notice(InfoSeverity::Error, format!("Cannot open Pocket TTS models. {err}"));
+                                s.notify_ui();
+                            }
+                        });
+                    })))
+                .child(link("Model details", "https://huggingface.co/kyutai/pocket-tts"))
+                .child(link("Voice licenses", "https://huggingface.co/kyutai/tts-voices"))))
+        .child(super::runtimes_ui::render_runtime_packs_section(
+            app, t, Some("pocket-tts"), "pocket", false, cx,
+        ))
+}
+
 pub fn render_tts_studio_settings(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -1230,6 +1340,7 @@ pub fn render_tts_studio_settings(
 
     // Engine-specific body card(s)
     let engine_body: Div = match engine {
+        "pocket" => pocket_controls(app, t, &tts, cx),
         "system" => {
             const SYS_VOICES: &[&str] = &[
                 "OS Default Speech Voice",
@@ -1855,7 +1966,7 @@ pub fn render_tts_studio_settings(
                     "globe",
                     "Cloud TTS API Credentials",
                     if is_el {
-                        "Uses `elevenlabs_api_key` from your saved cloud API keys in Speech & ASR / Translation."
+                        "Uses `elevenlabs_api_key` from your saved cloud API keys in STT / ASR / Translation."
                     } else {
                         "Uses your OpenAI-compatible API key (`openai_api_key`) for `/audio/speech` synthesis."
                     },
@@ -2173,7 +2284,7 @@ pub fn render_tts_studio_settings(
         .child(settings_page_header(
             t,
             "Text-to-Speech & Speech-to-Speech",
-            "Select a TTS engine below to configure its specific voices, parameters, and live dubbing output device.",
+            "Choose a voice and where to play speech. The selected engine is also used for voice previews.",
             fluent_btn(t, false)
                 .id("tts-reset-def")
                 .h(px(28.0))
@@ -2196,11 +2307,13 @@ pub fn render_tts_studio_settings(
         ))
         // Horizontal Engine Tabs (distinct settings per engine!)
         .child(
-            div()
+            div().locate(app,t,"voice-engine")
                 .flex()
                 .border_b_1()
                 .border_color(t.border_subtle)
-                .child(tts_tab("system", "System OS Speech", cx))
+                .flex_wrap()
+                .child(tts_tab("system", "System", cx))
+                .child(tts_tab("pocket", "Pocket TTS", cx))
                 .child(tts_tab("kokoro", "Kokoro-ONNX", cx))
                 .child(tts_tab("piper", "Piper-TTS", cx))
                 .child(tts_tab("edge", "Edge TTS (Free)", cx))
@@ -2229,7 +2342,7 @@ pub fn render_tts_studio_settings(
                             cx.notify();
                         }))
                         .child(fluent_switch(t, s2s.enabled)),
-                ))
+                ).locate(app,t,"live-speech-to-speech-dubbing"))
                 .child(
                     div()
                         .flex()
@@ -2284,7 +2397,11 @@ pub fn render_tts_studio_settings(
                         .child(
                             preview_button(app,t,false,cx).0
                             .child(fluent_icon("play", 12.0, t.text_primary))
-                            .child("Test voice"),
+                            .child(if app.state.lock().voice_preview_running {
+                                "Previewing…"
+                            } else {
+                                "Test voice"
+                            }),
                         ),
                 ),
         )
@@ -2322,7 +2439,7 @@ pub fn render_tts_studio_settings(
                         })
                         .child(fluent_icon("folder", 12.0, t.text_primary)),
                 ),
-        ))
+        ).locate(app,t,"saved-speech-audio-cache"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2782,7 +2899,12 @@ pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: 
         (s.config.tts_studio.clone(), s.config.s2s.clone())
     };
     let engine = tts.active_engine.as_str();
+    let (pocket, previewing) = {
+        let s = app.state.lock();
+        (super::s2s::pocket_tts(&s).map(Arc::new), s.voice_preview_running)
+    };
     let provider = match engine {
+        "pocket" => "Pocket TTS",
         "cloud" if tts.cloud_provider == "elevenlabs" => "elevenlabs",
         "cloud" => "openai",
         "system" => "system",
@@ -2791,6 +2913,9 @@ pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: 
     let preview_key = app.state.lock().config.translator.cloud_api_keys
         .get(&format!("{provider}_api_key")).cloned().unwrap_or_default();
     let preview_guard = match provider {
+        _ if previewing => ActionGuard::disabled("Wait for the current preview to finish"),
+        "Pocket TTS" if pocket.as_ref().is_none_or(|p| p.validate().is_err()) =>
+            ActionGuard::disabled("Set up Pocket TTS and choose a matching voice first"),
         "unavailable" => ActionGuard::disabled("This engine has no synthesis backend in this build"),
         "openai" | "elevenlabs" if preview_key.trim().is_empty() =>
             ActionGuard::disabled(format!("Set the {provider} API key first")),
@@ -2803,7 +2928,7 @@ pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: 
         tts.cloud_voice.split_once('(').map(|(_, id)| id.trim_end_matches(')')).unwrap_or(&tts.cloud_voice).to_owned()
     } else { tts.cloud_voice.clone() };
     let preview_model = tts.cloud_model.clone();
-    let speed = if primary {s2s.speed} else {tts.speaking_speed};
+    let speed = if primary || pocket.is_some() {s2s.speed} else {tts.speaking_speed};
     let device = s2s.output_device.clone();
     let ready = preview_guard.enabled;
     (guarded_btn(
@@ -2816,6 +2941,10 @@ pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: 
                                     let st = this.state.clone();
                                     let rt = {
                                         let mut s = st.lock();
+                                        if s.voice_preview_running {
+                                            return;
+                                        }
+                                        s.voice_preview_running = true;
                                         s.last_s2s_spoken = Some(phrase.clone());
                                         s.last_s2s_status = format!("Previewing {provider}...");
                                         s.notify_ui();
@@ -2823,12 +2952,17 @@ pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: 
                                     };
                                     let (key, voice, model, out_dev) = (preview_key.clone(), preview_voice.clone(), preview_model.clone(), device.clone());
                                     let eng_label = provider;
+                                    let pocket = pocket.clone();
                                     rt.spawn(async move {
-                                        match st_tts::preview_voice(provider, &key, &phrase, &voice, &model, speed, out_dev)
-                                        .await
-                                        {
+                                        let result = if let Some(pocket) = pocket {
+                                            pocket.speak(&phrase, speed, out_dev).await
+                                        } else {
+                                            st_tts::preview_voice(provider, &key, &phrase, &voice, &model, speed, out_dev).await
+                                        };
+                                        let mut s = st.lock();
+                                        s.voice_preview_running = false;
+                                        match result {
                                             Ok(()) => {
-                                                let mut s = st.lock();
                                                 s.last_s2s_status = "Preview finished".into();
                                                 s.set_notice(
                                                     InfoSeverity::Success,
@@ -2837,7 +2971,6 @@ pub(super) fn preview_button(app: &SpeechTranslateApp, t: FluentTheme, primary: 
                                                 s.notify_ui();
                                             }
                                             Err(e) => {
-                                                let mut s = st.lock();
                                                 s.last_s2s_status = "Preview failed".into();
                                                 s.set_notice(
                                                     InfoSeverity::Error,

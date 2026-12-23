@@ -841,6 +841,20 @@ pub async fn fetch_dynamic_languages(
     cfg: &TranslatorConfig,
     provider: &str,
 ) -> Vec<st_core::LanguageEntry> {
+    if let Some(languages) = try_fetch_dynamic_languages(client, cfg, provider).await {
+        return languages;
+    }
+    let p = provider.trim().to_lowercase();
+    let cache = st_core::LanguageCache::default();
+    st_core::languages_for_translator(&st_core::TranslatorKind::WebFree { provider: p }, &cache)
+}
+
+/// Refresh only the requested provider. Failure must leave cached results intact.
+pub async fn try_fetch_dynamic_languages(
+    client: &reqwest::Client,
+    cfg: &TranslatorConfig,
+    provider: &str,
+) -> Option<Vec<st_core::LanguageEntry>> {
     let p = provider.trim().to_lowercase();
     if p == "libre" || p == "libretranslate" || p == "argos" {
         let base = if p == "argos" {
@@ -849,7 +863,12 @@ pub async fn fetch_dynamic_languages(
             cfg.libre_url.trim_end_matches('/')
         };
         let url = format!("{base}/languages");
-        if let Ok(resp) = client.get(&url).timeout(Duration::from_secs(6)).send().await {
+        if let Ok(resp) = client
+            .get(&url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        {
             if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
                 let mut out = vec![st_core::LanguageEntry {
                     code: "auto".into(),
@@ -867,7 +886,7 @@ pub async fn fetch_dynamic_languages(
                     }
                 }
                 if out.len() > 2 {
-                    return out;
+                    return Some(out);
                 }
             }
         }
@@ -899,7 +918,7 @@ pub async fn fetch_dynamic_languages(
                         }
                     }
                     if out.len() > 5 {
-                        return out;
+                        return Some(out);
                     }
                 }
             }
@@ -912,7 +931,10 @@ pub async fn fetch_dynamic_languages(
             .send()
             .await
         {
-            if let Ok(map) = resp.json::<serde_json::Map<String, serde_json::Value>>().await {
+            if let Ok(map) = resp
+                .json::<serde_json::Map<String, serde_json::Value>>()
+                .await
+            {
                 let mut out = vec![st_core::LanguageEntry {
                     code: "auto".into(),
                     name: "Auto Detect".into(),
@@ -929,7 +951,7 @@ pub async fn fetch_dynamic_languages(
                 }
                 out[1..].sort_by(|a, b| a.name.cmp(&b.name));
                 if out.len() > 5 {
-                    return out;
+                    return Some(out);
                 }
             }
         }
@@ -942,7 +964,10 @@ pub async fn fetch_dynamic_languages(
         };
         if let Ok(resp) = client
             .get(ep)
-            .header("Authorization", format!("DeepL-Auth-Key {}", cfg.deepl_api_key.trim()))
+            .header(
+                "Authorization",
+                format!("DeepL-Auth-Key {}", cfg.deepl_api_key.trim()),
+            )
             .timeout(Duration::from_secs(6))
             .send()
             .await
@@ -964,12 +989,37 @@ pub async fn fetch_dynamic_languages(
                     }
                 }
                 if out.len() > 2 {
-                    return out;
+                    return Some(out);
                 }
             }
         }
     }
-    if p == "bing" || p == "google" || p == "default" {
+    if p == "google" || p == "default" {
+        let data = client
+            .get("https://translate.googleapis.com/translate_a/l?client=gtx&hl=en")
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json::<serde_json::Value>()
+            .await
+            .ok()?;
+        let mut languages = vec![st_core::LanguageEntry {
+            code: "auto".into(),
+            name: "Auto Detect".into(),
+        }];
+        for (code, name) in data["tl"].as_object()? {
+            languages.push(st_core::LanguageEntry {
+                code: code.clone(),
+                name: name.as_str()?.to_owned(),
+            });
+        }
+        languages[1..].sort_by(|a, b| a.name.cmp(&b.name));
+        return (languages.len() > 10).then_some(languages);
+    }
+    if p == "bing" {
         if let Ok(resp) = client
             .get("https://api.cognitive.microsofttranslator.com/languages?api-version=3.0&scope=translation")
             .timeout(Duration::from_secs(6))
@@ -994,19 +1044,13 @@ pub async fn fetch_dynamic_languages(
                     }
                     out[1..].sort_by(|a, b| a.name.cmp(&b.name));
                     if out.len() > 10 {
-                        return out;
+                        return Some(out);
                     }
                 }
             }
         }
     }
-    let cache = st_core::LanguageCache::default();
-    st_core::languages_for_translator(
-        &st_core::TranslatorKind::WebFree {
-            provider: p,
-        },
-        &cache,
-    )
+    None
 }
 
 #[cfg(test)]

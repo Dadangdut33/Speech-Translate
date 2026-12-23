@@ -1052,10 +1052,13 @@ impl Render for HotkeyTaskEditorWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let id = this.draft.lock().id.clone();
                                 let tid = this.draft.lock().task_id.clone();
-                                let reset = HotkeyTaskEntry::new_default(&id, true, &tid, "", "mic");
+                                let reset = HotkeyTaskEntry::default_entries().into_iter()
+                                    .find(|e| e.id == id && e.task_id == tid)
+                                    .unwrap_or_else(|| HotkeyTaskEntry::new_default(&id, false, &tid, "", "mic"));
+                                let binding = reset.hotkey.clone();
                                 *this.draft.lock() = reset;
                                 this.desc_input.update(cx, |i, cx| i.set_value("", cx));
-                                this.hotkey_input.update(cx, |i, cx| i.set_value("", cx));
+                                this.hotkey_input.update(cx, |i, cx| i.set_value(binding, cx));
                                 this.ipc_input.update(cx, |i, cx| i.set_value("", cx));
                                 cx.notify();
                             }))

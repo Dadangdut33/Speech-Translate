@@ -226,7 +226,7 @@ pub fn render_transcribe_page(
     let asr_opts: Vec<DropdownOption> = if ready_asr_profiles.is_empty() {
         vec![DropdownOption::simple(
             "__open_asr_settings__",
-            "Open Settings -> Speech & ASR to download a model",
+            "Open Settings -> STT / ASR to download a model",
             false,
         )]
     } else {
@@ -264,7 +264,7 @@ pub fn render_transcribe_page(
         })
         .collect();
 
-    let src_count = src_opts.len();
+    let src_count = src_langs.iter().filter(|l| l.code != "auto").count();
     let tgt_count = tgt_opts.len();
 
     // ---- Action Guards ----
@@ -282,12 +282,16 @@ pub fn render_transcribe_page(
     );
 
     let swap_guard = ActionGuard::check(
-        enable_translate && src_lang != "auto",
+        enable_translate && src_lang != "auto"
+            && src_langs.iter().any(|l| l.code.eq_ignore_ascii_case(&tgt_lang))
+            && tgt_langs.iter().any(|l| l.code.eq_ignore_ascii_case(&src_lang)),
         "Swap Source and Target languages",
         if !enable_translate {
             "Translation is off (ASR-only mode)"
+        } else if src_lang == "auto" {
+            "Select a source language to swap"
         } else {
-            "Cannot swap languages while Source is set to Auto Detect"
+            "The model or translator does not support this language pair in reverse"
         },
     );
 
@@ -1160,14 +1164,7 @@ pub fn render_transcribe_page(
                                                     } else {
                                                         let _ = s.profiles.set_active_asr(&pid);
                                                         s.runtime_asr_overrides.clear();
-                                                        let valid_src = s.source_languages_for_active_asr();
-                                                        if !valid_src.iter().any(|l| {
-                                                            l.code.eq_ignore_ascii_case(&s.config.source_language)
-                                                        }) {
-                                                            if let Some(first) = valid_src.first() {
-                                                                s.config.source_language = first.code.clone();
-                                                            }
-                                                        }
+                                                        s.ensure_source_language();
                                                         s.save_all();
                                                     }
                                                 }),
@@ -1367,7 +1364,7 @@ pub fn render_transcribe_page(
                         ),
                 )
                 .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).flex_shrink_0().bg(t.border_subtle))
-                .child(div().flex_shrink_0().text_xs().text_color(t.text_secondary).child(format!("From ({src_count}):")))
+                .child(div().flex_shrink_0().text_xs().text_color(t.text_secondary).child(if src_count == 0 { "From".to_string() } else { format!("From ({src_count})") }))
                 .child(
                     div()
                         .flex_1()
@@ -1419,12 +1416,7 @@ pub fn render_transcribe_page(
                     false,
                     swap_guard,
                     cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        if s.config.source_language != "auto" {
-                            let cfg = &mut s.config;
-                            std::mem::swap(&mut cfg.source_language, &mut cfg.target_language);
-                            s.save_all();
-                        }
+                        this.state.lock().swap_languages();
                         cx.notify();
                     }),
                 ))

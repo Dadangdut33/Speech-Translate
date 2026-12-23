@@ -4,6 +4,8 @@ use crate::runtimes::{
     RuntimeInstallEvent as Event, RuntimeInstallProgress, RuntimeMarker, RuntimePackId,
     install_speech_binary,
 };
+#[path = "speech_adapter.rs"]
+mod speech_adapter;
 use st_core::RustEngine;
 use std::{
     path::{Path, PathBuf},
@@ -45,7 +47,7 @@ impl BuildDevice {
                 if cuda {
                     choices.push(Self::Cuda);
                 }
-                if metal {
+                if metal && e != RustEngine::CandleVoxtral {
                     choices.push(Self::Metal);
                 }
                 choices
@@ -59,6 +61,8 @@ impl BuildDevice {
     }
     fn features(self, engine: RustEngine) -> &'static str {
         match (engine, self) {
+            (RustEngine::CandleVoxtral, Self::Cuda) => "tekken,symphonia,rubato,cuda",
+            (RustEngine::CandleVoxtral, _) => "tekken,symphonia,rubato",
             (RustEngine::CandleWhisper, Self::Metal) => "symphonia,metal",
             (RustEngine::CandleWhisper, Self::Cuda) => "symphonia,cuda",
             (RustEngine::CandleWhisper, _) => "symphonia",
@@ -111,13 +115,30 @@ impl Build {
             .env("CARGO_PROFILE_RELEASE_DEBUG", "0")
             .kill_on_drop(true);
         #[cfg(windows)]
-        command.creation_flags(0x08000000);
+        {
+            command.creation_flags(0x08000000);
+            // Kyutai pins a cmake-rs release that predates the VS 2026
+            // generator. Use the active developer shell's Ninja if available.
+            if program == "cargo"
+                && self.pack == RuntimePackId::Speech(RustEngine::Kyutai)
+                && std::env::var_os("CMAKE_GENERATOR").is_none()
+                && std::env::var_os("VCToolsInstallDir").is_some()
+                && std::env::var_os("PATH").is_some_and(|path| {
+                    std::env::split_paths(&path).any(|dir| dir.join("ninja.exe").is_file())
+                })
+            {
+                command.env("CMAKE_GENERATOR", "Ninja");
+            }
+        }
         let result = tokio::select! {
             _ = self.cancel.cancelled() => return Err("Cancelled".into()),
             out = command.output() => out.map_err(|e|format!("Cannot run {program}. Check your build tools. {e}"))?,
         };
         if !result.status.success() {
             let output = String::from_utf8_lossy(&result.stderr);
+            if output.contains("couldn't determine visual studio generator") {
+                return Err("Launch Speech Translate from an x64 Visual Studio developer shell with CMake and Ninja installed, then rebuild Kyutai.".into());
+            }
             let diagnostic = output
                 .lines()
                 .map(str::trim)
@@ -158,16 +179,8 @@ impl Build {
         if mode == "whisper.cpp" {
             return Ok(());
         }
-        self.write(
-            "prepare.py",
-            include_str!("../../../scripts/prepare_rust_asr.py"),
-        )?;
-        self.step(
-            "Preparing local model adapter",
-            if cfg!(windows) { "python" } else { "python3" },
-            &["prepare.py", mode, "source"],
-        )
-        .await
+        speech_adapter::prepare(&self.dir.0.join("source"), mode)
+            .map_err(|e| format!("Cannot prepare the offline runtime. {e}"))
     }
 
     fn write(&self, file: &str, data: &str) -> Result<(), String> {
@@ -177,6 +190,9 @@ impl Build {
     async fn prerequisites(&self) -> Result<(), String> {
         if !BuildDevice::options(self.pack, true).contains(&self.device) {
             return Err("Unsupported runtime and device combination on this platform.".into());
+        }
+        if self.pack == RuntimePackId::Speech(RustEngine::Kyutai) {
+            self.step("Checking CMake", "cmake", &["--version"]).await?;
         }
         match self.device {
             BuildDevice::Cuda => {
@@ -274,17 +290,21 @@ impl Build {
                 )?;
                 args.extend(["Cargo.toml", "--locked"]);
             }
-            CandleWhisper => {
+            CandleWhisper | CandleVoxtral => {
                 self.checkout(
                     "https://github.com/huggingface/candle.git",
                     "e3e84bdddd7166561f862054a54a82fa49bde1b8",
-                    "whisper",
+                    if engine == CandleWhisper {
+                        "whisper"
+                    } else {
+                        "voxtral"
+                    },
                 )
                 .await?;
                 args.extend([
                     "source/candle-examples/Cargo.toml",
                     "--example",
-                    "st-candle-whisper",
+                    engine.binary(),
                 ]);
             }
             Kyutai => {
@@ -294,7 +314,7 @@ impl Build {
                     "kyutai",
                 )
                 .await?;
-                args.extend(["source/stt-rs/Cargo.toml", "--bin", "st-kyutai"]);
+                args.extend(["source/stt-rs/Cargo.toml", "--bin", "st-kyutai", "--locked"]);
             }
             _ => return Err("This runtime uses upstream releases.".into()),
         }
@@ -309,7 +329,7 @@ impl Build {
         )
         .await?;
         let mut path = self.dir.0.join("out/release");
-        if engine == CandleWhisper {
+        if matches!(engine, CandleWhisper | CandleVoxtral) {
             path.push("examples");
         }
         Ok(path.join(super::rust_asr::binary_name(engine)))
@@ -363,7 +383,10 @@ pub async fn build_and_install(
         &format!("{} build", device.label()),
         "local",
     )?;
-    if matches!(engine, RustEngine::CandleWhisper | RustEngine::Kyutai) {
+    if matches!(
+        engine,
+        RustEngine::CandleWhisper | RustEngine::CandleVoxtral | RustEngine::Kyutai
+    ) {
         let dest = crate::pack_dir(root, crate::RuntimePackId::Speech(engine));
         for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
             std::fs::copy(build.dir.0.join("source").join(license), dest.join(license))
@@ -402,6 +425,15 @@ mod tests {
                 [Cpu]
             );
         }
+        let voxtral = RuntimePackId::Speech(RustEngine::CandleVoxtral);
+        assert_eq!(
+            BuildDevice::options_for(voxtral, "macos", "aarch64", false),
+            [Cpu]
+        );
+        assert_eq!(
+            BuildDevice::options_for(voxtral, "linux", "x86_64", true),
+            [Cpu, Cuda]
+        );
         assert_eq!(Cuda.features(RustEngine::CandleWhisper), "symphonia,cuda");
         assert_eq!(Metal.features(RustEngine::Kyutai), "metal");
         assert!(

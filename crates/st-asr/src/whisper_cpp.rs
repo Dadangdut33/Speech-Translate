@@ -614,7 +614,7 @@ pub async fn transcribe_whisper_cpp(
         find_managed_whisper_cli(&rt_dir, req.runtime_mode, prefer_gpu)
     else {
         return Err(AsrError::Inference(
-            "Managed whisper.cpp runtime is not installed. Open Settings -> Performance (or Speech & ASR) to install a whisper.cpp runtime pack, or switch Runtime Resolution Mode to Auto/System.".into(),
+            "Managed whisper.cpp runtime is not installed. Open Settings -> Performance (or STT / ASR) to install a whisper.cpp runtime pack, or switch Runtime Resolution Mode to Auto/System.".into(),
         ));
     };
 

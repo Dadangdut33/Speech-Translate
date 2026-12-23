@@ -531,6 +531,7 @@ pub struct AppState {
     pub catalog_status: BTreeMap<String, String>,
     pub catalog_loading: std::collections::BTreeSet<String>,
     pub lang_cache: LanguageCache,
+    pub language_refresh: bool,
     pub rust_runtimes: std::collections::HashMap<st_core::RustEngine, PathBuf>,
     pub runtime_packs: Vec<RuntimePackInfo>,
     pub runtime_versions: BTreeMap<String, String>,
@@ -570,6 +571,7 @@ pub struct AppState {
     pub editing_speaker_id: Option<String>,
     pub last_s2s_spoken: Option<String>,
     pub last_s2s_status: String,
+    pub voice_preview_running: bool,
     pub history: Vec<HistoryRecord>,
     pub history_sessions: Vec<HistorySession>,
     pub active_history_session_id: Option<String>,
@@ -812,7 +814,7 @@ impl AppState {
             ),
         });
 
-        Arc::new(Mutex::new(Self {
+        let mut state = Self {
             tokio_rt,
             ui_tx,
             ui_rx: Some(ui_rx),
@@ -824,6 +826,7 @@ impl AppState {
             catalog_status: BTreeMap::new(),
             catalog_loading: Default::default(),
             lang_cache,
+            language_refresh: false,
             rust_runtimes,
             runtime_packs,
             runtime_versions: BTreeMap::new(),
@@ -863,6 +866,7 @@ impl AppState {
             editing_speaker_id: None,
             last_s2s_spoken: None,
             last_s2s_status: "Idle".into(),
+            voice_preview_running: false,
             history,
             history_sessions,
             active_history_session_id: None,
@@ -973,7 +977,9 @@ impl AppState {
             open_dropdown: None,
             deepl_quota_status: "Not checked yet".into(),
             deepl_quota_fraction: 0.0,
-        }))
+        };
+        state.ensure_source_language();
+        Arc::new(Mutex::new(state))
     }
 
     pub fn notify_ui(&self) {
@@ -983,11 +989,41 @@ impl AppState {
     /// Returns the real source languages supported by the currently active ASR engine/model.
     pub fn source_languages_for_active_asr(&self) -> Vec<st_core::LanguageEntry> {
         let asr = self.profiles.active_asr();
-        if let Some(item) = self.registry.get(&asr.model_id) {
-            st_core::languages_for_asr_model(&item.spec, &self.lang_cache)
+        if let Some(spec) = self.registry.spec(&asr.model_id) {
+            st_core::languages_for_asr_model(spec, &self.lang_cache)
         } else {
-            self.lang_cache.for_provider("whisper").to_vec()
+            vec![st_core::LanguageEntry {
+                code: "auto".into(),
+                name: "Auto Detect".into(),
+            }]
         }
+    }
+
+    pub(crate) fn ensure_source_language(&mut self) {
+        if self.registry.spec(&self.profiles.active_asr().model_id).is_none() {
+            return;
+        }
+        let valid = self.source_languages_for_active_asr();
+        if !valid.iter().any(|l| l.code.eq_ignore_ascii_case(&self.config.source_language))
+            && let Some(first) = valid.first()
+        {
+            self.config.source_language = first.code.clone();
+        }
+    }
+
+    pub(crate) fn swap_languages(&mut self) {
+        let source = &self.config.source_language;
+        let target = &self.config.target_language;
+        if source == "auto" || !self.source_languages_for_active_asr().iter()
+            .any(|l| l.code.eq_ignore_ascii_case(target))
+            || !self.target_languages_for_active_translator().iter()
+                .any(|l| l.code.eq_ignore_ascii_case(source))
+        {
+            self.set_notice(InfoSeverity::Warning, "Choose two languages supported in the reverse direction.");
+            return;
+        }
+        std::mem::swap(&mut self.config.source_language, &mut self.config.target_language);
+        self.save_all();
     }
 
     /// Returns the real target languages supported by the currently active Translator method.
@@ -1023,13 +1059,7 @@ impl AppState {
     }
 
     pub fn language_display(&self, code: &str) -> String {
-        let name = self
-            .lang_cache
-            .for_provider("default")
-            .iter()
-            .find(|l| l.code.eq_ignore_ascii_case(code))
-            .map(|l| l.name.clone())
-            .unwrap_or_else(|| code.to_uppercase());
+        let name = self.lang_cache.name_for(code);
         if self.config.show_language_codes {
             format!("[{}] {}", code.to_uppercase(), name)
         } else {
@@ -1041,12 +1071,7 @@ impl AppState {
         if self.config.show_language_codes {
             code.to_uppercase()
         } else {
-            self.lang_cache
-                .for_provider("default")
-                .iter()
-                .find(|l| l.code.eq_ignore_ascii_case(code))
-                .map(|l| l.name.clone())
-                .unwrap_or_else(|| code.to_uppercase())
+            self.lang_cache.name_for(code)
         }
     }
 
@@ -1290,7 +1315,6 @@ impl AppState {
         let _ = self.config.save(&self.paths.config_file());
         let _ = self.profiles.save(&self.paths.profiles_file());
         let _ = self.registry.save();
-        let _ = self.lang_cache.save(&self.paths.cache_dir.join("languages.json"));
         if let Some(db) = &self.db {
             let _ = db.save_config(&self.config);
             let _ = db.save_hallucination_packs(&self.hallucination_packs);
@@ -2271,19 +2295,19 @@ impl AppState {
             .map(|spec| &spec.runtime)
             && self.cpu_only_pack(*engine)
         {
-            return Some("This speech runtime uses CPU. Choose CPU or import a GPU build in Settings → Speech & ASR.".into());
+            return Some("This speech runtime uses CPU. Choose CPU or import a GPU build in Settings → STT / ASR.".into());
         }
         let ready = self.ready_asr_profiles();
         if ready.is_empty() {
             return Some(
-                "No ASR engine ready yet. Download a local model or test a Cloud API endpoint in Settings -> Speech & ASR.".into(),
+                "No ASR engine ready yet. Download a local model or test a Cloud API endpoint in Settings -> STT / ASR.".into(),
             );
         }
         let asr = self.profiles.active_asr();
         if asr.backend == AsrBackendTab::CloudOpenAi {
             if !asr.verified {
                 return Some(format!(
-                    "Test connection for '{}' in Settings -> Speech & ASR before starting capture.",
+                    "Test connection for '{}' in Settings -> STT / ASR before starting capture.",
                     asr.name
                 ));
             }
@@ -2296,13 +2320,13 @@ impl AppState {
             && !self.rust_runtimes.contains_key(&engine)
         {
             return Some(format!(
-                "Install {} under Settings → Speech & ASR.",
+                "Install {} under Settings → STT / ASR.",
                 engine.label()
             ));
         }
         if !model.state.is_ready() {
             return Some(format!(
-                "Download '{}' in Settings -> Speech & ASR before starting capture.",
+                "Download '{}' in Settings -> STT / ASR before starting capture.",
                 model.spec.display_name
             ));
         }

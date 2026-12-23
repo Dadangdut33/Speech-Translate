@@ -258,6 +258,12 @@ impl Default for NmtOfflineSettings {
 pub struct TtsStudioSettings {
     #[serde(default = "default_tts_engine")]
     pub active_engine: String,
+    #[serde(default = "default_pocket_model")]
+    pub pocket_model: String,
+    #[serde(default = "default_pocket_voice")]
+    pub pocket_voice: String,
+    #[serde(default)]
+    pub pocket_quantize: bool,
     #[serde(default)]
     pub compute_device: ComputeDevice,
     // Kokoro-ONNX
@@ -307,6 +313,8 @@ pub struct TtsStudioSettings {
     pub cloud_similarity: f32,
 }
 
+fn default_pocket_model() -> String { "english".into() }
+fn default_pocket_voice() -> String { "alba".into() }
 fn default_tts_engine() -> String { "kokoro".into() }
 fn default_kokoro_variant() -> String { "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)".into() }
 fn default_kokoro_voice() -> String { "af_heart (English US Female)".into() }
@@ -328,6 +336,9 @@ impl Default for TtsStudioSettings {
     fn default() -> Self {
         Self {
             active_engine: default_tts_engine(),
+            pocket_model: default_pocket_model(),
+            pocket_voice: default_pocket_voice(),
+            pocket_quantize: false,
             compute_device: ComputeDevice::Auto,
             kokoro_variant: default_kokoro_variant(),
             default_voice: default_kokoro_voice(),

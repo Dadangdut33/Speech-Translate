@@ -154,7 +154,7 @@ impl ModelRegistry {
         self.builtins.iter().filter(move |spec| {
             spec.kind == ModelKind::Asr
                 && match &spec.runtime {
-                    st_core::ModelRuntime::RustAsr(e) => Some(*e) == tab.engine(),
+                    st_core::ModelRuntime::RustAsr(e) => tab.engine().is_some_and(|selected| selected.family() == e.family()),
                     st_core::ModelRuntime::WhisperCpp => tab == st_core::AsrBackendTab::WhisperCpp,
                     st_core::ModelRuntime::CloudOpenAi => false,
                     _ => tab == st_core::AsrBackendTab::OnnxLocal,

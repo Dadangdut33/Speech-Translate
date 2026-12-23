@@ -1,5 +1,6 @@
 //! Verified model files and rounded decimal download sizes.
 //! Trit ASR entries from Hi9841/trit v0.27.4 site/catalog.json and bench/comparison.md.
+//! Language hints for GGUF checkpoints come from each repository’s cardData.language.
 //! See assets/licenses/trit.txt for the catalog license. Checkpoint licenses are separate.
 //! Keep previously released IDs stable so installed files and saved profiles still resolve.
 
@@ -42,18 +43,18 @@ pub(super) const TRIT: &[Checkpoint] = &[
     ("trit-canary-1b-v2-q8_0", "Canary 1B v2 · Q8_0", "handy-computer/canary-1b-v2-gguf", "canary-1b-v2-Q8_0.gguf", 1145, "european"),
     ("trit-canary-1b-q8_0", "Canary 1B · Q8_0", "handy-computer/canary-1b-gguf", "canary-1b-Q8_0.gguf", 1163, "en de es fr"),
     ("trit-canary-qwen-2.5b-q8_0", "Canary Qwen 2.5B · Q8_0", "handy-computer/canary-qwen-2.5b-gguf", "canary-qwen-2.5b-Q8_0.gguf", 2798, "en"),
-    ("trit-cohere-transcribe-03-2026-q8_0", "Cohere Transcribe 03 2026 · Q8_0", "handy-computer/cohere-transcribe-03-2026-gguf", "cohere-transcribe-03-2026-Q8_0.gguf", 2411, "auto"),
+    ("trit-cohere-transcribe-03-2026-q8_0", "Cohere Transcribe 03 2026 · Q8_0", "handy-computer/cohere-transcribe-03-2026-gguf", "cohere-transcribe-03-2026-Q8_0.gguf", 2411, "en fr de es it pt nl pl el ar ja zh vi ko"),
     ("trit-cohere-transcribe-arabic-07-2026-q8_0", "Cohere Transcribe Arabic 07 2026 · Q8_0", "handy-computer/cohere-transcribe-arabic-07-2026-gguf", "cohere-transcribe-arabic-07-2026-Q8_0.gguf", 2411, "en ar"),
-    ("trit-fun-asr-mlt-nano-2512-q8_0", "Fun ASR Mlt Nano 2512 · Q8_0", "handy-computer/Fun-ASR-MLT-Nano-2512-gguf", "Fun-ASR-MLT-Nano-2512-Q8_0.gguf", 892, "auto"),
+    ("trit-fun-asr-mlt-nano-2512-q8_0", "Fun ASR Mlt Nano 2512 · Q8_0", "handy-computer/Fun-ASR-MLT-Nano-2512-gguf", "Fun-ASR-MLT-Nano-2512-Q8_0.gguf", 892, "zh en yue ja ko vi id th ms tl ar hi bg hr cs da nl et fi el hu ga lv lt mt pl pt ro sk sl sv"),
     ("trit-fun-asr-nano-2512-q8_0", "Fun ASR Nano 2512 · Q8_0", "handy-computer/Fun-ASR-Nano-2512-gguf", "Fun-ASR-Nano-2512-Q8_0.gguf", 892, "zh en ja"),
     ("trit-gigaam-v3-ctc-q8_0", "Gigaam v3 CTC · Q8_0", "handy-computer/gigaam-v3-ctc-gguf", "gigaam-v3-ctc-Q8_0.gguf", 272, "ru"),
     ("trit-gigaam-v3-e2e-ctc-q8_0", "Gigaam v3 E2E CTC · Q8_0", "handy-computer/gigaam-v3-e2e-ctc-gguf", "gigaam-v3-e2e-ctc-Q8_0.gguf", 273, "ru"),
     ("trit-gigaam-v3-e2e-rnnt-q8_0", "Gigaam v3 E2E RNNT · Q8_0", "handy-computer/gigaam-v3-e2e-rnnt-gguf", "gigaam-v3-e2e-rnnt-Q8_0.gguf", 274, "ru"),
     ("trit-gigaam-v3-rnnt-q8_0", "Gigaam v3 RNNT · Q8_0", "handy-computer/gigaam-v3-rnnt-gguf", "gigaam-v3-rnnt-Q8_0.gguf", 274, "ru"),
-    ("trit-granite-4.0-1b-speech-q8_0", "Granite 4.0 1B Speech · Q8_0", "handy-computer/granite-4.0-1b-speech-gguf", "granite-4.0-1b-speech-Q8_0.gguf", 2560, "auto"),
-    ("trit-granite-speech-4.1-2b-nar-q8_0", "Granite Speech 4.1 2B Nar · Q8_0", "handy-computer/granite-speech-4.1-2b-nar-gguf", "granite-speech-4.1-2b-nar-Q8_0.gguf", 2499, "auto"),
-    ("trit-granite-speech-4.1-2b-plus-q8_0", "Granite Speech 4.1 2B Plus · Q8_0", "handy-computer/granite-speech-4.1-2b-plus-gguf", "granite-speech-4.1-2b-plus-Q8_0.gguf", 2346, "auto"),
-    ("trit-granite-speech-4.1-2b-q8_0", "Granite Speech 4.1 2B · Q8_0", "handy-computer/granite-speech-4.1-2b-gguf", "granite-speech-4.1-2b-Q8_0.gguf", 2560, "auto"),
+    ("trit-granite-4.0-1b-speech-q8_0", "Granite 4.0 1B Speech · Q8_0", "handy-computer/granite-4.0-1b-speech-gguf", "granite-4.0-1b-speech-Q8_0.gguf", 2560, "en fr de es pt ja"),
+    ("trit-granite-speech-4.1-2b-nar-q8_0", "Granite Speech 4.1 2B Nar · Q8_0", "handy-computer/granite-speech-4.1-2b-nar-gguf", "granite-speech-4.1-2b-nar-Q8_0.gguf", 2499, "en fr de es pt"),
+    ("trit-granite-speech-4.1-2b-plus-q8_0", "Granite Speech 4.1 2B Plus · Q8_0", "handy-computer/granite-speech-4.1-2b-plus-gguf", "granite-speech-4.1-2b-plus-Q8_0.gguf", 2346, "en fr de es pt"),
+    ("trit-granite-speech-4.1-2b-q8_0", "Granite Speech 4.1 2B · Q8_0", "handy-computer/granite-speech-4.1-2b-gguf", "granite-speech-4.1-2b-Q8_0.gguf", 2560, "en fr de es pt ja"),
     ("trit-granite-speech-5.0-470m-turboctc-nc-q8_0", "Granite Speech 5.0 470M Turboctc Nc · Q8_0", "handy-computer/granite-speech-5.0-470m-turboctc-nc-gguf", "granite-speech-5.0-470m-turboctc-nc-Q8_0.gguf", 506, "en"),
     ("trit-granite-speech-5.0-470m-turboctc-q8_0", "Granite Speech 5.0 470M Turboctc · Q8_0", "handy-computer/granite-speech-5.0-470m-turboctc-gguf", "granite-speech-5.0-470m-turboctc-Q8_0.gguf", 506, "en"),
     ("trit-medasr-q8_0", "Medasr · Q8_0", "handy-computer/medasr-gguf", "medasr-Q8_0.gguf", 128, "en"),
@@ -76,7 +77,7 @@ pub(super) const TRIT: &[Checkpoint] = &[
     ("trit-moonshine-tiny-q8_0", "Moonshine Tiny · Q8_0", "handy-computer/moonshine-tiny-gguf", "moonshine-tiny-Q8_0.gguf", 36, "en"),
     ("trit-moss-transcribe-diarize-q8_0", "Moss Transcribe Diarize · Q8_0", "handy-computer/moss-transcribe-diarize-gguf", "MOSS-Transcribe-Diarize-Q8_0.gguf", 987, "en zh"),
     ("trit-multitalker-parakeet-streaming-0.6b-v1-q8_0", "Multitalker Parakeet Streaming 0.6B V1 · Q8_0", "handy-computer/multitalker-parakeet-streaming-0.6b-v1-gguf", "multitalker-parakeet-streaming-0.6b-v1-Q8_0.gguf", 874, "en"),
-    ("trit-nemotron-3.5-asr-streaming-0.6b-q8_0", "Nemotron 3.5 ASR Streaming 0.6B · Q8_0", "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf", "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", 752, "auto"),
+    ("trit-nemotron-3.5-asr-streaming-0.6b-q8_0", "Nemotron 3.5 ASR Streaming 0.6B · Q8_0", "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf", "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", 752, "en es fr it pt nl de tr ru ar hi ja ko vi uk pl sv cs nb da bg fi hr sk zh hu ro et"),
     ("trit-nemotron-speech-streaming-en-0.6b-q8_0", "Nemotron Speech Streaming EN 0.6B · Q8_0", "handy-computer/nemotron-speech-streaming-en-0.6b-gguf", "nemotron-speech-streaming-en-0.6b-Q8_0.gguf", 730, "en"),
     ("trit-orukeet-q8_0", "Orukeet · Q8_0", "handy-computer/orukeet-gguf", "orukeet-Q8_0.gguf", 740, "european"),
     ("trit-parakeet-ctc-0.6b-q8_0", "Parakeet CTC 0.6B · Q8_0", "handy-computer/parakeet-ctc-0.6b-gguf", "parakeet-ctc-0.6b-Q8_0.gguf", 723, "en"),
@@ -89,10 +90,10 @@ pub(super) const TRIT: &[Checkpoint] = &[
     ("trit-parakeet-tdt_ctc-110m-q8_0", "Parakeet TDT_CTC 110M · Q8_0", "handy-computer/parakeet-tdt_ctc-110m-gguf", "parakeet-tdt_ctc-110m-Q8_0.gguf", 136, "en"),
     ("trit-qwen3-asr-0.6b-q8_0", "Qwen3 ASR 0.6B · Q8_0", "handy-computer/Qwen3-ASR-0.6B-gguf", "Qwen3-ASR-0.6B-Q8_0.gguf", 851, "qwen"),
     ("trit-qwen3-asr-1.7b-q8_0", "Qwen3 ASR 1.7B · Q8_0", "handy-computer/Qwen3-ASR-1.7B-gguf", "Qwen3-ASR-1.7B-Q8_0.gguf", 2186, "qwen"),
-    ("trit-sensevoice-small-q8_0", "Sensevoice Small · Q8_0", "handy-computer/SenseVoiceSmall-gguf", "SenseVoiceSmall-Q8_0.gguf", 253, "auto"),
-    ("trit-voxtral-mini-3b-2507-q8_0", "Voxtral Mini 3B 2507 · Q8_0", "handy-computer/Voxtral-Mini-3B-2507-gguf", "Voxtral-Mini-3B-2507-Q8_0.gguf", 5001, "auto"),
-    ("trit-voxtral-mini-4b-realtime-2602-q8_0", "Voxtral Mini 4B Realtime 2602 · Q8_0", "handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf", "Voxtral-Mini-4B-Realtime-2602-Q8_0.gguf", 4732, "auto"),
-    ("trit-voxtral-small-24b-2507-q8_0", "Voxtral Small 24B 2507 · Q8_0", "handy-computer/Voxtral-Small-24B-2507-gguf", "Voxtral-Small-24B-2507-Q8_0.gguf", 25811, "auto"),
+    ("trit-sensevoice-small-q8_0", "Sensevoice Small · Q8_0", "handy-computer/SenseVoiceSmall-gguf", "SenseVoiceSmall-Q8_0.gguf", 253, "zh yue en ja ko"),
+    ("trit-voxtral-mini-3b-2507-q8_0", "Voxtral Mini 3B 2507 · Q8_0", "handy-computer/Voxtral-Mini-3B-2507-gguf", "Voxtral-Mini-3B-2507-Q8_0.gguf", 5001, "en fr de es it pt nl hi"),
+    ("trit-voxtral-mini-4b-realtime-2602-q8_0", "Voxtral Mini 4B Realtime 2602 · Q8_0", "handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf", "Voxtral-Mini-4B-Realtime-2602-Q8_0.gguf", 4732, "en fr es de ru zh ja it pt nl ar hi ko"),
+    ("trit-voxtral-small-24b-2507-q8_0", "Voxtral Small 24B 2507 · Q8_0", "handy-computer/Voxtral-Small-24B-2507-gguf", "Voxtral-Small-24B-2507-Q8_0.gguf", 25811, "en fr de es it pt nl hi"),
     ("trit-whisper-base.en-q8_0", "Whisper Base.en · Q8_0", "handy-computer/whisper-base.en-gguf", "whisper-base.en-Q8_0.gguf", 85, "en"),
     ("trit-whisper-base-q8_0", "Whisper Base · Q8_0", "handy-computer/whisper-base-gguf", "whisper-base-Q8_0.gguf", 85, "multilingual"),
     ("trit-whisper-large-v2-q8_0", "Whisper Large v2 · Q8_0", "handy-computer/whisper-large-v2-gguf", "whisper-large-v2-Q8_0.gguf", 1668, "multilingual"),
@@ -105,8 +106,8 @@ pub(super) const TRIT: &[Checkpoint] = &[
     ("trit-whisper-small-q8_0", "Whisper Small · Q8_0", "handy-computer/whisper-small-gguf", "whisper-small-Q8_0.gguf", 270, "multilingual"),
     ("trit-whisper-tiny.en-q8_0", "Whisper Tiny.en · Q8_0", "handy-computer/whisper-tiny.en-gguf", "whisper-tiny.en-Q8_0.gguf", 46, "en"),
     ("trit-whisper-tiny-q8_0", "Whisper Tiny · Q8_0", "handy-computer/whisper-tiny-gguf", "whisper-tiny-Q8_0.gguf", 46, "multilingual"),
-    ("trit-cohere-transcribe-2.0-q8_0", "Cohere Transcribe 2.0 · Q8_0", "handy-computer/cohere-transcribe-2.0-gguf", "cohere-transcribe-2.0-Q8_0.gguf", 2353, "auto"),
-    ("trit-cohere-transcribe-2.0-nano-q8_0", "Cohere Transcribe 2.0 Nano · Q8_0", "handy-computer/cohere-transcribe-2.0-nano-gguf", "cohere-transcribe-2.0-nano-Q8_0.gguf", 528, "auto"),
+    ("trit-cohere-transcribe-2.0-q8_0", "Cohere Transcribe 2.0 · Q8_0", "handy-computer/cohere-transcribe-2.0-gguf", "cohere-transcribe-2.0-Q8_0.gguf", 2353, "en fr de it es pt el nl pl zh ja ko vi ar"),
+    ("trit-cohere-transcribe-2.0-nano-q8_0", "Cohere Transcribe 2.0 Nano · Q8_0", "handy-computer/cohere-transcribe-2.0-nano-gguf", "cohere-transcribe-2.0-nano-Q8_0.gguf", 528, "en fr de it es pt el nl pl zh ja ko vi ar"),
 ];
 
 /// Candle example model argument, repository and download MB.

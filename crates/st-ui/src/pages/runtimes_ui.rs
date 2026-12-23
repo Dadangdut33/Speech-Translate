@@ -397,6 +397,7 @@ pub fn render_runtime_packs_section(
                                 .child(match backend_filter {
                                     Some("whisper") => "whisper.cpp Runtime Packs",
                                     Some("onnx") => "ONNX Runtime Packs",
+                                    Some("pocket-tts") => "Pocket TTS runtime",
                                     Some("qwen") => "Qwen3-ASR runtimes",
                                     Some("kyutai") => "Kyutai runtime",
                                     Some("trit") => "Trit runtime",
@@ -466,7 +467,7 @@ pub fn render_runtime_packs_section(
             .then(|| devices(app, pack_enum).first().copied())
             .flatten();
         let can_build = build_device.is_some();
-        let blocked = system_only && speech;
+        let blocked = system_only && (speech || pack_enum == RuntimePackId::PocketTts);
         let pid_str = pack.id.clone();
         let active_prog = installs.get(&pack.id).cloned();
         let is_installing = active_prog.is_some();
@@ -1235,15 +1236,17 @@ pub fn settings_dialog(
                         "Cargo and a native compiler"
                     }
                     RuntimePackId::Speech(st_core::RustEngine::Kyutai) => {
-                        "Cargo, Git, Python 3, CMake and a C++ compiler"
+                        "Cargo, Git, CMake and a C++ compiler"
                     }
-                    RuntimePackId::Speech(_) => "Cargo, Git, Python 3 and a native compiler",
+                    RuntimePackId::Speech(_) => "Cargo, Git and a native compiler",
                     _ => "CMake, Git and a C++ compiler",
                 };
                 let extra = match device {
                     BuildDevice::Cuda => "CUDA Toolkit (nvcc), NVIDIA driver and compatible GPU",
                     BuildDevice::Metal => "Apple Silicon with Xcode and the Metal toolchain",
                     BuildDevice::Vulkan => "Vulkan SDK with glslc and a Vulkan graphics driver",
+                    BuildDevice::Cpu if pack == RuntimePackId::Speech(st_core::RustEngine::CandleVoxtral) =>
+                        "Voxtral supports CPU and CUDA. CUDA requires an NVIDIA GPU on x64 Windows or Linux.",
                     BuildDevice::Cpu
                         if choices.len() == 1 && matches!(pack, RuntimePackId::Speech(_)) =>
                     {

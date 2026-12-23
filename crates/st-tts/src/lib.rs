@@ -1,3 +1,5 @@
+pub mod pocket;
+
 use async_trait::async_trait;
 use st_core::{ModelRuntime, ModelSpec};
 use std::process::Command;

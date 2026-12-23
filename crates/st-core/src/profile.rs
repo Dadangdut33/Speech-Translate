@@ -18,7 +18,7 @@ pub enum ProfileError {
     Json(#[from] serde_json::Error),
 }
 
-/// Which ASR backend family an ASR profile belongs to (maps to Settings -> Speech & ASR tabs).
+/// Which ASR backend family an ASR profile belongs to (maps to Settings -> STT / ASR tabs).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum AsrBackendTab {

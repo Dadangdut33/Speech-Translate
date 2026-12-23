@@ -1,5 +1,7 @@
 pub mod anim;
 pub mod app_view;
+pub mod columns;
+mod model_languages;
 mod capture_review;
 mod dictation;
 #[cfg(test)]

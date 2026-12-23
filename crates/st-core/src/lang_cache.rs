@@ -1,5 +1,7 @@
 use crate::config::TranslatorKind;
-use crate::model_spec::{ModelRuntime, ModelSpec};
+use crate::model_spec::ModelRuntime;
+mod asr;
+pub use asr::{ModelLanguages, languages_for_asr_model, model_language_source, normalized_language_code};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,6 +33,8 @@ fn entries(raw: &[(&str, &str)]) -> Vec<LanguageEntry> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LanguageCache {
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub asr_models: BTreeMap<String, ModelLanguages>,
     /// Keyed by method/provider id (`"default"`, `"whisper"`, `"sensevoice"`, `"parakeet"`, `"canary"`,
     /// `"deepl"`, `"web:papago"`, `"web:baidu"`, `"web:reverso"`, `"web:google"`, `"libre"`, `"nmt"`, etc.).
     pub by_provider: BTreeMap<String, Vec<LanguageEntry>>,
@@ -41,7 +45,7 @@ impl Default for LanguageCache {
         let mut by_provider = BTreeMap::new();
         let all = builtin_languages();
         by_provider.insert("default".into(), all.clone());
-        by_provider.insert("whisper".into(), all.clone());
+        by_provider.insert("whisper".into(), asr::whisper_languages(false));
         by_provider.insert("web:google".into(), all.clone());
         by_provider.insert("web:bing".into(), all.clone());
         by_provider.insert("web:yandex".into(), all.clone());
@@ -84,6 +88,7 @@ impl Default for LanguageCache {
         Self {
             updated_at: Utc::now(),
             by_provider,
+            asr_models: BTreeMap::new(),
         }
     }
 }
@@ -96,7 +101,12 @@ impl LanguageCache {
                 if let Ok(mut cache) = serde_json::from_str::<Self>(&raw) {
                     // Backfill any newly added per-method catalogs that older cache files lacked
                     for (k, v) in defaults.by_provider {
-                        cache.by_provider.entry(k).or_insert(v);
+                        if k == "whisper" || k == "default" {
+                            // Older versions copied Google and Bing results into these lists.
+                            cache.by_provider.insert(k, v);
+                        } else {
+                            cache.by_provider.entry(k).or_insert(v);
+                        }
                     }
                     return cache;
                 }
@@ -130,13 +140,17 @@ impl LanguageCache {
         }
     }
 
+    pub fn name_for(&self, code: &str) -> String {
+        self.for_provider("default")
+            .iter()
+            .chain(self.by_provider.values().flatten())
+            .find(|l| l.code.eq_ignore_ascii_case(code))
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| code.to_uppercase())
+    }
+
     pub fn display_for(&self, code: &str) -> String {
-        for list in self.by_provider.values() {
-            if let Some(entry) = list.iter().find(|l| l.code.eq_ignore_ascii_case(code)) {
-                return entry.display_label();
-            }
-        }
-        format!("[{}] {}", code.to_uppercase(), code)
+        format!("[{}] {}", code.to_uppercase(), self.name_for(code))
     }
 }
 
@@ -148,22 +162,9 @@ pub fn languages_for_asr_runtime(runtime: &ModelRuntime, cache: &LanguageCache) 
         ModelRuntime::OnnxCanary => cache.for_provider("canary").to_vec(),
         ModelRuntime::OnnxSenseVoice => cache.for_provider("sensevoice").to_vec(),
         ModelRuntime::OnnxZipformerStreaming => cache.for_provider("en_only").to_vec(),
-        _ => cache.for_provider("whisper").to_vec(),
+        ModelRuntime::WhisperCpp => cache.for_provider("whisper").to_vec(),
+        _ => entries(&[("auto", "Auto Detect")]),
     }
-}
-
-/// Returns the supported source languages for a specific ASR `ModelSpec` (respecting English-only `.en` models too).
-pub fn languages_for_asr_model(spec: &ModelSpec, cache: &LanguageCache) -> Vec<LanguageEntry> {
-    if spec.id.ends_with("-en")
-        || spec.id.contains(".en")
-        || (spec.languages.len() == 1 && spec.languages[0].eq_ignore_ascii_case("en"))
-    {
-        return cache.for_provider("en_only").to_vec();
-    }
-    if matches!(spec.runtime,ModelRuntime::RustAsr(_)) && !spec.languages.iter().any(|l|l=="multilingual") {
-        return cache.for_provider("whisper").iter().filter(|l|l.code=="auto" || spec.languages.contains(&l.code)).cloned().collect();
-    }
-    languages_for_asr_runtime(&spec.runtime, cache)
 }
 
 /// Returns the supported languages for a specific translation method (`TranslatorKind`).
@@ -456,6 +457,9 @@ pub fn builtin_languages() -> Vec<LanguageEntry> {
         ("en", "English"),
         ("et", "Estonian"),
         ("fo", "Faroese"),
+        ("fil", "Filipino"),
+        ("ga", "Irish"),
+        ("nb", "Norwegian Bokmål"),
         ("fi", "Finnish"),
         ("fr", "French"),
         ("gl", "Galician"),

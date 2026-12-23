@@ -1100,14 +1100,7 @@ impl OverlayToolbarWindow {
                     self.state.lock().play_sound("copy_text");
                 }
             }
-            OverlayToolbarAction::SwapLanguages => {
-                let mut s = self.state.lock();
-                if s.config.source_language != "auto" {
-                    let cfg = &mut s.config;
-                    std::mem::swap(&mut cfg.source_language, &mut cfg.target_language);
-                    s.save_all();
-                }
-            }
+            OverlayToolbarAction::SwapLanguages => self.state.lock().swap_languages(),
             OverlayToolbarAction::ToggleClickThrough => {
                 let mut s = self.state.lock();
                 s.config.overlay.update_appearance(self.slot.style_key(), |a| {

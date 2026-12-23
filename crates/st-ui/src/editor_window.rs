@@ -57,6 +57,7 @@ pub struct SubtitleEditorWindow {
     lane_scroll: ScrollHandle,
     timeline_scroll: ScrollHandle,
     timeline_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    columns: crate::columns::Columns,
     drag_mode: Option<TimelineDrag>,
     snap_enabled: bool,
     snap_guide_ms: Option<u64>,
@@ -302,6 +303,7 @@ impl SubtitleEditorWindow {
                         lane_scroll: ScrollHandle::new(),
                         timeline_scroll: ScrollHandle::new(),
                         timeline_bounds: Arc::new(Mutex::new(None)),
+                        columns: Default::default(),
                         drag_mode: None,
                         snap_enabled: true,
                         snap_guide_ms: None,
@@ -482,6 +484,10 @@ impl SubtitleEditorWindow {
         if self.lane != Lane::Translation { self.lane = Lane::Subtitle; }
         self.select_cue_opt_seek(idx, true, cx);
     }
+}
+
+impl crate::columns::ColumnOwner for SubtitleEditorWindow {
+    fn table_columns(&mut self) -> &mut crate::columns::Columns { &mut self.columns }
 }
 
 impl Render for SubtitleEditorWindow {
@@ -680,6 +686,7 @@ impl Render for SubtitleEditorWindow {
                     }),
             );
         }
+        let cues_cols=self.columns.table("cues",4,[(28.,22.),(155.,90.),(52.,35.),(72.,45.),(0.,100.)]);
         let total = transcript.segments.len();
         self.cue_page = self.cue_page.min(total.saturating_sub(1) / 100);
         for (idx, seg) in transcript
@@ -743,14 +750,14 @@ impl Render for SubtitleEditorWindow {
                     )
                     .child(
                         div()
-                            .w(px(28.0))
+                            .w(cues_cols.width(0)).flex_shrink_0()
                             .text_xs()
                             .text_color(t.text_muted)
                             .child(format!("{}", idx + 1)),
                     )
                     .child(
                         div()
-                            .w(px(155.0))
+                            .w(cues_cols.width(1)).flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(t.text_secondary)
                             .child(format!(
@@ -761,14 +768,14 @@ impl Render for SubtitleEditorWindow {
                     )
                     .child(
                         div()
-                            .w(px(52.0))
+                            .w(cues_cols.width(2)).flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(cps_color)
                             .child(format!("{cps:.1}")),
                     )
                     .child(
                         div()
-                            .w(px(72.0))
+                            .w(cues_cols.width(3)).flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(t.accent)
                             .overflow_hidden()
@@ -1030,6 +1037,7 @@ impl Render for SubtitleEditorWindow {
             .flex()
             .flex_col()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.columns.move_to(ev) { cx.notify(); return; }
                 if handle_slider_drag_move(ev, window, cx) {
                     return;
                 }
@@ -1065,6 +1073,7 @@ impl Render for SubtitleEditorWindow {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
+                    this.columns.release();
                     this.finish_duration(w,cx);
                     this.resizing = None;
                     this.drag_pending = false;
@@ -1168,11 +1177,7 @@ impl Render for SubtitleEditorWindow {
                                                         .text_size(px(11.0))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(t.text_secondary)
-                                                        .child(div().w(px(30.0)).child("#"))
-                                                        .child(div().w(px(155.0)).child("Timecode"))
-                                                        .child(div().w(px(52.0)).child("CPS"))
-                                                        .child(div().w(px(72.0)).child("Speaker"))
-                                                        .child("Subtitle / Translation"),
+                                                        .children(cues_cols.header(t,cx,["#".into(), "Timecode".into(), "CPS".into(), "Speaker".into(), "Subtitle / Translation".into()])),
                                                 )
                                                 .child(
                                                     fluent_btn(t, false)

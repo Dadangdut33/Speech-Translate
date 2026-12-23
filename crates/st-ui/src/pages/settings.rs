@@ -1,3 +1,4 @@
+use super::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -100,160 +101,31 @@ pub fn render_settings_page(
     } else {
         String::new()
     };
+    let sections = [
+        ("CORE", SettingsSection::General, "settings", "General"),
+        ("CORE", SettingsSection::Startup, "zap", "Startup & permissions"),
+        ("CORE", SettingsSection::Appearance, "sliders", "Appearance"),
+        ("CORE", SettingsSection::Sound, "speaker", "Sound"),
+        ("CORE", SettingsSection::Animations, "sparkles", "Animations"),
+        ("CORE", SettingsSection::AudioVad, "mic", "Audio & VAD"),
+        ("SPEECH & MODELS", SettingsSection::Transcription, "mic", "Transcription"),
+        ("SPEECH & MODELS", SettingsSection::SpeechAsr, "waveform", "STT / ASR"),
+        ("SPEECH & MODELS", SettingsSection::KeyOverrides, "sliders", "Key Overrides"),
+        ("SPEECH & MODELS", SettingsSection::HallucinationFilters, "shield", "Filters"),
+        ("TRANSLATION & TTS", SettingsSection::Translation, "translate", "Translation"),
+        ("TRANSLATION & TTS", SettingsSection::TtsS2s, "headphones", "TTS / S2S"),
+        ("NETWORK", SettingsSection::Proxy, "globe", "Proxy"),
+        ("SHORTCUTS & OVERLAYS", SettingsSection::Hotkeys, "keyboard", "Hotkeys"),
+        ("SHORTCUTS & OVERLAYS", SettingsSection::Overlays, "overlay", "Subtitle Overlay"),
+        ("SHORTCUTS & OVERLAYS", SettingsSection::OverlayToolbar, "layout", "Overlay Toolbar"),
+        ("SHORTCUTS & OVERLAYS", SettingsSection::IpcBridge, "terminal", "IPC & OBS Bridge"),
+        ("DATA & DIAGNOSTICS", SettingsSection::Performance, "gauge", "Performance"),
+        ("DATA & DIAGNOSTICS", SettingsSection::Storage, "storage", "Storage"),
+        ("DATA & DIAGNOSTICS", SettingsSection::Logging, "terminal", "Logging"),
+        ("DATA & DIAGNOSTICS", SettingsSection::HardwareDebug, "cpu", "Hardware & Audio"),
+    ];
     let mut prior = "";
-    for (group, target, icon, title, keywords) in [
-        (
-            "CORE",
-            SettingsSection::General,
-            "settings",
-            "General",
-            "language flags codes tray window size base directory updates onboarding changelog",
-        ),
-        (
-            "CORE",
-            SettingsSection::Startup,
-            "zap",
-            "Startup & permissions",
-            "permissions administrator elevated background windows",
-        ),
-        (
-            "CORE",
-            SettingsSection::Appearance,
-            "sliders",
-            "Appearance",
-            "theme font size dark light colors",
-        ),
-        (
-            "CORE",
-            SettingsSection::Sound,
-            "speaker",
-            "Sound",
-            "feedback batch",
-        ),
-        (
-            "CORE",
-            SettingsSection::Animations,
-            "sparkles",
-            "Animations",
-            "",
-        ),
-        (
-            "CORE",
-            SettingsSection::AudioVad,
-            "mic",
-            "Audio & VAD",
-            "microphone speaker silence threshold both noise detection audio input",
-        ),
-        (
-            "SPEECH & MODELS",
-            SettingsSection::Transcription,
-            "mic",
-            "Transcription",
-            "live output streaming timing interval text processing formatting newline punctuation whitespace tags capitalize quick control confirm before transcription utterances",
-        ),
-        (
-            "SPEECH & MODELS",
-            SettingsSection::SpeechAsr,
-            "waveform",
-            "Speech & ASR",
-            "speech recognition whisper trit qwen candle kyutai gpu cpu runtime model build import recommendations",
-        ),
-        (
-            "SPEECH & MODELS",
-            SettingsSection::KeyOverrides,
-            "sliders",
-            "Key Overrides",
-            "languages",
-        ),
-        (
-            "SPEECH & MODELS",
-            SettingsSection::HallucinationFilters,
-            "shield",
-            "Filters",
-            "hallucination duplicates",
-        ),
-        (
-            "TRANSLATION & TTS",
-            SettingsSection::Translation,
-            "translate",
-            "Translation",
-            "translator google deepl language provider openai",
-        ),
-        (
-            "TRANSLATION & TTS",
-            SettingsSection::TtsS2s,
-            "headphones",
-            "TTS / S2S",
-            "speech voice synthesis piper kokoro",
-        ),
-        (
-            "NETWORK",
-            SettingsSection::Proxy,
-            "globe",
-            "Proxy",
-            "network internet",
-        ),
-        (
-            "SHORTCUTS & OVERLAYS",
-            SettingsSection::Hotkeys,
-            "keyboard",
-            "Hotkeys",
-            "keyboard shortcuts",
-        ),
-        (
-            "SHORTCUTS & OVERLAYS",
-            SettingsSection::Overlays,
-            "overlay",
-            "Subtitle Overlay",
-            "floating subtitles opacity size",
-        ),
-        (
-            "SHORTCUTS & OVERLAYS",
-            SettingsSection::OverlayToolbar,
-            "layout",
-            "Overlay Toolbar",
-            "",
-        ),
-        (
-            "SHORTCUTS & OVERLAYS",
-            SettingsSection::IpcBridge,
-            "terminal",
-            "IPC & OBS Bridge",
-            "ipc obs caption logs",
-        ),
-        (
-            "DATA & DIAGNOSTICS",
-            SettingsSection::Performance,
-            "gauge",
-            "Performance",
-            "memory vram workers unload",
-        ),
-        (
-            "DATA & DIAGNOSTICS",
-            SettingsSection::Storage,
-            "storage",
-            "Storage",
-            "disk cache files",
-        ),
-        (
-            "DATA & DIAGNOSTICS",
-            SettingsSection::Logging,
-            "terminal",
-            "Logging",
-            "logs directory rotation debug level",
-        ),
-        (
-            "DATA & DIAGNOSTICS",
-            SettingsSection::HardwareDebug,
-            "cpu",
-            "Hardware & Audio",
-            "",
-        ),
-    ] {
-        let haystack = format!("{title} {keywords}").to_lowercase();
-        if !query.split_whitespace().all(|word| haystack.contains(word)) {
-            continue;
-        }
+    for &(group, target, icon, title) in &sections {
         if show_labels && group != prior {
             sidebar_inner = sidebar_inner.child(section_label(t, group));
         }
@@ -268,16 +140,6 @@ pub fn render_settings_page(
             cx,
         ));
     }
-    if prior.is_empty() {
-        sidebar_inner = sidebar_inner.child(
-            div()
-                .px_2()
-                .text_xs()
-                .text_color(t.text_secondary)
-                .child("No matching settings."),
-        );
-    }
-
     let sidebar = div()
         .relative()
         .w(px(sb_w))
@@ -289,7 +151,9 @@ pub fn render_settings_page(
         .child(sidebar_inner)
         .child(fluent_v_scrollbar(t, &app.settings_nav_scroll_handle));
 
-    let content = match section {
+    let content = if !query.is_empty() {
+        super::settings_search::results(app,t,&query,&sections,cx)
+    } else { match section {
         SettingsSection::General => render_general(app, t, cx),
         SettingsSection::Transcription => render_transcription(app, t, cx),
         SettingsSection::Logging => render_logging(app, t, cx),
@@ -315,7 +179,7 @@ pub fn render_settings_page(
         SettingsSection::Performance => settings_extra::render_performance_settings(app, t, cx),
         SettingsSection::Storage => render_storage(app, t, cx),
         SettingsSection::HardwareDebug => render_hardware_debug(app, t, cx),
-    };
+    }};
 
     div()
         .size_full()
@@ -371,6 +235,7 @@ fn settings_nav_item(
         .when(active, |d| d.bg(t.bg_control))
         .when(!active, |d| d.hover(move |s| s.bg(rgba(0xffffff08))))
         .on_click(cx.listener(move |this, _, _, cx| {
+            this.settings_search_input.update(cx, |i,cx|i.set_value("",cx));
             this.navigate_to_settings_section(target, cx);
         }))
         .child(fluent_icon(
@@ -548,6 +413,7 @@ fn render_speech_asr(
     let m_start = safe_models_page * models_per_page;
     let m_end = (m_start + models_per_page).min(total_models);
 
+    let models_cols=app.columns.table("models",1,[(62.,48.),(0.,148.),(70.,48.),(76.,56.),(80.,60.),(105.,68.),(140.,122.)]);
     let mut model_rows = div().flex().flex_col();
     for item in &matches[m_start..m_end] {
         let spec = &item.spec;
@@ -601,7 +467,7 @@ fn render_speech_asr(
                 .child(
                     div()
                         .id(SharedString::from(format!("m-use-{mid_use}")))
-                        .w(px(62.0))
+                        .w(models_cols.width(0)).flex_shrink_0()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
@@ -610,15 +476,15 @@ fn render_speech_asr(
                                 p.model_id = mid_use.clone();
                                 if fixed_cpu {p.params.device=ComputeDevice::Cpu;}
                             }
+                            s.model_lang_page = 0;
+                            s.ensure_source_language();
                             s.save_all();
                             cx.notify();
                         }))
                         .child(fluent_checkbox(t, is_bound, "Use")),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                    models_cols.cell(1)
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -669,12 +535,12 @@ fn render_speech_asr(
                                 .into_any_element(),
                         }),
                 )
-                .child(div().w(px(70.0)).text_color(t.text_secondary).child(spec.quantization.label()))
-                .child(div().w(px(76.)).text_color(t.text_secondary).child(if spec.size_mb==0{"—".to_owned()}else{format!("{} MB",spec.size_mb)}))
-                .child(div().w(px(80.0)).text_color(t.text_secondary).child(vram_note))
+                .child(div().w(models_cols.width(2)).flex_shrink_0().text_color(t.text_secondary).child(spec.quantization.label()))
+                .child(div().w(models_cols.width(3)).flex_shrink_0().text_color(t.text_secondary).child(if spec.size_mb==0{"—".to_owned()}else{format!("{} MB",spec.size_mb)}))
+                .child(div().w(models_cols.width(4)).flex_shrink_0().text_color(t.text_secondary).child(vram_note))
                 .child(
                     div()
-                        .w(px(120.0))
+                        .w(models_cols.width(5)).flex_shrink_0()
                         .text_color(if item.state.is_ready() { t.success } else { t.text_muted })
                         .child(if let Some(p) = &dl {
                             format!("{:.0}%", p.fraction() * 100.0)
@@ -684,7 +550,7 @@ fn render_speech_asr(
                 )
                 .child(
                     div()
-                        .w(px(140.0))
+                        .w(models_cols.width(6)).flex_shrink_0()
                         .flex()
                         .justify_end()
                         .items_center()
@@ -868,7 +734,11 @@ fn render_speech_asr(
     }
 
     // Paginated Supported Languages table for selected ASR model
-    let bound_spec = models.iter().find(|m| m.spec.id == selected_prof.model_id).map(|m| m.spec.clone());
+    let bound_spec = if tab == AsrBackendTab::CloudOpenAi {
+        app.state.lock().registry.spec(&selected_prof.model_id).cloned()
+    } else {
+        models.iter().find(|m| m.spec.id == selected_prof.model_id && m.spec.kind == ModelKind::Asr).map(|m| m.spec.clone())
+    };
     let bound_label = bound_spec
         .as_ref()
         .map(|s| s.display_name.clone())
@@ -884,6 +754,20 @@ fn render_speech_asr(
             AsrBackendTab::CloudOpenAi => ModelRuntime::CloudOpenAi,
         };
         languages_for_asr_runtime(&rt, &lang_cache)
+    };
+    let refresh_source = bound_spec.as_ref().and_then(st_core::lang_cache::model_language_source);
+    let lang_count = model_langs.iter().filter(|l| l.code != "auto").count();
+    let refreshing_languages = app.state.lock().language_refresh;
+    let refresh_id = selected_prof.model_id.clone();
+    let language_info = if let Some(record) = bound_spec.as_ref().and_then(|spec| lang_cache.cached_model_languages(spec)) {
+        format!("Cached {} · {}", record.checked.with_timezone(&chrono::Local).format("%b %d, %H:%M"),
+            if record.source.contains("/api/models/") { "Model card" } else { "Model configuration" })
+    } else if lang_count == 0 {
+        "The model does not list individual language options.".to_string()
+    } else if refresh_source.is_none() {
+        "Bundled model specification · No online language list".to_string()
+    } else {
+        "Bundled model specification".to_string()
     };
     let lang_q = app.model_lang_search_input.read(cx).value().trim().to_lowercase();
     let filtered_langs: Vec<_> = model_langs
@@ -901,6 +785,7 @@ fn render_speech_asr(
     let l_start = safe_lang_page * langs_per_page;
     let l_end = (l_start + langs_per_page).min(total_langs);
 
+    let languages_cols=app.columns.table("languages",1,[(60.,45.),(0.,110.),(90.,60.)]);
     let mut lang_rows = div().flex().flex_col();
     for l in &filtered_langs[l_start..l_end] {
         lang_rows = lang_rows.child(
@@ -913,9 +798,9 @@ fn render_speech_asr(
                 .items_center()
                 .gap(px(10.0))
                 .text_xs()
-                .child(div().w(px(60.0)).text_color(t.accent).child(l.code.to_uppercase()))
-                .child(div().flex_1().text_color(t.text_primary).child(l.name.clone()))
-                .child(div().w(px(90.0)).text_color(t.success).child("Supported")),
+                .child(div().w(languages_cols.width(0)).flex_shrink_0().text_color(t.accent).child(l.code.to_uppercase()))
+                .child(languages_cols.cell(1).text_color(t.text_primary).child(l.name.clone()))
+                .child(div().w(languages_cols.width(2)).flex_shrink_0().text_color(t.text_secondary).child(if l.code == "auto" { "Automatic" } else { "Language" })),
         );
     }
 
@@ -925,7 +810,7 @@ fn render_speech_asr(
         .gap(px(12.0))
         .child(
             div().flex().items_center().justify_between()
-                .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Speech & ASR"))
+                .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("STT / ASR").locate(app,t,"recommendations"))
                 .child(fluent_btn(t,false).id("asr-recommendations").debug_selector(||"asr-recommendations".into())
                     .child(fluent_icon("cpu",15.,t.text_primary)).child("Model recommendations")
                     .on_click(cx.listener(|this,_,_,cx|{
@@ -942,7 +827,7 @@ fn render_speech_asr(
             "Active ASR Engine Profile",
             "Profiles appear in Live and Batch when their model and runtime are ready.",
             badge(t.bg_control, t.accent, active_asr_label),
-        ))
+        ).locate(app,t,"active-asr-engine-profile"))
         // Horizontal Provider Pivot Tabs (Image #11)
         .child(
             div()
@@ -981,7 +866,7 @@ fn render_speech_asr(
             let (title, best_for, source_note, docs): (&str, &str, &str, Vec<(&str, &str)>) = match tab {
                 AsrBackendTab::WhisperCpp => (
                     "whisper.cpp (Local · Free)",
-                    "Best for: Offline multilingual speech transcription (99 languages) on CPU or GPU (Vulkan / CUDA).",
+                    "Offline transcription on CPU or GPU. Language support depends on the checkpoint.",
                     "Uses a separate managed whisper-cli runtime pack in your Runtimes folder so the main app stays small, plus standard GGML .bin model files downloaded from HuggingFace into your Models folder.",
                     vec![
                         ("whisper.cpp GitHub", "https://github.com/ggml-org/whisper.cpp"),
@@ -1214,7 +1099,7 @@ fn render_speech_asr(
                 "asr-rt",
                 true,
                 cx,
-            ))
+            ).locate(app,t,"runtime"))
         })
         // Compute Device Segmented Toggle (Image #12: [ CPU | GPU ])
         .when(tab != AsrBackendTab::CloudOpenAi && !bound_spec.as_ref().is_some_and(|spec|matches!(spec.runtime,ModelRuntime::RustAsr(st_core::RustEngine::Qwen))), |d| {
@@ -1223,7 +1108,7 @@ fn render_speech_asr(
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Compute Device"))
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Compute Device").locate(app,t,"compute-device"))
                     .child(
                         div()
                             .flex()
@@ -1332,6 +1217,7 @@ fn render_speech_asr(
                                                             let mut s = st_cb.lock();
                                                             s.settings_selected_asr_profile_id = pid.clone();
                                                             let _ = s.profiles.set_active_asr(&pid);
+                                                            s.ensure_source_language();
                                                             s.save_all();
                                                         }),
                                                     },
@@ -1400,6 +1286,7 @@ fn render_speech_asr(
                                         if let Ok(copy) = s.profiles.duplicate_asr_profile(&sel_id_dup) {
                                             s.settings_selected_asr_profile_id = copy.id.clone();
                                             let _ = s.profiles.set_active_asr(&copy.id);
+                                            s.ensure_source_language();
                                             s.save_all();
                                         }
                                     }
@@ -1446,7 +1333,7 @@ fn render_speech_asr(
                 // Profile Editable Fields
                 .child(form_row(t, "Profile name:", app.asr_prof_name_input.clone()))
                 .when(tab == AsrBackendTab::CloudOpenAi, |d| {
-                    d.child(form_row(t, "Base URL:", app.asr_prof_url_input.clone()))
+                    d.child(form_row(t, "Base URL:", app.asr_prof_url_input.clone()).locate(app,t,"cloud-endpoint"))
                         .child(form_row(t, "API Key:", app.asr_prof_key_input.clone()))
                         .child(form_row(t, "Remote Model:", app.asr_prof_remote_model_input.clone()))
                 })
@@ -1457,7 +1344,7 @@ fn render_speech_asr(
                         .flex_col()
                         .gap(px(6.0))
                         .child(
-                            div()
+                            div().locate(app,t,"speech-controls")
                                 .text_size(px(11.0))
                                 .text_color(t.text_muted)
                                 .child("Profile defaults (saved per profile · can be overridden temporarily from the main window for the current session):"),
@@ -1518,7 +1405,7 @@ fn render_speech_asr(
                         .items_center()
                         .justify_between()
                         .when(tab.engine().is_none(), |row|row.child(
-                            div()
+                            div().locate(app,t,"beam-size")
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
@@ -1572,7 +1459,7 @@ fn render_speech_asr(
                                             }),
                                         )
                                 })
-                                .child(div().text_xs().text_color(t.text_secondary).child("CPU threads:"))
+                                .child(div().text_xs().text_color(t.text_secondary).child("CPU threads:").locate(app,t,"cpu-threads"))
                                 .child({
                                     let cur_thr = selected_prof.params.cpu_threads;
                                     let thr_opts: Vec<DropdownOption> = [0u32, 2, 4, 6, 8, 12, 16]
@@ -1713,7 +1600,7 @@ fn render_speech_asr(
             let pp_id_sil = sel_pp_id.clone();
             let pp_id_max = sel_pp_id.clone();
 
-            group_box(t)
+            group_box(t).locate(app,t,"preprocessing")
                 .flex()
                 .flex_col()
                 .gap(px(9.0))
@@ -2090,7 +1977,7 @@ fn render_speech_asr(
                     )
                 })
                 .collect();
-            group_box(t)
+            group_box(t).locate(app,t,"speaker-diarization")
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -2301,7 +2188,7 @@ fn render_speech_asr(
                         .text_color(t.text_muted)
                         .child(format!("Location: {}", models_dir.display())),
                 )
-                .child(div().flex().items_center().gap(px(8.0))
+                .child(div().locate(app,t,"model-list").flex().items_center().gap(px(8.0))
                     .id("asr-search-row").anchor_scroll(Some(app.model_list_anchor.clone()))
                     .child(div().flex_1().min_w(px(0.)).child(app.model_search_input.clone()))
                     .child(div().text_xs().text_color(t.text_muted).child(if refreshing {"Checking catalog…".into()}else{catalog_label}))
@@ -2330,13 +2217,7 @@ fn render_speech_asr(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .child(div().w(px(62.0)).child("Active"))
-                                .child(div().flex_1().child("Model"))
-                                .child(div().w(px(70.0)).child("Quant"))
-                                .child(div().w(px(76.)).child("Download"))
-                                .child(div().w(px(80.0)).child("VRAM est."))
-                                .child(div().w(px(130.0)).child("Status"))
-                                .child(div().w(px(100.0)).child("Action")),
+                                .children(models_cols.header(t,cx,["Active".into(), "Model".into(), "Quant".into(), "Download".into(), "VRAM est.".into(), "Status".into(), "Action".into()])),
                         )
                         .when(total_models == 0, |d| d.child(div().p_3().text_xs().text_color(t.text_secondary).child("No models match your search.")))
                         .child(model_rows)
@@ -2370,7 +2251,7 @@ fn render_speech_asr(
         })
         // Paginated Model Supported Languages table
         .child(
-            group_box(t)
+            group_box(t).locate(app,t,"languages")
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -2386,11 +2267,29 @@ fn render_speech_asr(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
                                 .child(format!(
-                                    "Supported Languages ({} for {bound_label})",
-                                    model_langs.len(),
+                                    "Languages · {bound_label} ({lang_count})",
                                 )),
                         )
                         .child(div().w(px(220.0)).child(app.model_lang_search_input.clone())),
+                )
+                .child(
+                    div().flex().items_center().gap_2()
+                        .child(div().flex_1().text_xs().text_color(t.text_secondary).child(language_info))
+                        .when_some(refresh_source, |row, url| {
+                            row.child(fluent_btn(t, false).id("model-language-source")
+                                .child("Source")
+                                .on_click(move |_, _, _| { let _ = open::that(&url); }))
+                            .child(guarded_btn(t, "model-language-refresh", false,
+                                ActionGuard::check(!refreshing_languages,
+                                    "Read language support from this checkpoint’s metadata",
+                                    "Language refresh in progress"),
+                                cx.listener(move |this, _, _, cx| {
+                                    crate::model_languages::refresh(this, Some(refresh_id.clone()), false);
+                                    cx.notify();
+                                }))
+                                .child(fluent_icon("refresh", 12.0, t.text_primary))
+                                .child(if refreshing_languages { "Checking…" } else { "Refresh languages" }))
+                        }),
                 )
                 .child(
                     div()
@@ -2411,9 +2310,7 @@ fn render_speech_asr(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .child(div().w(px(60.0)).child("Code"))
-                                .child(div().flex_1().child("Language"))
-                                .child(div().w(px(90.0)).child("Status")),
+                                .children(languages_cols.header(t,cx,["Code".into(), "Language".into(), "Type".into()])),
                         )
                         .child(lang_rows)
                         .child(fluent_pagination_bar(
@@ -2571,6 +2468,7 @@ fn render_translation(
             let w_start = safe_wp * web_per_page;
             let w_end = (w_start + web_per_page).min(total_web);
 
+            let translators_cols=app.columns.table("translators",0,[(0.,155.),(90.,56.),(90.,70.),(140.,130.)]);
             let mut web_rows = div().flex().flex_col();
             for prov in &FREE_WEB_PROVIDERS[w_start..w_end] {
                 let pid = format!("web:{}", prov.id);
@@ -2594,12 +2492,12 @@ fn render_translation(
                         .items_center()
                         .gap(px(10.0))
                         .text_xs()
-                        .child(div().flex_1().text_color(t.text_primary).child(disp))
-                        .child(div().w(px(90.0)).text_color(t.text_secondary).child(prov.region))
-                        .child(div().w(px(90.0)).text_color(t.text_muted).child(format!("{lang_cnt} langs")))
+                        .child(translators_cols.cell(0).text_color(t.text_primary).child(disp))
+                        .child(div().w(translators_cols.width(1)).flex_shrink_0().text_color(t.text_secondary).child(prov.region))
+                        .child(div().w(translators_cols.width(2)).flex_shrink_0().text_color(t.text_muted).child(format!("{lang_cnt} langs")))
                         .child(
                             div()
-                                .w(px(140.0))
+                                .w(translators_cols.width(3)).flex_shrink_0()
                                 .flex()
                                 .justify_end()
                                 .gap(px(6.0))
@@ -2682,11 +2580,7 @@ fn render_translation(
                                             .h(px(24.0))
                                             .px(px(8.0))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.refresh_dynamic_languages_cache();
-                                                this.state.lock().set_notice(
-                                                    InfoSeverity::Info,
-                                                    "Refreshing dynamic language lists in background...",
-                                                );
+                                                crate::model_languages::refresh(this, None, true);
                                                 cx.notify();
                                             }))
                                             .child(fluent_icon("refresh", 11.0, t.text_primary))
@@ -2757,7 +2651,7 @@ fn render_translation(
                             );
                         }),
                     ),
-            ))
+            ).locate(app,t,"request-timeout"))
             .child(setting_card(
                 t,
                 "history",
@@ -2803,7 +2697,7 @@ fn render_translation(
                             );
                         }),
                     ),
-            ))
+            ).locate(app,t,"rate-limit-delay-sleep-seconds"))
             .child(setting_card(
                 t,
                 "translate",
@@ -2844,7 +2738,7 @@ fn render_translation(
                             );
                         }),
                     ),
-            ))
+            ).locate(app,t,"max-query-chunk-length"))
             .child(setting_card(
                 t,
                 "refresh",
@@ -2894,7 +2788,7 @@ fn render_translation(
                             );
                         }),
                     ),
-            ))
+            ).locate(app,t,"session-refresh-policy"))
             .child(setting_card(
                 t,
                 "globe",
@@ -2910,7 +2804,7 @@ fn render_translation(
                         cx.notify();
                     }))
                     .child(fluent_switch(t, free_fallback_on)),
-            ))
+            ).locate(app,t,"automatic-fallback-chain"))
             .child(setting_card(
                 t,
                 "zap",
@@ -2956,7 +2850,7 @@ fn render_translation(
                             }))
                             .child(fluent_checkbox(t, web_params.if_ignore_limit_of_length, "No truncate")),
                     ),
-            ))
+            ).locate(app,t,"pre-acceleration-edge-handling"))
             // Clean Paginated Table of all 39 Built-in Web Translators
             .child(
                 group_box(t)
@@ -2985,7 +2879,7 @@ fn render_translation(
                                     .id("web-refresh-langs")
                                     .h(px(26.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_dynamic_languages_cache();
+                                        crate::model_languages::refresh(this, None, true);
                                         cx.notify();
                                     }))
                                     .child(fluent_icon("refresh", 12.0, t.text_primary))
@@ -3004,10 +2898,7 @@ fn render_translation(
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text_secondary)
-                            .child(div().flex_1().child("Engine"))
-                            .child(div().w(px(90.0)).child("Region"))
-                            .child(div().w(px(90.0)).child("Languages"))
-                            .child(div().w(px(140.0)).child("Action")),
+                            .children(translators_cols.header(t,cx,["Engine".into(), "Region".into(), "Languages".into(), "Action".into()])),
                     )
                     .child(web_rows)
                     .child(fluent_pagination_bar(
@@ -3180,7 +3071,7 @@ fn render_translation(
                             })
                             .child("Open folder"),
                     ),
-            ))
+            ).locate(app,t,"local-nmt-model"))
             .child(setting_card(
                 t,
                 "sliders",
@@ -3263,7 +3154,7 @@ fn render_translation(
                                 }),
                             ),
                     ),
-            ))
+            ).locate(app,t,"decoding-parameters"))
         })
         // ---- API PROVIDERS ONLY (LibreTranslate, OpenRouter, OpenAI-Compatible, DeepL) ----
         .when(
@@ -3502,7 +3393,7 @@ fn render_translation(
                             matches!(tab, TranslatorTab::OpenRouter | TranslatorTab::OpenAiCompatible),
                             |d| {
                                 d.child(form_row(t, "Model:", app.tl_prof_model_input.clone()))
-                                    .child(form_row_top(t, "System prompt:", app.tl_prof_prompt_input.clone()))
+                                    .child(form_row_top(t, "System prompt:", app.tl_prof_prompt_input.clone()).locate(app,t,if tab == TranslatorTab::OpenRouter {"openrouter-prompt"}else{"openai-prompt"}))
                             },
                         )
                         .child(
@@ -3649,32 +3540,37 @@ fn tl_tab_btn(
     pivot_tab(t, target.label(), current == target)
         .id(SharedString::from(format!("tltab-{target:?}")))
         .on_click(cx.listener(move |this, _, _, cx| {
-            let anim_cfg = {
-                let mut s = this.state.lock();
-                s.settings_tl_tab = target;
-                s.open_dropdown = None;
-                if let Some(first) = s
-                    .profiles
-                    .translator_profiles
-                    .iter()
-                    .find(|p| p.tab == target)
-                    .map(|p| p.id.clone())
-                {
-                    s.settings_selected_tl_profile_id = first.clone();
-                    s.tl_test_engine = first;
-                } else if target == TranslatorTab::WebTranslators {
-                    if s.profiles.active_translator_profile_id.starts_with("web:") {
-                        s.tl_test_engine = s.profiles.active_translator_profile_id.clone();
-                    } else {
-                        s.tl_test_engine = "web:google".into();
-                    }
-                }
-                s.config.animations.clone()
-            };
-            this.animator.trigger_tab_switch(&anim_cfg);
-            this.load_selected_settings_profiles_into_inputs(cx);
-            cx.notify();
+            switch_translation_tab(this, target, cx);
         }))
+}
+
+pub(super) fn switch_translation_tab(this:&mut SpeechTranslateApp,target:TranslatorTab,cx:&mut Context<SpeechTranslateApp>){
+    let anim_cfg = {
+        let mut s = this.state.lock();
+        s.settings_tl_tab = target;
+        s.open_dropdown = None;
+        if let Some(first) = s
+            .profiles
+            .translator_profiles
+            .iter()
+            .find(|p| p.tab == target)
+            .map(|p| p.id.clone())
+        {
+            s.settings_selected_tl_profile_id = first.clone();
+            s.tl_test_engine = first;
+        } else if target == TranslatorTab::WebTranslators {
+            if s.profiles.active_translator_profile_id.starts_with("web:") {
+                s.tl_test_engine = s.profiles.active_translator_profile_id.clone();
+            } else {
+                s.tl_test_engine = "web:google".into();
+            }
+        }
+        s.config.animations.clone()
+    };
+    this.animator.trigger_tab_switch(&anim_cfg);
+    this.load_selected_settings_profiles_into_inputs(cx);
+    cx.notify();
+
 }
 
 // ---------------------------------------------------------------------------
@@ -3979,7 +3875,7 @@ fn render_storage(
                         .items_center()
                         .justify_between()
                         .child(
-                            div()
+                            div().locate(app,t,"storage-cache")
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
@@ -4108,6 +4004,7 @@ fn render_hardware_debug(
     let start = safe_page * per_page;
     let end = (start + per_page).min(total_devs);
 
+    let devices_cols=app.columns.table("devices",1,[(30.,20.),(0.,150.),(120.,60.),(80.,55.),(60.,30.),(60.,40.)]);
     let mut dev_rows = div().flex().flex_col();
     for (offset, d) in devs[start..end].iter().enumerate() {
         let i = start + offset;
@@ -4119,24 +4016,24 @@ fn render_hardware_debug(
                 .border_color(t.border_subtle)
                 .flex()
                 .text_xs()
-                .child(div().w(px(30.0)).text_color(t.text_muted).child(format!("{}", i + 1)))
-                .child(div().flex_1().text_color(t.text_primary).child(d.name.clone()))
-                .child(div().w(px(120.0)).text_color(t.accent).child(format!("{:?}", d.kind)))
+                .child(div().w(devices_cols.width(0)).flex_shrink_0().text_color(t.text_muted).child(format!("{}", i + 1)))
+                .child(devices_cols.cell(1).text_color(t.text_primary).child(d.name.clone()))
+                .child(div().w(devices_cols.width(2)).flex_shrink_0().text_color(t.accent).child(format!("{:?}", d.kind)))
                 .child(
                     div()
-                        .w(px(80.0))
+                        .w(devices_cols.width(3)).flex_shrink_0()
                         .text_color(t.text_secondary)
                         .child(d.sample_rate.map(|r| format!("{r} Hz")).unwrap_or_else(|| "—".into())),
                 )
                 .child(
                     div()
-                        .w(px(60.0))
+                        .w(devices_cols.width(4)).flex_shrink_0()
                         .text_color(t.text_secondary)
                         .child(d.channels.map(|c| format!("{c} ch")).unwrap_or_else(|| "—".into())),
                 )
                 .child(
                     div()
-                        .w(px(60.0))
+                        .w(devices_cols.width(5)).flex_shrink_0()
                         .text_color(if d.is_default { t.success } else { t.text_muted })
                         .child(if d.is_default { "Yes" } else { "No" }),
                 ),
@@ -4184,7 +4081,7 @@ fn render_hardware_debug(
                 ),
         )
         .child(
-            group_box(t)
+            group_box(t).locate(app,t,"audio-hardware")
                 .p(px(0.0))
                 .overflow_hidden()
                 .flex()
@@ -4200,12 +4097,7 @@ fn render_hardware_debug(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .child(div().w(px(30.0)).child("#"))
-                        .child(div().flex_1().child("Connected Audio Device"))
-                        .child(div().w(px(120.0)).child("Mode"))
-                        .child(div().w(px(80.0)).child("Rate"))
-                        .child(div().w(px(60.0)).child("Ch"))
-                        .child(div().w(px(60.0)).child("Default")),
+                        .children(devices_cols.header(t,cx,["#".into(), "Connected Audio Device".into(), "Mode".into(), "Rate".into(), "Ch".into(), "Default".into()])),
                 )
                 .child(dev_rows)
                 .child(fluent_pagination_bar(
@@ -4282,7 +4174,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 }),
             )
             .child("Change Folder..."),
-        ))
+        ).locate(app,t,"app-base-data-directory"))
         .child(setting_card(
             t,
             "globe",
@@ -4297,7 +4189,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.show_language_flags)),
-        ))
+        ).locate(app,t,"show-language-flags"))
         .child(setting_card(
             t,
             "translate",
@@ -4312,7 +4204,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.show_language_codes)),
-        ))
+        ).locate(app,t,"show-language-codes"))
         .child(setting_card(
             t,
             "layout",
@@ -4327,7 +4219,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.remember_window_size)),
-        ))
+        ).locate(app,t,"remember-previous-window-size-state"))
         .child(setting_card(
             t,
             "overlay",
@@ -4450,7 +4342,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         }))
                         .child("H+"),
                 ),
-        ))
+        ).locate(app,t,"initial-window-size"))
         .child(setting_card(
             t,
             "overlay",
@@ -4465,7 +4357,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.close_to_tray)),
-        ))
+        ).locate(app,t,"close-to-system-tray"))
         .child(setting_card(
             t,
             "info",
@@ -4480,7 +4372,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.notify_on_minimize_to_tray)),
-        ))
+        ).locate(app,t,"notify-when-minimized-to-tray"))
         .child(setting_card(
             t,
             "sparkles",
@@ -4492,7 +4384,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     crate::general_modals::OnboardingWindow::open(this.state.clone(), cx);
                 }))
                 .child("Redo onboarding..."),
-        ))
+        ).locate(app,t,"setup-onboarding"))
         .child(setting_card(
             t,
             "terminal",
@@ -4504,7 +4396,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     crate::general_modals::ChangelogWindow::open(this.state.clone(), cx);
                 }))
                 .child("View Changelog..."),
-        ))
+        ).locate(app,t,"release-notes-changelog"))
         .child(setting_card(
             t,
             "download",
@@ -4519,7 +4411,7 @@ fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.check_updates_on_start)),
-        ))
+        ).locate(app,t,"check-for-updates-on-launch"))
 }
 
 fn render_transcription(
@@ -4552,7 +4444,7 @@ fn render_transcription(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.confirm_transcription)),
-        ))
+        ).locate(app,t,"confirm-before-transcription"))
         .child(setting_card(
             t,
             "waveform",
@@ -4622,7 +4514,7 @@ fn render_transcription(
                         }))
                         .child(fluent_switch(t, cfg.true_live_streaming)),
                 ),
-        ))
+        ).locate(app,t,"live-output"))
         .child(setting_card(
             t,
             "list",
@@ -4681,7 +4573,7 @@ fn render_transcription(
                     );
                 }),
             ),
-        ))
+        ).locate(app,t,"max-utterances-shown-in-main-window"))
         .child(setting_card(
             t,
             "gauge",
@@ -4697,7 +4589,7 @@ fn render_transcription(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.auto_pip_quick_control)),
-        ))
+        ).locate(app,t,"auto-show-quick-control-pip"))
         .child(setting_card(
             t,
             "shield",
@@ -4731,7 +4623,7 @@ fn render_transcription(
                         }))
                         .child(fluent_switch(t, cfg.enable_hallucination_filter)),
                 ),
-        ))
+        ).locate(app,t,"transcription-filters"))
         // ---- Text Processing (Speech & Subtitle Cleanup) ----
         .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Text Processing"))
         .child(setting_card(
@@ -4749,7 +4641,7 @@ fn render_transcription(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.text_processing.enable_newline_replacement)),
-        ))
+        ).locate(app,t,"enable-newline-replacement"))
         .child(setting_card(
             t,
             "edit",
@@ -4774,7 +4666,7 @@ fn render_transcription(
                         }))
                         .child("Apply"),
                 ),
-        ))
+        ).locate(app,t,"replace-newlines-with"))
         .child(setting_card(
             t,
             "sliders",
@@ -4791,7 +4683,7 @@ fn render_transcription(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.text_processing.collapse_whitespace)),
-        ))
+        ).locate(app,t,"collapse-repeated-whitespace-normalize-punctuation"))
         .child(setting_card(
             t,
             "shield",
@@ -4807,7 +4699,7 @@ fn render_transcription(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.text_processing.strip_bracket_tags)),
-        ))
+        ).locate(app,t,"strip-non-speech-bracket-tags"))
         .child(setting_card(
             t,
             "word-align",
@@ -4823,7 +4715,7 @@ fn render_transcription(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.text_processing.auto_capitalize)),
-        ))
+        ).locate(app,t,"auto-capitalize-sentence-start"))
 }
 
 fn render_logging(
@@ -4854,7 +4746,7 @@ fn render_logging(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.logging.write_to_disk)),
-        ))
+        ).locate(app,t,"write-log-file-to-disk"))
         .child(setting_card(
             t,
             "folder",
@@ -4912,7 +4804,7 @@ fn render_logging(
                         }))
                         .child("Reset"),
                 ),
-        ))
+        ).locate(app,t,"log-directory"))
         .child(setting_card(
             t,
             "shield",
@@ -4927,7 +4819,7 @@ fn render_logging(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.logging.suppress_third_party)),
-        ))
+        ).locate(app,t,"suppress-third-party-loggers"))
         .child(setting_card(
             t,
             "sliders",
@@ -4966,7 +4858,7 @@ fn render_logging(
                         );
                     }),
                 ),
-        ))
+        ).locate(app,t,"log-level"))
         .child(setting_card(
             t,
             "history",
@@ -5012,7 +4904,7 @@ fn render_logging(
                         }))
                         .child("+"),
                 ),
-        ))
+        ).locate(app,t,"log-rotation-days"))
 }
 
 fn render_startup(
@@ -5029,14 +4921,19 @@ fn render_startup(
         .flex_col()
         .gap(px(8.0))
         .child(div().text_lg().font_weight(FontWeight::BOLD).child("Startup & permissions"))
-        // ---- Administrator Mode ----
+        .when(cfg!(windows), |d| d
         .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("Administrator mode"))
         .child({
-            let is_admin = crate::platform::is_running_as_admin();
+            let elevation = crate::platform::windows_elevation();
+            let is_admin = elevation == Some(true);
             setting_card(
                 t,
                 "shield",
-                "Running as administrator",
+                match elevation {
+                    Some(true) => "Running as administrator",
+                    Some(false) => "Running as a standard user",
+                    None => "Could not check process privileges",
+                },
                 if is_admin {
                     "Elevated session active — global shortcuts also work over elevated apps."
                 } else {
@@ -5056,14 +4953,15 @@ fn render_startup(
                         },
                     ),
                     cx.listener(|this, _, _, _| {
-                        match crate::platform::restart_as_admin() {
-                            Ok(_) => {
-                                let _ = this.state.lock().ui_tx.send(crate::state::UiEvent::QuitApp);
+                        let state = this.state.clone();
+                        std::thread::spawn(move || {
+                            let result = crate::platform::restart_as_admin();
+                            let mut s = state.lock();
+                            match result {
+                                Ok(()) => { let _ = s.ui_tx.send(crate::state::UiEvent::QuitApp); }
+                                Err(e) => { s.set_notice(InfoSeverity::Warning, e); s.notify_ui(); }
                             }
-                            Err(e) => {
-                                this.state.lock().set_notice(InfoSeverity::Warning, e);
-                            }
-                        }
+                        });
                     }),
                 )
                 .child(if is_admin {
@@ -5071,7 +4969,7 @@ fn render_startup(
                 } else {
                     "Restart as administrator"
                 }),
-            )
+            ).locate(app,t,"administrator-mode")
         })
         .child(setting_card(
             t,
@@ -5087,7 +4985,7 @@ fn render_startup(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.admin.always_request_admin)),
-        ))
+        ).locate(app,t,"always-request-administrator-mode"))
         .child(setting_card(
             t,
             "help",
@@ -5102,8 +5000,12 @@ fn render_startup(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.admin.warn_elevated_app)),
-        ))
-        // ---- System Integration ----
+        ).locate(app,t,"warn-when-an-elevated-app-is-active"))
+        )
+        .when(cfg!(target_os = "macos"), |d| d.child(div().text_sm().child(
+            "Manage Speech Translate in System Settings → General → Login Items."
+        )))
+        .when(cfg!(any(windows, target_os = "linux")), |d| d
         .child(div().pt(px(8.0)).text_sm().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("System Integration"))
         .child(setting_card(
             t,
@@ -5129,7 +5031,7 @@ fn render_startup(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.system_integration.run_at_startup)),
-        ))
+        ).locate(app,t,"run-at-system-startup"))
         .child(setting_card(
             t,
             "download",
@@ -5154,8 +5056,9 @@ fn render_startup(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.system_integration.start_in_background)),
-        ))
-        .child(setting_card(
+        ).locate(app,t,"start-in-background"))
+        )
+        .when(cfg!(windows), |d| d.child(setting_card(
             t,
             "shield",
             "Run as administrator at system startup",
@@ -5170,7 +5073,7 @@ fn render_startup(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.system_integration.run_admin_at_startup)),
-        ))
+        ).locate(app,t,"run-as-administrator-at-system-startup")))
 }
 
 fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
@@ -5228,7 +5131,7 @@ fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Cont
                         );
                     }),
                 ),
-        ))
+        ).locate(app,t,"theme-mode"))
         .child(setting_card(
             t,
             "edit",
@@ -5268,8 +5171,8 @@ fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Cont
                         cx,
                     );
                 })),
-        ))
-        .child(setting_card(
+        ).locate(app,t,"interface-font"))
+        .when(cfg!(windows), |d| d.child(setting_card(
             t,
             "overlay",
             "Windows 11 Mica Backdrop",
@@ -5283,7 +5186,7 @@ fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Cont
                     cx.notify();
                 }))
                 .child(fluent_switch(t, cfg.enable_mica_backdrop)),
-        ))
+        ).locate(app,t,"windows-11-mica-backdrop")))
 }
 
 fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
@@ -5314,7 +5217,7 @@ fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Conte
                         s.mark_save_dirty();
                     }
                     cx.notify();
-                }))).child(fluent_switch(t,merge))))
+                }))).child(fluent_switch(t,merge))).locate(app,t,"merge-inputs-in-both-mode"))
 
         .child(setting_card(
             t,
@@ -5333,7 +5236,7 @@ fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Conte
                     cx.notify();
                 }))
                 .child(fluent_switch(t, vad.enabled)),
-        ))
+        ).locate(app,t,"strict-512-sample-framed-vad-gate"))
 }
 
 fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
@@ -5387,9 +5290,16 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         "Desktop"
     };
 
+    let defaults = st_core::HotkeyTaskEntry::default_entries();
+    let hotkeys_cols=app.columns.table("hotkeys",2,[(28.,24.),(200.,140.),(0.,110.),(100.,65.),(222.,195.),(88.,78.),(26.,26.)]);
     let mut rows = div().flex().flex_col();
     for (rel_idx, entry) in entries[start_i..end_i].iter().enumerate() {
         let abs_idx = start_i + rel_idx;
+        let original = defaults.iter()
+            .find(|d| d.id == entry.id && d.task_id == entry.task_id)
+            .map(|d| d.hotkey.clone()).unwrap_or_default();
+        let changed = !original.is_empty() && entry.hotkey != original;
+        let reset_id = entry.id.clone();
         let is_selected = selected_id.as_deref() == Some(entry.id.as_str());
         let is_recording = recording_id.as_deref() == Some(entry.id.as_str());
         let (resolved_lbl, resolved_ico) =
@@ -5466,7 +5376,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 // On checkbox
                 .child(
                     div()
-                        .w(px(28.0))
+                        .w(hotkeys_cols.width(0)).flex_shrink_0()
                         .flex_shrink_0()
                         .flex()
                         .justify_center()
@@ -5493,7 +5403,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 // Task icon + ComboBox + Edit pencil (strictly clipped so long labels never overlap Action)
                 .child(
                     div()
-                        .w(px(220.0))
+                        .w(hotkeys_cols.width(1)).flex_shrink_0()
                         .flex_shrink_0()
                         .overflow_hidden()
                         .flex()
@@ -5571,9 +5481,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 )
                 // Action summary
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(130.0))
+                    hotkeys_cols.cell(2)
                         .overflow_hidden()
                         .text_xs()
                         .text_color(t.text_primary)
@@ -5584,7 +5492,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 .child(
                     div()
                         .id(SharedString::from(format!("hk-ipc-{abs_idx}")))
-                        .w(px(112.0))
+                        .w(hotkeys_cols.width(3)).flex_shrink_0()
                         .flex_shrink_0()
                         .h(px(28.0))
                         .px(px(8.0))
@@ -5622,7 +5530,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                 // Hotkey box + Record + Clear
                 .child(
                     div()
-                        .w(px(184.0))
+                        .w(hotkeys_cols.width(4)).flex_shrink_0()
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -5705,12 +5613,34 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                     cx.notify();
                                 }))
                                 .child(fluent_icon("clear", 12.0, t.text_secondary)),
-                        ),
+                        )
+                        .when(changed, |d| d.child(
+                            guarded_icon_btn(t, SharedString::from(format!("hk-restore-{abs_idx}")), "refresh", false,
+                                ActionGuard::ready(format!("Restore default shortcut ({original})")),
+                                cx.listener(move |this, _, _, cx| {
+                                    let key = original.clone();
+                                    let id = reset_id.clone();
+                                    let mut s = this.state.lock();
+                                    s.recording_hotkey_id = None;
+                                    s.request_confirm(
+                                        "Restore default shortcut?",
+                                        format!("Set this shortcut to {key}? Other shortcuts and task settings will stay unchanged."),
+                                        "Restore", false, move |s| {
+                                            if let Some(row) = s.config.shortcuts.entries.iter_mut().find(|r| r.id == id) {
+                                                row.hotkey.clone_from(&key);
+                                                s.save_all();
+                                            }
+                                        });
+                                    drop(s);
+                                    cx.notify();
+                                })
+                            ).w(px(26.)).h(px(28.))
+                        )),
                 )
                 // Delay (ms) stepper
                 .child(
                     div()
-                        .w(px(88.0))
+                        .w(hotkeys_cols.width(5)).flex_shrink_0()
                         .flex_shrink_0()
                         .h(px(28.0))
                         .px(px(6.0))
@@ -5842,7 +5772,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                             cx.notify();
                         }),
                     )
-                    .w(px(26.0))
+                    .w(hotkeys_cols.width(6)).flex_shrink_0()
                     .h(px(26.0)),
                 ),
         );
@@ -5883,7 +5813,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                 ),
                         )
                         .child(
-                            div()
+                            div().locate(app,t,"keyboard-shortcuts")
                                 .text_xs()
                                 .text_color(t.text_secondary)
                                 .child("System-wide shortcuts work in the background — even when Speech Translate is minimized or behind other apps. Enable any shortcut below to trigger capture, overlay, or custom tasks from anywhere. You can also trigger tasks from scripts or launchers with `stctl --action <name>`."),
@@ -6177,6 +6107,8 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                         "Reset Hotkeys",
                                         true,
                                         |s| {
+                                            s.recording_hotkey_id = None;
+                                            s.hotkeys_page = 0;
                                             s.config.shortcuts.entries =
                                                 st_core::HotkeyTaskEntry::default_entries();
                                             s.selected_hotkey_id = s
@@ -6195,7 +6127,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                                     cx.notify();
                                 }))
                                 .child(fluent_icon("refresh", 12.0, t.text_primary))
-                                .child("Reset"),
+                                .child("Reset all"),
                         ),
                 ),
         )
@@ -6221,13 +6153,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .child(div().w(px(28.0)).flex_shrink_0().text_center().child("On"))
-                        .child(div().w(px(220.0)).flex_shrink_0().text_center().child("Task"))
-                        .child(div().flex_1().min_w(px(130.0)).text_center().child("Action"))
-                        .child(div().w(px(112.0)).flex_shrink_0().text_center().child("IPC Name"))
-                        .child(div().w(px(184.0)).flex_shrink_0().text_center().child("Hotkey"))
-                        .child(div().w(px(88.0)).flex_shrink_0().text_center().child("Delay (ms)"))
-                        .child(div().w(px(26.0)).flex_shrink_0()),
+                        .children(hotkeys_cols.header(t,cx,["On".into(), "Task".into(), "Action".into(), "IPC Name".into(), "Hotkey".into(), "Delay (ms)".into(), "".into()])),
                 )
                 .child(rows)
                 .when(total_entries > per_page, |d| {
@@ -6588,7 +6514,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                     cx.notify();
                 }))
                 .child(fluent_switch(t, ov.always_on_top)),
-        ))
+        ).locate(app,t,"always-on-top-pinned-frameless"))
         .child(setting_card(
             t,
             "overlay",
@@ -6605,7 +6531,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                     cx.notify();
                 }))
                 .child(fluent_switch(t, ov.show_controls_on_hover)),
-        ))
+        ).locate(app,t,"show-floating-toolbar-on-hover"))
         .child(setting_card(
             t,
             "click-through",
@@ -6622,7 +6548,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                     cx.notify();
                 }))
                 .child(fluent_switch(t, ov.click_through)),
-        ))
+        ).locate(app,t,"click-through-overlay"))
         .child(setting_card(
             t,
             "lock",
@@ -6639,7 +6565,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                     cx.notify();
                 }))
                 .child(fluent_switch(t, ov.lock_position)),
-        ))
+        ).locate(app,t,"lock-position-size"))
         // Per-Mode Geometry, Opacity, Typography & Colors
         .child(
             group_box(t)
@@ -6654,7 +6580,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .child(format!("Appearance & Typography ({})", style_key.label())),
                 )
                 .child(
-                    div()
+                    div().locate(app,t,"idle-opacity")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -6675,7 +6601,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", ov.opacity * 100.0))),
                 )
                 .child(
-                    div()
+                    div().locate(app,t,"border-opacity")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -6696,7 +6622,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", ov.border_opacity * 100.0))),
                 )
                 .child(
-                    div()
+                    div().locate(app,t,"font-size")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -6724,9 +6650,9 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                             s.mark_save_dirty();
                         }
                         cx.notify();
-                    })))
+                    })).locate(app,t,"overlay-word-limit"))
                 .child(
-                    div()
+                    div().locate(app,t,"visible-lines")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -6918,7 +6844,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                                 .flex_col()
                                 .gap(px(2.0))
                                 .child(
-                                    div()
+                                    div().locate(app,t,"youtube")
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text_primary)
@@ -6946,7 +6872,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         ),
                 )
                 .child(
-                    div()
+                    div().locate(app,t,"pill-opacity")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -6968,7 +6894,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.0}%", ov.subtitle_pill_opacity * 100.0))),
                 )
                 .child(
-                    div()
+                    div().locate(app,t,"pill-scale")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -7048,7 +6974,7 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
                         ),
                 )
                 .child(
-                    div()
+                    div().locate(app,t,"pill-color")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -7328,7 +7254,7 @@ fn render_ipc(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<Spe
                         }))
                         .child(fluent_switch(t, ipc.enabled)),
                 ),
-        ))
+        ).locate(app,t,"local-ipc-server-stctl-cli"))
         .child(setting_card(
             t,
             "overlay",
@@ -7368,7 +7294,7 @@ fn render_ipc(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<Spe
                         }))
                         .child(fluent_switch(t, ipc.enable_obs_http_bridge)),
                 ),
-        ))
+        ).locate(app,t,"obs-browser-source-sse-caption-bridge"))
         // Live Counters
         .child(
             div()

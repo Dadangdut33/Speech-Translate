@@ -145,14 +145,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
-        engine: [st-qwen3-asr, st-candle-whisper, st-kyutai]
+        engine: [st-qwen3-asr, st-candle-whisper, st-candle-voxtral, st-kyutai]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'

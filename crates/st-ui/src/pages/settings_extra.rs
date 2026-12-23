@@ -1,3 +1,4 @@
+use super::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -86,14 +87,14 @@ pub fn render_animations_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, anim.enabled)),
-        ))
+        ).locate(app,t,"enable-ui-animations"))
         .child(setting_card(
             t,
             "gauge",
             "Motion Speed Preset",
             "Adjust transition curve duration across the entire desktop workspace.",
             preset_pills,
-        ))
+        ).locate(app,t,"motion-speed-preset"))
         .child(setting_card(
             t,
             "layout",
@@ -108,7 +109,7 @@ pub fn render_animations_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, anim.page_transitions)),
-        ))
+        ).locate(app,t,"page-section-transitions"))
         .child(setting_card(
             t,
             "sliders",
@@ -123,7 +124,7 @@ pub fn render_animations_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, anim.nav_indicator_slide)),
-        ))
+        ).locate(app,t,"sliding-active-nav-indicator"))
         .child(setting_card(
             t,
             "menu",
@@ -138,7 +139,7 @@ pub fn render_animations_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, anim.sidebar_motion)),
-        ))
+        ).locate(app,t,"sidebar-collapse-expand-motion"))
         .child(setting_card(
             t,
             "overlay",
@@ -153,7 +154,7 @@ pub fn render_animations_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, anim.popup_motion)),
-        ))
+        ).locate(app,t,"dropdown-popup-motion"))
 }
 
 // ---------------------------------------------------------------------------
@@ -751,7 +752,7 @@ pub fn render_performance_settings(
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            div()
+                            div().locate(app,t,"loaded-workers")
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
@@ -792,14 +793,14 @@ pub fn render_performance_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, policy.auto_unload_idle)),
-        ))
+        ).locate(app,t,"auto-unload-idle-workers"))
         .child(setting_card(
             t,
             "history",
             "Idle unload timeout",
             "Minutes of inactivity before an idle background worker is terminated to free RAM & VRAM.",
             timeout_pills,
-        ))
+        ).locate(app,t,"idle-unload-timeout"))
         .child(setting_card(
             t,
             "waveform",
@@ -814,7 +815,7 @@ pub fn render_performance_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, policy.auto_unload_asr)),
-        ))
+        ).locate(app,t,"auto-unload-asr-workers"))
         .child(setting_card(
             t,
             "translate",
@@ -830,7 +831,7 @@ pub fn render_performance_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, policy.auto_unload_translation)),
-        ))
+        ).locate(app,t,"auto-unload-translation-workers"))
         .child(setting_card(
             t,
             "headphones",
@@ -845,7 +846,7 @@ pub fn render_performance_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, policy.auto_unload_tts)),
-        ))
+        ).locate(app,t,"auto-unload-tts-workers"))
         .child(setting_card(
             t,
             "zap",
@@ -861,7 +862,7 @@ pub fn render_performance_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, policy.preload_on_startup)),
-        ))
+        ).locate(app,t,"preload-active-engines-on-startup"))
         .child(setting_card(
             t,
             "sliders",
@@ -877,10 +878,10 @@ pub fn render_performance_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, policy.trim_memory_after_unload)),
-        ))
+        ).locate(app,t,"trim-app-memory-after-unloading"))
         // Managed External Model Runtimes Section (all 5 packs + dir picker + resolution mode + console)
         .child(
-            div()
+            div().locate(app,t,"filter-profiles")
                 .pt(px(8.0))
                 .text_sm()
                 .font_weight(FontWeight::BOLD)
@@ -937,7 +938,7 @@ pub fn render_hallucination_filters_settings(
                     cx.notify();
                 }))
                 .child(fluent_switch(t, global_on)),
-        ))
+        ).locate(app,t,"filters"))
         .child(div().flex().gap(px(8.)).children([(false,"Filter lists"),(true,"Profiles")].into_iter().map(|(profiles,label)|{
             pivot_tab(t,label,profiles_tab==profiles).id(("filters-tab",profiles as usize))
                 .on_click(cx.listener(move|a,_,_,cx|{
@@ -1747,7 +1748,7 @@ pub fn render_overlay_toolbar_settings(
                             .child(format!("ROW {}", it.row)),
                     )
                     .child(
-                        div()
+                        div().locate(app,t,"toolbar-buttons")
                             .text_size(px(10.0))
                             .text_color(t.text_muted)
                             .child("Items assigned to this toolbar row"),

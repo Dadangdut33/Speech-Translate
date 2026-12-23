@@ -22,6 +22,7 @@ pub enum RuntimePackId {
     WhisperVulkan,
     WhisperMetal,
     WhisperCuda,
+    PocketTts,
     OnnxCpu,
     OnnxGpu,
     Speech(RustEngine),
@@ -37,11 +38,13 @@ impl RuntimePackId {
             Self::WhisperCuda,
             #[cfg(target_os = "macos")]
             Self::WhisperMetal,
+            Self::PocketTts,
             Self::OnnxCpu,
             Self::OnnxGpu,
             Self::Speech(RustEngine::QwenCandle),
             Self::Speech(RustEngine::Qwen),
             Self::Speech(RustEngine::CandleWhisper),
+            Self::Speech(RustEngine::CandleVoxtral),
             Self::Speech(RustEngine::Kyutai),
             Self::Speech(RustEngine::Trit),
         ]
@@ -53,6 +56,7 @@ impl RuntimePackId {
             Self::WhisperVulkan => "whisper-vulkan",
             Self::WhisperMetal => "whisper-metal",
             Self::WhisperCuda => "whisper-cuda",
+            Self::PocketTts => "pocket-tts",
             Self::OnnxCpu => "onnx-cpu",
             Self::OnnxGpu => "onnx-gpu",
             Self::Speech(engine) => engine.binary(),
@@ -68,6 +72,7 @@ impl RuntimePackId {
             Self::WhisperCpu | Self::WhisperMetal | Self::WhisperVulkan | Self::WhisperCuda => {
                 "whisper"
             }
+            Self::PocketTts => "pocket-tts",
             Self::OnnxCpu | Self::OnnxGpu => "onnx",
             Self::Speech(engine) => engine.family(),
         }
@@ -79,11 +84,13 @@ impl RuntimePackId {
             Self::WhisperVulkan => "whisper/vulkan",
             Self::WhisperMetal => "whisper/metal",
             Self::WhisperCuda => "whisper/cuda",
+            Self::PocketTts => "tts/pocket-tts",
             Self::OnnxCpu => "onnx/cpu",
             Self::OnnxGpu => "onnx/gpu",
             Self::Speech(RustEngine::Qwen) => "rust-asr/qwen-asr",
             Self::Speech(RustEngine::QwenCandle) => "rust-asr/st-qwen3-asr",
             Self::Speech(RustEngine::CandleWhisper) => "rust-asr/st-candle-whisper",
+            Self::Speech(RustEngine::CandleVoxtral) => "rust-asr/st-candle-voxtral",
             Self::Speech(RustEngine::Kyutai) => "rust-asr/st-kyutai",
             Self::Speech(RustEngine::Trit) => "rust-asr/trit",
         }
@@ -95,6 +102,7 @@ impl RuntimePackId {
             Self::WhisperVulkan => "whisper.cpp Runtime (Vulkan GPU)",
             Self::WhisperMetal => "whisper.cpp Runtime (Metal GPU)",
             Self::WhisperCuda => "whisper.cpp Runtime (NVIDIA CUDA)",
+            Self::PocketTts => "Pocket TTS",
             Self::OnnxCpu => "ONNX Runtime (CPU)",
             Self::OnnxGpu => "ONNX Runtime (GPU)",
             Self::Speech(e) => e.label(),
@@ -107,6 +115,7 @@ impl RuntimePackId {
             Self::WhisperVulkan => "Vulkan",
             Self::WhisperMetal => "Metal",
             Self::WhisperCuda => "CUDA",
+            Self::PocketTts => "CPU",
             Self::OnnxCpu => "CPU",
             Self::OnnxGpu => "GPU",
             Self::Speech(RustEngine::Trit) => "CPU / GPU",
@@ -120,6 +129,7 @@ impl RuntimePackId {
             Self::WhisperVulkan => 35,
             Self::WhisperMetal => 35,
             Self::WhisperCuda => 702,
+            Self::PocketTts => 8,
             Self::OnnxCpu => 93,
             Self::OnnxGpu => 442,
             Self::Speech(_) => 0,
@@ -140,6 +150,8 @@ impl RuntimePackId {
             (Self::WhisperCpu, "linux", "x86_64" | "aarch64") => true,
             (Self::WhisperCuda, "windows", "x86_64" | "aarch64") => true,
             (Self::WhisperVulkan | Self::WhisperMetal, _, _) => false,
+            (Self::PocketTts, "windows", "x86_64")
+            | (Self::PocketTts, "linux" | "macos", "x86_64" | "aarch64") => pocket_cpu_supported(),
             (Self::OnnxCpu, "windows", "x86_64" | "aarch64") => true,
             (Self::OnnxCpu, "linux", "x86_64" | "aarch64") => true,
             (Self::OnnxCpu | Self::OnnxGpu, "macos", "aarch64" | "x86_64") => true,
@@ -153,11 +165,13 @@ impl RuntimePackId {
             Self::WhisperCpu | Self::WhisperMetal | Self::WhisperVulkan | Self::WhisperCuda => {
                 "ggml-org/whisper.cpp"
             }
+            Self::PocketTts => "kyutai-labs/pocket-tts",
             Self::OnnxCpu | Self::OnnxGpu => "microsoft/onnxruntime",
             Self::Speech(RustEngine::Trit) => "Hi9841/trit",
             Self::Speech(RustEngine::Qwen) => "huanglizhuo/QwenASR",
             Self::Speech(RustEngine::QwenCandle) => "alan890104/qwen3-asr-rs",
             Self::Speech(RustEngine::CandleWhisper) => "huggingface/candle",
+            Self::Speech(RustEngine::CandleVoxtral) => "huggingface/candle",
             Self::Speech(RustEngine::Kyutai) => "kyutai-labs/delayed-streams-modeling",
         }
     }
@@ -171,12 +185,16 @@ impl RuntimePackId {
             Self::WhisperCpu | Self::WhisperMetal | Self::WhisperVulkan | Self::WhisperCuda => {
                 "https://github.com/ggml-org/whisper.cpp/releases"
             }
+            Self::PocketTts => "https://github.com/kyutai-labs/pocket-tts/releases",
             Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
             Self::Speech(RustEngine::Trit) => "https://github.com/Hi9841/trit/releases",
             Self::Speech(RustEngine::Qwen) => "https://github.com/huanglizhuo/QwenASR/releases",
             Self::Speech(RustEngine::QwenCandle) => "https://github.com/alan890104/qwen3-asr-rs",
             Self::Speech(RustEngine::CandleWhisper) => {
                 "https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8/candle-examples/examples/whisper"
+            }
+            Self::Speech(RustEngine::CandleVoxtral) => {
+                "https://github.com/huggingface/candle/tree/e3e84bdddd7166561f862054a54a82fa49bde1b8/candle-examples/examples/voxtral"
             }
             Self::Speech(RustEngine::Kyutai) => {
                 "https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs"
@@ -188,10 +206,11 @@ impl RuntimePackId {
         match self {
             Self::Speech(RustEngine::Trit) => "Speech recognition with optional GPU acceleration on supported models.",
             Self::Speech(RustEngine::Qwen) => "Alternate CPU runtime for Qwen3-ASR on Linux x64 and Apple Silicon.",
-            Self::Speech(RustEngine::QwenCandle) => "Qwen3-ASR 0.6B and 1.7B. Import a CUDA or Metal build for acceleration.",
-            Self::Speech(RustEngine::CandleWhisper) => "Whisper and Distil-Whisper using Candle.",
+            Self::Speech(RustEngine::QwenCandle) => "qwen3-asr 0.2.2 · 0.6B and 1.7B · CPU, CUDA or Metal.",
+            Self::Speech(RustEngine::CandleWhisper) => "Whisper and Distil-Whisper · CPU, CUDA or Metal.",
+            Self::Speech(RustEngine::CandleVoxtral) => "Voxtral Mini 3B · English transcription · CPU or CUDA.",
             Self::Speech(RustEngine::Kyutai) => {
-                "Kyutai STT 1B (English and French) and 2.6B (English)."
+                "kyutai-stt-rs · English and French (1B) or English (2.6B) · Word timestamps."
             }
             Self::WhisperCpu => {
                 "Standalone whisper-cli executable for offline GGML speech transcription on CPU."
@@ -203,6 +222,7 @@ impl RuntimePackId {
             Self::WhisperCuda => {
                 "Standalone whisper-cli executable with NVIDIA CUDA/cuBLAS acceleration."
             }
+            Self::PocketTts => "Kyutai’s standalone CPU synthesizer. The x64 release requires AVX2.",
             Self::OnnxCpu => {
                 "Shared ONNX Runtime library (CPU) for Parakeet, SenseVoice, Moonshine, Kokoro, and Piper."
             }
@@ -356,6 +376,21 @@ fn write_marker(dir: &Path, marker: &RuntimeMarker) -> Result<(), String> {
         .map_err(|e| format!("Failed to write {}: {e}", RUNTIME_MARKER_FILE))
 }
 
+// Official x86-64 Pocket TTS builds target x86-64-v3.
+fn pocket_cpu_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
+            && std::is_x86_feature_detected!("bmi1")
+            && std::is_x86_feature_detected!("bmi2")
+            && std::is_x86_feature_detected!("f16c")
+            && std::is_x86_feature_detected!("lzcnt")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    { cfg!(target_arch = "aarch64") }
+}
+
 fn is_whisper_cli_filename(name: &str) -> bool {
     let n = name.to_lowercase();
     #[cfg(target_os = "windows")]
@@ -390,6 +425,7 @@ fn is_primary_file_for_pack(pack_id: RuntimePackId, filename: &str) -> bool {
         return filename == crate::rust_asr::binary_name(engine);
     }
     match pack_id.backend() {
+        "pocket-tts" => filename == if cfg!(windows) { "pocket-tts.exe" } else { "pocket-tts" },
         "whisper" => is_whisper_cli_filename(filename),
         _ => is_onnx_dylib_filename(filename),
     }
@@ -814,6 +850,16 @@ pub fn select_release_asset_for_platform(
     };
 
     let found = match (pack_id, os, arch) {
+        (RuntimePackId::PocketTts, _, _) => {
+            let suffix = match (os, arch) {
+                ("windows", "x86_64") => "pc-windows-msvc.zip",
+                ("linux", "x86_64" | "aarch64") => "unknown-linux-gnu.tar.gz",
+                ("macos", "x86_64" | "aarch64") => "apple-darwin.tar.gz",
+                _ => return None,
+            };
+            let target = format!("-{arch}-{suffix}");
+            assets.iter().find(|a| a.name.starts_with("pocket-tts-") && a.name.ends_with(&target))
+        }
         (RuntimePackId::Speech(RustEngine::Trit), _, _) => {
             let ext = if os == "windows" { "zip" } else { "tar.gz" };
             let suffix = format!("-{arch}-{os}.{ext}");
@@ -1207,6 +1253,7 @@ pub(crate) fn install_folder(
     }
     if find_primary_file_in_dir(source_folder, pack_id, 3).is_none() {
         let expected = match pack_id.backend() {
+            "pocket-tts" => "pocket-tts executable",
             "whisper" => "whisper-cli executable",
             _ => "onnxruntime shared library (.dll / .so / .dylib)",
         };
@@ -1245,7 +1292,7 @@ fn commit_runtime(
     let primary_abs = find_primary_file_in_dir(stage, pack_id, 4)
         .ok_or_else(|| "Primary runtime file missing after import.".to_string())?;
     #[cfg(unix)]
-    if pack_id.backend() == "whisper" {
+    if matches!(pack_id.backend(), "whisper" | "pocket-tts") {
         ensure_executable(&primary_abs);
     }
 
@@ -1384,7 +1431,7 @@ fn compatible_releases(
         .iter()
         .filter_map(|rel| {
             let item = pick_latest_release_with_asset(pack, std::slice::from_ref(rel), os, arch)?;
-            if matches!(pack, RuntimePackId::Speech(_))
+            if matches!(pack, RuntimePackId::Speech(_) | RuntimePackId::PocketTts)
                 && !rel.assets.iter().any(|a| {
                     a.browser_download_url == item.2
                         && a.digest
@@ -1501,7 +1548,7 @@ pub async fn install_runtime_pack_version(
                 arch
             ));
         };
-        if matches!(pack_id, RuntimePackId::Speech(_)) {
+        if matches!(pack_id, RuntimePackId::Speech(_) | RuntimePackId::PocketTts) {
             let digest = releases.iter().flat_map(|r| &r.assets)
                 .find(|asset| asset.browser_download_url == url)
                 .and_then(|a| a.digest.as_deref())
@@ -1882,6 +1929,43 @@ mod tests {
         assert!(!pdir.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pocket_runtime_import_and_removal_keep_the_original() {
+        let root = temp_rt_dir();
+        let source = temp_rt_dir();
+        let bin = source.join(format!("pocket-tts{}", std::env::consts::EXE_SUFFIX));
+        let pack = RuntimePackId::PocketTts;
+        std::fs::write(&bin, b"stub").unwrap();
+        import_runtime_folder(pack, &root, &source).unwrap();
+        let installed = verify_runtime_pack(pack, &root, RuntimeResolutionMode::AppOnly, true, true);
+        assert!(installed.ready);
+        assert!(Path::new(installed.primary_file.as_ref().unwrap()).is_file());
+        uninstall_runtime_pack(pack, &root).unwrap();
+        assert!(bin.is_file());
+        assert!(!pack_dir(&root, pack).exists());
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(source).unwrap();
+    }
+
+    #[test]
+    fn pocket_runtime_selects_the_upstream_target_triple() {
+        let assets = [
+            "x86_64-pc-windows-msvc.zip", "x86_64-unknown-linux-gnu.tar.gz",
+            "aarch64-unknown-linux-gnu.tar.gz", "x86_64-apple-darwin.tar.gz",
+            "aarch64-apple-darwin.tar.gz",
+        ].map(|target| GitHubAsset {
+            name: format!("pocket-tts-3.3.0-{target}"), size: 10,
+            browser_download_url: "https://example.invalid/runtime".into(), digest: None,
+        });
+        let pick = |os, arch| select_release_asset_for_platform(RuntimePackId::PocketTts, &assets, os, arch);
+        for (i, (os, arch)) in [("windows", "x86_64"), ("linux", "x86_64"), ("linux", "aarch64"),
+            ("macos", "x86_64"), ("macos", "aarch64")].into_iter().enumerate()
+        {
+            assert_eq!(pick(os, arch).unwrap().0, assets[i].name);
+        }
+        assert!(pick("windows", "aarch64").is_none());
     }
 
     #[test]

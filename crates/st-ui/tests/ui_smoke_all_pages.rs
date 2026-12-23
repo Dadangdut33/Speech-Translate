@@ -220,7 +220,25 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         }
         state.lock().config.confirm_transcription = false;
 
-        // 3. Sweep all Speech & ASR provider tabs
+        // Jump from a preview to a setting below the fold, even across sections.
+        app_view.update(vcx, |app,cx| {
+            app.navigate_to_settings_section(SettingsSection::General,cx);
+            app.settings_search_input.update(cx,|input,cx|input.set_value("words per line",cx));
+        });
+        vcx.refresh().unwrap();
+        let result = vcx.debug_bounds("result-overlay-word-limit").expect("individual setting preview");
+        vcx.simulate_click(result.center(), Default::default());
+        vcx.refresh().unwrap();
+        vcx.refresh().unwrap();
+        assert_eq!(state.lock().settings_section, SettingsSection::Overlays);
+        let highlighted=vcx.debug_bounds("highlight-overlay-word-limit").expect("highlighted control");
+        app_view.update(vcx,|app,cx|{
+            let viewport=app.settings_scroll_handle.bounds();
+            assert!(viewport.contains(&highlighted.center()),"row {highlighted:?} in {viewport:?}");
+            assert!(app.settings_search_input.read(cx).value().is_empty());
+        });
+
+        // 3. Sweep all STT / ASR provider tabs
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
         });
@@ -281,8 +299,12 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                     st_core::RustEngine::Kyutai => "runtime-build-st-kyutai",
                     st_core::RustEngine::Trit => "runtime-install-trit",
                     st_core::RustEngine::CandleWhisper => "runtime-build-st-candle-whisper",
+                    st_core::RustEngine::CandleVoxtral => "runtime-build-st-candle-voxtral",
                 };
                 assert!(vcx.debug_bounds(install).is_some(), "{install}");
+                if asr_tab == AsrBackendTab::Candle {
+                    assert!(vcx.debug_bounds("runtime-build-st-candle-voxtral").is_some());
+                }
                 if engine.has_source_build() {
                     let disabled = match engine {
                         st_core::RustEngine::Kyutai => "runtime-install-st-kyutai",
@@ -340,12 +362,16 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
         });
-        for tts_eng in ["system", "kokoro", "piper", "edge", "cloud"] {
+        for tts_eng in ["system", "pocket", "kokoro", "piper", "edge", "cloud"] {
             app_view.update(vcx, |app, cx| {
                 app.state.lock().config.tts_studio.active_engine = tts_eng.into();
                 cx.notify();
             });
             vcx.refresh().expect("render TTS engine tab");
+            if tts_eng == "pocket" {
+                assert!(vcx.debug_bounds("pocket-model").is_some());
+                assert!(vcx.debug_bounds("pocket-voice").is_some());
+            }
         }
 
         // 6. Render Global Hotkeys confirmation dialogs (Remove & Duplicate)

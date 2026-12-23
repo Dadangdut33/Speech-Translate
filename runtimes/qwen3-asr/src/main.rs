@@ -60,6 +60,28 @@ fn prepare_tokenizer(root: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+// qwen3-asr follows shard names from the model index. Keep all weights in
+// the selected checkpoint directory, including for user-supplied repositories.
+fn validate_shard_paths(root: &std::path::Path) -> Result<()> {
+    let file = root.join("model.safetensors.index.json");
+    if !file.try_exists()? {
+        return Ok(());
+    }
+    let index: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+    let shards = index["weight_map"]
+        .as_object()
+        .context("Missing Qwen weight map")?;
+    anyhow::ensure!(!shards.is_empty(), "Empty Qwen weight map");
+    for name in shards.values() {
+        let name = name.as_str().context("Expected a shard name")?;
+        anyhow::ensure!(
+            !name.contains(['/', '\\', ':']) && name.ends_with(".safetensors"),
+            "Qwen weight shards must be local .safetensors files"
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let model = args
@@ -90,9 +112,12 @@ fn main() -> Result<()> {
         "cpu"
     };
     prepare_tokenizer(std::path::Path::new(&model))?;
+    validate_shard_paths(std::path::Path::new(&model))?;
     let engine = AsrInference::load(std::path::Path::new(&model), device)?;
     let mut options = TranscribeOptions::default();
-    options.language = language;
+    if let Some(language) = language {
+        options = options.with_language(language);
+    }
     let result = engine.transcribe(input.to_str().context("Invalid WAV path")?, options)?;
     println!(
         "{}",

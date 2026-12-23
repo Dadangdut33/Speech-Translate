@@ -72,6 +72,82 @@ fn language_catalogs_differ_by_asr_model_and_translator() {
 }
 
 #[test]
+fn source_languages_follow_the_checkpoint_and_cache_revision() {
+    use st_core::{
+        RustEngine,
+        lang_cache::{ModelLanguages, model_language_source},
+    };
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let path = root.join("languages.json");
+    let mut cache = LanguageCache::default();
+    let mut spec = ModelSpec {
+        id: "whisper-small-q5_1".into(),
+        display_name: "test".into(),
+        description: String::new(),
+        kind: ModelKind::Asr,
+        runtime: ModelRuntime::WhisperCpp,
+        quantization: Quantization::Q5_1,
+        source: ModelSource::LocalPath { path: ".".into() },
+        sha256: None,
+        original_url: None,
+        size_mb: 0,
+        vram_mb: 0,
+        languages: vec!["multilingual".into()],
+        supports_translate_to_en: false,
+        supports_word_timestamps: false,
+        supports_streaming: false,
+        params: Default::default(),
+        is_user_defined: false,
+        is_modified: false,
+        tags: vec![],
+    };
+    let langs = languages_for_asr_model(&spec, &cache);
+    assert_eq!(langs.len(), 100); // 99 plus Auto
+    assert!(
+        !langs
+            .iter()
+            .any(|l| matches!(l.code.as_str(), "yue" | "zh-TW"))
+    );
+    spec.id = "whisper-large-v3-turbo-q5_0".into();
+    assert!(
+        languages_for_asr_model(&spec, &cache)
+            .iter()
+            .any(|l| l.code == "yue")
+    );
+    spec.id = "custom-model".into();
+    spec.languages = vec!["fil".into(), "en".into()];
+    spec.runtime = ModelRuntime::RustAsr(RustEngine::Trit);
+    spec.source = ModelSource::HuggingFace {
+        repo_id: "owner/test".into(),
+        revision: "main".into(),
+        files: vec![],
+    };
+    assert!(
+        languages_for_asr_model(&spec, &cache)
+            .iter()
+            .any(|l| l.name == "Filipino")
+    );
+    cache.asr_models.insert(
+        spec.id.clone(),
+        ModelLanguages {
+            source: model_language_source(&spec).unwrap(),
+            checked: chrono::Utc::now(),
+            languages: cache.for_provider("en_only").to_vec(),
+        },
+    );
+    cache.save(&path).unwrap();
+    let loaded = LanguageCache::load_or_default(&path);
+    assert_eq!(languages_for_asr_model(&spec, &loaded).len(), 1);
+    if let ModelSource::HuggingFace { revision, .. } = &mut spec.source {
+        *revision = "v2".into();
+    }
+    assert_eq!(languages_for_asr_model(&spec, &loaded).len(), 3);
+    spec.languages.clear();
+    assert_eq!(languages_for_asr_model(&spec, &loaded)[0].code, "auto");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn base_hallucination_filter_pack_seeds_real_phrases_and_filters_accurately() {
     let packs = HallucinationFilterPack::default_packs();
     assert_eq!(packs.len(), 1, "Default packs should contain strictly the Base Filter pack");

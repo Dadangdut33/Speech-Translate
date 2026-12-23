@@ -82,7 +82,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             vram_mb: 0,
             languages: langs.split_whitespace().map(String::from).collect(),
             supports_translate_to_en: false,
-            supports_word_timestamps: false,
+            supports_word_timestamps: engine == RustEngine::Kyutai,
             supports_streaming: false,
             params,
             is_user_defined: false,
@@ -145,6 +145,16 @@ pub fn catalog() -> Vec<ModelSpec> {
             },
         );
     }
+    // Candle's Voxtral prompt explicitly encodes lang:en.
+    add(
+        CandleVoxtral,
+        "candle-voxtral-mini",
+        "Candle · Voxtral Mini 3B (2507)",
+        "mistralai/Voxtral-Mini-3B-2507",
+        "config.json tekken.json model-00001-of-00002.safetensors model-00002-of-00002.safetensors",
+        9372,
+        "en",
+    );
     add(
         Kyutai,
         "kyutai-26b",
@@ -188,6 +198,7 @@ mod tests {
         for (engine, count) in [
             (RustEngine::Trit, 92),
             (RustEngine::CandleWhisper, 15),
+            (RustEngine::CandleVoxtral, 1),
             (RustEngine::Kyutai, 2),
         ] {
             assert_eq!(
