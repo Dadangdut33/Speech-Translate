@@ -1214,7 +1214,7 @@ fn pocket_controls(
     tts: &st_core::TtsStudioSettings,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    use st_tts::pocket::{MODELS, voices};
+    use st_tts::pocket::{MODELS, VOICES, default_voice};
 
     let models: Vec<_> = MODELS
         .iter()
@@ -1231,10 +1231,20 @@ fn pocket_controls(
         .models_dir
         .join("tts")
         .join("pocket-tts");
-    let voices_for_model = voices(&tts.pocket_model);
-    let voice_options: Vec<_> = voices_for_model
+    let recommended = default_voice(&tts.pocket_model);
+    let voice_options: Vec<_> = VOICES
         .iter()
-        .map(|&id| DropdownOption::simple(id, id, tts.pocket_voice == id))
+        .map(|&id| {
+            DropdownOption::simple(
+                id,
+                if id == recommended {
+                    format!("{id} (default)")
+                } else {
+                    id.into()
+                },
+                tts.pocket_voice == id,
+            )
+        })
         .collect();
 
     let model = combo_trigger(t, label, false)
@@ -1257,9 +1267,10 @@ fn pocket_controls(
                         on_select: Arc::new(move |value| {
                             let mut s = state.lock();
                             let tts = &mut s.config.tts_studio;
-                            let available = voices(&value);
-                            if !available.contains(&tts.pocket_voice.as_str()) {
-                                tts.pocket_voice = available[0].into();
+                            if tts.pocket_voice == default_voice(&tts.pocket_model)
+                                || !VOICES.contains(&tts.pocket_voice.as_str())
+                            {
+                                tts.pocket_voice = default_voice(&value).into();
                             }
                             tts.pocket_model = value;
                             s.save_all();

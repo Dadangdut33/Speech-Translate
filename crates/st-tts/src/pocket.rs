@@ -9,52 +9,72 @@ pub const MODELS: &[(&str, &str)] = &[
     ("english_18m_2026-10", "English · 18M"),
     ("english_7m_2026-10", "English · 7M"),
     ("english_2m_2026-10", "English · 2M"),
+    ("english_18m_refl_2026-10", "English · 18M Refl"),
+    ("english_7m_refl_2026-10", "English · 7M Refl"),
+    ("english_2m_refl_2026-10", "English · 2M Refl"),
+    ("english_drifting_26-09", "English · Drifting"),
     ("dutch", "Dutch"),
     ("french", "French"),
     ("german", "German"),
     ("italian", "Italian"),
     ("portuguese", "Portuguese"),
     ("spanish", "Spanish"),
+    ("dutch_24l", "Dutch · 24 layers (preview)"),
+    ("french_24l", "French · 24 layers (preview)"),
+    ("german_24l", "German · 24 layers (preview)"),
+    ("italian_24l", "Italian · 24 layers (preview)"),
+    ("portuguese_24l", "Portuguese · 24 layers (preview)"),
+    ("spanish_24l", "Spanish · 24 layers (preview)"),
 ];
 
-pub fn voices(model: &str) -> &'static [&'static str] {
-    match model {
-        "dutch" => &["daan"],
-        "french" => &["estelle"],
-        "german" => &["juergen"],
-        "italian" => &["giovanni"],
-        "portuguese" => &["rafael"],
-        "spanish" => &["lola"],
-        _ => &[
-            "alba",
-            "anna",
-            "azelma",
-            "bill_boerst",
-            "caro_davy",
-            "charles",
-            "cosette",
-            "eponine",
-            "eve",
-            "fantine",
-            "george",
-            "jane",
-            "javert",
-            "jean",
-            "marius",
-            "mary",
-            "michael",
-            "paul",
-            "peter_yearsley",
-            "stuart_bell",
-            "vera",
-        ],
+// Every listed language has all 27 precomputed embeddings in
+// kyutai/pocket-tts-without-voice-cloning at the CLI's pinned revision a3055dcb.
+pub const VOICES: &[&str] = &[
+    "alba",
+    "anna",
+    "azelma",
+    "bill_boerst",
+    "caro_davy",
+    "charles",
+    "cosette",
+    "daan",
+    "eponine",
+    "estelle",
+    "eve",
+    "fantine",
+    "george",
+    "giovanni",
+    "jane",
+    "javert",
+    "jean",
+    "juergen",
+    "lola",
+    "marius",
+    "mary",
+    "michael",
+    "paul",
+    "peter_yearsley",
+    "rafael",
+    "stuart_bell",
+    "vera",
+];
+
+pub fn default_voice(model: &str) -> &'static str {
+    match model.split('_').next() {
+        Some("dutch") => "daan",
+        Some("french") => "estelle",
+        Some("german") => "juergen",
+        Some("italian") => "giovanni",
+        Some("portuguese") => "rafael",
+        Some("spanish") => "lola",
+        _ => "alba",
     }
 }
 
 /// The English 2M model has 112-wide layers. The upstream int8 kernel
 /// requires multiples of 32 and rejects this checkpoint at load time.
 pub fn supports_int8(model: &str) -> bool {
-    model != "english_2m_2026-10"
+    !model.starts_with("english_2m_")
 }
 
 /// Only allow built-in voices. The CLI also accepts URLs and arbitrary paths as voice inputs.
@@ -74,8 +94,7 @@ impl PocketTts {
                 "Set up Pocket TTS in TTS / S2S settings.".into(),
             ));
         }
-        if !MODELS.iter().any(|(id, _)| *id == self.model)
-            || !voices(&self.model).contains(&self.voice.as_str())
+        if !MODELS.iter().any(|(id, _)| *id == self.model) || !VOICES.contains(&self.voice.as_str())
         {
             return Err(TtsError::Synthesis(
                 "Choose a Pocket TTS model and matching voice.".into(),
@@ -195,9 +214,14 @@ mod tests {
         };
         for &(id, _) in MODELS {
             tts.model = id.into();
-            tts.voice = voices(id)[0].into();
+            tts.voice = default_voice(id).into();
+            assert!(tts.validate().is_ok());
+            tts.voice = "estelle".into();
             assert!(tts.validate().is_ok());
         }
+        assert_eq!(default_voice("french_24l"), "estelle");
+        assert_eq!(VOICES.len(), 27);
+        assert!(!supports_int8("english_2m_refl_2026-10"));
         tts.voice = "../sample.wav".into();
         assert!(tts.validate().is_err());
         assert!(decode_stream(b"RIFF").is_err());
