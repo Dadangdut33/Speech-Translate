@@ -745,6 +745,14 @@ pub fn render_runtime_packs_section(
                                                     }
                                                 };
                                                 let latest = releases.first().map(|(tag, _)| tag.clone());
+                                                if !pinned && latest.is_none() {
+                                                    st.lock().set_notice(InfoSeverity::Warning, "No compatible release for this platform.");
+                                                    return;
+                                                }
+                                                if !pinned && installed && installed_version == latest {
+                                                    st.lock().set_notice(InfoSeverity::Success, format!("{title} is up to date."));
+                                                    return;
+                                                }
                                                 let update_available = installed
                                                     && installed_version.as_ref().is_some_and(|current| {
                                                         releases.iter().position(|(tag, _)| tag == current).is_some_and(|index| index > 0)
@@ -1497,15 +1505,10 @@ fn choose_version(
                 items
                     .first()
                     .map(|(tag, _)| format!("Newest compatible release · {tag}"))
-                    .unwrap_or_else(|| match pack {
-                        _ => "No compatible release found for this platform".into(),
-                    }),
+                    .unwrap_or_else(|| "No compatible release found for this platform".into()),
                 items,
             ),
-            Err(_) => (
-                "Could not load releases. Reopen to retry.".into(),
-                Vec::new(),
-            ),
+            Err(error) => (error, Vec::new()),
         };
         let mut options = vec![DropdownOption::with_sub(
             "",

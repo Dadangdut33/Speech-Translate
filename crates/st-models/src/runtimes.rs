@@ -1423,6 +1423,95 @@ fn release_client(proxy_url: Option<String>) -> Result<reqwest::Client, String> 
     Ok(client)
 }
 
+// GitHub's shared, unauthenticated REST quota can run out independently of
+// the public release pages. Only accept paths in this upstream repository.
+fn release_tags(html: &str, repo: &str) -> Vec<String> {
+    let prefix = format!(r#"src="https://github.com/{repo}/releases/expanded_assets/"#);
+    html.split(&prefix)
+        .skip(1)
+        .filter_map(|part| part.split_once('"').map(|pair| pair.0))
+        .filter(|tag| safe_release_component(tag))
+        .take(10)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn safe_release_component(value: &str) -> bool {
+    !matches!(value, "" | "." | "..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+}
+
+fn page_release(repo: &str, tag: &str, html: &str) -> GitHubRelease {
+    let path = format!("/{repo}/releases/download/{tag}/");
+    let assets = html
+        .split("</li>")
+        .filter_map(|row| {
+            let (_, link) = row.split_once(&format!(r#"href="{path}"#))?;
+            let (name, rest) = link.split_once('"')?;
+            if !safe_release_component(name) {
+                return None;
+            }
+            let digest = rest.split_once("sha256:").and_then(|(_, value)| {
+                let hash = value.get(..64)?;
+                hash.bytes()
+                    .all(|b| b.is_ascii_hexdigit())
+                    .then(|| format!("sha256:{hash}"))
+            });
+            Some(GitHubAsset {
+                name: name.into(),
+                browser_download_url: format!("https://github.com{path}{name}"),
+                digest,
+                size: 0,
+            })
+        })
+        .collect();
+    GitHubRelease {
+        tag_name: tag.into(),
+        draft: false,
+        assets,
+    }
+}
+
+async fn release_html(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    client
+        .get(url)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("GitHub release page unavailable: {}", e.without_url()))?
+        .text()
+        .await
+        .map_err(|_| "Could not read GitHub release page".to_owned())
+}
+
+async fn public_releases(
+    client: &reqwest::Client,
+    pack: RuntimePackId,
+) -> Result<Vec<GitHubRelease>, String> {
+    let repo = pack.release_repo();
+    let page = pack.release_page_url();
+    let html = release_html(client, page).await?;
+    let tags = release_tags(&html, repo);
+    if tags.is_empty() {
+        return Err(format!("No release listings found for {repo}"));
+    }
+    // Keep newest-first ordering even when an older asset list arrives first.
+    let mut requests = futures::stream::iter(tags)
+        .map(|tag| async move {
+            let html = release_html(client, &format!("{page}/expanded_assets/{tag}")).await?;
+            Ok::<_, String>(page_release(repo, &tag, &html))
+        })
+        .buffered(3);
+    let mut releases = Vec::new();
+    while let Some(result) = requests.next().await {
+        releases.push(result?);
+    }
+    Ok(releases)
+}
+
 async fn query_releases(
     client: &reqwest::Client,
     pack_id: RuntimePackId,
@@ -1438,6 +1527,9 @@ async fn query_releases(
         .send()
         .await
         .map_err(|e| format!("Failed to query GitHub Releases: {e}"))?;
+    if matches!(resp.status().as_u16(), 403 | 429) {
+        return public_releases(client, pack_id).await;
+    }
     if !resp.status().is_success() {
         return Err(format!(
             "GitHub Releases API returned HTTP {} for {}",
@@ -1827,6 +1919,30 @@ mod tests {
             assert!(runtime_archive_url(url).is_err());
         }
     }
+    #[test]
+    fn public_release_pages_keep_order_and_bind_checksums_to_upstream_assets() {
+        let repo = "Hi9841/trit";
+        let index = r#"<include-fragment src="https://github.com/Hi9841/trit/releases/expanded_assets/v2">
+            <include-fragment src="https://github.com/Hi9841/trit/releases/expanded_assets/../other">
+            <include-fragment src="https://github.com/Hi9841/trit/releases/expanded_assets/v1">"#;
+        assert_eq!(release_tags(index, repo), ["v2", "v1"]);
+        let hash = "a".repeat(64);
+        let html = format!(
+            r#"<li><a href="/other/trit/releases/download/v1/evil.zip"></a></li>
+            <li><a href="/Hi9841/trit/releases/download/v1/trit-v1-x86_64-windows.zip"></a><span>sha256:{hash}</span></li>
+            <li><a href="/Hi9841/trit/releases/download/v1/trit-v1-x86_64-linux.tar.gz"></a></li>"#
+        );
+        let release = page_release(repo, "v1", &html);
+        assert_eq!(release.assets.len(), 2);
+        let pack = RuntimePackId::Speech(RustEngine::Trit);
+        let releases = [page_release(repo, "v2", ""), release];
+        assert_eq!(
+            compatible_releases(pack, &releases, "windows", "x86_64")[0].0,
+            "v1"
+        );
+        assert!(compatible_releases(pack, &releases, "linux", "x86_64").is_empty());
+    }
+
     #[test]
     fn release_picker_and_installer_agree_on_compatible_versions() {
         let pack = RuntimePackId::Speech(RustEngine::Trit);
