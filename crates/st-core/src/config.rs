@@ -831,6 +831,10 @@ fn default_main_max_segments() -> usize {
     50
 }
 
+fn default_main_max_words_per_line() -> usize {
+    0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VadConfig {
     pub enabled: bool,
@@ -1977,6 +1981,8 @@ pub struct AppConfig {
     pub streaming_interval_ms: u32,
     #[serde(default = "default_main_max_segments")]
     pub main_max_visible_segments: usize,
+    #[serde(default = "default_main_max_words_per_line")]
+    pub main_max_words_per_line: usize,
 }
 
 impl Default for AppConfig {
@@ -2053,6 +2059,7 @@ impl Default for AppConfig {
             true_live_streaming: true,
             streaming_interval_ms: default_stream_interval_ms(),
             main_max_visible_segments: default_main_max_segments(),
+            main_max_words_per_line: default_main_max_words_per_line(),
         }
     }
 }

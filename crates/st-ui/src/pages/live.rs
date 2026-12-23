@@ -51,6 +51,7 @@ pub fn render_transcribe_page(
         partial_text,
         partial_tl,
         max_visible_segs,
+        max_words_per_line,
         true_live_on,
         stream_interval_ms,
         speakers,
@@ -172,6 +173,7 @@ pub fn render_transcribe_page(
             s.live_partial_text.clone(),
             s.live_partial_translated.clone(),
             s.config.main_max_visible_segments,
+            s.config.main_max_words_per_line,
             s.config.true_live_streaming,
             s.config.streaming_interval_ms,
             s.live_transcript.speakers.clone(),
@@ -373,7 +375,7 @@ pub fn render_transcribe_page(
                     .min_w(px(0.0))
                     .text_sm()
                     .text_color(t.text_primary)
-                    .child(seg.text.clone()),
+                    .child(st_core::wrap_words(&seg.text, max_words_per_line)),
             );
             orig_content = orig_content.child(orig_row);
 
@@ -394,7 +396,7 @@ pub fn render_transcribe_page(
                         .min_w(px(0.0))
                         .text_sm()
                         .text_color(t.accent)
-                        .child(tl.clone()),
+                        .child(st_core::wrap_words(tl, max_words_per_line)),
                 );
                 tl_content = tl_content.child(tl_row);
             }
@@ -416,7 +418,7 @@ pub fn render_transcribe_page(
                             .text_sm()
                             .italic()
                             .text_color(t.text_secondary)
-                            .child(p_txt.clone()),
+                            .child(st_core::wrap_words(p_txt, max_words_per_line)),
                     ),
             );
             if enable_translate {
@@ -435,9 +437,12 @@ pub fn render_transcribe_page(
                                 .text_sm()
                                 .italic()
                                 .text_color(t.text_muted)
-                                .child(partial_tl.clone().unwrap_or_else(|| {
-                                    "Translating when pause detected...".into()
-                                })),
+                                .child(st_core::wrap_words(
+                                    partial_tl
+                                        .as_deref()
+                                        .unwrap_or("Translating when pause detected..."),
+                                    max_words_per_line,
+                                )),
                         ),
                 );
             }
