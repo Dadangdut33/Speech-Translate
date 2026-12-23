@@ -2,6 +2,7 @@ pub mod catalog;
 mod checkpoints;
 pub mod custom;
 pub mod downloader;
+pub mod kyutai;
 pub mod listing;
 pub mod registry;
 pub mod runtimes;

@@ -1404,7 +1404,7 @@ pub async fn install_runtime_pack(
     .await
 }
 
-fn release_client(proxy_url: Option<String>) -> Result<reqwest::Client, String> {
+pub(crate) fn release_client(proxy_url: Option<String>) -> Result<reqwest::Client, String> {
     let mut client_builder = reqwest::Client::builder()
         .user_agent("SpeechTranslate-v2/2.0")
         .connect_timeout(Duration::from_secs(20));
