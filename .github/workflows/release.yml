@@ -17,12 +17,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2025
             target_name: windows-x64
             wheel_platform: win_amd64
             bin_ext: ".exe"
             archive_ext: "zip"
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target_name: linux-x64
             wheel_platform: linux_x86_64
             bin_ext: ""
@@ -90,6 +90,33 @@ jobs:
       - name: Build release binaries
         run: |
           cargo build --locked --release -p st-app -p st-cli -p st-worker
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: Install CUDA build tools
+        if: runner.os != 'macOS'
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
+        with:
+          cuda: "12.6.3"
+          method: network
+          sub-packages: >-
+            ${{ runner.os == 'Windows'
+              && '["nvcc", "cudart", "nvrtc", "nvrtc_dev", "cublas", "cublas_dev", "curand", "curand_dev"]'
+              || '["nvcc", "cudart-dev", "driver-dev", "nvrtc-dev"]' }}
+          non-cuda-sub-packages: '["libcublas-dev", "libcurand-dev"]'
+
+      - name: Build and stage Kyutai workers
+        shell: bash
+        run: |
+          STAGE="dist/speech-translate-${{ matrix.target_name }}"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python scripts/build_kyutai.py "$STAGE"
+          else
+            python scripts/build_kyutai.py "$STAGE" --cuda
+          fi
 
       - name: Stage portable bundle
         shell: bash

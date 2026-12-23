@@ -17,6 +17,8 @@ def build(stage: Path, version: str, platform: str, output: Path) -> None:
         "speech-translate",
         "stctl",
         "st-worker",
+        "st-kyutai",
+        *(("st-kyutai-cuda",) if platform in ("win_amd64", "linux_x86_64") else ()),
         "media-tools/ffmpeg",
         "media-tools/ffprobe",
     ):
