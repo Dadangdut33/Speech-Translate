@@ -336,21 +336,53 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             vcx.refresh().expect("render translator tab");
         }
 
-        // 5. Sweep all 5 engine-specific TTS / S2S tabs
+        // 5. Sweep all 6 engine-specific TTS / S2S tabs
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
         });
         for tts_eng in ["system", "pocket", "kokoro", "piper", "edge", "cloud"] {
             app_view.update(vcx, |app, cx| {
-                app.state.lock().config.tts_studio.active_engine = tts_eng.into();
+                let mut s = app.state.lock();
+                s.config.tts_studio.active_engine = tts_eng.into();
+                s.config.tts_studio.pocket_model = "french_24l".into();
+                s.config.tts_studio.edge_voice = "id-ID-GadisNeural".into();
+                s.config.tts_studio.piper_voice_model = "de_DE-thorsten-medium".into();
                 cx.notify();
             });
             vcx.refresh().expect("render TTS engine tab");
+            assert!(vcx.debug_bounds("tts-voice-preview").is_some(), "{tts_eng}");
+            app_view.update(vcx, |app, cx| {
+                let value = app.s2s_test_input.read(cx).value();
+                match tts_eng {
+                    "pocket" => assert!(value.starts_with("Bonjour")),
+                    "edge" => assert!(value.starts_with("Halo")),
+                    "piper" => assert!(value.starts_with("Hallo")),
+                    _ => assert!(!value.is_empty()),
+                }
+            });
             if tts_eng == "pocket" {
                 assert!(vcx.debug_bounds("pocket-model").is_some());
                 assert!(vcx.debug_bounds("pocket-voice").is_some());
             }
         }
+
+        app_view.update(vcx, |app, cx| {
+            app.s2s_test_input.update(cx, |input, cx| {
+                input.set_value("A short custom sentence.", cx)
+            });
+            app.state.lock().config.tts_studio.active_engine = "pocket".into();
+            cx.notify();
+        });
+        vcx.refresh().expect("render custom voice preview");
+        app_view.update(vcx, |app, cx| {
+            assert_eq!(
+                app.s2s_test_input.read(cx).value(),
+                "A short custom sentence."
+            );
+            // The second theme reuses the same app and editable preview.
+            app.s2s_test_input
+                .update(cx, |input, cx| input.set_value("", cx));
+        });
 
         // 6. Render Global Hotkeys confirmation dialogs (Remove & Duplicate)
         app_view.update(vcx, |app, cx| {

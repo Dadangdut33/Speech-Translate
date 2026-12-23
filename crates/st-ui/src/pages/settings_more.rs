@@ -1208,10 +1208,103 @@ fn prx_row(t: FluentTheme, label: &str, ctrl: impl IntoElement) -> Div {
 // 4. PER-ENGINE TTS & SPEECH-TO-SPEECH SETTINGS
 // Each tab renders strictly the real controls belonging to that engine!
 // ---------------------------------------------------------------------------
+fn preview_sentence(tts: &st_core::TtsStudioSettings, target: &str) -> &'static str {
+    let language = match tts.active_engine.as_str() {
+        "pocket" => tts.pocket_model.as_str(),
+        "edge" => tts.edge_voice.as_str(),
+        "piper" => tts.piper_voice_model.as_str(),
+        "system" => tts
+            .system_voice
+            .rsplit_once('(')
+            .map_or(target, |(_, locale)| locale),
+        "kokoro" if !tts.phonemizer_lang.starts_with("Automatic") => &tts.phonemizer_lang,
+        "kokoro" => match tts.default_voice.chars().next() {
+            Some('j') => "ja",
+            Some('z') => "zh",
+            Some('e') => "es",
+            Some('f') => "fr",
+            _ => "en",
+        },
+        // Multilingual cloud voices and the system default have no fixed locale.
+        _ => target,
+    };
+    let code = language
+        .split(['-', '_', ' ', ')'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match code.as_str() {
+        "dutch" | "nl" => "Hallo! Zo klinkt mijn stem. Hoe gaat het vandaag?",
+        "french" | "fr" | "fra" => "Bonjour ! Voici un exemple de ma voix. Comment allez-vous ?",
+        "german" | "de" => "Hallo! So klingt meine Stimme. Wie geht es Ihnen heute?",
+        "italian" | "it" => "Ciao! Questa è la mia voce. Come stai oggi?",
+        "portuguese" | "pt" => "Olá! Esta é a minha voz. Como você está hoje?",
+        "spanish" | "es" | "spa" => "¡Hola! Así suena mi voz. ¿Cómo estás hoy?",
+        "japanese" | "ja" | "jp" => "こんにちは。私の声はこのように聞こえます。いかがですか？",
+        "chinese" | "zh" | "cht" => "你好！这是我的声音。你觉得听起来怎么样？",
+        "ko" | "kor" => "안녕하세요. 제 목소리는 이렇게 들립니다. 어떠세요?",
+        "id" => "Halo! Begini suara saya. Apa kabar hari ini?",
+        "ru" => "Здравствуйте! Так звучит мой голос. Как у вас дела?",
+        "ar" | "ara" => "مرحبًا! هذا مثال على صوتي. كيف حالك اليوم؟",
+        "hi" => "नमस्ते! यह मेरी आवाज़ है। आज आप कैसे हैं?",
+        "tr" => "Merhaba! Sesim böyle geliyor. Bugün nasılsınız?",
+        "vi" => "Xin chào! Đây là giọng của tôi. Hôm nay bạn thế nào?",
+        "th" => "สวัสดี นี่คือตัวอย่างเสียงของฉัน วันนี้เป็นอย่างไรบ้าง",
+        "pl" => "Dzień dobry! Tak brzmi mój głos. Jak się masz?",
+        "uk" => "Вітаю! Так звучить мій голос. Як ваші справи?",
+        "sv" => "Hej! Så här låter min röst. Hur mår du idag?",
+        "nb" | "no" | "nn" => "Hei! Slik høres stemmen min ut. Hvordan har du det i dag?",
+        "da" | "dan" => "Hej! Sådan lyder min stemme. Hvordan har du det i dag?",
+        "fi" => "Hei! Tältä ääneni kuulostaa. Mitä sinulle kuuluu?",
+        "el" => "Γεια σας! Έτσι ακούγεται η φωνή μου. Πώς είστε σήμερα;",
+        "cs" => "Dobrý den! Takhle zní můj hlas. Jak se dnes máte?",
+        "ro" => "Bună! Așa sună vocea mea. Ce faci astăzi?",
+        "hu" => "Szia! Így hangzik a hangom. Hogy vagy ma?",
+        "ms" => "Hai! Ini contoh suara saya. Apa khabar hari ini?",
+        "fil" | "tl" => "Kumusta! Ganito ang tunog ng boses ko. Kumusta ka ngayon?",
+        "yue" => "你好！呢個係我嘅聲音，你覺得點呀？",
+        "bn" => "নমস্কার! এটি আমার কণ্ঠের নমুনা। আজ আপনি কেমন আছেন?",
+        "fa" => "سلام! این نمونه‌ای از صدای من است. امروز چطورید؟",
+        "he" => "שלום! כך נשמע הקול שלי. מה שלומך היום?",
+        "bg" | "bul" => "Здравейте! Така звучи гласът ми. Как сте днес?",
+        "hr" => "Pozdrav! Ovako zvuči moj glas. Kako ste danas?",
+        "sk" => "Dobrý deň! Takto znie môj hlas. Ako sa dnes máte?",
+        "ta" => "வணக்கம்! இது என் குரலின் மாதிரி. இன்று எப்படி இருக்கிறீர்கள்?",
+        _ => "Hello! This is what my voice sounds like. How are you today?",
+    }
+}
+
+pub(super) fn sync_preview_text(
+    app: &mut SpeechTranslateApp,
+    tts: &st_core::TtsStudioSettings,
+    cx: &mut Context<SpeechTranslateApp>,
+) {
+    let next = {
+        let s = app.state.lock();
+        let spoken = if s.config.s2s.speak_source == st_core::S2sSpeakSource::Original
+            && !matches!(s.config.source_language.as_str(), "" | "auto")
+        {
+            &s.config.source_language
+        } else {
+            &s.config.target_language
+        };
+        preview_sentence(tts, spoken)
+    };
+    if next != app.s2s_default_preview {
+        let current = app.s2s_test_input.read(cx).value();
+        if current.is_empty() || current == app.s2s_default_preview {
+            app.s2s_test_input
+                .update(cx, |input, cx| input.set_value(next, cx));
+        }
+        app.s2s_default_preview = next;
+    }
+}
+
 fn pocket_controls(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     tts: &st_core::TtsStudioSettings,
+    preview: Div,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     use st_tts::pocket::{MODELS, VOICES, default_voice};
@@ -1345,6 +1438,7 @@ fn pocket_controls(
                             cx.notify();
                         }))
                 ))))
+            .child(preview)
             .child(div().text_xs().text_color(t.text_secondary)
                 .child("Choose the language of the text to read aloud. The first preview downloads weights and voice data from Hugging Face. Speech runs locally on CPU."))
             .child(div().flex().gap_2().flex_wrap()
@@ -1459,8 +1553,32 @@ pub fn render_tts_studio_settings(
     let is_gpu = !matches!(tts.compute_device, ComputeDevice::Cpu);
 
     // Engine-specific body card(s)
+    sync_preview_text(app, &tts, cx);
+    let preview = div()
+        .debug_selector(|| "tts-voice-preview".into())
+        .flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(app.s2s_test_input.clone()),
+        )
+        .child(
+            preview_button(app, t, false, cx)
+                .0
+                .flex_shrink_0()
+                .child(fluent_icon("play", 12., t.text_primary))
+                .child(if app.state.lock().voice_preview_running {
+                    "Previewing…"
+                } else {
+                    "Test voice"
+                }),
+        );
     let engine_body: Div = match engine {
-        "pocket" => pocket_controls(app, t, &tts, cx),
+        "pocket" => pocket_controls(app, t, &tts, preview, cx),
         "system" => {
             const SYS_VOICES: &[&str] = &[
                 "OS Default Speech Voice",
@@ -1531,6 +1649,7 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
+                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -1693,6 +1812,7 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
+                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -1819,6 +1939,7 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
+                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -2099,7 +2220,8 @@ pub fn render_tts_studio_settings(
                                     }),
                                 ),
                         ),
-                );
+                )
+                .child(preview);
 
             if is_el {
                 card = card
@@ -2620,6 +2742,7 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
+                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -2701,13 +2824,13 @@ pub fn render_tts_studio_settings(
         )
         // Engine-specific model and voice selection
         .child(engine_body)
-        // Keep playback and preview controls adjacent to the selected voice/model.
+        // Shared output settings
         .child(
             group_box(t)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Speech-to-Speech Output & Voice Preview"))
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Speech-to-Speech Output"))
                 .child(setting_card(
                     t,
                     "headphones",
@@ -2766,22 +2889,6 @@ pub fn render_tts_studio_settings(
                                     );
                                 }),
                             ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().flex_1().child(app.s2s_test_input.clone()))
-                        .child(
-                            preview_button(app,t,false,cx).0
-                            .child(fluent_icon("play", 12.0, t.text_primary))
-                            .child(if app.state.lock().voice_preview_running {
-                                "Previewing…"
-                            } else {
-                                "Test voice"
-                            }),
                         ),
                 ),
         )

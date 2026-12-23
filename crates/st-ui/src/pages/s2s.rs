@@ -120,6 +120,7 @@ pub fn render_s2s_studio(
         )
     };
 
+    super::settings_more::sync_preview_text(app, &tts_studio, cx);
     let (preview, tts_ready) = super::settings_more::preview_button(app, t, true, cx);
     let voice = match tts_studio.active_engine.as_str() {
         "pocket" => &tts_studio.pocket_voice,

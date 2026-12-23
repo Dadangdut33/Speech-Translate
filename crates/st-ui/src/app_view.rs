@@ -52,6 +52,7 @@ pub struct SpeechTranslateApp {
     hotkeys: Option<HotkeyService>,
     // Text input entities across S2S, ASR/Translator profiles, Hallucination Filters, Overlay Toolbar & Custom Tasks
     pub s2s_test_input: Entity<FluentTextInput>,
+    pub(crate) s2s_default_preview: &'static str,
     pub asr_prof_name_input: Entity<FluentTextInput>,
     pub asr_prof_url_input: Entity<FluentTextInput>,
     pub asr_prof_key_input: Entity<FluentTextInput>,
@@ -169,14 +170,8 @@ impl SpeechTranslateApp {
             )
         };
 
-        let s2s_test_input = cx.new(|cx| {
-            FluentTextInput::new(
-                "Hello! Speech Translate v2 real-time voice synthesis is ready.",
-                "Type text to speak...",
-                false,
-                cx,
-            )
-        });
+        let s2s_test_input =
+            cx.new(|cx| FluentTextInput::new("", "Type text to speak...", false, cx));
         cx.subscribe(
             &s2s_test_input,
             |_: &mut Self, _, _: &crate::text_input::TextInputEvent, cx| cx.notify(),
@@ -764,6 +759,7 @@ impl SpeechTranslateApp {
             split_drag_avail_h: 400.0,
             hotkeys,
             s2s_test_input,
+            s2s_default_preview: "",
             asr_prof_name_input,
             asr_prof_url_input,
             asr_prof_key_input,
