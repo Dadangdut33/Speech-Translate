@@ -16,16 +16,16 @@ fn parse_funding_links() -> Vec<(String, &'static str, String)> {
     for line in FUNDING_YML.lines() {
         let trimmed = line.split('#').next().unwrap_or("").trim();
         if let Some((k, v)) = trimmed.split_once(':') {
-            let val = v.trim().trim_matches(|c| c == '[' || c == ']' || c == '\'' || c == '"');
+            let val = v
+                .trim()
+                .trim_matches(|c| c == '[' || c == ']' || c == '\'' || c == '"');
             if val.is_empty() {
                 continue;
             }
             match k.trim() {
-                "ko_fi" => links.push((
-                    "Ko-fi".into(),
-                    "coffee",
-                    format!("https://ko-fi.com/{val}"),
-                )),
+                "ko_fi" => {
+                    links.push(("Ko-fi".into(), "coffee", format!("https://ko-fi.com/{val}")))
+                }
                 "github" => links.push((
                     "GitHub Sponsors".into(),
                     "github",
@@ -95,14 +95,38 @@ pub fn render_about_page(
 
     let libs = [
         ("gpui", "0.3.0", "https://www.gpui.rs"),
-        ("rusqlite (bundled SQLite)", "0.37.0", "https://github.com/rusqlite/rusqlite"),
-        ("whisper-rs (whisper.cpp)", "0.16.0", "https://github.com/tazz4843/whisper-rs"),
+        (
+            "rusqlite (bundled SQLite)",
+            "0.37.0",
+            "https://github.com/rusqlite/rusqlite",
+        ),
+        (
+            "whisper-rs (whisper.cpp)",
+            "0.16.0",
+            "https://github.com/tazz4843/whisper-rs",
+        ),
         ("ort (ONNX Runtime)", "2.0.0-rc.15", "https://ort.pyke.io"),
         ("cpal", "0.18.2", "https://github.com/RustAudio/cpal"),
-        ("symphonia", "0.5.5", "https://github.com/pdeljanov/Symphonia"),
-        ("tray-icon", "0.21", "https://github.com/tauri-apps/tray-icon"),
-        ("interprocess", "2.4.11", "https://github.com/kotauskas/interprocess"),
-        ("global-hotkey", "0.11.0", "https://github.com/tauri-apps/global-hotkey"),
+        (
+            "symphonia",
+            "0.5.5",
+            "https://github.com/pdeljanov/Symphonia",
+        ),
+        (
+            "tray-icon",
+            "0.21",
+            "https://github.com/tauri-apps/tray-icon",
+        ),
+        (
+            "interprocess",
+            "2.4.11",
+            "https://github.com/kotauskas/interprocess",
+        ),
+        (
+            "global-hotkey",
+            "0.11.0",
+            "https://github.com/tauri-apps/global-hotkey",
+        ),
     ];
 
     let mut lib_rows = div().flex().flex_col();
@@ -468,8 +492,20 @@ fn env_row(
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .text_xs()
-                .child(div().w(px(130.0)).flex_shrink_0().text_color(t.text_muted).child(label.to_string()))
-                .child(div().flex_1().min_w(px(0.0)).text_color(t.text_primary).child(value)),
+                .child(
+                    div()
+                        .w(px(130.0))
+                        .flex_shrink_0()
+                        .text_color(t.text_muted)
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_color(t.text_primary)
+                        .child(value),
+                ),
         )
         .child(
             fluent_btn(t, false)

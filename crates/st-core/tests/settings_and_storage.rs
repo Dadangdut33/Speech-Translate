@@ -11,7 +11,10 @@ use std::path::PathBuf;
 #[test]
 fn app_defaults_and_base_dir_subpaths_follow_base_dir() {
     let cfg = AppConfig::default();
-    assert!(cfg.close_to_tray, "close_to_tray must be enabled by default");
+    assert!(
+        cfg.close_to_tray,
+        "close_to_tray must be enabled by default"
+    );
     assert!(cfg.check_updates_on_start);
 
     let custom_base = PathBuf::from("D:/SpeechTranslateCustomBase");
@@ -56,8 +59,14 @@ fn language_catalogs_differ_by_asr_model_and_translator() {
 
     let en_only = languages_for_asr_model(&en_spec, &cache);
     let multi = languages_for_asr_model(&multi_spec, &cache);
-    assert!(en_only.len() <= 3, "English-only model must not list 99 languages");
-    assert!(multi.len() > 40, "Multilingual whisper must list broad language set");
+    assert!(
+        en_only.len() <= 3,
+        "English-only model must not list 99 languages"
+    );
+    assert!(
+        multi.len() > 40,
+        "Multilingual whisper must list broad language set"
+    );
 
     let sensevoice = languages_for_asr_runtime(&ModelRuntime::OnnxSenseVoice, &cache);
     assert!(!sensevoice.is_empty());
@@ -150,10 +159,17 @@ fn source_languages_follow_the_checkpoint_and_cache_revision() {
 #[test]
 fn base_hallucination_filter_pack_seeds_real_phrases_and_filters_accurately() {
     let packs = HallucinationFilterPack::default_packs();
-    assert_eq!(packs.len(), 1, "Default packs should contain strictly the Base Filter pack");
+    assert_eq!(
+        packs.len(),
+        1,
+        "Default packs should contain strictly the Base Filter pack"
+    );
     let base = &packs[0];
     assert_eq!(base.id, "base-filter");
-    assert!(base.rules.len() > 200, "Base filter must contain full embedded JSON phrases");
+    assert!(
+        base.rules.len() > 200,
+        "Base filter must contain full embedded JSON phrases"
+    );
 
     let active_ids = vec!["base-filter".to_string()];
     assert!(is_hallucination_in_packs(
@@ -173,11 +189,23 @@ fn base_hallucination_filter_pack_seeds_real_phrases_and_filters_accurately() {
 #[test]
 fn old_sound_mapping_gains_batch_cues_without_resetting_customizations() {
     let mut config = st_core::AppConfig::default();
-    config.sound.actions.retain(|cue| !cue.id.starts_with("batch_"));
+    config
+        .sound
+        .actions
+        .retain(|cue| !cue.id.starts_with("batch_"));
     config.sound.actions[0].custom_path = "custom.wav".into();
-    let restored: st_core::AppConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+    let restored: st_core::AppConfig =
+        serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
     assert_eq!(restored.sound.actions[0].custom_path, "custom.wav");
-    assert_eq!(restored.sound.actions.iter().filter(|cue| cue.id.starts_with("batch_")).count(), 3);
+    assert_eq!(
+        restored
+            .sound
+            .actions
+            .iter()
+            .filter(|cue| cue.id.starts_with("batch_"))
+            .count(),
+        3
+    );
 }
 
 #[test]
@@ -185,7 +213,10 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
     use st_core::config::{PreviewQuality, PreviewRate, VideoPreviewConfig};
 
     let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
-    legacy.as_object_mut().unwrap().remove("confirm_transcription");
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("confirm_transcription");
     legacy.as_object_mut().unwrap().remove("video_preview");
     let mut cfg: AppConfig = serde_json::from_value(legacy).unwrap();
     assert!(cfg.confirm_transcription);
@@ -211,7 +242,7 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
 
 #[test]
 fn old_engine_profiles_keep_identity_and_move_to_the_right_tabs() {
-    use st_core::{ProfileStore, AsrBackendTab};
+    use st_core::{AsrBackendTab, ProfileStore};
     let dir = std::env::temp_dir().join(format!("st-migrate-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("profiles.json");
@@ -230,7 +261,14 @@ fn old_engine_profiles_keep_identity_and_move_to_the_right_tabs() {
     assert_eq!(migrated.active_asr().backend, AsrBackendTab::Trit);
     assert_eq!(migrated.active_asr().name, "Interview");
     for tab in AsrBackendTab::SPEECH_ENGINES {
-        assert_eq!(migrated.asr_profiles.iter().filter(|p|p.backend == tab).count(), 1);
+        assert_eq!(
+            migrated
+                .asr_profiles
+                .iter()
+                .filter(|p| p.backend == tab)
+                .count(),
+            1
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

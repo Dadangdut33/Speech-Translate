@@ -47,7 +47,8 @@ pub async fn transcribe_openai_compat(
         .text("model", model_name.to_string())
         .text("response_format", "verbose_json");
 
-    if !req.translate_to_english && req.source_language != "auto" && !req.source_language.is_empty() {
+    if !req.translate_to_english && req.source_language != "auto" && !req.source_language.is_empty()
+    {
         form = form.text("language", req.source_language.clone());
     }
     if let Some(prompt) = &req.params.initial_prompt {
@@ -68,7 +69,10 @@ pub async fn transcribe_openai_compat(
         .map_err(|e| AsrError::Http(e.to_string()))?;
 
     let status = resp.status();
-    let body = resp.text().await.map_err(|e| AsrError::Http(e.to_string()))?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| AsrError::Http(e.to_string()))?;
     if !status.is_success() {
         return Err(AsrError::Http(format!("HTTP {status}: {body}")));
     }

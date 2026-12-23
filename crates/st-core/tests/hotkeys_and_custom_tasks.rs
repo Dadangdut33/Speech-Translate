@@ -39,13 +39,20 @@ fn hotkey_defaults_and_custom_task_resolution_work() {
     // Built-in vs user custom task metadata resolution
     let builtins = builtin_hotkey_tasks();
     assert!(builtins.iter().any(|(id, _, _)| *id == "toggle_mic"));
-    assert!(builtins.iter().any(|(id, _, _)| *id == "toggle_quick_control"));
+    assert!(
+        builtins
+            .iter()
+            .any(|(id, _, _)| *id == "toggle_quick_control")
+    );
 
     let custom = CustomTask {
         id: "my-flow".into(),
         name: "Silent Capture".into(),
         icon: "mic".into(),
-        steps: vec![CustomTaskStep::ClearSubtitles, CustomTaskStep::StartMicCapture],
+        steps: vec![
+            CustomTaskStep::ClearSubtitles,
+            CustomTaskStep::StartMicCapture,
+        ],
         ..CustomTask::default()
     };
     let (lbl, ico) = resolve_hotkey_task_meta("custom:my-flow", &[custom]);
@@ -120,11 +127,13 @@ fn hotkeys_and_custom_tasks_roundtrip_through_isolated_sqlite() {
 
     let loaded = db.load_config().expect("load config").expect("some config");
     assert!(!loaded.shortcuts.notify_when_not_ready);
-    assert!(loaded
-        .shortcuts
-        .entries
-        .iter()
-        .any(|e| e.id == "custom_bind" && e.hotkey == "ctrl+alt+f9"));
+    assert!(
+        loaded
+            .shortcuts
+            .entries
+            .iter()
+            .any(|e| e.id == "custom_bind" && e.hotkey == "ctrl+alt+f9")
+    );
 
     let custom = CustomTask {
         id: "flow-1".into(),

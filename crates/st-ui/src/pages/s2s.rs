@@ -17,7 +17,9 @@ pub(crate) fn pocket_tts(s: &AppState) -> Option<st_tts::pocket::PocketTts> {
     if t.active_engine != "pocket" {
         return None;
     }
-    let executable = s.runtime_packs.iter()
+    let executable = s
+        .runtime_packs
+        .iter()
         .find(|pack| pack.id == "pocket-tts" && pack.ready)
         .and_then(|pack| pack.primary_file.as_deref())
         .map(std::path::PathBuf::from);
@@ -27,7 +29,10 @@ pub(crate) fn pocket_tts(s: &AppState) -> Option<st_tts::pocket::PocketTts> {
         voice: t.pocket_voice.clone(),
         home: s.paths.models_dir.join("tts").join("pocket-tts"),
         quantize: t.pocket_quantize,
-        proxy: s.config.proxy.first_proxy_url(&s.config.proxy.asr_downloads),
+        proxy: s
+            .config
+            .proxy
+            .first_proxy_url(&s.config.proxy.asr_downloads),
     })
 }
 
@@ -72,7 +77,8 @@ impl SpeechOutput {
         match self {
             Self::Pocket(engine) => engine.speak(text, speed, output).await,
             Self::Profile(spec, voice, key) => {
-                st_tts::speak_to_device(spec, key.as_deref(), text, Some(voice), speed, output).await
+                st_tts::speak_to_device(spec, key.as_deref(), text, Some(voice), speed, output)
+                    .await
             }
         }
     }
@@ -88,14 +94,12 @@ pub fn render_s2s_studio(
     let (
         s2s_cfg,
         tts_studio,
-
         outputs,
         enable_translate,
         tgt_lang,
         is_recording,
         last_spoken,
         last_status,
-
     ) = {
         let s = app.state.lock();
         let outs: Vec<String> = s
@@ -107,14 +111,12 @@ pub fn render_s2s_studio(
         (
             s.config.s2s.clone(),
             s.config.tts_studio.clone(),
-
             outs,
             s.config.enable_translate,
             s.config.target_language.to_uppercase(),
             s.is_recording,
             s.last_s2s_spoken.clone(),
             s.last_s2s_status.clone(),
-
         )
     };
 
@@ -166,7 +168,11 @@ pub fn render_s2s_studio(
             .rounded(px(6.0))
             .bg(if active { rgba(0x22d3ee14) } else { t.bg_input })
             .border_1()
-            .border_color(if active { rgba(0x22d3ee55) } else { t.border_subtle })
+            .border_color(if active {
+                rgba(0x22d3ee55)
+            } else {
+                t.border_subtle
+            })
             .flex()
             .flex_col()
             .gap(px(3.0))
@@ -186,20 +192,21 @@ pub fn render_s2s_studio(
             )
     };
 
-    let src_btn = |target: S2sSpeakSource, label: &'static str, cx: &mut Context<SpeechTranslateApp>| {
-        let active = s2s_cfg.speak_source == target;
-        fluent_btn(t, active)
-            .id(SharedString::from(format!("s2s-src-{target:?}")))
-            .h(px(28.0))
-            .px(px(12.0))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let mut s = this.state.lock();
-                s.config.s2s.speak_source = target;
-                s.save_all();
-                cx.notify();
-            }))
-            .child(label)
-    };
+    let src_btn =
+        |target: S2sSpeakSource, label: &'static str, cx: &mut Context<SpeechTranslateApp>| {
+            let active = s2s_cfg.speak_source == target;
+            fluent_btn(t, active)
+                .id(SharedString::from(format!("s2s-src-{target:?}")))
+                .h(px(28.0))
+                .px(px(12.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.s2s.speak_source = target;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(label)
+        };
 
     div()
         .size_full()

@@ -1,12 +1,13 @@
 use chrono::Local;
 use gpui::AnyWindowHandle;
 use parking_lot::Mutex;
-use st_audio::{AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devices, play_sound_cue};
+use st_audio::{
+    AudioCaptureHandle, AudioDeviceInfo, AudioPlayer, list_audio_devices, play_sound_cue,
+};
 use st_core::{
-    AppConfig, AppDatabase, AppPaths, AsrBackendTab, CustomTask,
-    HallucinationFilterPack, HistoryEntry, HistorySession, LanguageCache, MediaProject,
-    MediaProjectStatus, OverlayStyleKey, OverlayToolbarItem, ProfileStore, Segment, Transcript,
-    TranslatorTab,
+    AppConfig, AppDatabase, AppPaths, AsrBackendTab, CustomTask, HallucinationFilterPack,
+    HistoryEntry, HistorySession, LanguageCache, MediaProject, MediaProjectStatus, OverlayStyleKey,
+    OverlayToolbarItem, ProfileStore, Segment, Transcript, TranslatorTab,
 };
 use st_models::{
     DownloadProgress, HardwareTelemetry, ModelRegistry, PerformanceSnapshot,
@@ -437,8 +438,8 @@ impl Default for EditorState {
 }
 
 impl EditorState {
-    pub fn toggle_playback(&mut self){
-        if self.clock.take().is_some(){
+    pub fn toggle_playback(&mut self) {
+        if self.clock.take().is_some() {
             self.player.pause();
             return;
         }
@@ -453,26 +454,31 @@ impl EditorState {
         }
     }
 
-    pub fn tick(&mut self,now:std::time::Instant){
-        if let Some(last)=self.clock {
-            self.clock=Some(now);
-            self.playhead_ms=if self.audio_loaded && self.player.is_playing(){
+    pub fn tick(&mut self, now: std::time::Instant) {
+        if let Some(last) = self.clock {
+            self.clock = Some(now);
+            self.playhead_ms = if self.audio_loaded && self.player.is_playing() {
                 self.player.position_ms()
-            }else{
-                self.playhead_ms.saturating_add(now.saturating_duration_since(last).as_millis() as u64)
+            } else {
+                self.playhead_ms
+                    .saturating_add(now.saturating_duration_since(last).as_millis() as u64)
             };
-            if self.playhead_ms>=self.duration_ms {
-                self.playhead_ms=self.duration_ms;
+            if self.playhead_ms >= self.duration_ms {
+                self.playhead_ms = self.duration_ms;
                 self.player.pause();
-                self.clock=None;
+                self.clock = None;
             }
         }
     }
 
-    pub fn changed(&mut self){
-        self.revision=self.revision.wrapping_add(1);
-        self.duration_ms=self.duration_ms.max(self.transcript.timeline_end().saturating_add(1000));
-        self.selected_index=self.selected_index.filter(|&i| i<self.transcript.segments.len());
+    pub fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.duration_ms = self
+            .duration_ms
+            .max(self.transcript.timeline_end().saturating_add(1000));
+        self.selected_index = self
+            .selected_index
+            .filter(|&i| i < self.transcript.segments.len());
     }
 
     pub fn dirty(&self) -> bool {
@@ -500,7 +506,8 @@ impl EditorState {
         if let Some(prev) = self.undo_stack.pop() {
             self.remember_saved();
             self.redo_stack.push(self.transcript.clone());
-            self.transcript = prev;self.changed();
+            self.transcript = prev;
+            self.changed();
             true
         } else {
             false
@@ -511,7 +518,8 @@ impl EditorState {
         if let Some(next) = self.redo_stack.pop() {
             self.remember_saved();
             self.undo_stack.push(self.transcript.clone());
-            self.transcript = next;self.changed();
+            self.transcript = next;
+            self.changed();
             true
         } else {
             false
@@ -741,10 +749,8 @@ impl AppState {
         let profiles = ProfileStore::load_or_create(&paths.profiles_file());
         let registry = ModelRegistry::load(paths.user_models_file(), paths.models_dir.clone());
         let lang_cache = LanguageCache::load_or_default(&paths.cache_dir.join("languages.json"));
-        let rust_runtimes = Self::find_rust_runtimes(
-            &paths.runtimes_dir,
-            config.runtime_resolution_mode,
-        );
+        let rust_runtimes =
+            Self::find_rust_runtimes(&paths.runtimes_dir, config.runtime_resolution_mode);
         let runtime_packs = inspect_runtime_packs_full(
             &paths.runtimes_dir,
             config.runtime_resolution_mode,
@@ -809,7 +815,11 @@ impl AppState {
             message: format!(
                 "Speech Translate v{} ready · DB: {} · {}",
                 crate::VERSION,
-                if db.is_some() { "SQLite OK" } else { "JSON fallback" },
+                if db.is_some() {
+                    "SQLite OK"
+                } else {
+                    "JSON fallback"
+                },
                 telemetry_snapshot.status_pill_text()
             ),
         });
@@ -1000,11 +1010,17 @@ impl AppState {
     }
 
     pub(crate) fn ensure_source_language(&mut self) {
-        if self.registry.spec(&self.profiles.active_asr().model_id).is_none() {
+        if self
+            .registry
+            .spec(&self.profiles.active_asr().model_id)
+            .is_none()
+        {
             return;
         }
         let valid = self.source_languages_for_active_asr();
-        if !valid.iter().any(|l| l.code.eq_ignore_ascii_case(&self.config.source_language))
+        if !valid
+            .iter()
+            .any(|l| l.code.eq_ignore_ascii_case(&self.config.source_language))
             && let Some(first) = valid.first()
         {
             self.config.source_language = first.code.clone();
@@ -1014,15 +1030,26 @@ impl AppState {
     pub(crate) fn swap_languages(&mut self) {
         let source = &self.config.source_language;
         let target = &self.config.target_language;
-        if source == "auto" || !self.source_languages_for_active_asr().iter()
-            .any(|l| l.code.eq_ignore_ascii_case(target))
-            || !self.target_languages_for_active_translator().iter()
+        if source == "auto"
+            || !self
+                .source_languages_for_active_asr()
+                .iter()
+                .any(|l| l.code.eq_ignore_ascii_case(target))
+            || !self
+                .target_languages_for_active_translator()
+                .iter()
                 .any(|l| l.code.eq_ignore_ascii_case(source))
         {
-            self.set_notice(InfoSeverity::Warning, "Choose two languages supported in the reverse direction.");
+            self.set_notice(
+                InfoSeverity::Warning,
+                "Choose two languages supported in the reverse direction.",
+            );
             return;
         }
-        std::mem::swap(&mut self.config.source_language, &mut self.config.target_language);
+        std::mem::swap(
+            &mut self.config.source_language,
+            &mut self.config.target_language,
+        );
         self.save_all();
     }
 
@@ -1085,10 +1112,16 @@ impl AppState {
 
         let (kind, selected, default_label, icon) = match mode {
             st_core::AudioCaptureMode::Both => {
-                let (_, mut mic) = self.audio_device_dropdown(st_core::AudioCaptureMode::Microphone);
-                let (_, mut speaker) = self.audio_device_dropdown(st_core::AudioCaptureMode::SystemLoopback);
-                for option in &mut mic { option.id.insert_str(0, "mic:"); }
-                for option in &mut speaker { option.id.insert_str(0, "speaker:"); }
+                let (_, mut mic) =
+                    self.audio_device_dropdown(st_core::AudioCaptureMode::Microphone);
+                let (_, mut speaker) =
+                    self.audio_device_dropdown(st_core::AudioCaptureMode::SystemLoopback);
+                for option in &mut mic {
+                    option.id.insert_str(0, "mic:");
+                }
+                for option in &mut speaker {
+                    option.id.insert_str(0, "speaker:");
+                }
                 mic.extend(speaker);
                 return ("Mic + Speaker".into(), mic);
             }
@@ -1138,7 +1171,10 @@ impl AppState {
                 if let Some(name) = value.strip_prefix("mic:") {
                     self.set_preferred_audio_device(st_core::AudioCaptureMode::Microphone, name);
                 } else if let Some(name) = value.strip_prefix("speaker:") {
-                    self.set_preferred_audio_device(st_core::AudioCaptureMode::SystemLoopback, name);
+                    self.set_preferred_audio_device(
+                        st_core::AudioCaptureMode::SystemLoopback,
+                        name,
+                    );
                 }
                 return;
             }
@@ -1223,7 +1259,10 @@ impl AppState {
     }
 
     /// Resolves the active translator into a `(TranslatorKind, TranslatorProfile)` pair for execution.
-    pub fn resolve_translator_by_id(&self, id: &str) -> (st_core::TranslatorKind, st_core::TranslatorProfile) {
+    pub fn resolve_translator_by_id(
+        &self,
+        id: &str,
+    ) -> (st_core::TranslatorKind, st_core::TranslatorProfile) {
         if let Some(prov_id) = id.strip_prefix("web:") {
             let disp = st_translate::provider_display_name(prov_id);
             let prof = st_core::TranslatorProfile {
@@ -1244,7 +1283,12 @@ impl AppState {
             };
             return (prof.kind.clone(), prof);
         }
-        if let Some(p) = self.profiles.translator_profiles.iter().find(|x| x.id == id) {
+        if let Some(p) = self
+            .profiles
+            .translator_profiles
+            .iter()
+            .find(|x| x.id == id)
+        {
             return (p.kind.clone(), p.clone());
         }
         let p = self.profiles.active_translator().clone();
@@ -1481,7 +1525,11 @@ impl AppState {
     }
 
     pub fn end_history_session(&mut self, session_id: &str) {
-        if let Some(sess) = self.history_sessions.iter_mut().find(|s| s.id == session_id) {
+        if let Some(sess) = self
+            .history_sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
             sess.ended_at = Some(chrono::Utc::now().to_rfc3339());
             let cloned = sess.clone();
             if let Some(db) = &self.db {
@@ -1615,7 +1663,11 @@ impl AppState {
             tr.segments.push(seg);
             cursor_ms += dur + 250;
         }
-        self.editor=EditorState{home:false, revision:self.editor.revision.wrapping_add(1),..Default::default()};
+        self.editor = EditorState {
+            home: false,
+            revision: self.editor.revision.wrapping_add(1),
+            ..Default::default()
+        };
         self.editor.duration_ms = cursor_ms.max(2000);
         self.editor.media_filename = sess.media_path.as_deref().and_then(|p| {
             std::path::Path::new(p)
@@ -1796,12 +1848,18 @@ impl AppState {
             path
         };
         std::thread::spawn(move || {
-            let transcript = path.as_deref()
+            let transcript = path
+                .as_deref()
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .and_then(|raw| Transcript::from_json_compat(&raw).ok());
             {
                 let mut s = state.lock();
-                if !s.editor.opening_project.as_ref().is_some_and(|r| Arc::ptr_eq(r, &request)) {
+                if !s
+                    .editor
+                    .opening_project
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(r, &request))
+                {
                     return;
                 }
                 s.editor.opening_project = None;
@@ -1814,7 +1872,9 @@ impl AppState {
                     s.editor.message = "Could not open the selected project.".into();
                 }
                 s.notify_ui();
-                if !loaded { return; }
+                if !loaded {
+                    return;
+                }
             }
             Self::load_project_media_in_background(state, project_id);
         });
@@ -1822,11 +1882,17 @@ impl AppState {
     }
 
     fn install_media_project(&mut self, project_id: &str, transcript: Option<Transcript>) -> bool {
-        let Some(mut proj) = self.media_projects.iter().find(|p| p.id == project_id).cloned() else {
+        let Some(mut proj) = self
+            .media_projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .cloned()
+        else {
             return false;
         };
         let loaded_tr = transcript.or_else(|| {
-            self.batch_queue.iter()
+            self.batch_queue
+                .iter()
                 .find(|i| i.project_id.as_deref() == Some(project_id))
                 .and_then(|i| i.transcript.clone())
         });
@@ -1838,16 +1904,24 @@ impl AppState {
             return false;
         };
 
-        transcript.title=proj.title.clone();
-        transcript.source_language=proj.source_lang.clone();
-        let max_end=transcript.timeline_end();
-        self.editor=EditorState{home:false, revision:self.editor.revision.wrapping_add(1),..Default::default()};
+        transcript.title = proj.title.clone();
+        transcript.source_language = proj.source_lang.clone();
+        let max_end = transcript.timeline_end();
+        self.editor = EditorState {
+            home: false,
+            revision: self.editor.revision.wrapping_add(1),
+            ..Default::default()
+        };
         self.editor.transcript = transcript;
         self.editor.duration_ms = proj.duration_ms.max(max_end + 1000).max(1000);
         self.editor.media_filename = proj
             .media_path
             .as_deref()
-            .and_then(|p| PathBuf::from(p).file_name().map(|n| n.to_string_lossy().to_string()))
+            .and_then(|p| {
+                PathBuf::from(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+            })
             .or_else(|| Some(proj.title.clone()));
         self.editor.selected_index = if self.editor.transcript.segments.is_empty() {
             None
@@ -1863,7 +1937,7 @@ impl AppState {
             .unwrap_or(0);
         self.active_editor_project_id = Some(proj.id.clone());
 
-        self.editor.transcript.media_path=proj.media_path.clone();
+        self.editor.transcript.media_path = proj.media_path.clone();
         let now = chrono::Utc::now().to_rfc3339();
         proj.last_opened_at = Some(now.clone());
         if proj.status == MediaProjectStatus::Unreviewed {
@@ -1877,12 +1951,16 @@ impl AppState {
     /// Decodes a `MediaProject`'s referenced audio/video file off-thread and attaches its PCM + waveform
     /// peaks into the Subtitle Editor when the project is still active.
     pub fn load_project_media_in_background(state: Arc<Mutex<Self>>, project_id: String) {
-        let path={
-            let s=state.lock();
-            if s.active_editor_project_id.as_ref()!=Some(&project_id){return;}
+        let path = {
+            let s = state.lock();
+            if s.active_editor_project_id.as_ref() != Some(&project_id) {
+                return;
+            }
             s.editor.transcript.media_path.clone()
         };
-        if let Some(path)=path{Self::attach_audio(state,PathBuf::from(path),0);}
+        if let Some(path) = path {
+            Self::attach_audio(state, PathBuf::from(path), 0);
+        }
     }
 
     pub fn attach_audio(state: Arc<Mutex<Self>>, path: PathBuf, index: usize) {
@@ -1971,9 +2049,17 @@ impl AppState {
             let ready = ed.audio_loaded;
             let streams = ed.streams.len();
             if ready {
-                s.log_event("INFO", "editor", &format!("Audio ready · {streams} streams"));
+                s.log_event(
+                    "INFO",
+                    "editor",
+                    &format!("Audio ready · {streams} streams"),
+                );
             } else {
-                s.log_event("WARN", "editor", "Audio unavailable. Using the subtitle playback clock.");
+                s.log_event(
+                    "WARN",
+                    "editor",
+                    "Audio unavailable. Using the subtitle playback clock.",
+                );
             }
             s.notify_ui();
         });
@@ -2077,12 +2163,16 @@ impl AppState {
         let new_paths = AppPaths::set_base_dir(&new_base).map_err(|e| e.to_string())?;
         self.paths = new_paths.clone();
         self.db = AppDatabase::open(&new_paths.db_file()).ok();
-        self.registry = ModelRegistry::load(new_paths.user_models_file(), new_paths.models_dir.clone());
+        self.registry =
+            ModelRegistry::load(new_paths.user_models_file(), new_paths.models_dir.clone());
         self.refresh_runtime_packs();
         self.save_all();
         self.set_notice(
             InfoSeverity::Success,
-            format!("Base data directory switched to {}", new_paths.base_dir.display()),
+            format!(
+                "Base data directory switched to {}",
+                new_paths.base_dir.display()
+            ),
         );
         Ok(())
     }
@@ -2154,7 +2244,8 @@ impl AppState {
             self.runtime_logs.pop_front();
         }
         let ts = Local::now().format("%H:%M:%S");
-        self.runtime_logs.push_back(format!("[{ts}] {}", msg.into()));
+        self.runtime_logs
+            .push_back(format!("[{ts}] {}", msg.into()));
     }
 
     pub fn whisper_runtime_ready(&self) -> bool {
@@ -2251,7 +2342,8 @@ impl AppState {
                 if !cancel.is_cancelled() {
                     open(cancel);
                 }
-            }).await;
+            })
+            .await;
             if let Err(error) = result {
                 tracing::error!(%error, "Audio device change failed");
             }
@@ -2262,12 +2354,19 @@ impl AppState {
         let state = state.clone();
         let (rt, dir, mode) = {
             let s = state.lock();
-            (s.tokio_rt.clone(), s.paths.runtimes_dir.clone(), s.config.runtime_resolution_mode)
+            (
+                s.tokio_rt.clone(),
+                s.paths.runtimes_dir.clone(),
+                s.config.runtime_resolution_mode,
+            )
         };
         rt.spawn_blocking(move || {
             let devices = list_audio_devices();
             let packs = inspect_runtime_packs_full(
-                &dir, mode, st_asr::WHISPER_CPP_ENABLED, st_asr::ONNX_ENABLED,
+                &dir,
+                mode,
+                st_asr::WHISPER_CPP_ENABLED,
+                st_asr::ONNX_ENABLED,
             );
             let mut s = state.lock();
             if s.quitting {
@@ -2314,7 +2413,10 @@ impl AppState {
             return None;
         }
         let Some(model) = self.registry.get(&asr.model_id) else {
-            return Some(format!("Model '{}' is missing from the catalog.", asr.model_id));
+            return Some(format!(
+                "Model '{}' is missing from the catalog.",
+                asr.model_id
+            ));
         };
         if let st_core::ModelRuntime::RustAsr(engine) = model.spec.runtime
             && !self.rust_runtimes.contains_key(&engine)
@@ -2337,13 +2439,29 @@ impl AppState {
         use crate::fluent::ActionGuard;
         use st_core::AudioCaptureMode as Mode;
         [
-            (Mode::Microphone, "Transcribe microphone", "Stop microphone capture"),
-            (Mode::SystemLoopback, "Transcribe system audio", "Stop system audio capture"),
-            (Mode::Both, "Transcribe microphone and speaker together", "Stop both inputs"),
-        ].map(|(mode, start, stop)| {
+            (
+                Mode::Microphone,
+                "Transcribe microphone",
+                "Stop microphone capture",
+            ),
+            (
+                Mode::SystemLoopback,
+                "Transcribe system audio",
+                "Stop system audio capture",
+            ),
+            (
+                Mode::Both,
+                "Transcribe microphone and speaker together",
+                "Stop both inputs",
+            ),
+        ]
+        .map(|(mode, start, stop)| {
             if self.is_recording {
-                if self.config.capture_mode == mode { ActionGuard::ready(stop) }
-                else { ActionGuard::disabled("Stop the current recording before switching sources") }
+                if self.config.capture_mode == mode {
+                    ActionGuard::ready(stop)
+                } else {
+                    ActionGuard::disabled("Stop the current recording before switching sources")
+                }
             } else if let Some(reason) = self.capture_readiness_reason(mode) {
                 ActionGuard::disabled(reason)
             } else {
@@ -2358,20 +2476,32 @@ impl AppState {
         }
         if self.profiles.active_asr().backend.engine().is_some()
             && self.config.enable_translate
-            && self.resolve_translator_by_id(&self.profiles.active_translator_profile_id).0 == st_core::TranslatorKind::WhisperNativeToEnglish
+            && self
+                .resolve_translator_by_id(&self.profiles.active_translator_profile_id)
+                .0
+                == st_core::TranslatorKind::WhisperNativeToEnglish
         {
             return Some("Choose a separate translator for this speech engine.".into());
         }
-        use st_core::AudioCaptureMode as Mode;
         use st_audio::AudioDeviceKind as Kind;
-        let available = |kind, preferred: Option<&str>| self.audio_devices.iter().any(|d| {
-            d.kind == kind && preferred.is_none_or(|p| p == d.name || p == d.id)
-        });
+        use st_core::AudioCaptureMode as Mode;
+        let available = |kind, preferred: Option<&str>| {
+            self.audio_devices
+                .iter()
+                .any(|d| d.kind == kind && preferred.is_none_or(|p| p == d.name || p == d.id))
+        };
         let cfg = &self.config.audio;
-        if mode != Mode::SystemLoopback && !available(Kind::Microphone, cfg.preferred_mic_device.as_deref()) {
+        if mode != Mode::SystemLoopback
+            && !available(Kind::Microphone, cfg.preferred_mic_device.as_deref())
+        {
             return Some("Select an available microphone or refresh devices.".into());
         }
-        if mode != Mode::Microphone && !available(Kind::SystemLoopback, cfg.preferred_loopback_device.as_deref()) {
+        if mode != Mode::Microphone
+            && !available(
+                Kind::SystemLoopback,
+                cfg.preferred_loopback_device.as_deref(),
+            )
+        {
             return Some("Select a speaker loopback or monitor input and refresh devices.".into());
         }
         None

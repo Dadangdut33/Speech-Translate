@@ -31,14 +31,15 @@ impl AudioPlayer {
         }
     }
 
-    pub fn load_pcm(&mut self, pcm: &[f32], pcm_sample_rate: u32, output_device: Option<&str>) -> Result<(), String> {
+    pub fn load_pcm(
+        &mut self,
+        pcm: &[f32],
+        pcm_sample_rate: u32,
+        output_device: Option<&str>,
+    ) -> Result<(), String> {
         let host = cpal::default_host();
         let dev = output_device
-            .and_then(|name| {
-                host.output_devices()
-                    .ok()?
-                    .find(|d| d.to_string() == name)
-            })
+            .and_then(|name| host.output_devices().ok()?.find(|d| d.to_string() == name))
             .or_else(|| host.default_output_device())
             .ok_or_else(|| "No audio output device available".to_string())?;
 

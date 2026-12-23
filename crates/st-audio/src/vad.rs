@@ -54,7 +54,8 @@ impl SpeechSegmenter {
         let mut emitted = Vec::new();
 
         let frame_ms = (VAD_FRAME_SAMPLES as f32 / TARGET_SAMPLE_RATE as f32) * 1000.0;
-        let min_silence_frames = ((self.cfg.min_silence_ms as f32 / frame_ms).ceil() as usize).max(1);
+        let min_silence_frames =
+            ((self.cfg.min_silence_ms as f32 / frame_ms).ceil() as usize).max(1);
         let min_speech_frames = ((self.cfg.min_speech_ms as f32 / frame_ms).ceil() as usize).max(1);
         let max_samples = (self.cfg.max_segment_secs.max(2) as usize) * TARGET_SAMPLE_RATE as usize;
 
@@ -216,11 +217,17 @@ mod tests {
         // Feed ~2 seconds of continuous speech without silence
         for _ in 0..64 {
             let (_, emitted) = seg.push_samples(&loud);
-            assert!(emitted.is_empty(), "continuous speech should not finalize early");
+            assert!(
+                emitted.is_empty(),
+                "continuous speech should not finalize early"
+            );
             if seg.take_partial_snapshot(400, 600, 6).is_some() {
                 partials += 1;
             }
         }
-        assert!(partials >= 2, "expected multiple streaming partial snapshots, got {partials}");
+        assert!(
+            partials >= 2,
+            "expected multiple streaming partial snapshots, got {partials}"
+        );
     }
 }

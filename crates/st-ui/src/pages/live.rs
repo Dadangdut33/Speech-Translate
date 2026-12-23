@@ -77,37 +77,33 @@ pub fn render_transcribe_page(
     ) = {
         let s = app.state.lock();
         let active_h = s.capture_handle.as_ref().or(s.monitor_handle.as_ref());
-        let m = active_h
-            .map(|h| *h.metrics.lock())
-            .unwrap_or_default();
+        let m = active_h.map(|h| *h.metrics.lock()).unwrap_or_default();
         let eff_meter_mode = s
             .meter_source_override
             .as_ref()
             .map(|(mode, _)| *mode)
             .unwrap_or(s.config.capture_mode);
-        let meter_src = active_h
-            .map(|h| h.device_name.clone())
-            .unwrap_or_else(|| {
-                if let Some((_, ref name)) = s.meter_source_override {
-                    name.clone()
-                } else {
-                    match s.config.capture_mode {
-                        AudioCaptureMode::Both => "Mic + Speaker".into(),
-                        AudioCaptureMode::Microphone => s
-                            .config
-                            .audio
-                            .preferred_mic_device
-                            .clone()
-                            .unwrap_or_else(|| "Follow capture (Mic)".into()),
-                        AudioCaptureMode::SystemLoopback => s
-                            .config
-                            .audio
-                            .preferred_loopback_device
-                            .clone()
-                            .unwrap_or_else(|| "Follow capture (Speaker)".into()),
-                    }
+        let meter_src = active_h.map(|h| h.device_name.clone()).unwrap_or_else(|| {
+            if let Some((_, ref name)) = s.meter_source_override {
+                name.clone()
+            } else {
+                match s.config.capture_mode {
+                    AudioCaptureMode::Both => "Mic + Speaker".into(),
+                    AudioCaptureMode::Microphone => s
+                        .config
+                        .audio
+                        .preferred_mic_device
+                        .clone()
+                        .unwrap_or_else(|| "Follow capture (Mic)".into()),
+                    AudioCaptureMode::SystemLoopback => s
+                        .config
+                        .audio
+                        .preferred_loopback_device
+                        .clone()
+                        .unwrap_or_else(|| "Follow capture (Speaker)".into()),
                 }
-            });
+            }
+        });
         let mut meter_opts = vec![DropdownOption::with_icon(
             "__follow__",
             "Follow active capture source",
@@ -116,7 +112,9 @@ pub fn render_transcribe_page(
         )];
         for d in &s.audio_devices {
             let (dm, icon, tag) = match d.kind {
-                st_audio::AudioDeviceKind::Microphone => (AudioCaptureMode::Microphone, "mic", "Mic"),
+                st_audio::AudioDeviceKind::Microphone => {
+                    (AudioCaptureMode::Microphone, "mic", "Mic")
+                }
                 st_audio::AudioDeviceKind::SystemLoopback => {
                     (AudioCaptureMode::SystemLoopback, "speaker", "Speaker")
                 }
@@ -196,7 +194,11 @@ pub fn render_transcribe_page(
             m,
             meter_src,
             meter_opts,
-            if s.is_recording { s.config.capture_mode } else { eff_meter_mode },
+            if s.is_recording {
+                s.config.capture_mode
+            } else {
+                eff_meter_mode
+            },
         )
     };
 
@@ -232,7 +234,9 @@ pub fn render_transcribe_page(
     } else {
         ready_asr_profiles
             .iter()
-            .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == active_asr.id))
+            .map(|p| {
+                DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == active_asr.id)
+            })
             .collect()
     };
     let tl_opts: Vec<DropdownOption> = tl_entries
@@ -282,9 +286,14 @@ pub fn render_transcribe_page(
     );
 
     let swap_guard = ActionGuard::check(
-        enable_translate && src_lang != "auto"
-            && src_langs.iter().any(|l| l.code.eq_ignore_ascii_case(&tgt_lang))
-            && tgt_langs.iter().any(|l| l.code.eq_ignore_ascii_case(&src_lang)),
+        enable_translate
+            && src_lang != "auto"
+            && src_langs
+                .iter()
+                .any(|l| l.code.eq_ignore_ascii_case(&tgt_lang))
+            && tgt_langs
+                .iter()
+                .any(|l| l.code.eq_ignore_ascii_case(&src_lang)),
         "Swap Source and Target languages",
         if !enable_translate {
             "Translation is off (ASR-only mode)"
@@ -316,12 +325,13 @@ pub fn render_transcribe_page(
     let mut tl_content = div().flex().flex_col().gap(px(6.0));
 
     if visible_slice.is_empty() && partial_text.is_none() {
-        orig_content = orig_content.child(
-            div()
-                .text_xs()
-                .text_color(t.text_muted)
-                .child(if is_recording { "Waiting for speech…" } else { "Choose the microphone, speaker or Both to start transcription." }),
-        );
+        orig_content = orig_content.child(div().text_xs().text_color(t.text_muted).child(
+            if is_recording {
+                "Waiting for speech…"
+            } else {
+                "Choose the microphone, speaker or Both to start transcription."
+            },
+        ));
         tl_content = tl_content.child(
             div()
                 .text_xs()
@@ -332,17 +342,21 @@ pub fn render_transcribe_page(
         for seg in visible_slice.iter() {
             let speaker_meta = seg.speaker_id.as_ref().map(|sid| {
                 let sp = speakers.iter().find(|x| &x.id == sid);
-                let name = sp.map(|x| x.display_name.clone()).unwrap_or_else(|| sid.clone());
+                let name = sp
+                    .map(|x| x.display_name.clone())
+                    .unwrap_or_else(|| sid.clone());
                 let col = sp
                     .map(|x| parse_hex_color(&x.color_hex, t.accent))
                     .unwrap_or(t.accent);
                 (name, col)
             });
 
-            let source_badge = |row: Div| row.when_some(seg.input_label(), |d, name| {
-                let col = if name == "Mic" { t.accent } else { t.success };
-                d.child(badge(col.opacity(0.14), col, name))
-            });
+            let source_badge = |row: Div| {
+                row.when_some(seg.input_label(), |d, name| {
+                    let col = if name == "Mic" { t.accent } else { t.success };
+                    d.child(badge(col.opacity(0.14), col, name))
+                })
+            };
             let mut orig_row = source_badge(div())
                 .flex()
                 .items_start()
@@ -421,11 +435,9 @@ pub fn render_transcribe_page(
                                 .text_sm()
                                 .italic()
                                 .text_color(t.text_muted)
-                                .child(
-                                    partial_tl
-                                        .clone()
-                                        .unwrap_or_else(|| "Translating when pause detected...".into()),
-                                ),
+                                .child(partial_tl.clone().unwrap_or_else(|| {
+                                    "Translating when pause detected...".into()
+                                })),
                         ),
                 );
             }
@@ -515,7 +527,12 @@ pub fn render_transcribe_page(
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(div().flex_1().min_w(px(0.0)).child(app.speaker_rename_input.clone()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .child(app.speaker_rename_input.clone()),
+                                    )
                                     .child(
                                         guarded_icon_btn(
                                             t,
@@ -524,8 +541,11 @@ pub fn render_transcribe_page(
                                             true,
                                             ActionGuard::ready("Save speaker name"),
                                             cx.listener(move |this, _, _, cx| {
-                                                let next_name =
-                                                    this.speaker_rename_input.read(cx).value().to_string();
+                                                let next_name = this
+                                                    .speaker_rename_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .to_string();
                                                 this.state
                                                     .lock()
                                                     .rename_live_speaker(&sid_save, &next_name);
@@ -610,9 +630,11 @@ pub fn render_transcribe_page(
                                     false,
                                     ActionGuard::ready("Rename this speaker live"),
                                     cx.listener(move |this, _, _, cx| {
-                                        this.state.lock().editing_speaker_id = Some(sid_edit.clone());
-                                        this.speaker_rename_input
-                                            .update(cx, |inp, cx| inp.set_value(name_edit.clone(), cx));
+                                        this.state.lock().editing_speaker_id =
+                                            Some(sid_edit.clone());
+                                        this.speaker_rename_input.update(cx, |inp, cx| {
+                                            inp.set_value(name_edit.clone(), cx)
+                                        });
                                         cx.notify();
                                     }),
                                 )
@@ -677,7 +699,11 @@ pub fn render_transcribe_page(
             .w(px(24.0))
             .h(px(24.0))
             .rounded(px(5.0))
-            .bg(if active { rgba(0x22d3ee1e) } else { rgba(0x00000000) })
+            .bg(if active {
+                rgba(0x22d3ee1e)
+            } else {
+                rgba(0x00000000)
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -700,67 +726,76 @@ pub fn render_transcribe_page(
             })
     };
 
-    let drawer_toggle_row = |id: &'static str,
-                             icon: &'static str,
-                             label: &'static str,
-                             sub: String,
-                             active: bool,
-                             overridden: bool,
-                             on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
-        div()
-            .id(id)
-            .w_full()
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(5.0))
-            .bg(if active { rgba(0x22d3ee12) } else { t.bg_control })
-            .border_1()
-            .border_color(if overridden {
-                t.warning
-            } else if active {
-                rgba(0x22d3ee55)
-            } else {
-                t.border_subtle
-            })
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.bg_control_hover))
-            .on_click(move |ev, win, app| on_click(ev, win, app))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .child(fluent_icon(icon, 13.0, if active { t.accent } else { t.text_secondary }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_primary)
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(10.0))
-                                    .text_color(t.text_muted)
-                                    .child(sub),
-                            ),
-                    ),
-            )
-            .child(fluent_switch(t, active))
-    };
+    let drawer_toggle_row =
+        |id: &'static str,
+         icon: &'static str,
+         label: &'static str,
+         sub: String,
+         active: bool,
+         overridden: bool,
+         on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
+            div()
+                .id(id)
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(5.0))
+                .bg(if active {
+                    rgba(0x22d3ee12)
+                } else {
+                    t.bg_control
+                })
+                .border_1()
+                .border_color(if overridden {
+                    t.warning
+                } else if active {
+                    rgba(0x22d3ee55)
+                } else {
+                    t.border_subtle
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.bg_control_hover))
+                .on_click(move |ev, win, app| on_click(ev, win, app))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .child(fluent_icon(
+                            icon,
+                            13.0,
+                            if active { t.accent } else { t.text_secondary },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(10.0))
+                                        .text_color(t.text_muted)
+                                        .child(sub),
+                                ),
+                        ),
+                )
+                .child(fluent_switch(t, active))
+        };
 
     let side_drawer = div()
         .id("live-features-drawer")
@@ -996,7 +1031,9 @@ pub fn render_transcribe_page(
                 })
                 .into_any_element()
         })
-        .when(reveal > 0.99, |d| d.child(fluent_v_scrollbar(t, &app.live_drawer_scroll)));
+        .when(reveal > 0.99, |d| {
+            d.child(fluent_v_scrollbar(t, &app.live_drawer_scroll))
+        });
 
     div()
         .size_full()

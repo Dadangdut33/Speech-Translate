@@ -48,7 +48,14 @@ pub fn render_log_page(
                     .into_any_element()
             })
             .collect();
-        Some(floating_dropdown(t, "dd-log-scroll", 110.0, 180.0, popup_p, items))
+        Some(floating_dropdown(
+            t,
+            "dd-log-scroll",
+            110.0,
+            180.0,
+            popup_p,
+            items,
+        ))
     } else {
         None
     };
@@ -77,10 +84,26 @@ pub fn render_log_page(
                 .gap(px(6.0))
                 .text_size(px(11.5))
                 .font_family("Consolas")
-                .child(div().text_color(t.text_muted).child(entry.timestamp.clone()))
-                .child(div().text_color(lvl_color).child(format!("[{:5}]", entry.level)))
-                .child(div().text_color(rgb(0x60a5fa)).child(format!("{}:", entry.target)))
-                .child(div().text_color(t.text_primary).child(entry.message.clone())),
+                .child(
+                    div()
+                        .text_color(t.text_muted)
+                        .child(entry.timestamp.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(lvl_color)
+                        .child(format!("[{:5}]", entry.level)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(0x60a5fa))
+                        .child(format!("{}:", entry.target)),
+                )
+                .child(
+                    div()
+                        .text_color(t.text_primary)
+                        .child(entry.message.clone()),
+                ),
         );
     }
 
@@ -113,10 +136,14 @@ pub fn render_log_page(
                                     )
                                     .id("log-lvl-trigger")
                                     .w_full()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_dropdown(OpenDropdown::LogLevel, cx);
-                                    })),
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.toggle_dropdown(OpenDropdown::LogLevel, cx);
+                                        },
+                                    )),
                                 )
                                 .when_some(lvl_dropdown, |d, pop| d.child(pop)),
                         )
@@ -156,7 +183,12 @@ pub fn render_log_page(
                                         .lock()
                                         .logs
                                         .iter()
-                                        .map(|l| format!("{} [{}] {}: {}", l.timestamp, l.level, l.target, l.message))
+                                        .map(|l| {
+                                            format!(
+                                                "{} [{}] {}: {}",
+                                                l.timestamp, l.level, l.target, l.message
+                                            )
+                                        })
                                         .collect::<Vec<_>>()
                                         .join("\n");
                                     cx.write_to_clipboard(ClipboardItem::new_string(dump));

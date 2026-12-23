@@ -1,11 +1,11 @@
 pub mod anim;
 pub mod app_view;
-pub mod columns;
-mod model_languages;
 mod capture_review;
+pub mod columns;
 mod dictation;
 #[cfg(test)]
 mod live_controls_test;
+mod model_languages;
 mod updater;
 pub const VERSION: &str = match option_env!("ST_RELEASE_VERSION") {
     Some(version) => version,

@@ -112,7 +112,11 @@ impl SubtitleEditorWindow {
                 .and_then(|i| ed.transcript.segments.get(i));
             (
                 ed.selected_index,
-                if self.lane == Lane::Translation { ed.transcript.translation_name.clone() } else { ed.transcript.track_name.clone() },
+                if self.lane == Lane::Translation {
+                    ed.transcript.translation_name.clone()
+                } else {
+                    ed.transcript.track_name.clone()
+                },
                 seg.map(|s| s.text.clone()).unwrap_or_default(),
                 seg.and_then(|s| s.translated_text.clone())
                     .unwrap_or_default(),
@@ -655,7 +659,9 @@ impl SubtitleEditorWindow {
                         .id(label)
                         .on_click(cx.listener(move |a, _, w, cx| {
                             a.panel = panel;
-                            if panel == Panel::Tracks { a.refresh_inputs(cx); }
+                            if panel == Panel::Tracks {
+                                a.refresh_inputs(cx);
+                            }
                             w.focus(&a.focus, cx);
                             cx.notify();
                         }))
@@ -687,65 +693,176 @@ impl SubtitleEditorWindow {
             self.style_panel(content, t, tr, cx)
         } else if self.panel == Panel::Tracks {
             let translated = self.lane == Lane::Translation;
-            let filled = tr.segments.iter().filter(|seg| seg.translated_text.as_deref().is_some_and(|text| !text.trim().is_empty())).count();
+            let filled = tr
+                .segments
+                .iter()
+                .filter(|seg| {
+                    seg.translated_text
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty())
+                })
+                .count();
             let mut list = div().flex().flex_col().gap(px(5.));
-            for lane in tracks::rows(tr,true) {
-                let name=lane.name(tr);
-                let segments=lane.segments(tr);
-                let detail=if lane.linked() {
-                    let count=segments.iter().filter(|s|s.translated_text.as_ref().is_some_and(|s|!s.trim().is_empty())).count();
-                    if count==0 {"Add translation".into()}else{format!("{count} / {} linked",segments.len())}
-                }else{format!("{} cues",segments.len())};
+            for lane in tracks::rows(tr, true) {
+                let name = lane.name(tr);
+                let segments = lane.segments(tr);
+                let detail = if lane.linked() {
+                    let count = segments
+                        .iter()
+                        .filter(|s| {
+                            s.translated_text
+                                .as_ref()
+                                .is_some_and(|s| !s.trim().is_empty())
+                        })
+                        .count();
+                    if count == 0 {
+                        "Add translation".into()
+                    } else {
+                        format!("{count} / {} linked", segments.len())
+                    }
+                } else {
+                    format!("{} cues", segments.len())
+                };
                 let active = lane == self.lane;
                 let linked = lane.linked();
-                list = list.child(div().id(SharedString::from(format!("manage-{lane:?}")))
-                    .ml(px(if linked {16.} else {0.})).px(px(12.)).py(px(10.)).rounded(px(6.))
-                    .flex().items_center().gap(px(9.)).cursor_pointer()
-                    .bg(if active {t.accent.opacity(0.12)} else {t.bg_input})
-                    .border_1().border_color(if active {t.accent} else {t.border_subtle})
-                    .hover(move |d|d.bg(t.bg_control_hover))
-                    .child(fluent_icon(if linked {"translate"} else {"editor"},15.,if active {t.accent}else{t.text_secondary}))
-                    .child(div().flex_1().min_w(px(0.)).truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().text_color(t.text_secondary).child(detail))
-                    .child(div().text_color(t.accent).child(if active {"Focused"} else {"Focus"}))
-                    .on_mouse_down(MouseButton::Right,cx.listener(move |a,ev:&MouseDownEvent,w,cx|a.track_menu(lane,ev.position,w,cx)))
-                    .on_click(cx.listener(move |a,_,w,cx|{
-                        w.focus(&a.focus,cx);
-                        if lane.other().is_some() { a.track_action(lane,"focus",cx); }
-                        else { a.lane=lane; a.refresh_inputs(cx); cx.notify(); }
-                    })));
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("manage-{lane:?}")))
+                        .ml(px(if linked { 16. } else { 0. }))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .cursor_pointer()
+                        .bg(if active {
+                            t.accent.opacity(0.12)
+                        } else {
+                            t.bg_input
+                        })
+                        .border_1()
+                        .border_color(if active { t.accent } else { t.border_subtle })
+                        .hover(move |d| d.bg(t.bg_control_hover))
+                        .child(fluent_icon(
+                            if linked { "translate" } else { "editor" },
+                            15.,
+                            if active { t.accent } else { t.text_secondary },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .child(div().text_color(t.text_secondary).child(detail))
+                        .child(div().text_color(t.accent).child(if active {
+                            "Focused"
+                        } else {
+                            "Focus"
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |a, ev: &MouseDownEvent, w, cx| {
+                                a.track_menu(lane, ev.position, w, cx)
+                            }),
+                        )
+                        .on_click(cx.listener(move |a, _, w, cx| {
+                            w.focus(&a.focus, cx);
+                            if lane.other().is_some() {
+                                a.track_action(lane, "focus", cx);
+                            } else {
+                                a.lane = lane;
+                                a.refresh_inputs(cx);
+                                cx.notify();
+                            }
+                        })),
+                );
             }
-            let controls = row
-                .child(div().w(px(160.)).child(self.track_input.clone()))
-                .child(fluent_btn(t,false).id("rename-track").child("Rename")
-                    .on_click(cx.listener(move |a,_,_,cx|{
-                        let name = a.track_input.read(cx).value().trim().to_owned();
-                        if !name.is_empty() {
-                            let mut s=a.state.lock();
-                            s.editor.push_undo();
-                            if translated {s.editor.transcript.translation_name=name;}
-                            else {s.editor.transcript.track_name=name;}
-                            s.editor.changed();
-                        }
-                        cx.notify();
-                    })))
-                .child(guarded_btn(t,"edit-focused-track",true,
-                    ActionGuard::check(!tr.segments.is_empty(),"Edit selected cue","Add a cue first"),
-                    cx.listener(move |a,_,w,cx|{
-                        let idx=a.state.lock().editor.selected_index.unwrap_or(0);
-                        a.select_cue_opt_seek(idx,false,cx);
-                        a.panel=Panel::Edit;
-                        let input=if translated {&a.tl_input} else {&a.text_input};
-                        w.focus(&input.read(cx).focus_handle(cx),cx);
-                        cx.notify();
-                    })).child(if translated {"Edit translation"} else {"Edit text"}))
-                .when(translated,|el|el.child(guarded_btn(t,"extract",false,
-                    ActionGuard::check(filled>0,"Create a separate, independently timed track","Add a translation first"),
-                    cx.listener(|a,_,_,cx|a.track_action(Lane::Translation,"extract",cx))).child("Copy to independent track")))
-                .when(!translated,|el|el.children([("copy-track","Duplicate"),("remove","Remove…")].into_iter()
-                    .filter(|(action,_)| *action!="remove" || has_tracks)
-                    .map(|(action,label)|fluent_btn(t,false).id(action).child(label)
-                        .on_click(cx.listener(move|a,_,_,cx|a.track_action(Lane::Subtitle,action,cx))))));
+            let controls =
+                row.child(div().w(px(160.)).child(self.track_input.clone()))
+                    .child(
+                        fluent_btn(t, false)
+                            .id("rename-track")
+                            .child("Rename")
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                let name = a.track_input.read(cx).value().trim().to_owned();
+                                if !name.is_empty() {
+                                    let mut s = a.state.lock();
+                                    s.editor.push_undo();
+                                    if translated {
+                                        s.editor.transcript.translation_name = name;
+                                    } else {
+                                        s.editor.transcript.track_name = name;
+                                    }
+                                    s.editor.changed();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        guarded_btn(
+                            t,
+                            "edit-focused-track",
+                            true,
+                            ActionGuard::check(
+                                !tr.segments.is_empty(),
+                                "Edit selected cue",
+                                "Add a cue first",
+                            ),
+                            cx.listener(move |a, _, w, cx| {
+                                let idx = a.state.lock().editor.selected_index.unwrap_or(0);
+                                a.select_cue_opt_seek(idx, false, cx);
+                                a.panel = Panel::Edit;
+                                let input = if translated {
+                                    &a.tl_input
+                                } else {
+                                    &a.text_input
+                                };
+                                w.focus(&input.read(cx).focus_handle(cx), cx);
+                                cx.notify();
+                            }),
+                        )
+                        .child(if translated {
+                            "Edit translation"
+                        } else {
+                            "Edit text"
+                        }),
+                    )
+                    .when(translated, |el| {
+                        el.child(
+                            guarded_btn(
+                                t,
+                                "extract",
+                                false,
+                                ActionGuard::check(
+                                    filled > 0,
+                                    "Create a separate, independently timed track",
+                                    "Add a translation first",
+                                ),
+                                cx.listener(|a, _, _, cx| {
+                                    a.track_action(Lane::Translation, "extract", cx)
+                                }),
+                            )
+                            .child("Copy to independent track"),
+                        )
+                    })
+                    .when(!translated, |el| {
+                        el.children(
+                            [("copy-track", "Duplicate"), ("remove", "Remove…")]
+                                .into_iter()
+                                .filter(|(action, _)| *action != "remove" || has_tracks)
+                                .map(|(action, label)| {
+                                    fluent_btn(t, false).id(action).child(label).on_click(
+                                        cx.listener(move |a, _, _, cx| {
+                                            a.track_action(Lane::Subtitle, action, cx)
+                                        }),
+                                    )
+                                }),
+                        )
+                    });
             content
                 .child(div().flex().items_center().justify_between().child(section_label(t,"SUBTITLE TRACKS"))
                     .child(fluent_btn(t,false).id("new-track").child("New track")
@@ -898,7 +1015,7 @@ impl SubtitleEditorWindow {
             return;
         };
         let y = f32::from(pos.y - b.origin.y);
-        if let Some(lane) = tracks::at(y,rows) {
+        if let Some(lane) = tracks::at(y, rows) {
             if lane == Lane::Audio || lane.other().is_some() {
                 self.track_menu(lane, pos, w, cx);
                 return;
@@ -914,10 +1031,10 @@ impl SubtitleEditorWindow {
             ed.playhead_ms = time;
             ed.player.seek_ms(time);
             if y >= tracks::RULER {
-                ed.transcript.segments.iter().position(|seg| {
-                    seg.start_ms <= time
-                        && time < seg.end_ms
-                })
+                ed.transcript
+                    .segments
+                    .iter()
+                    .position(|seg| seg.start_ms <= time && time < seg.end_ms)
             } else {
                 None
             }
@@ -940,8 +1057,17 @@ impl SubtitleEditorWindow {
         if self.lane.linked() {
             if let Some(i) = idx {
                 let s = st.lock();
-                if s.editor.transcript.segments.get(i).is_some_and(|seg| seg.translated_text.is_some()) {
-                    options.push(DropdownOption::simple("clear-translation", "Clear translation", false));
+                if s.editor
+                    .transcript
+                    .segments
+                    .get(i)
+                    .is_some_and(|seg| seg.translated_text.is_some())
+                {
+                    options.push(DropdownOption::simple(
+                        "clear-translation",
+                        "Clear translation",
+                        false,
+                    ));
                 }
             }
         } else if let Some(i) = idx {
@@ -981,7 +1107,11 @@ impl SubtitleEditorWindow {
         let lane = self.lane;
         let request = self.track_request.clone();
         if lane == Lane::Translation {
-            options.push(DropdownOption::simple("manage","Manage translation…", false));
+            options.push(DropdownOption::simple(
+                "manage",
+                "Manage translation…",
+                false,
+            ));
             options.push(DropdownOption::simple(
                 "extract",
                 "Copy translation to track",
@@ -1028,9 +1158,12 @@ impl SubtitleEditorWindow {
         let (tracks, base, active) = {
             let s = self.state.lock();
             let tr = &s.editor.transcript;
-            let tracks = tracks::rows(tr,false).into_iter().filter(|lane|!lane.linked())
-                .map(|lane| (lane.name(tr),lane.segments(tr).len(),lane.other())).collect::<Vec<_>>();
-            (tracks, s.paths.exports_dir.clone(),tr.track_index())
+            let tracks = tracks::rows(tr, false)
+                .into_iter()
+                .filter(|lane| !lane.linked())
+                .map(|lane| (lane.name(tr), lane.segments(tr).len(), lane.other()))
+                .collect::<Vec<_>>();
+            (tracks, s.paths.exports_dir.clone(), tr.track_index())
         };
         let target = self.delivery.track.clone();
         let selected = target.lock().unwrap_or(active).min(tracks.len() - 1);
@@ -1317,7 +1450,9 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
             ed.changed();
             return;
         }
-        "clear-translation" | "align" | "delete" | "split" | "merge" | "duplicate" if index.is_none() => {
+        "clear-translation" | "align" | "delete" | "split" | "merge" | "duplicate"
+            if index.is_none() =>
+        {
             ed.message = "Select a cue first.".into();
             ed.changed();
             return;
@@ -1479,9 +1614,9 @@ mod tests {
                 let ed = &mut s.editor;
                 ed.home = false;
                 ed.transcript = Transcript::new("Untitled Subtitle Project", "auto");
-                let mut sample=Segment::new(100, 200, "Sample");
-                sample.translated_text=Some("Example".into());
-                ed.transcript.track_name="Dialogue".into();
+                let mut sample = Segment::new(100, 200, "Sample");
+                sample.translated_text = Some("Example".into());
+                ed.transcript.track_name = "Dialogue".into();
                 ed.transcript.segments.push(sample);
                 ed.selected_index = Some(0);
                 ed.streams = vec!["A1".into(), "A2".into()];
@@ -1528,15 +1663,16 @@ mod tests {
             s.editor.playhead_ms = 800;
         }
         {
-            use gpui::{VisualTestContext, MouseButton::Left};
-            let mut view=VisualTestContext::from_window(window,cx);
-            let pos=view.debug_bounds("video-settings").unwrap().center();
-            view.simulate_click(pos,Default::default());
+            use gpui::{MouseButton::Left, VisualTestContext};
+            let mut view = VisualTestContext::from_window(window, cx);
+            let pos = view.debug_bounds("video-settings").unwrap().center();
+            view.simulate_click(pos, Default::default());
             view.refresh().unwrap();
-            let slider=view.debug_bounds("preview-opacity").unwrap();
-            let p=slider.center();
-            view.simulate_mouse_down(p,Left,Default::default());
-            view.simulate_mouse_up(p,Left,Default::default()); assert!(!crate::fluent::end_slider_drag());
+            let slider = view.debug_bounds("preview-opacity").unwrap();
+            let p = slider.center();
+            view.simulate_mouse_down(p, Left, Default::default());
+            view.simulate_mouse_up(p, Left, Default::default());
+            assert!(!crate::fluent::end_slider_drag());
             assert!((35..65).contains(&st.lock().config.video_preview.dimming));
             view.simulate_keystrokes("escape");
             view.refresh().unwrap();
@@ -1677,7 +1813,10 @@ mod tests {
         }
         let id = st.lock().active_editor_project_id.clone().unwrap();
         let before = st.lock().editor.transcript.clone();
-        assert!(AppState::open_media_project_in_editor(st.clone(), id.clone()));
+        assert!(AppState::open_media_project_in_editor(
+            st.clone(),
+            id.clone()
+        ));
         let deadline = std::time::Instant::now() + Duration::from_secs(4);
         while st.lock().editor.opening_project.is_some() {
             assert!(std::time::Instant::now() < deadline);

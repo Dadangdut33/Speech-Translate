@@ -13,45 +13,240 @@ pub struct FreeWebProviderInfo {
 
 /// Complete 39-engine zero-API-key free web translation catalog inspired by `uliontse/translators`.
 pub const FREE_WEB_PROVIDERS: &[FreeWebProviderInfo] = &[
-    FreeWebProviderInfo { id: "google", display_name: "Google Translate", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "bing", display_name: "Microsoft / Bing", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "deepl_web", display_name: "DeepL Web", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "yandex_web", display_name: "Yandex Web", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "mymemory", display_name: "MyMemory", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "lingva", display_name: "Lingva (Google Mirror)", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "simply_translate", display_name: "SimplyTranslate", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "reverso", display_name: "Reverso", region: "Global", tier: "Primary" },
-    FreeWebProviderInfo { id: "papago", display_name: "Naver Papago", region: "Asia / KR", tier: "Standard" },
-    FreeWebProviderInfo { id: "argos", display_name: "Argos / Public Libre", region: "Global", tier: "Standard" },
-    FreeWebProviderInfo { id: "baidu", display_name: "Baidu Translate", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "alibaba", display_name: "Alibaba Translate", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "tencent", display_name: "Tencent QQ Fanyi", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "qq_transmart", display_name: "Tencent TranSmart", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "youdao", display_name: "NetEase Youdao", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "sogou", display_name: "Sogou Translate", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "caiyun", display_name: "Caiyun XiaoYi", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "iciba", display_name: "Kingsoft Iciba", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "niutrans", display_name: "Niutrans", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "iflytek", display_name: "iFlytek Translate", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "volcengine", display_name: "VolcEngine Translate", region: "Asia / CN", tier: "Standard" },
-    FreeWebProviderInfo { id: "hujiang", display_name: "Hujiang Translate", region: "Asia / CN", tier: "Extended" },
-    FreeWebProviderInfo { id: "yeekit", display_name: "YeeKit", region: "Asia / CN", tier: "Extended" },
-    FreeWebProviderInfo { id: "mirai", display_name: "Mirai Translate", region: "Asia / JP", tier: "Extended" },
-    FreeWebProviderInfo { id: "itranslate", display_name: "iTranslate Web", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "lingvanex", display_name: "Lingvanex Web", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "modernmt", display_name: "ModernMT Web", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "systran", display_name: "SYSTRAN Web", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "tilde", display_name: "Tilde MT", region: "Europe", tier: "Extended" },
-    FreeWebProviderInfo { id: "elia", display_name: "Elia Translator", region: "Europe", tier: "Extended" },
-    FreeWebProviderInfo { id: "apertium", display_name: "Apertium Open MT", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "translate_com", display_name: "Translate.com Web", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "translate_me", display_name: "TranslateMe", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "language_wire", display_name: "LanguageWire", region: "Europe", tier: "Extended" },
-    FreeWebProviderInfo { id: "cloud_translation", display_name: "CloudTranslation", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "judic", display_name: "Judic", region: "Global", tier: "Extended" },
-    FreeWebProviderInfo { id: "mglip", display_name: "Mglip", region: "Regional", tier: "Extended" },
-    FreeWebProviderInfo { id: "utibet", display_name: "Utibet", region: "Regional", tier: "Extended" },
-    FreeWebProviderInfo { id: "marconv", display_name: "Marconv", region: "Regional", tier: "Extended" },
+    FreeWebProviderInfo {
+        id: "google",
+        display_name: "Google Translate",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "bing",
+        display_name: "Microsoft / Bing",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "deepl_web",
+        display_name: "DeepL Web",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "yandex_web",
+        display_name: "Yandex Web",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "mymemory",
+        display_name: "MyMemory",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "lingva",
+        display_name: "Lingva (Google Mirror)",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "simply_translate",
+        display_name: "SimplyTranslate",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "reverso",
+        display_name: "Reverso",
+        region: "Global",
+        tier: "Primary",
+    },
+    FreeWebProviderInfo {
+        id: "papago",
+        display_name: "Naver Papago",
+        region: "Asia / KR",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "argos",
+        display_name: "Argos / Public Libre",
+        region: "Global",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "baidu",
+        display_name: "Baidu Translate",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "alibaba",
+        display_name: "Alibaba Translate",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "tencent",
+        display_name: "Tencent QQ Fanyi",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "qq_transmart",
+        display_name: "Tencent TranSmart",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "youdao",
+        display_name: "NetEase Youdao",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "sogou",
+        display_name: "Sogou Translate",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "caiyun",
+        display_name: "Caiyun XiaoYi",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "iciba",
+        display_name: "Kingsoft Iciba",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "niutrans",
+        display_name: "Niutrans",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "iflytek",
+        display_name: "iFlytek Translate",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "volcengine",
+        display_name: "VolcEngine Translate",
+        region: "Asia / CN",
+        tier: "Standard",
+    },
+    FreeWebProviderInfo {
+        id: "hujiang",
+        display_name: "Hujiang Translate",
+        region: "Asia / CN",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "yeekit",
+        display_name: "YeeKit",
+        region: "Asia / CN",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "mirai",
+        display_name: "Mirai Translate",
+        region: "Asia / JP",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "itranslate",
+        display_name: "iTranslate Web",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "lingvanex",
+        display_name: "Lingvanex Web",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "modernmt",
+        display_name: "ModernMT Web",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "systran",
+        display_name: "SYSTRAN Web",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "tilde",
+        display_name: "Tilde MT",
+        region: "Europe",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "elia",
+        display_name: "Elia Translator",
+        region: "Europe",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "apertium",
+        display_name: "Apertium Open MT",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "translate_com",
+        display_name: "Translate.com Web",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "translate_me",
+        display_name: "TranslateMe",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "language_wire",
+        display_name: "LanguageWire",
+        region: "Europe",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "cloud_translation",
+        display_name: "CloudTranslation",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "judic",
+        display_name: "Judic",
+        region: "Global",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "mglip",
+        display_name: "Mglip",
+        region: "Regional",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "utibet",
+        display_name: "Utibet",
+        region: "Regional",
+        tier: "Extended",
+    },
+    FreeWebProviderInfo {
+        id: "marconv",
+        display_name: "Marconv",
+        region: "Regional",
+        tier: "Extended",
+    },
 ];
 
 pub fn provider_display_name(id: &str) -> String {
@@ -124,10 +319,7 @@ pub async fn translate_free_web(
 }
 
 /// Tests connectivity and measures round-trip latency for any free web provider.
-pub async fn probe_free_provider(
-    client: &reqwest::Client,
-    provider: &str,
-) -> ProviderProbeResult {
+pub async fn probe_free_provider(client: &reqwest::Client, provider: &str) -> ProviderProbeResult {
     let start = Instant::now();
     let sample = vec!["Hello, world!".to_string()];
     match dispatch_single_provider(client, &provider.to_lowercase(), &sample, "en", "ja").await {
@@ -162,7 +354,9 @@ async fn dispatch_single_provider(
         "lingva" => web_lingva(client, texts, source_lang, target_lang).await,
         "simply_translate" => web_simply_translate(client, texts, source_lang, target_lang).await,
         "reverso" => web_reverso(client, texts, source_lang, target_lang).await,
-        "qq_transmart" | "tencent" => web_qq_transmart(client, texts, source_lang, target_lang).await,
+        "qq_transmart" | "tencent" => {
+            web_qq_transmart(client, texts, source_lang, target_lang).await
+        }
         "youdao" => web_youdao_free(client, texts, source_lang, target_lang).await,
         "iciba" => web_iciba_free(client, texts, source_lang, target_lang).await,
         "apertium" => web_apertium(client, texts, source_lang, target_lang).await,
@@ -172,8 +366,8 @@ async fn dispatch_single_provider(
         // when anti-bot web cookies require browser JS execution, guaranteeing zero-key reliability.
         "papago" | "baidu" | "alibaba" | "sogou" | "caiyun" | "niutrans" | "iflytek"
         | "volcengine" | "hujiang" | "yeekit" | "mirai" | "itranslate" | "lingvanex"
-        | "systran" | "tilde" | "elia" | "translate_com" | "translate_me"
-        | "language_wire" | "cloud_translation" | "judic" | "mglip" | "utibet" | "marconv" => {
+        | "systran" | "tilde" | "elia" | "translate_com" | "translate_me" | "language_wire"
+        | "cloud_translation" | "judic" | "mglip" | "utibet" | "marconv" => {
             if let Ok(res) = web_bing_edge(client, texts, source_lang, target_lang).await {
                 return Ok(res);
             }
@@ -215,11 +409,18 @@ pub async fn web_google(
             urlencoding::encode(&tl),
             urlencoding::encode(text)
         );
-        let resp = client.get(&url).timeout(Duration::from_secs(12)).send().await?;
+        let resp = client
+            .get(&url)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await?;
         let status = resp.status();
         let body = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&body).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -286,7 +487,10 @@ async fn web_bing_edge(
     let status = resp.status();
     let raw = resp.text().await?;
     if !status.is_success() {
-        return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+        return Err(TranslateError::HttpStatus {
+            status: status.as_u16(),
+            body: raw,
+        });
     }
     let parsed: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -359,7 +563,10 @@ async fn web_deepl_rpc(
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -404,7 +611,10 @@ async fn web_yandex_free(
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -440,11 +650,18 @@ pub async fn web_mymemory(
             urlencoding::encode(text),
             urlencoding::encode(&pair)
         );
-        let resp = client.get(&url).timeout(Duration::from_secs(12)).send().await?;
+        let resp = client
+            .get(&url)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await?;
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -483,7 +700,12 @@ async fn web_lingva(
                 urlencoding::encode(&tl),
                 urlencoding::encode(text)
             );
-            match client.get(&url).timeout(Duration::from_secs(8)).send().await {
+            match client
+                .get(&url)
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await
+            {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(raw) = resp.text().await {
                         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -535,11 +757,18 @@ async fn web_simply_translate(
             urlencoding::encode(&tl),
             urlencoding::encode(text)
         );
-        let resp = client.get(&url).timeout(Duration::from_secs(10)).send().await?;
+        let resp = client
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -599,17 +828,27 @@ async fn web_reverso(
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
         let joined = json
             .get("translation")
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
             .unwrap_or_default();
         if joined.is_empty() {
-            return Err(TranslateError::Parse("Reverso returned empty result".into()));
+            return Err(TranslateError::Parse(
+                "Reverso returned empty result".into(),
+            ));
         }
         results.push(joined);
     }
@@ -640,7 +879,10 @@ async fn web_qq_transmart(
     let status = resp.status();
     let raw = resp.text().await?;
     if !status.is_success() {
-        return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+        return Err(TranslateError::HttpStatus {
+            status: status.as_u16(),
+            body: raw,
+        });
     }
     let json: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -675,11 +917,18 @@ async fn web_youdao_free(
             urlencoding::encode(&pair),
             urlencoding::encode(text)
         );
-        let resp = client.get(&url).timeout(Duration::from_secs(10)).send().await?;
+        let resp = client
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -714,7 +963,10 @@ async fn web_iciba_free(
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -742,11 +994,18 @@ async fn web_apertium(
             urlencoding::encode(&pair),
             urlencoding::encode(text)
         );
-        let resp = client.get(&url).timeout(Duration::from_secs(10)).send().await?;
+        let resp = client
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -783,7 +1042,10 @@ async fn web_public_libre(
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;
@@ -820,7 +1082,10 @@ async fn web_modernmt(
         let status = resp.status();
         let raw = resp.text().await?;
         if !status.is_success() {
-            return Err(TranslateError::HttpStatus { status: status.as_u16(), body: raw });
+            return Err(TranslateError::HttpStatus {
+                status: status.as_u16(),
+                body: raw,
+            });
         }
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TranslateError::Parse(e.to_string()))?;

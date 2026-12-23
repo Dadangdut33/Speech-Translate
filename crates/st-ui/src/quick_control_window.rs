@@ -1,9 +1,9 @@
-use crate::fluent::*;
-use crate::dropdown_window::{DropdownPopupWindow, DropdownRequest, popup_anchor_below_click, trigger_bounds_tracker};
-use crate::overlay::SubtitleOverlayWindow;
-use crate::platform::{
-    apply_overlay_window_flags, begin_native_window_drag, focus_window_async,
+use crate::dropdown_window::{
+    DropdownPopupWindow, DropdownRequest, popup_anchor_below_click, trigger_bounds_tracker,
 };
+use crate::fluent::*;
+use crate::overlay::SubtitleOverlayWindow;
+use crate::platform::{apply_overlay_window_flags, begin_native_window_drag, focus_window_async};
 use crate::state::{AppState, UiEvent};
 use gpui::*;
 use parking_lot::Mutex;
@@ -60,7 +60,10 @@ impl QuickControlWindow {
     fn open_now(state: Arc<Mutex<AppState>>, cx: &mut App) {
         let existing = state.lock().quick_control_win;
         if let Some(existing) = existing {
-            if existing.update(cx, |_, win, _| focus_window_async(win)).is_ok() {
+            if existing
+                .update(cx, |_, win, _| focus_window_async(win))
+                .is_ok()
+            {
                 return;
             }
             state.lock().quick_control_win = None;
@@ -106,12 +109,14 @@ impl QuickControlWindow {
                 .detach();
 
                 // Fast local meter refresh (65ms) keeps the dB bar fluid even when main window is hidden.
-                cx.spawn(async move |weak, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(65))
-                        .await;
-                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
+                cx.spawn(async move |weak, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(65))
+                            .await;
+                        if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
                     }
                 })
                 .detach();
@@ -144,9 +149,7 @@ impl Render for QuickControlWindow {
         ) = {
             let s = self.state.lock();
             let active_handle = s.capture_handle.as_ref().or(s.monitor_handle.as_ref());
-            let m = active_handle
-                .map(|h| *h.metrics.lock())
-                .unwrap_or_default();
+            let m = active_handle.map(|h| *h.metrics.lock()).unwrap_or_default();
             let src = active_handle
                 .map(|h| h.device_name.clone())
                 .unwrap_or_else(|| match s.config.capture_mode {

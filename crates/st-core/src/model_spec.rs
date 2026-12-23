@@ -78,7 +78,10 @@ impl RustEngine {
         Self::Kyutai,
     ];
     pub fn has_source_build(self) -> bool {
-        matches!(self, Self::QwenCandle | Self::CandleWhisper | Self::CandleVoxtral | Self::Kyutai)
+        matches!(
+            self,
+            Self::QwenCandle | Self::CandleWhisper | Self::CandleVoxtral | Self::Kyutai
+        )
     }
     pub fn family(self) -> &'static str {
         match self {
@@ -191,9 +194,13 @@ pub enum ComputeDevice {
     Auto,
     Cpu,
     Vulkan,
-    Cuda { device_index: u32 },
+    Cuda {
+        device_index: u32,
+    },
     Metal,
-    DirectMl { device_index: u32 },
+    DirectMl {
+        device_index: u32,
+    },
     CoreMl,
 }
 
@@ -223,14 +230,9 @@ pub enum ModelSource {
         files: Vec<String>,
     },
     /// Download from any arbitrary direct HTTP/HTTPS URL.
-    DirectUrl {
-        url: String,
-        filename: String,
-    },
+    DirectUrl { url: String, filename: String },
     /// User-imported local weights file or folder on disk.
-    LocalPath {
-        path: String,
-    },
+    LocalPath { path: String },
     /// Cloud / self-hosted API endpoint (supports custom Colab / vLLM / WhisperX servers).
     CloudApi {
         base_url: String,

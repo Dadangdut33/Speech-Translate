@@ -211,7 +211,9 @@ impl FluentTextInput {
             .take(line_len)
             .collect::<String>();
         let clean = Self::sanitize_for_single_line(&line_str);
-        let local_char = self.display_char_index_for_byte(&clean, byte_idx).min(line_len);
+        let local_char = self
+            .display_char_index_for_byte(&clean, byte_idx)
+            .min(line_len);
         (start_char + local_char).min(self.char_len())
     }
 
@@ -245,7 +247,8 @@ impl FluentTextInput {
             .position(|(s, e)| self.cursor >= *s && self.cursor <= *e)
             .unwrap_or(0);
         let col = self.cursor.saturating_sub(ranges[cur_line].0);
-        let next_line = (cur_line as i32 + delta).clamp(0, ranges.len().saturating_sub(1) as i32) as usize;
+        let next_line =
+            (cur_line as i32 + delta).clamp(0, ranges.len().saturating_sub(1) as i32) as usize;
         let (ns, ne) = ranges[next_line];
         let target = (ns + col).min(ne);
         self.move_cursor(target, extend);
@@ -375,9 +378,9 @@ impl FluentTextInput {
                     if self.read_only {
                         return;
                     }
-                    let cut_txt = self.selected_text().or_else(|| {
-                        (!self.value.is_empty()).then(|| self.value.clone())
-                    });
+                    let cut_txt = self
+                        .selected_text()
+                        .or_else(|| (!self.value.is_empty()).then(|| self.value.clone()));
                     if let Some(txt) = cut_txt {
                         if !self.masked {
                             cx.write_to_clipboard(ClipboardItem::new_string(txt));
@@ -650,7 +653,11 @@ impl Render for FluentTextInput {
         });
         let layout_store = self.last_layout.clone();
         let mut scroll_x = self.scroll_x;
-        let text_col = if is_empty { t.text_muted } else { t.text_primary };
+        let text_col = if is_empty {
+            t.text_muted
+        } else {
+            t.text_primary
+        };
         let accent = t.accent;
         let font = window.text_style().font();
 
@@ -681,7 +688,9 @@ impl Render for FluentTextInput {
                 move |bounds, window, _cx| {
                     let mut shaped_lines = Vec::with_capacity(raw_lines.len());
                     let mut caret_line_idx = 0usize;
-                    for (i, (line_str, (sc, len))) in raw_lines.iter().zip(offsets.iter()).enumerate() {
+                    for (i, (line_str, (sc, len))) in
+                        raw_lines.iter().zip(offsets.iter()).enumerate()
+                    {
                         if !is_empty && caret_char >= *sc && caret_char <= sc + len {
                             caret_line_idx = i;
                         }
@@ -765,7 +774,10 @@ impl Render for FluentTextInput {
                                 window,
                                 cx,
                             );
-                            if focused && (is_empty && i == 0 || (!is_empty && caret_char >= *sc && caret_char <= sc + len)) {
+                            if focused
+                                && (is_empty && i == 0
+                                    || (!is_empty && caret_char >= *sc && caret_char <= sc + len))
+                            {
                                 let cx_px = if is_empty {
                                     0.0
                                 } else {
@@ -803,7 +815,10 @@ impl Render for FluentTextInput {
             }
 
             return div()
-                .id(SharedString::from(format!("input-ml-{:?}", self.focus_handle)))
+                .id(SharedString::from(format!(
+                    "input-ml-{:?}",
+                    self.focus_handle
+                )))
                 .track_focus(&self.focus_handle)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -853,7 +868,10 @@ impl Render for FluentTextInput {
                             .last_ml_layout
                             .borrow()
                             .as_ref()
-                            .map(|l| (l.lines.len() as f32 * l.line_h - f32::from(l.bounds.size.height)).max(0.0))
+                            .map(|l| {
+                                (l.lines.len() as f32 * l.line_h - f32::from(l.bounds.size.height))
+                                    .max(0.0)
+                            })
                             .unwrap_or(0.0);
                         this.scroll_y = (this.scroll_y + dy).clamp(0.0, max_sy);
                         cx.notify();
@@ -891,12 +909,10 @@ impl Render for FluentTextInput {
                     underline: None,
                     strikethrough: None,
                 };
-                let shaped = window.text_system().shape_line(
-                    text_to_shape.into(),
-                    px(12.0),
-                    &[run],
-                    None,
-                );
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(text_to_shape.into(), px(12.0), &[run], None);
                 let vw = f32::from(bounds.size.width).max(16.0);
                 let caret_x = if is_empty {
                     0.0

@@ -285,7 +285,10 @@ impl SubtitleOverlayWindow {
                 cx.on_release(move |_: &mut SubtitleOverlayWindow, cx| {
                     let (tb_own, ctx_opt) = {
                         let mut s = st_drop.lock();
-                        if slot.overlay_handle(&s).is_some_and(|current| current != handle) {
+                        if slot
+                            .overlay_handle(&s)
+                            .is_some_and(|current| current != handle)
+                        {
                             return;
                         }
                         slot.set_overlay_handle(&mut s, None);
@@ -359,12 +362,7 @@ impl SubtitleOverlayWindow {
                                 )
                             };
                             let tb_phys = compute_toolbar_physical_rect(
-                                ov_phys,
-                                scale,
-                                compact_tb,
-                                work_top,
-                                work_left,
-                                work_right,
+                                ov_phys, scale, compact_tb, work_top, work_left, work_right,
                             );
 
                             let (moved, compact_changed, was_visible, last_hover_at) = weak
@@ -382,11 +380,7 @@ impl SubtitleOverlayWindow {
                                 if let Some(tb_h) = tb_handle_opt {
                                     let _ = tb_h.update(cx, |_, tb_win, _| {
                                         set_window_rect_physical(
-                                            tb_win,
-                                            tb_phys.0,
-                                            tb_phys.1,
-                                            tb_phys.2,
-                                            tb_phys.3,
+                                            tb_win, tb_phys.0, tb_phys.1, tb_phys.2, tb_phys.3,
                                         );
                                         if compact_changed {
                                             tb_win.refresh();
@@ -448,11 +442,7 @@ impl SubtitleOverlayWindow {
                                     if !was_visible {
                                         let _ = tb_h.update(cx, |_, tb_win, _| {
                                             set_window_rect_physical(
-                                                tb_win,
-                                                tb_phys.0,
-                                                tb_phys.1,
-                                                tb_phys.2,
-                                                tb_phys.3,
+                                                tb_win, tb_phys.0, tb_phys.1, tb_phys.2, tb_phys.3,
                                             );
                                             show_window_no_activate(tb_win);
                                         });
@@ -601,7 +591,8 @@ impl Render for SubtitleOverlayWindow {
         };
         let pill_rad = overlay_cfg.subtitle_pill_radius.clamp(0.0, 16.0);
         let font_sz = if yt_style {
-            (overlay_cfg.font_size * overlay_cfg.subtitle_font_scale.clamp(0.8, 2.0)).clamp(14.0, 48.0)
+            (overlay_cfg.font_size * overlay_cfg.subtitle_font_scale.clamp(0.8, 2.0))
+                .clamp(14.0, 48.0)
         } else {
             overlay_cfg.font_size
         };
@@ -681,10 +672,7 @@ impl Render for SubtitleOverlayWindow {
                         .items_center()
                         .gap(px(6.0))
                         .when(yt_style, |d| {
-                            d.px(px(12.0))
-                                .py(px(3.0))
-                                .rounded(px(pill_rad))
-                                .bg(pill_bg)
+                            d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
                         });
                     if let Some(b) = speaker_badge {
                         tc_line = tc_line.child(b);
@@ -707,10 +695,7 @@ impl Render for SubtitleOverlayWindow {
                             row = row.child(
                                 div()
                                     .when(yt_style, |d| {
-                                        d.px(px(12.0))
-                                            .py(px(3.0))
-                                            .rounded(px(pill_rad))
-                                            .bg(pill_bg)
+                                        d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
                                     })
                                     .child(
                                         div()
@@ -730,16 +715,14 @@ impl Render for SubtitleOverlayWindow {
             }
             if let Some(p_txt) = partial_text {
                 if !p_txt.trim().is_empty() {
-                    let mut p_row = div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .opacity(0.88)
-                        .map(|d| match text_align {
-                            SubtitleTextAlign::Left => d.items_start(),
-                            SubtitleTextAlign::Center => d.items_center(),
-                            SubtitleTextAlign::Right => d.items_end(),
-                        });
+                    let mut p_row =
+                        div().flex().flex_col().gap(px(2.0)).opacity(0.88).map(
+                            |d| match text_align {
+                                SubtitleTextAlign::Left => d.items_start(),
+                                SubtitleTextAlign::Center => d.items_center(),
+                                SubtitleTextAlign::Right => d.items_end(),
+                            },
+                        );
                     if show_orig {
                         p_row = p_row.child(
                             div()
@@ -747,10 +730,7 @@ impl Render for SubtitleOverlayWindow {
                                 .items_center()
                                 .gap(px(6.0))
                                 .when(yt_style, |d| {
-                                    d.px(px(12.0))
-                                        .py(px(3.0))
-                                        .rounded(px(pill_rad))
-                                        .bg(pill_bg)
+                                    d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
                                 })
                                 .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(t.accent))
                                 .child(
@@ -802,7 +782,8 @@ impl Render for SubtitleOverlayWindow {
         div()
             .id(SharedString::from(format!("overlay-glass-{slot:?}")))
             .relative()
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .when(!hide_border, |d| {
                 d.rounded(px(8.0)).border_2().border_color(border_col)
             })
@@ -857,14 +838,78 @@ impl Render for SubtitleOverlayWindow {
                     .child(lines),
             )
             .when(!locked, |d| {
-                d.child(resize_edge_zone("rsz-t", ResizeEdge::Top, CursorStyle::ResizeUpDown).top_0().left(px(8.0)).right(px(8.0)).h(px(6.0)))
-                    .child(resize_edge_zone("rsz-b", ResizeEdge::Bottom, CursorStyle::ResizeUpDown).bottom_0().left(px(8.0)).right(px(8.0)).h(px(6.0)))
-                    .child(resize_edge_zone("rsz-l", ResizeEdge::Left, CursorStyle::ResizeLeftRight).left_0().top(px(8.0)).bottom(px(8.0)).w(px(6.0)))
-                    .child(resize_edge_zone("rsz-r", ResizeEdge::Right, CursorStyle::ResizeLeftRight).right_0().top(px(8.0)).bottom(px(8.0)).w(px(6.0)))
-                    .child(resize_edge_zone("rsz-tl", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight).top_0().left_0().w(px(10.0)).h(px(10.0)))
-                    .child(resize_edge_zone("rsz-tr", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft).top_0().right_0().w(px(10.0)).h(px(10.0)))
-                    .child(resize_edge_zone("rsz-bl", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft).bottom_0().left_0().w(px(10.0)).h(px(10.0)))
-                    .child(resize_edge_zone("rsz-br", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight).bottom_0().right_0().w(px(10.0)).h(px(10.0)))
+                d.child(
+                    resize_edge_zone("rsz-t", ResizeEdge::Top, CursorStyle::ResizeUpDown)
+                        .top_0()
+                        .left(px(8.0))
+                        .right(px(8.0))
+                        .h(px(6.0)),
+                )
+                .child(
+                    resize_edge_zone("rsz-b", ResizeEdge::Bottom, CursorStyle::ResizeUpDown)
+                        .bottom_0()
+                        .left(px(8.0))
+                        .right(px(8.0))
+                        .h(px(6.0)),
+                )
+                .child(
+                    resize_edge_zone("rsz-l", ResizeEdge::Left, CursorStyle::ResizeLeftRight)
+                        .left_0()
+                        .top(px(8.0))
+                        .bottom(px(8.0))
+                        .w(px(6.0)),
+                )
+                .child(
+                    resize_edge_zone("rsz-r", ResizeEdge::Right, CursorStyle::ResizeLeftRight)
+                        .right_0()
+                        .top(px(8.0))
+                        .bottom(px(8.0))
+                        .w(px(6.0)),
+                )
+                .child(
+                    resize_edge_zone(
+                        "rsz-tl",
+                        ResizeEdge::TopLeft,
+                        CursorStyle::ResizeUpLeftDownRight,
+                    )
+                    .top_0()
+                    .left_0()
+                    .w(px(10.0))
+                    .h(px(10.0)),
+                )
+                .child(
+                    resize_edge_zone(
+                        "rsz-tr",
+                        ResizeEdge::TopRight,
+                        CursorStyle::ResizeUpRightDownLeft,
+                    )
+                    .top_0()
+                    .right_0()
+                    .w(px(10.0))
+                    .h(px(10.0)),
+                )
+                .child(
+                    resize_edge_zone(
+                        "rsz-bl",
+                        ResizeEdge::BottomLeft,
+                        CursorStyle::ResizeUpRightDownLeft,
+                    )
+                    .bottom_0()
+                    .left_0()
+                    .w(px(10.0))
+                    .h(px(10.0)),
+                )
+                .child(
+                    resize_edge_zone(
+                        "rsz-br",
+                        ResizeEdge::BottomRight,
+                        CursorStyle::ResizeUpLeftDownRight,
+                    )
+                    .bottom_0()
+                    .right_0()
+                    .w(px(10.0))
+                    .h(px(10.0)),
+                )
             })
     }
 }
@@ -983,19 +1028,24 @@ impl OverlayToolbarWindow {
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut OverlayToolbarWindow, _| {
                     let mut s = st_drop.lock();
-                    if slot.toolbar_handle(&s).is_some_and(|current| current != tb_handle) {
+                    if slot
+                        .toolbar_handle(&s)
+                        .is_some_and(|current| current != tb_handle)
+                    {
                         return;
                     }
                     slot.set_toolbar_handle(&mut s, None);
                     s.overlay_tb_hovered = false;
                 })
                 .detach();
-                cx.spawn(async move |weak, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(180))
-                        .await;
-                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
+                cx.spawn(async move |weak, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(180))
+                            .await;
+                        if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
                     }
                 })
                 .detach();
@@ -1026,7 +1076,9 @@ impl OverlayToolbarWindow {
             | OverlayToolbarAction::RecordSpeaker
             | OverlayToolbarAction::RecordBoth) => {
                 let mut s = self.state.lock();
-                if s.is_recording { return; }
+                if s.is_recording {
+                    return;
+                }
                 s.config.capture_mode = match mode {
                     OverlayToolbarAction::RecordMic => AudioCaptureMode::Microphone,
                     OverlayToolbarAction::RecordSpeaker => AudioCaptureMode::SystemLoopback,
@@ -1037,9 +1089,11 @@ impl OverlayToolbarWindow {
             }
             OverlayToolbarAction::ToggleSubtitleStyle => {
                 let mut s = self.state.lock();
-                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
-                    a.subtitle_style_enabled = !a.subtitle_style_enabled;
-                });
+                s.config
+                    .overlay
+                    .update_appearance(self.slot.style_key(), |a| {
+                        a.subtitle_style_enabled = !a.subtitle_style_enabled;
+                    });
                 s.save_all();
             }
             OverlayToolbarAction::ModeSwitch => {
@@ -1103,23 +1157,29 @@ impl OverlayToolbarWindow {
             OverlayToolbarAction::SwapLanguages => self.state.lock().swap_languages(),
             OverlayToolbarAction::ToggleClickThrough => {
                 let mut s = self.state.lock();
-                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
-                    a.click_through = !a.click_through;
-                });
+                s.config
+                    .overlay
+                    .update_appearance(self.slot.style_key(), |a| {
+                        a.click_through = !a.click_through;
+                    });
                 s.save_all();
             }
             OverlayToolbarAction::TogglePin => {
                 let mut s = self.state.lock();
-                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
-                    a.always_on_top = !a.always_on_top;
-                });
+                s.config
+                    .overlay
+                    .update_appearance(self.slot.style_key(), |a| {
+                        a.always_on_top = !a.always_on_top;
+                    });
                 s.save_all();
             }
             OverlayToolbarAction::LockPosition => {
                 let mut s = self.state.lock();
-                s.config.overlay.update_appearance(self.slot.style_key(), |a| {
-                    a.lock_position = !a.lock_position;
-                });
+                s.config
+                    .overlay
+                    .update_appearance(self.slot.style_key(), |a| {
+                        a.lock_position = !a.lock_position;
+                    });
                 s.save_all();
             }
             OverlayToolbarAction::OpenMainWindow => {
@@ -1212,7 +1272,8 @@ impl Render for OverlayToolbarWindow {
                 s.config.s2s.enabled,
             )
         };
-        let is_compact = f32::from(window.viewport_size().width) < TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL;
+        let is_compact =
+            f32::from(window.viewport_size().width) < TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL;
         let t = FluentTheme::from_mode(theme_mode);
         let slot = self.slot;
 
@@ -1253,7 +1314,8 @@ impl Render for OverlayToolbarWindow {
 
         let mut container = div()
             .id(SharedString::from(format!("overlay-tb-root-{slot:?}")))
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .rounded(px(8.0))
             .bg(rgba(0x1b1b1ef4))
             .border_1()
@@ -1319,11 +1381,7 @@ impl Render for OverlayToolbarWindow {
                                 }
                                 _ => false,
                             };
-                            let bg_col = if active {
-                                t.accent
-                            } else {
-                                rgba(0x00000000)
-                            };
+                            let bg_col = if active { t.accent } else { rgba(0x00000000) };
                             let fg_col = if active {
                                 t.accent_text
                             } else {
@@ -1403,7 +1461,13 @@ impl Render for OverlayToolbarWindow {
                         r = r.child(div().flex_1());
                     }
                     OverlayToolbarAction::DividerLine => {
-                        r = r.child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(t.border_control));
+                        r = r.child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(18.0))
+                                .mx(px(2.0))
+                                .bg(t.border_control),
+                        );
                     }
                     OverlayToolbarAction::AudioDevice => {
                         let opts = dev_opts.clone();
@@ -1464,7 +1528,11 @@ impl Render for OverlayToolbarWindow {
                         r = r.child(
                             combo_trigger_with_flag(
                                 t,
-                                if show_flags { Some(src_code.as_str()) } else { None },
+                                if show_flags {
+                                    Some(src_code.as_str())
+                                } else {
+                                    None
+                                },
                                 trig_lbl,
                                 false,
                             )
@@ -1512,7 +1580,11 @@ impl Render for OverlayToolbarWindow {
                         r = r.child(
                             combo_trigger_with_flag(
                                 t,
-                                if show_flags { Some(tgt_code.as_str()) } else { None },
+                                if show_flags {
+                                    Some(tgt_code.as_str())
+                                } else {
+                                    None
+                                },
                                 trig_lbl,
                                 false,
                             )
@@ -1575,7 +1647,11 @@ impl Render for OverlayToolbarWindow {
                         let label_txt = match &it.action {
                             OverlayToolbarAction::RunTask => {
                                 if capture_mode == AudioCaptureMode::Both {
-                                    if is_recording { "Stop Both".into() } else { "Start Both".into() }
+                                    if is_recording {
+                                        "Stop Both".into()
+                                    } else {
+                                        "Start Both".into()
+                                    }
                                 } else if is_recording {
                                     if capture_mode == AudioCaptureMode::Microphone {
                                         "Stop Mic".into()
@@ -1881,7 +1957,8 @@ impl Render for OverlayContextMenuWindow {
         };
 
         div()
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .rounded(px(8.0))
             .bg(t.bg_popup)
             .border_1()

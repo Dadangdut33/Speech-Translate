@@ -80,15 +80,15 @@ pub fn play_sound_cue(sound_id: &str, custom_path: &str, volume: f32) {
     if vol <= 0.001 {
         return;
     }
-    let bytes: Option<Vec<u8>> = if !custom_path.trim().is_empty() && Path::new(custom_path).exists()
-    {
-        std::fs::read(custom_path).ok()
-    } else {
-        BUILTIN_SOUNDS
-            .iter()
-            .find(|s| s.id == sound_id)
-            .map(|s| s.wav_bytes.to_vec())
-    };
+    let bytes: Option<Vec<u8>> =
+        if !custom_path.trim().is_empty() && Path::new(custom_path).exists() {
+            std::fs::read(custom_path).ok()
+        } else {
+            BUILTIN_SOUNDS
+                .iter()
+                .find(|s| s.id == sound_id)
+                .map(|s| s.wav_bytes.to_vec())
+        };
     let Some(wav_data) = bytes else {
         return;
     };
@@ -165,7 +165,8 @@ fn play_wav_bytes_blocking(wav_data: &[u8], volume: f32) -> Result<(), String> {
         _ => return Ok(()),
     };
     stream.play().map_err(|e| e.to_string())?;
-    let max_wait = Duration::from_millis(((total as f32 / out_sr.max(1) as f32) * 1000.0) as u64 + 350);
+    let max_wait =
+        Duration::from_millis(((total as f32 / out_sr.max(1) as f32) * 1000.0) as u64 + 350);
     let start = std::time::Instant::now();
     while !done.load(Ordering::Relaxed) && start.elapsed() < max_wait {
         std::thread::sleep(Duration::from_millis(20));

@@ -127,13 +127,15 @@ impl RepoActivityWindow {
                 .build()
                 .unwrap_or_default();
 
-            let contrib_url = format!(
-                "https://api.github.com/repos/{REPO_SLUG}/contributors?per_page=30"
-            );
+            let contrib_url =
+                format!("https://api.github.com/repos/{REPO_SLUG}/contributors?per_page=30");
             let commits_url =
                 format!("https://api.github.com/repos/{REPO_SLUG}/commits?per_page=30");
 
-            let (c_res, m_res) = tokio::join!(client.get(&contrib_url).send(), client.get(&commits_url).send());
+            let (c_res, m_res) = tokio::join!(
+                client.get(&contrib_url).send(),
+                client.get(&commits_url).send()
+            );
 
             let mut contributors = Vec::new();
             let mut commits = Vec::new();
@@ -177,10 +179,7 @@ impl RepoActivityWindow {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
                         for item in arr {
-                            let full_sha = item
-                                .get("sha")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
+                            let full_sha = item.get("sha").and_then(|v| v.as_str()).unwrap_or("");
                             let sha_short = full_sha.chars().take(7).collect::<String>();
                             let msg_raw = item
                                 .pointer("/commit/message")
@@ -216,7 +215,10 @@ impl RepoActivityWindow {
                     }
                 }
                 Ok(resp) if err_msg.is_none() => {
-                    err_msg = Some(format!("GitHub commits API returned HTTP {}", resp.status()));
+                    err_msg = Some(format!(
+                        "GitHub commits API returned HTTP {}",
+                        resp.status()
+                    ));
                 }
                 Err(e) if err_msg.is_none() => {
                     err_msg = Some(format!("Network error: {e}"));
@@ -301,25 +303,17 @@ impl Render for RepoActivityWindow {
         match self.tab {
             ActivityTab::Contributors => {
                 if data.contributors.is_empty() {
-                    rows = rows.child(
-                        div()
-                            .p(px(18.0))
-                            .text_xs()
-                            .text_color(t.text_muted)
-                            .child(if data.loading {
-                                "Fetching contributors..."
-                            } else {
-                                "No contributors loaded."
-                            }),
-                    );
+                    rows = rows.child(div().p(px(18.0)).text_xs().text_color(t.text_muted).child(
+                        if data.loading {
+                            "Fetching contributors..."
+                        } else {
+                            "No contributors loaded."
+                        },
+                    ));
                 } else {
                     for (idx, c) in data.contributors.iter().enumerate() {
                         let url = c.html_url.clone();
-                        let row_bg = if idx % 2 == 0 {
-                            t.bg_card
-                        } else {
-                            t.bg_input
-                        };
+                        let row_bg = if idx % 2 == 0 { t.bg_card } else { t.bg_input };
                         rows = rows.child(
                             div()
                                 .px(px(14.0))
@@ -362,25 +356,17 @@ impl Render for RepoActivityWindow {
             }
             ActivityTab::RecentCommits => {
                 if data.commits.is_empty() {
-                    rows = rows.child(
-                        div()
-                            .p(px(18.0))
-                            .text_xs()
-                            .text_color(t.text_muted)
-                            .child(if data.loading {
-                                "Fetching recent commits..."
-                            } else {
-                                "No commits loaded."
-                            }),
-                    );
+                    rows = rows.child(div().p(px(18.0)).text_xs().text_color(t.text_muted).child(
+                        if data.loading {
+                            "Fetching recent commits..."
+                        } else {
+                            "No commits loaded."
+                        },
+                    ));
                 } else {
                     for (idx, cm) in data.commits.iter().enumerate() {
                         let url = cm.html_url.clone();
-                        let row_bg = if idx % 2 == 0 {
-                            t.bg_card
-                        } else {
-                            t.bg_input
-                        };
+                        let row_bg = if idx % 2 == 0 { t.bg_card } else { t.bg_input };
                         rows = rows.child(
                             div()
                                 .px(px(14.0))
@@ -436,7 +422,8 @@ impl Render for RepoActivityWindow {
         }
 
         div()
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .p(px(16.0))
             .flex()

@@ -36,7 +36,11 @@ fn cached_win32_hicon(target_px: i32) -> Option<*mut core::ffi::c_void> {
 
     static HICON_SMALL: OnceLock<usize> = OnceLock::new();
     static HICON_BIG: OnceLock<usize> = OnceLock::new();
-    let slot = if target_px <= 20 { &HICON_SMALL } else { &HICON_BIG };
+    let slot = if target_px <= 20 {
+        &HICON_SMALL
+    } else {
+        &HICON_BIG
+    };
 
     let val = *slot.get_or_init(|| {
         let data = EMBEDDED_APP_ICON_ICO;
@@ -52,12 +56,9 @@ fn cached_win32_hicon(target_px: i32) -> Option<*mut core::ffi::c_void> {
             let off = 6 + i * 16;
             let w_raw = data[off] as i32;
             let w = if w_raw == 0 { 256 } else { w_raw };
-            let bytes_in_res = u32::from_le_bytes([
-                data[off + 8],
-                data[off + 9],
-                data[off + 10],
-                data[off + 11],
-            ]) as usize;
+            let bytes_in_res =
+                u32::from_le_bytes([data[off + 8], data[off + 9], data[off + 10], data[off + 11]])
+                    as usize;
             let image_offset = u32::from_le_bytes([
                 data[off + 12],
                 data[off + 13],
@@ -241,7 +242,9 @@ pub fn set_overlay_frameless_shadow(window: &Window, disable_shadow_and_border: 
 /// Windows UAC elevation applies to the process token, irrespective of group membership.
 pub fn windows_elevation() -> Option<bool> {
     #[cfg(not(windows))]
-    { None }
+    {
+        None
+    }
     #[cfg(windows)]
     {
         static ELEVATED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
@@ -312,7 +315,17 @@ pub fn apply_system_startup(enabled: bool, start_in_background: bool) -> Result<
                 format!("\"{}\"", exe.display())
             };
             let out = std::process::Command::new("reg")
-                .args(["add", key, "/v", "SpeechTranslate", "/t", "REG_SZ", "/d", &val, "/f"])
+                .args([
+                    "add",
+                    key,
+                    "/v",
+                    "SpeechTranslate",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &val,
+                    "/f",
+                ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .map_err(|e| e.to_string())?;
@@ -366,7 +379,9 @@ pub fn set_window_topmost(window: &Window, always_on_top: bool) {
             HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
             SWP_NOSIZE, SetWindowPos,
         };
-        let Some(hwnd) = win32_hwnd(window) else { return; };
+        let Some(hwnd) = win32_hwnd(window) else {
+            return;
+        };
         let hwnd_addr = hwnd as usize;
         std::thread::spawn(move || unsafe {
             let z = if always_on_top {
@@ -394,8 +409,8 @@ pub fn apply_overlay_window_flags(window: &Window, always_on_top: bool, click_th
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYERED,
-            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+            WS_EX_TRANSPARENT,
         };
         let Some(hwnd) = win32_hwnd(window) else {
             return;
@@ -690,7 +705,12 @@ pub fn get_window_client_and_monitor_physical(window: &Window) -> Option<Monitor
                 info.rcWork.bottom,
             )
         } else {
-            (origin.x - 1920, origin.y - 1080, origin.x + 3840, origin.y + 2160)
+            (
+                origin.x - 1920,
+                origin.y - 1080,
+                origin.x + 3840,
+                origin.y + 2160,
+            )
         };
         Some(MonitorClientMetrics {
             client_x_px: origin.x,

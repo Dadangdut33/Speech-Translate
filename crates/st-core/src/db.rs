@@ -388,14 +388,7 @@ impl AppDatabase {
         result: &str,
     ) -> Result<HistoryEntry, DbError> {
         self.insert_history_in_session(
-            "",
-            "",
-            from_lang,
-            to_lang,
-            asr_engine,
-            translator,
-            query,
-            result,
+            "", "", from_lang, to_lang, asr_engine, translator, query, result,
         )
     }
 
@@ -469,7 +462,8 @@ impl AppDatabase {
     }
 
     pub fn delete_history(&self, id: i64) -> Result<(), DbError> {
-        self.conn.execute("DELETE FROM history WHERE id = ?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM history WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -515,10 +509,12 @@ impl AppDatabase {
 
     // ---- Hallucination Filter Packs ----
 
-    pub fn load_or_seed_hallucination_packs(&self) -> Result<Vec<HallucinationFilterPack>, DbError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT payload_json FROM hallucination_packs ORDER BY sort_order ASC, id ASC")?;
+    pub fn load_or_seed_hallucination_packs(
+        &self,
+    ) -> Result<Vec<HallucinationFilterPack>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json FROM hallucination_packs ORDER BY sort_order ASC, id ASC",
+        )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut packs = Vec::new();
         for raw in rows {
@@ -532,7 +528,10 @@ impl AppDatabase {
         if packs.is_empty() || !packs.iter().any(|p| p.id == "base-filter") {
             let mut next = vec![HallucinationFilterPack::default_base_pack()];
             for p in packs {
-                if !matches!(p.id.as_str(), "global-whisper" | "en-broadcast" | "ja-stream") {
+                if !matches!(
+                    p.id.as_str(),
+                    "global-whisper" | "en-broadcast" | "ja-stream"
+                ) {
                     next.push(p);
                 }
             }
@@ -542,7 +541,10 @@ impl AppDatabase {
         Ok(packs)
     }
 
-    pub fn save_hallucination_packs(&self, packs: &[HallucinationFilterPack]) -> Result<(), DbError> {
+    pub fn save_hallucination_packs(
+        &self,
+        packs: &[HallucinationFilterPack],
+    ) -> Result<(), DbError> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM hallucination_packs", [])?;
         for (idx, p) in packs.iter().enumerate() {

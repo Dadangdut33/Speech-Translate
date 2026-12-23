@@ -1,6 +1,4 @@
-use crate::dropdown_window::{
-    DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
-};
+use crate::dropdown_window::{DropdownPopupWindow, DropdownRequest, popup_anchor_below_click};
 use crate::fluent::*;
 use crate::platform::apply_fluent_window_backdrop;
 use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent};
@@ -131,7 +129,11 @@ impl Render for ChangelogWindow {
                                 .h(px(4.0))
                                 .flex_shrink_0()
                                 .rounded(px(999.0))
-                                .bg(if rel.is_latest { t.accent } else { t.text_muted }),
+                                .bg(if rel.is_latest {
+                                    t.accent
+                                } else {
+                                    t.text_muted
+                                }),
                         )
                         .child(
                             div()
@@ -164,7 +166,11 @@ impl Render for ChangelogWindow {
                                     .w(px(10.0))
                                     .h(px(10.0))
                                     .rounded(px(999.0))
-                                    .bg(if rel.is_latest { t.accent } else { t.border_control }),
+                                    .bg(if rel.is_latest {
+                                        t.accent
+                                    } else {
+                                        t.border_control
+                                    }),
                             )
                             .child(div().flex_1().w(px(2.0)).mt(px(4.0)).bg(t.border_subtle)),
                     )
@@ -177,7 +183,11 @@ impl Render for ChangelogWindow {
                             .rounded(px(8.0))
                             .bg(t.bg_card)
                             .border_1()
-                            .border_color(if rel.is_latest { t.accent } else { t.border_subtle })
+                            .border_color(if rel.is_latest {
+                                t.accent
+                            } else {
+                                t.border_subtle
+                            })
                             .flex()
                             .flex_col()
                             .gap(px(10.0))
@@ -214,9 +224,11 @@ impl Render for ChangelogWindow {
                                                     .child(rel.title),
                                             ),
                                     )
-                                    .when(rel.version.trim_start_matches(['v', 'V']) == crate::VERSION, |d| {
-                                        d.child(badge(t.success_bg, t.success, "Installed"))
-                                    }),
+                                    .when(
+                                        rel.version.trim_start_matches(['v', 'V'])
+                                            == crate::VERSION,
+                                        |d| d.child(badge(t.success_bg, t.success, "Installed")),
+                                    ),
                             )
                             .child(bullet_list),
                     ),
@@ -497,11 +509,7 @@ impl Render for OnboardingWindow {
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(if active {
-                                t.text_primary
-                            } else {
-                                t.text_muted
-                            })
+                            .text_color(if active { t.text_primary } else { t.text_muted })
                             .whitespace_nowrap()
                             .child(*lbl),
                     ),

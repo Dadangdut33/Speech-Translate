@@ -177,7 +177,11 @@ impl SpeechTranslateApp {
                 cx,
             )
         });
-        cx.subscribe(&s2s_test_input, |_: &mut Self, _, _: &crate::text_input::TextInputEvent, cx| cx.notify()).detach();
+        cx.subscribe(
+            &s2s_test_input,
+            |_: &mut Self, _, _: &crate::text_input::TextInputEvent, cx| cx.notify(),
+        )
+        .detach();
         let asr_prof_name_input = cx.new(|cx| {
             FluentTextInput::new(init_asr.name.clone(), "Profile display name...", false, cx)
         });
@@ -239,37 +243,37 @@ impl SpeechTranslateApp {
         });
 
         let hal_pack_name_input = cx.new(|cx| {
-            FluentTextInput::new("", "New filter pack name (e.g. Gaming Stream)...", false, cx)
+            FluentTextInput::new(
+                "",
+                "New filter pack name (e.g. Gaming Stream)...",
+                false,
+                cx,
+            )
         });
-        let hal_rule_lang_input = cx.new(|cx| {
-            FluentTextInput::new("*", "Language (*, en, ja, id...)", false, cx)
-        });
-        let hal_rule_pattern_input = cx.new(|cx| {
-            FluentTextInput::new("", "Phrase or regex to suppress...", false, cx)
-        });
-        let tb_item_label_input = cx.new(|cx| {
-            FluentTextInput::new("", "Toolbar item label / tooltip...", false, cx)
-        });
-        let tb_item_bg_input = cx.new(|cx| {
-            FluentTextInput::new("", "Optional hex background (#22D3EE)...", false, cx)
-        });
-        let task_name_input = cx.new(|cx| {
-            FluentTextInput::new("", "Custom task name...", false, cx)
-        });
-        let task_desc_input = cx.new(|cx| {
-            FluentTextInput::new("", "What this workflow does...", false, cx)
-        });
-        let task_hotkey_input = cx.new(|cx| {
-            FluentTextInput::new("Alt+Shift+3", "Hotkey (e.g. Alt+Shift+3)", false, cx)
-        });
-        let task_cmd_input = cx.new(|cx| {
-            FluentTextInput::new("", "Optional shell command or webhook...", false, cx)
-        });
-        let dropdown_search_input = cx.new(|cx| {
-            FluentTextInput::new("", "Search...", false, cx)
-        });
+        let hal_rule_lang_input =
+            cx.new(|cx| FluentTextInput::new("*", "Language (*, en, ja, id...)", false, cx));
+        let hal_rule_pattern_input =
+            cx.new(|cx| FluentTextInput::new("", "Phrase or regex to suppress...", false, cx));
+        let tb_item_label_input =
+            cx.new(|cx| FluentTextInput::new("", "Toolbar item label / tooltip...", false, cx));
+        let tb_item_bg_input = cx
+            .new(|cx| FluentTextInput::new("", "Optional hex background (#22D3EE)...", false, cx));
+        let task_name_input =
+            cx.new(|cx| FluentTextInput::new("", "Custom task name...", false, cx));
+        let task_desc_input =
+            cx.new(|cx| FluentTextInput::new("", "What this workflow does...", false, cx));
+        let task_hotkey_input = cx
+            .new(|cx| FluentTextInput::new("Alt+Shift+3", "Hotkey (e.g. Alt+Shift+3)", false, cx));
+        let task_cmd_input = cx
+            .new(|cx| FluentTextInput::new("", "Optional shell command or webhook...", false, cx));
+        let dropdown_search_input = cx.new(|cx| FluentTextInput::new("", "Search...", false, cx));
         let tl_test_input = cx.new(|cx| {
-            FluentTextInput::new("Hello, how are you today?", "Type text to test translation...", false, cx)
+            FluentTextInput::new(
+                "Hello, how are you today?",
+                "Type text to test translation...",
+                false,
+                cx,
+            )
         });
         let tl_test_output_input = cx.new(|cx| {
             FluentTextInput::new_multiline(
@@ -286,9 +290,8 @@ impl SpeechTranslateApp {
         let key_override_value_input = cx.new(|cx| {
             FluentTextInput::new("", "Target key (e.g. zh-Hans, pt-BR, ja)...", false, cx)
         });
-        let proxy_col_name_input = cx.new(|cx| {
-            FluentTextInput::new(init_prx.name.clone(), "Collection name...", false, cx)
-        });
+        let proxy_col_name_input = cx
+            .new(|cx| FluentTextInput::new(init_prx.name.clone(), "Collection name...", false, cx));
         let proxy_http_input = cx.new(|cx| {
             FluentTextInput::new_multiline(
                 init_prx.http_proxies.clone(),
@@ -317,26 +320,27 @@ impl SpeechTranslateApp {
             )
         });
         let custom_model_url_input = cx.new(|cx| {
-            FluentTextInput::new("", "HuggingFace repo/URL, GitHub URL, or direct .bin/.onnx link...", false, cx)
+            FluentTextInput::new(
+                "",
+                "HuggingFace repo/URL, GitHub URL, or direct .bin/.onnx link...",
+                false,
+                cx,
+            )
         });
-        let custom_model_name_input = cx.new(|cx| {
-            FluentTextInput::new("", "Display name shown in the model list", false, cx)
-        });
+        let custom_model_name_input = cx
+            .new(|cx| FluentTextInput::new("", "Display name shown in the model list", false, cx));
         let custom_model_file_input = cx.new(|cx| {
             FluentTextInput::new("", "e.g. ggml-small-q5_1.bin or model.int8.onnx", false, cx)
         });
         let custom_model_docs_input = cx.new(|cx| {
             FluentTextInput::new("", "Optional documentation or repository URL", false, cx)
         });
-        let custom_model_notes_input = cx.new(|cx| {
-            FluentTextInput::new("", "Optional short note", false, cx)
-        });
-        let hal_tag_input = cx.new(|cx| {
-            FluentTextInput::new("", "Add tag (e.g. podcast, gaming)...", false, cx)
-        });
-        let hal_rule_search_input = cx.new(|cx| {
-            FluentTextInput::new("", "Search phrases...", false, cx)
-        });
+        let custom_model_notes_input =
+            cx.new(|cx| FluentTextInput::new("", "Optional short note", false, cx));
+        let hal_tag_input =
+            cx.new(|cx| FluentTextInput::new("", "Add tag (e.g. podcast, gaming)...", false, cx));
+        let hal_rule_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Search phrases...", false, cx));
         let settings_scroll_handle = ScrollHandle::new();
         let runtime_url_input =
             cx.new(|cx| FluentTextInput::new("", "https://…/runtime.zip", false, cx));
@@ -352,10 +356,12 @@ impl SpeechTranslateApp {
         }
         let model_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search models or repositories…", false, cx));
-        cx.observe(&settings_search_input, |this,_,cx| {
-            this.settings_scroll_handle.set_offset(point(px(0.),px(0.)));
+        cx.observe(&settings_search_input, |this, _, cx| {
+            this.settings_scroll_handle
+                .set_offset(point(px(0.), px(0.)));
             cx.notify();
-        }).detach();
+        })
+        .detach();
         cx.observe(&model_search_input, |this, input, cx| {
             let query = input.read(cx).value().trim().to_lowercase();
             if this.model_search_query != query {
@@ -363,19 +369,17 @@ impl SpeechTranslateApp {
                 this.state.lock().models_table_page = 0;
                 cx.notify();
             }
-        }).detach();
-        let model_lang_search_input = cx.new(|cx| {
-            FluentTextInput::new("", "Filter languages...", false, cx)
-        });
-        let hub_search_input = cx.new(|cx| {
-            FluentTextInput::new("", "Search title, file, tags, language...", false, cx)
-        });
+        })
+        .detach();
+        let model_lang_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Filter languages...", false, cx));
+        let hub_search_input = cx
+            .new(|cx| FluentTextInput::new("", "Search title, file, tags, language...", false, cx));
         let history_search_input = cx.new(|cx| {
             FluentTextInput::new("", "Search sessions, utterances, engines...", false, cx)
         });
-        let speaker_rename_input = cx.new(|cx| {
-            FluentTextInput::new("", "Speaker name (e.g. Alice)...", false, cx)
-        });
+        let speaker_rename_input =
+            cx.new(|cx| FluentTextInput::new("", "Speaker name (e.g. Alice)...", false, cx));
         let init_nl_repl = state
             .lock()
             .config
@@ -408,12 +412,26 @@ impl SpeechTranslateApp {
             {
                 let mut s = state.lock();
                 let devices = s.audio_devices.len();
-                s.log_event("INFO", "startup", &format!(
-                    "Speech Translate v{} on {} · {} audio devices · IPC {} · OBS {}",
-                    crate::VERSION, std::env::consts::OS, devices,
-                    if ipc_cfg.enabled { "enabled" } else { "disabled" },
-                    if ipc_cfg.enable_obs_http_bridge { "enabled" } else { "disabled" }
-                ));
+                s.log_event(
+                    "INFO",
+                    "startup",
+                    &format!(
+                        "Speech Translate v{} on {} · {} audio devices · IPC {} · OBS {}",
+                        crate::VERSION,
+                        std::env::consts::OS,
+                        devices,
+                        if ipc_cfg.enabled {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        },
+                        if ipc_cfg.enable_obs_http_bridge {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    ),
+                );
             }
             // Cross-platform IPC server & optional OBS caption bridge (with live diagnostics!)
             let state_ipc = Arc::clone(&state);
@@ -424,8 +442,12 @@ impl SpeechTranslateApp {
                 let cancel_clone = ipc_cancel.clone();
                 let dbg_ipc = ipc_debug.clone();
                 rt.spawn(async move {
-                    if let Ok(mut rx) = start_ipc_server_with_debug(&sock, cancel_clone, Some(dbg_ipc)).await {
-                        state_ipc.lock().log_event("INFO", "ipc", "Local command listener started");
+                    if let Ok(mut rx) =
+                        start_ipc_server_with_debug(&sock, cancel_clone, Some(dbg_ipc)).await
+                    {
+                        state_ipc
+                            .lock()
+                            .log_event("INFO", "ipc", "Local command listener started");
                         while let Some(call) = rx.recv().await {
                             let resp = handle_ipc_command(&state_ipc, call.command);
                             let _ = call.reply_tx.send(resp);
@@ -442,7 +464,13 @@ impl SpeechTranslateApp {
                 let cancel_obs = ipc_cancel.clone();
                 let dbg_obs = ipc_debug.clone();
                 rt.spawn(async move {
-                    let _ = start_obs_caption_bridge_with_debug(port, sub_rx, cancel_obs, Some(dbg_obs)).await;
+                    let _ = start_obs_caption_bridge_with_debug(
+                        port,
+                        sub_rx,
+                        cancel_obs,
+                        Some(dbg_obs),
+                    )
+                    .await;
                 });
             }
 
@@ -906,10 +934,20 @@ impl SpeechTranslateApp {
     }
 
     pub fn save_active_proxy_collection_from_inputs(&self, cx: &App) {
-        let name = self.proxy_col_name_input.read(cx).value().trim().to_string();
+        let name = self
+            .proxy_col_name_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         let http = self.proxy_http_input.read(cx).value().trim().to_string();
         let https = self.proxy_https_input.read(cx).value().trim().to_string();
-        let no_p = self.proxy_no_proxy_input.read(cx).value().trim().to_string();
+        let no_p = self
+            .proxy_no_proxy_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         let mut s = self.state.lock();
         let active_id = s.config.proxy.active_collection_id.clone();
         if let Some(c) = s
@@ -939,7 +977,12 @@ impl SpeechTranslateApp {
 
     /// Queries HuggingFace or GitHub API to auto-fill Display Name, exact weight filename(s), Docs/Original URL, and Notes.
     pub fn fetch_custom_model_metadata(&self, cx: &mut Context<Self>) {
-        let raw = self.custom_model_url_input.read(cx).value().trim().to_string();
+        let raw = self
+            .custom_model_url_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         if raw.is_empty() {
             return;
         }
@@ -1136,7 +1179,8 @@ impl SpeechTranslateApp {
         self.settings_sidebar_collapsed = next;
         self.settings_sidebar_manual_pin = Some(next);
         let anim_cfg = self.state.lock().config.animations.clone();
-        self.animator.set_settings_sidebar_collapsed(next, &anim_cfg);
+        self.animator
+            .set_settings_sidebar_collapsed(next, &anim_cfg);
         cx.notify();
     }
 
@@ -1199,9 +1243,9 @@ impl SpeechTranslateApp {
     pub fn load_editing_toolbar_item_into_inputs(&self, cx: &mut Context<Self>) {
         let item_opt = {
             let s = self.state.lock();
-            s.editing_toolbar_item_id.as_ref().and_then(|id| {
-                s.overlay_toolbar.iter().find(|it| &it.id == id).cloned()
-            })
+            s.editing_toolbar_item_id
+                .as_ref()
+                .and_then(|id| s.overlay_toolbar.iter().find(|it| &it.id == id).cloned())
         };
         if let Some(it) = item_opt {
             self.tb_item_label_input
@@ -1234,7 +1278,8 @@ impl SpeechTranslateApp {
             p.remote_model = remote;
             if p.backend == st_core::AsrBackendTab::CloudOpenAi && conn_changed {
                 p.verified = false;
-                s.cloud_asr_test_status = "Connection settings changed — click Test connection to verify.".into();
+                s.cloud_asr_test_status =
+                    "Connection settings changed — click Test connection to verify.".into();
             }
             s.save_all();
             s.set_notice(InfoSeverity::Success, "Saved ASR profile settings.");
@@ -1248,18 +1293,35 @@ impl SpeechTranslateApp {
         let (prof_id, base_url, api_key, remote_model, proxy_url, rt) = {
             let mut s = self.state.lock();
             let sel_id = s.settings_selected_asr_profile_id.clone();
-            let Some(p) = s.profiles.asr_profiles.iter().find(|x| x.id == sel_id).cloned() else {
+            let Some(p) = s
+                .profiles
+                .asr_profiles
+                .iter()
+                .find(|x| x.id == sel_id)
+                .cloned()
+            else {
                 return;
             };
             if p.base_url.trim().is_empty() || p.remote_model.trim().is_empty() {
-                s.cloud_asr_test_status = "Enter both API base URL and Model ID before testing.".into();
-                s.set_notice(InfoSeverity::Warning, "Enter API base URL and Model ID first.");
+                s.cloud_asr_test_status =
+                    "Enter both API base URL and Model ID before testing.".into();
+                s.set_notice(
+                    InfoSeverity::Warning,
+                    "Enter API base URL and Model ID first.",
+                );
                 return;
             }
             s.cloud_asr_testing = true;
             s.cloud_asr_test_status = format!("Testing {} ...", p.base_url);
             let proxy = s.config.proxy.first_proxy_url(&s.config.proxy.asr_cloud);
-            (p.id, p.base_url, p.api_key, p.remote_model, proxy, s.tokio_rt.clone())
+            (
+                p.id,
+                p.base_url,
+                p.api_key,
+                p.remote_model,
+                proxy,
+                s.tokio_rt.clone(),
+            )
         };
 
         let st = Arc::clone(&self.state);
@@ -1326,7 +1388,12 @@ impl SpeechTranslateApp {
         let url = self.tl_prof_url_input.read(cx).value().trim().to_string();
         let key = self.tl_prof_key_input.read(cx).value().trim().to_string();
         let model = self.tl_prof_model_input.read(cx).value().trim().to_string();
-        let prompt = self.tl_prof_prompt_input.read(cx).value().trim().to_string();
+        let prompt = self
+            .tl_prof_prompt_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
 
         let mut s = self.state.lock();
         let sel_id = s.settings_selected_tl_profile_id.clone();
@@ -1355,9 +1422,10 @@ impl SpeechTranslateApp {
             s.custom_tasks.iter().find(|t| t.id == task_id).cloned()
         };
         let Some(task) = task else {
-            self.state
-                .lock()
-                .set_notice(InfoSeverity::Warning, format!("Custom task '{task_id}' not found."));
+            self.state.lock().set_notice(
+                InfoSeverity::Warning,
+                format!("Custom task '{task_id}' not found."),
+            );
             return;
         };
 
@@ -1380,7 +1448,9 @@ impl SpeechTranslateApp {
                 }
             }
             if task.override_capture && !s.is_recording {
-                s.config.capture_mode = if task.capture_source == "both" { AudioCaptureMode::Both } else if task.capture_source == "speaker" {
+                s.config.capture_mode = if task.capture_source == "both" {
+                    AudioCaptureMode::Both
+                } else if task.capture_source == "speaker" {
                     AudioCaptureMode::SystemLoopback
                 } else {
                     AudioCaptureMode::Microphone
@@ -1516,7 +1586,9 @@ impl SpeechTranslateApp {
                             .live_transcript
                             .segments
                             .last()
-                            .and_then(|x| x.translated_text.clone().or_else(|| Some(x.text.clone())))
+                            .and_then(|x| {
+                                x.translated_text.clone().or_else(|| Some(x.text.clone()))
+                            })
                             .unwrap_or_default();
                         (
                             text,
@@ -1526,7 +1598,9 @@ impl SpeechTranslateApp {
                             s.tokio_rt.clone(),
                         )
                     };
-                    if !phrase.is_empty() && let Some(speech) = speech {
+                    if !phrase.is_empty()
+                        && let Some(speech) = speech
+                    {
                         let state = self.state.clone();
                         rt.spawn(async move {
                             if let Err(e) = speech.speak(&phrase, speed, out_dev).await {
@@ -1557,16 +1631,19 @@ impl SpeechTranslateApp {
             }
         }
 
-        self.state
-            .lock()
-            .set_notice(InfoSeverity::Success, format!("Executed Custom Task: {}", task.name));
+        self.state.lock().set_notice(
+            InfoSeverity::Success,
+            format!("Executed Custom Task: {}", task.name),
+        );
         cx.notify();
     }
 
     fn handle_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
         match action {
             HotkeyAction::ToggleMic => self.request_capture(AudioCaptureMode::Microphone, cx),
-            HotkeyAction::ToggleSpeaker => self.request_capture(AudioCaptureMode::SystemLoopback, cx),
+            HotkeyAction::ToggleSpeaker => {
+                self.request_capture(AudioCaptureMode::SystemLoopback, cx)
+            }
             HotkeyAction::OpenEditor => SubtitleEditorWindow::open(self.state.clone(), cx),
             HotkeyAction::ShowMain => {
                 let _ = self.state.lock().ui_tx.send(UiEvent::ShowMainWindow);
@@ -1605,7 +1682,9 @@ impl SpeechTranslateApp {
                     st_core::OverlayStyleKey::SeparateSource,
                     st_core::OverlayStyleKey::SeparateTranslated,
                 ] {
-                    s.config.overlay.update_appearance(key, |a| a.click_through = next);
+                    s.config
+                        .overlay
+                        .update_appearance(key, |a| a.click_through = next);
                 }
                 s.save_all();
                 s.set_notice(
@@ -1620,7 +1699,9 @@ impl SpeechTranslateApp {
             }
             HotkeyAction::SwitchInputMode => {
                 let mut s = self.state.lock();
-                if s.is_recording { return; }
+                if s.is_recording {
+                    return;
+                }
                 let next = match s.config.capture_mode {
                     AudioCaptureMode::Microphone => AudioCaptureMode::SystemLoopback,
                     AudioCaptureMode::SystemLoopback => AudioCaptureMode::Both,
@@ -1628,7 +1709,10 @@ impl SpeechTranslateApp {
                 };
                 s.config.capture_mode = next;
                 s.save_all();
-                s.set_notice(InfoSeverity::Info, format!("Input mode switched to {next:?}"));
+                s.set_notice(
+                    InfoSeverity::Info,
+                    format!("Input mode switched to {next:?}"),
+                );
                 cx.notify();
             }
             HotkeyAction::ToggleS2sMute => {
@@ -1670,7 +1754,10 @@ impl SpeechTranslateApp {
     pub fn toggle_audio_monitor(&mut self, cx: &mut Context<Self>) {
         let mut s = self.state.lock();
         if s.is_recording {
-            s.set_notice(InfoSeverity::Info, "The level meter is already active during recording.");
+            s.set_notice(
+                InfoSeverity::Info,
+                "The level meter is already active during recording.",
+            );
         } else if s.is_monitoring {
             s.change_audio_device(|_| {});
         } else {
@@ -1690,7 +1777,9 @@ impl SpeechTranslateApp {
             } else {
                 let m = s.config.capture_mode;
                 let d = match m {
-                    AudioCaptureMode::Both | AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
+                    AudioCaptureMode::Both | AudioCaptureMode::Microphone => {
+                        s.config.audio.preferred_mic_device.clone()
+                    }
                     AudioCaptureMode::SystemLoopback => {
                         s.config.audio.preferred_loopback_device.clone()
                     }
@@ -1699,7 +1788,13 @@ impl SpeechTranslateApp {
             };
             let asr = s.profiles.active_asr();
             let vad_cfg = asr.preprocessing.to_live_vad_config(s.effective_vad());
-            (mode, dev, s.config.audio.preferred_loopback_device.clone(), vad_cfg, asr.preprocessing.clone())
+            (
+                mode,
+                dev,
+                s.config.audio.preferred_loopback_device.clone(),
+                vad_cfg,
+                asr.preprocessing.clone(),
+            )
         };
 
         let state = self.state.clone();
@@ -1709,7 +1804,11 @@ impl SpeechTranslateApp {
         }
         s.change_audio_device(move |cancel| {
             let result = AudioCaptureHandle::start_monitor(
-                mode, pref_dev.as_deref(), loopback.as_deref(), vad_cfg, pp_cfg,
+                mode,
+                pref_dev.as_deref(),
+                loopback.as_deref(),
+                vad_cfg,
+                pp_cfg,
             );
             let mut s = state.lock();
             if cancel.is_cancelled() || s.quitting {
@@ -1777,7 +1876,25 @@ impl SpeechTranslateApp {
             return;
         }
 
-        let (mode, pref_dev, loopback, vad_cfg, pp_cfg, stream_on, stream_ms, rt, asr_label, asr_model_id, asr_model_path, prefer_gpu, cpu_threads, rt_dir, rt_mode, diar_cfg, reset_gen_arc) = {
+        let (
+            mode,
+            pref_dev,
+            loopback,
+            vad_cfg,
+            pp_cfg,
+            stream_on,
+            stream_ms,
+            rt,
+            asr_label,
+            asr_model_id,
+            asr_model_path,
+            prefer_gpu,
+            cpu_threads,
+            rt_dir,
+            rt_mode,
+            diar_cfg,
+            reset_gen_arc,
+        ) = {
             let s = self.state.lock();
             let mode = s.config.capture_mode;
             if let Some(reason) = s.capture_readiness_reason(mode) {
@@ -1787,8 +1904,12 @@ impl SpeechTranslateApp {
                 return;
             }
             let dev = match mode {
-                AudioCaptureMode::Both | AudioCaptureMode::Microphone => s.config.audio.preferred_mic_device.clone(),
-                AudioCaptureMode::SystemLoopback => s.config.audio.preferred_loopback_device.clone(),
+                AudioCaptureMode::Both | AudioCaptureMode::Microphone => {
+                    s.config.audio.preferred_mic_device.clone()
+                }
+                AudioCaptureMode::SystemLoopback => {
+                    s.config.audio.preferred_loopback_device.clone()
+                }
             };
             let asr = s.profiles.active_asr();
             let vad_cfg = s.live_vad_config();
@@ -2045,7 +2166,11 @@ impl SpeechTranslateApp {
             .child(fluent_icon(
                 icon_name,
                 16.0,
-                if active { t.text_primary } else { t.text_secondary },
+                if active {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                },
             ))
             .when(show_label, |d| {
                 d.child(
@@ -2057,7 +2182,11 @@ impl SpeechTranslateApp {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(if active { t.text_primary } else { t.text_secondary })
+                        .text_color(if active {
+                            t.text_primary
+                        } else {
+                            t.text_secondary
+                        })
                         .child(label.to_string()),
                 )
             })
@@ -2180,8 +2309,13 @@ impl Render for SpeechTranslateApp {
         let show_rail_labels = rail_w > 105.0;
         let (editor_open, quick_open, subtitles_open) = {
             let s = self.state.lock();
-            (s.editor_win.is_some(), s.quick_control_win.is_some(),
-                s.combined_overlay_win.is_some() || s.source_overlay_win.is_some() || s.translated_overlay_win.is_some())
+            (
+                s.editor_win.is_some(),
+                s.quick_control_win.is_some(),
+                s.combined_overlay_win.is_some()
+                    || s.source_overlay_win.is_some()
+                    || s.translated_overlay_win.is_some(),
+            )
         };
         let nav_pill_y = self.animator.main_nav_y.value();
         let page_p = self.animator.page_enter.value();
@@ -2265,7 +2399,8 @@ impl Render for SpeechTranslateApp {
 
         div()
             .relative()
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
@@ -2290,7 +2425,10 @@ impl Render for SpeechTranslateApp {
                 }
             })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.columns.move_to(ev) { cx.notify(); return; }
+                if this.columns.move_to(ev) {
+                    cx.notify();
+                    return;
+                }
                 if this.dragging_split {
                     let dy = f32::from(ev.position.y) - this.split_drag_start_y;
                     let delta = dy / this.split_drag_avail_h.max(150.0);
@@ -2328,9 +2466,7 @@ impl Render for SpeechTranslateApp {
                         cx.notify();
                         return;
                     }
-                    if let Some(combo) =
-                        crate::task_editor_window::format_recorded_keystroke(ev)
-                    {
+                    if let Some(combo) = crate::task_editor_window::format_recorded_keystroke(ev) {
                         let mut s = this.state.lock();
                         if st_hotkeys::parse_hotkey(&combo).is_err() {
                             s.set_notice(
@@ -2368,7 +2504,9 @@ impl Render for SpeechTranslateApp {
                         cx.notify();
                         return;
                     }
-                    if this.state.lock().pending_confirm.is_none() && pages::batch::cancel_review(this) {
+                    if this.state.lock().pending_confirm.is_none()
+                        && pages::batch::cancel_review(this)
+                    {
                         cx.notify();
                         return;
                     }
@@ -2452,9 +2590,7 @@ impl Render for SpeechTranslateApp {
                                         },
                                         false,
                                     ))
-                                    .when(show_rail_labels, |d| {
-                                        d.child(section_label(t, "Pages"))
-                                    })
+                                    .when(show_rail_labels, |d| d.child(section_label(t, "Pages")))
                                     // Top 6 pages wrapper — sliding 3px cyan pill painted AFTER items so it is never obscured!
                                     .child(
                                         div()
@@ -2529,27 +2665,100 @@ impl Render for SpeechTranslateApp {
                                                 )
                                             }),
                                     )
-                                    .child(div().flex().flex_col().gap(px(2.0)).mt(px(5.0)).pt(px(6.0))
-                                        .border_t_1().border_color(t.border_subtle)
-                                        .children([
-                                            ("editor", "Subtitle Editor", UiEvent::OpenSubtitleEditor, editor_open),
-                                            ("gauge", "Quick Control", UiEvent::ToggleQuickControl, quick_open),
-                                            ("overlay", "Floating Subtitles", UiEvent::ToggleOverlay, subtitles_open),
-                                        ].into_iter().map(|(icon, label, event, open)| {
-                                            let color = if open {t.accent} else {t.text_secondary};
-                                            let button = div().id(label).relative().h(px(34.)).w_full().rounded(px(5.))
-                                                .flex().items_center().justify_center().cursor_pointer()
-                                                .when(open, |d| d.bg(t.bg_control).child(
-                                                    div().absolute().left(px(1.)).w(px(3.)).h(px(16.)).top(px(9.)).rounded_full().bg(t.accent)))
-                                                .hover(move |d| d.bg(t.bg_control_hover))
-                                                .on_click(cx.listener(move |this, _, _, _| {
-                                                    let _ = this.state.lock().ui_tx.send(event.clone());
-                                                }))
-                                                .child(fluent_icon(icon,16.,color))
-                                                .when(show_rail_labels, |d| d.justify_start().px(px(10.)).gap(px(10.))
-                                                    .child(div().text_xs().whitespace_nowrap().text_color(color).child(label)));
-                                            with_fluent_tooltip(button,t,format!("{label} · {}",if open {"Open"} else {"Closed"}),false)
-                                        }))),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .mt(px(5.0))
+                                            .pt(px(6.0))
+                                            .border_t_1()
+                                            .border_color(t.border_subtle)
+                                            .children(
+                                                [
+                                                    (
+                                                        "editor",
+                                                        "Subtitle Editor",
+                                                        UiEvent::OpenSubtitleEditor,
+                                                        editor_open,
+                                                    ),
+                                                    (
+                                                        "gauge",
+                                                        "Quick Control",
+                                                        UiEvent::ToggleQuickControl,
+                                                        quick_open,
+                                                    ),
+                                                    (
+                                                        "overlay",
+                                                        "Floating Subtitles",
+                                                        UiEvent::ToggleOverlay,
+                                                        subtitles_open,
+                                                    ),
+                                                ]
+                                                .into_iter()
+                                                .map(|(icon, label, event, open)| {
+                                                    let color = if open {
+                                                        t.accent
+                                                    } else {
+                                                        t.text_secondary
+                                                    };
+                                                    let button = div()
+                                                        .id(label)
+                                                        .relative()
+                                                        .h(px(34.))
+                                                        .w_full()
+                                                        .rounded(px(5.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .when(open, |d| {
+                                                            d.bg(t.bg_control).child(
+                                                                div()
+                                                                    .absolute()
+                                                                    .left(px(1.))
+                                                                    .w(px(3.))
+                                                                    .h(px(16.))
+                                                                    .top(px(9.))
+                                                                    .rounded_full()
+                                                                    .bg(t.accent),
+                                                            )
+                                                        })
+                                                        .hover(move |d| d.bg(t.bg_control_hover))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, _| {
+                                                                let _ = this
+                                                                    .state
+                                                                    .lock()
+                                                                    .ui_tx
+                                                                    .send(event.clone());
+                                                            },
+                                                        ))
+                                                        .child(fluent_icon(icon, 16., color))
+                                                        .when(show_rail_labels, |d| {
+                                                            d.justify_start()
+                                                                .px(px(10.))
+                                                                .gap(px(10.))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .whitespace_nowrap()
+                                                                        .text_color(color)
+                                                                        .child(label),
+                                                                )
+                                                        });
+                                                    with_fluent_tooltip(
+                                                        button,
+                                                        t,
+                                                        format!(
+                                                            "{label} · {}",
+                                                            if open { "Open" } else { "Closed" }
+                                                        ),
+                                                        false,
+                                                    )
+                                                }),
+                                            ),
+                                    ),
                             )
                             // Bottom-pinned About & Settings
                             .child(
@@ -2828,7 +3037,11 @@ impl Render for SpeechTranslateApp {
                                                 .cursor_pointer()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(if danger { rgb(0xffffff) } else { t.accent_text })
+                                                .text_color(if danger {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    t.accent_text
+                                                })
                                                 .hover(move |s| s.opacity(0.9))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let mut s = this.state.lock();
@@ -2978,7 +3191,9 @@ async fn process_live_partial(
             Some(asr_prof.api_key.clone())
         } else {
             match &model.spec.source {
-                ModelSource::CloudApi { api_key_setting, .. } => s
+                ModelSource::CloudApi {
+                    api_key_setting, ..
+                } => s
                     .config
                     .translator
                     .cloud_api_keys
@@ -3021,8 +3236,14 @@ async fn process_live_partial(
         runtime_mode: rt_mode,
     };
 
-    if let Ok(out) =
-        transcribe_with_spec(&spec, &registry, api_key.as_deref(), &captured.pcm_16khz, &req).await
+    if let Ok(out) = transcribe_with_spec(
+        &spec,
+        &registry,
+        api_key.as_deref(),
+        &captured.pcm_16khz,
+        &req,
+    )
+    .await
     {
         let mut combined: Vec<String> = Vec::new();
         let lang = out.detected_language.as_deref().unwrap_or(&source_lang);
@@ -3129,7 +3350,9 @@ async fn process_live_segment(
             Some(asr_prof.api_key.clone())
         } else {
             match &model.spec.source {
-                ModelSource::CloudApi { api_key_setting, .. } => s
+                ModelSource::CloudApi {
+                    api_key_setting, ..
+                } => s
                     .config
                     .translator
                     .cloud_api_keys
@@ -3196,7 +3419,14 @@ async fn process_live_segment(
         runtime_mode: rt_mode,
     };
 
-    match transcribe_with_spec(&spec, &registry, api_key.as_deref(), &captured.pcm_16khz, &req).await
+    match transcribe_with_spec(
+        &spec,
+        &registry,
+        api_key.as_deref(),
+        &captured.pcm_16khz,
+        &req,
+    )
+    .await
     {
         Ok(out) => {
             let mut segments = out.segments;
@@ -3239,7 +3469,8 @@ async fn process_live_segment(
                     if cancel.is_cancelled() {
                         return;
                     }
-                    s.live_stage = Some(format!("Translating -> {}...", target_lang.to_uppercase()));
+                    s.live_stage =
+                        Some(format!("Translating -> {}...", target_lang.to_uppercase()));
                     s.notify_ui();
                 }
                 let texts: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
@@ -3265,7 +3496,10 @@ async fn process_live_segment(
             }
 
             let dictation_output = dictation.ticket().map(|ticket| {
-                (ticket, dictation.text(&segments, req.translate_to_english, enable_translate))
+                (
+                    ticket,
+                    dictation.text(&segments, req.translate_to_english, enable_translate),
+                )
             });
             let mut speak_batch = Vec::new();
             {
@@ -3378,7 +3612,8 @@ async fn process_live_segment(
                         if cancel.is_cancelled() {
                             return;
                         }
-                        s.last_s2s_status = format!("Speaking via {} → {dest_name}", output.voice());
+                        s.last_s2s_status =
+                            format!("Speaking via {} → {dest_name}", output.voice());
                         s.last_s2s_spoken = Some(combined.clone());
                         s.notify_ui();
                     }
@@ -3400,7 +3635,8 @@ async fn process_live_segment(
                     if cancel.is_cancelled() {
                         return;
                     }
-                    s.last_s2s_status = "No TTS voice model ready — configure in Settings -> TTS / S2S".into();
+                    s.last_s2s_status =
+                        "No TTS voice model ready — configure in Settings -> TTS / S2S".into();
                     s.notify_ui();
                 }
             }

@@ -146,14 +146,30 @@ pub struct VoicePreprocessingConfig {
     pub max_segment_secs: u32,
 }
 
-fn default_ns_strength() -> f32 { 0.45 }
-fn default_hp_hz() -> f32 { 85.0 }
-fn default_voice_thresh_db() -> f32 { -42.0 }
-fn default_vad_prob() -> f32 { 0.55 }
-fn default_target_rms_db() -> f32 { -20.0 }
-fn default_min_speech_ms() -> u32 { 250 }
-fn default_min_silence_ms() -> u32 { 380 }
-fn default_max_seg_secs() -> u32 { 6 }
+fn default_ns_strength() -> f32 {
+    0.45
+}
+fn default_hp_hz() -> f32 {
+    85.0
+}
+fn default_voice_thresh_db() -> f32 {
+    -42.0
+}
+fn default_vad_prob() -> f32 {
+    0.55
+}
+fn default_target_rms_db() -> f32 {
+    -20.0
+}
+fn default_min_speech_ms() -> u32 {
+    250
+}
+fn default_min_silence_ms() -> u32 {
+    380
+}
+fn default_max_seg_secs() -> u32 {
+    6
+}
 
 impl Default for VoicePreprocessingConfig {
     fn default() -> Self {
@@ -336,7 +352,11 @@ impl AsrEngineProfile {
             if self.name == self.backend.label() {
                 return format!("[{} · {dev}] {model}", self.name);
             }
-            return format!("[{} · {dev}] {} · {model}", self.backend.short_tag(), self.name);
+            return format!(
+                "[{} · {dev}] {} · {model}",
+                self.backend.short_tag(),
+                self.name
+            );
         }
         format!("[{} · {}] {}", self.backend.short_tag(), dev, self.name)
     }
@@ -566,7 +586,9 @@ impl Default for ProfileStore {
                 id: "web-google".into(),
                 name: "Google Translate (Free)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::WebFree { provider: "google".into() },
+                kind: TranslatorKind::WebFree {
+                    provider: "google".into(),
+                },
                 base_url: "https://translate.googleapis.com".into(),
                 api_key: String::new(),
                 model: "google".into(),
@@ -580,7 +602,9 @@ impl Default for ProfileStore {
                 id: "web-bing".into(),
                 name: "Bing / Microsoft (Free)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::WebFree { provider: "bing".into() },
+                kind: TranslatorKind::WebFree {
+                    provider: "bing".into(),
+                },
                 base_url: "https://www.bing.com/translator".into(),
                 api_key: String::new(),
                 model: "bing".into(),
@@ -594,7 +618,9 @@ impl Default for ProfileStore {
                 id: "web-deepl-free".into(),
                 name: "DeepL Web (Free · No Key)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::WebFree { provider: "deepl_web".into() },
+                kind: TranslatorKind::WebFree {
+                    provider: "deepl_web".into(),
+                },
                 base_url: "https://www2.deepl.com/jsonrpc".into(),
                 api_key: String::new(),
                 model: "deepl_web".into(),
@@ -608,7 +634,9 @@ impl Default for ProfileStore {
                 id: "web-lingva".into(),
                 name: "Lingva (Free · Privacy)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::WebFree { provider: "lingva".into() },
+                kind: TranslatorKind::WebFree {
+                    provider: "lingva".into(),
+                },
                 base_url: "https://lingva.ml".into(),
                 api_key: String::new(),
                 model: "lingva".into(),
@@ -622,7 +650,9 @@ impl Default for ProfileStore {
                 id: "web-yandex".into(),
                 name: "Yandex Translate (Free)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::WebFree { provider: "yandex_web".into() },
+                kind: TranslatorKind::WebFree {
+                    provider: "yandex_web".into(),
+                },
                 base_url: "https://translate.yandex.net".into(),
                 api_key: String::new(),
                 model: "yandex_web".into(),
@@ -636,7 +666,9 @@ impl Default for ProfileStore {
                 id: "web-mymemory".into(),
                 name: "MyMemory (Free)".into(),
                 tab: TranslatorTab::WebTranslators,
-                kind: TranslatorKind::WebFree { provider: "mymemory".into() },
+                kind: TranslatorKind::WebFree {
+                    provider: "mymemory".into(),
+                },
                 base_url: "https://api.mymemory.translated.net".into(),
                 api_key: String::new(),
                 model: "mymemory".into(),
@@ -826,7 +858,10 @@ impl ProfileStore {
                     }
                     for profile in Self::default().asr_profiles {
                         if profile.backend.engine().is_some()
-                            && !store.asr_profiles.iter().any(|p| p.backend == profile.backend || p.id == profile.id)
+                            && !store
+                                .asr_profiles
+                                .iter()
+                                .any(|p| p.backend == profile.backend || p.id == profile.id)
                         {
                             store.asr_profiles.push(profile);
                         }
@@ -909,7 +944,10 @@ impl ProfileStore {
         self.asr_profiles.push(profile);
     }
 
-    pub fn duplicate_asr_profile(&mut self, source_id: &str) -> Result<AsrEngineProfile, ProfileError> {
+    pub fn duplicate_asr_profile(
+        &mut self,
+        source_id: &str,
+    ) -> Result<AsrEngineProfile, ProfileError> {
         let mut copy = self
             .asr_profiles
             .iter()
@@ -1018,7 +1056,9 @@ mod tests {
         store.set_active_asr(&dup.id).unwrap();
         assert_eq!(store.active_asr().id, dup.id);
 
-        let tdup = store.duplicate_translator_profile("openrouter-free").unwrap();
+        let tdup = store
+            .duplicate_translator_profile("openrouter-free")
+            .unwrap();
         assert!(tdup.dropdown_label().starts_with("OpenRouter · "));
         store.set_active_translator(&tdup.id).unwrap();
         store.delete_translator_profile(&tdup.id).unwrap();

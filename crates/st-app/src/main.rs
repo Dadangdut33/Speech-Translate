@@ -273,10 +273,12 @@ fn init_system_tray(
     let _ = std::fs::write(&ico_path, EMBEDDED_ICON_ICO);
 
     #[cfg(target_os = "windows")]
-    let icon = Icon::from_path(&ico_path, Some((32, 32))).ok().or_else(|| {
-        let rgba = vec![0x22u8; 32 * 32 * 4];
-        Icon::from_rgba(rgba, 32, 32).ok()
-    })?;
+    let icon = Icon::from_path(&ico_path, Some((32, 32)))
+        .ok()
+        .or_else(|| {
+            let rgba = vec![0x22u8; 32 * 32 * 4];
+            Icon::from_rgba(rgba, 32, 32).ok()
+        })?;
     #[cfg(not(target_os = "windows"))]
     let icon = {
         let mut rgba = vec![0u8; 32 * 32 * 4];

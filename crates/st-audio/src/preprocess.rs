@@ -45,7 +45,8 @@ pub struct PreprocessFrameMetrics {
 impl VoicePreprocessor {
     pub fn new(cfg: VoicePreprocessingConfig, sample_rate: u32) -> Self {
         let sr = (sample_rate as f32).max(8_000.0);
-        let (b0, b1, b2, a1, a2) = butterworth_highpass_coeffs(cfg.high_pass_hz.clamp(30.0, 300.0), sr);
+        let (b0, b1, b2, a1, a2) =
+            butterworth_highpass_coeffs(cfg.high_pass_hz.clamp(30.0, 300.0), sr);
         Self {
             cfg,
             sample_rate: sr,
@@ -71,8 +72,10 @@ impl VoicePreprocessor {
         let cutoff_changed = (self.cfg.high_pass_hz - cfg.high_pass_hz).abs() > 0.5;
         self.cfg = cfg;
         if cutoff_changed {
-            let (b0, b1, b2, a1, a2) =
-                butterworth_highpass_coeffs(self.cfg.high_pass_hz.clamp(30.0, 300.0), self.sample_rate);
+            let (b0, b1, b2, a1, a2) = butterworth_highpass_coeffs(
+                self.cfg.high_pass_hz.clamp(30.0, 300.0),
+                self.sample_rate,
+            );
             self.b0 = b0;
             self.b1 = b1;
             self.b2 = b2;
@@ -154,7 +157,11 @@ impl VoicePreprocessor {
                 let curve = frac * frac * (3.0 - 2.0 * frac);
                 db_to_linear(-max_atten_db * (1.0 - curve))
             };
-            let coeff = if target_gain > self.ns_gain { 0.45 } else { 0.14 };
+            let coeff = if target_gain > self.ns_gain {
+                0.45
+            } else {
+                0.14
+            };
             self.ns_gain += (target_gain - self.ns_gain) * coeff;
             applied_ns_gain = self.ns_gain;
         } else {
@@ -172,7 +179,11 @@ impl VoicePreprocessor {
                 // Drift gently back toward unity when silent
                 0.0
             };
-            let alpha = if desired_gain_db > self.agc_gain_db { 0.08 } else { 0.20 };
+            let alpha = if desired_gain_db > self.agc_gain_db {
+                0.08
+            } else {
+                0.20
+            };
             self.agc_gain_db += (desired_gain_db - self.agc_gain_db) * alpha;
         } else {
             self.agc_gain_db = 0.0;
@@ -269,9 +280,7 @@ fn rms_of(samples: &[f32]) -> f32 {
 
 #[inline]
 fn peak_of(samples: &[f32]) -> f32 {
-    samples
-        .iter()
-        .fold(0.0_f32, |acc, &s| acc.max(s.abs()))
+    samples.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()))
 }
 
 #[inline]
@@ -307,7 +316,10 @@ mod tests {
         let before = rms_of(&buf[2048..]);
         dsp.process_buffer(&mut buf);
         let after = rms_of(&buf[2048..]);
-        assert!(after < before * 0.2, "Expected rumble attenuated: {before} -> {after}");
+        assert!(
+            after < before * 0.2,
+            "Expected rumble attenuated: {before} -> {after}"
+        );
     }
 
     #[test]
@@ -330,7 +342,10 @@ mod tests {
             }
             floor_rms = dsp.process_in_place(&mut noise).processed_rms_db;
         }
-        assert!(floor_rms < -52.0, "Expected steady noise floor suppressed, got {floor_rms} dB");
+        assert!(
+            floor_rms < -52.0,
+            "Expected steady noise floor suppressed, got {floor_rms} dB"
+        );
 
         let mut loud = vec![1.8_f32; 512];
         let m = dsp.process_in_place(&mut loud);

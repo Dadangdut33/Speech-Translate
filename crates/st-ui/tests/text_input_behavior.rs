@@ -6,7 +6,9 @@ use gpui::{ClipboardItem, Focusable, TestAppContext};
 use st_ui::FluentTextInput;
 
 #[gpui::test]
-fn text_input_renders_multiline_strings_and_handles_full_editing_shortcuts(cx: &mut TestAppContext) {
+fn text_input_renders_multiline_strings_and_handles_full_editing_shortcuts(
+    cx: &mut TestAppContext,
+) {
     // 1. Multi-line values & placeholders must NEVER panic GPUI `shape_line`
     let (input, vcx) = cx.add_window_view(|window, cx| {
         let view = FluentTextInput::new(

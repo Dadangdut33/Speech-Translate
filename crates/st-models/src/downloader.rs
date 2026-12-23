@@ -37,7 +37,9 @@ pub struct DownloadProgress {
 impl DownloadProgress {
     pub fn fraction(&self) -> f32 {
         match self.total_bytes {
-            Some(total) if total > 0 => (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0),
+            Some(total) if total > 0 => {
+                (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0)
+            }
             _ => 0.0,
         }
     }

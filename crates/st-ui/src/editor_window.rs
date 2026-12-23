@@ -260,11 +260,25 @@ impl SubtitleEditorWindow {
                                         let ed = &mut s.editor;
                                         let playing = ed.clock.is_some();
                                         ed.tick(std::time::Instant::now());
-                                        let busy = ed.opening_project.is_some() || ed.audio_request.is_some() || ed.importing || this.video.loading_label().is_some();
-                                        (playing, ed.revision != this.revision,
-                                            (busy && s.config.animations.enabled) || s.config.video_preview != this.video.settings)
+                                        let busy = ed.opening_project.is_some()
+                                            || ed.audio_request.is_some()
+                                            || ed.importing
+                                            || this.video.loading_label().is_some();
+                                        (
+                                            playing,
+                                            ed.revision != this.revision,
+                                            (busy && s.config.animations.enabled)
+                                                || s.config.video_preview != this.video.settings,
+                                        )
                                     };
-                                    interval = if running && this.video.settings.rate == st_core::config::PreviewRate::Original { 8 } else { 50 };
+                                    interval = if running
+                                        && this.video.settings.rate
+                                            == st_core::config::PreviewRate::Original
+                                    {
+                                        8
+                                    } else {
+                                        50
+                                    };
                                     if running && this.drag_mode.is_none() {
                                         this.follow_playhead();
                                     }
@@ -274,9 +288,11 @@ impl SubtitleEditorWindow {
                                     let loaded = this.recent_images.ready_count();
                                     let previews_changed = this.recent_ready != loaded;
                                     this.recent_ready = loaded;
-                                    if running || previews_changed
+                                    if running
+                                        || previews_changed
                                         || changed
-                                        || repaint || this.video.pending()
+                                        || repaint
+                                        || this.video.pending()
                                         || this.delivery.needs_refresh()
                                     {
                                         cx.notify();
@@ -481,13 +497,17 @@ impl SubtitleEditorWindow {
     }
 
     fn select_cue(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if self.lane != Lane::Translation { self.lane = Lane::Subtitle; }
+        if self.lane != Lane::Translation {
+            self.lane = Lane::Subtitle;
+        }
         self.select_cue_opt_seek(idx, true, cx);
     }
 }
 
 impl crate::columns::ColumnOwner for SubtitleEditorWindow {
-    fn table_columns(&mut self) -> &mut crate::columns::Columns { &mut self.columns }
+    fn table_columns(&mut self) -> &mut crate::columns::Columns {
+        &mut self.columns
+    }
 }
 
 impl Render for SubtitleEditorWindow {
@@ -546,14 +566,31 @@ impl Render for SubtitleEditorWindow {
         }
         let (home, opening, preview, busy, animated) = {
             let s = self.state.lock();
-            let busy = if s.editor.importing { Some("Reading subtitles…") }
-                else if s.editor.audio_request.is_some() { Some("Preparing audio and waveform…") }
-                else { None };
-            (s.editor.home, s.editor.opening_project.is_some(), s.config.video_preview, busy, s.config.animations.enabled)
+            let busy = if s.editor.importing {
+                Some("Reading subtitles…")
+            } else if s.editor.audio_request.is_some() {
+                Some("Preparing audio and waveform…")
+            } else {
+                None
+            };
+            (
+                s.editor.home,
+                s.editor.opening_project.is_some(),
+                s.config.video_preview,
+                busy,
+                s.config.animations.enabled,
+            )
         };
         if opening {
-            return div().size_full().font_family(crate::fluent::interface_font(cx)).bg(t.bg_window).flex().items_center().justify_center()
-                .child(video::loading(t, "Opening subtitle project…", animated)).into_any_element();
+            return div()
+                .size_full()
+                .font_family(crate::fluent::interface_font(cx))
+                .bg(t.bg_window)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(video::loading(t, "Opening subtitle project…", animated))
+                .into_any_element();
         }
         let source = transcript
             .media_path
@@ -567,7 +604,10 @@ impl Render for SubtitleEditorWindow {
             cx.notify();
         }
         if home {
-            return self.home_page(t, cx).font_family(crate::fluent::interface_font(cx)).into_any_element();
+            return self
+                .home_page(t, cx)
+                .font_family(crate::fluent::interface_font(cx))
+                .into_any_element();
         }
         if self.confirm.is_some() && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
@@ -611,25 +651,68 @@ impl Render for SubtitleEditorWindow {
             .or_else(|| selected_cue.filter(|_| !is_playing && source.is_none()));
 
         if window.is_fullscreen() && self.panel != Panel::Deliver {
-            return div().size_full().font_family(crate::fluent::interface_font(cx)).relative().flex().flex_col().bg(rgb(0x101010)).track_focus(&self.focus)
-                .on_mouse_move(|ev,w,cx| { if !handle_scrollbar_drag_move(ev,w){handle_slider_drag_move(ev,w,cx);} })
-                .on_mouse_up(MouseButton::Left, |_,_,_| {end_slider_drag();end_scrollbar_drag();})
-                .on_key_down(cx.listener(|a,ev:&KeyDownEvent,w,cx|{
-                    if a.confirm.is_some() || ev.is_held { return; }
-                    if ev.keystroke.key=="escape" && a.video.menu.take().is_some(){cx.notify();return;}
+            return div()
+                .size_full()
+                .font_family(crate::fluent::interface_font(cx))
+                .relative()
+                .flex()
+                .flex_col()
+                .bg(rgb(0x101010))
+                .track_focus(&self.focus)
+                .on_mouse_move(|ev, w, cx| {
+                    if !handle_scrollbar_drag_move(ev, w) {
+                        handle_slider_drag_move(ev, w, cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, |_, _, _| {
+                    end_slider_drag();
+                    end_scrollbar_drag();
+                })
+                .on_key_down(cx.listener(|a, ev: &KeyDownEvent, w, cx| {
+                    if a.confirm.is_some() || ev.is_held {
+                        return;
+                    }
+                    if ev.keystroke.key == "escape" && a.video.menu.take().is_some() {
+                        cx.notify();
+                        return;
+                    }
                     match ev.keystroke.key.as_str() {
-                        "f11" | "escape" => a.toggle_preview(w,cx),
-                        "space" => a.transport("play",cx),
-                        "s" => a.transport("stop",cx),
+                        "f11" | "escape" => a.toggle_preview(w, cx),
+                        "space" => a.transport("play", cx),
+                        "s" => a.transport("stop", cx),
                         _ => return,
                     }
                     cx.stop_propagation();
                 }))
-                .child(self.video.stage(t, video::Stage {
-                    fullscreen:Some(window.viewport_size()),name:media_name,pos:playhead_ms,duration:duration_ms,cue:active_cue,width:vw,busy,animated,
-                },cx).on_mouse_down(MouseButton::Right,cx.listener(|a,e:&MouseDownEvent,w,cx| a.preview_menu(e.position,w,cx))))
-                .when_some(self.video.menu,|el,pos|el.child(self.preview_controls(t,pos,window.viewport_size(),true,cx)))
-                .when_some(self.confirm.clone(), |d,c|d.child(self.confirm_sheet(t,c,cx)))
+                .child(
+                    self.video
+                        .stage(
+                            t,
+                            video::Stage {
+                                fullscreen: Some(window.viewport_size()),
+                                name: media_name,
+                                pos: playhead_ms,
+                                duration: duration_ms,
+                                cue: active_cue,
+                                width: vw,
+                                busy,
+                                animated,
+                            },
+                            cx,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|a, e: &MouseDownEvent, w, cx| {
+                                a.preview_menu(e.position, w, cx)
+                            }),
+                        ),
+                )
+                .when_some(self.video.menu, |el, pos| {
+                    el.child(self.preview_controls(t, pos, window.viewport_size(), true, cx))
+                })
+                .when_some(self.confirm.clone(), |d, c| {
+                    d.child(self.confirm_sheet(t, c, cx))
+                })
                 .into_any_element();
         }
         // Dense Fluent Cue Table (Right pane)
@@ -686,7 +769,11 @@ impl Render for SubtitleEditorWindow {
                     }),
             );
         }
-        let cues_cols=self.columns.table("cues",4,[(28.,22.),(155.,90.),(52.,35.),(72.,45.),(0.,100.)]);
+        let cues_cols = self.columns.table(
+            "cues",
+            4,
+            [(28., 22.), (155., 90.), (52., 35.), (72., 45.), (0., 100.)],
+        );
         let total = transcript.segments.len();
         self.cue_page = self.cue_page.min(total.saturating_sub(1) / 100);
         for (idx, seg) in transcript
@@ -750,14 +837,16 @@ impl Render for SubtitleEditorWindow {
                     )
                     .child(
                         div()
-                            .w(cues_cols.width(0)).flex_shrink_0()
+                            .w(cues_cols.width(0))
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(t.text_muted)
                             .child(format!("{}", idx + 1)),
                     )
                     .child(
                         div()
-                            .w(cues_cols.width(1)).flex_shrink_0()
+                            .w(cues_cols.width(1))
+                            .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(t.text_secondary)
                             .child(format!(
@@ -768,14 +857,16 @@ impl Render for SubtitleEditorWindow {
                     )
                     .child(
                         div()
-                            .w(cues_cols.width(2)).flex_shrink_0()
+                            .w(cues_cols.width(2))
+                            .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(cps_color)
                             .child(format!("{cps:.1}")),
                     )
                     .child(
                         div()
-                            .w(cues_cols.width(3)).flex_shrink_0()
+                            .w(cues_cols.width(3))
+                            .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(t.accent)
                             .overflow_hidden()
@@ -813,16 +904,28 @@ impl Render for SubtitleEditorWindow {
 
         // Multi-Track NLE Timeline: GPU canvas() drawing Audio Waveform + Subtitle Blocks + Grips + Snap + Playhead!
         let peaks_paint = peaks.clone();
-        let painted = rows.iter().map(|&lane| {
-            let blocks=lane.segments(&transcript).iter()
-                .filter(|seg|!lane.linked() || seg.translated_text.as_ref().is_some_and(|t|!t.trim().is_empty()))
-                .map(|seg|(seg.start_ms,seg.end_ms)).collect::<Vec<_>>();
-            (lane,blocks)
-        }).collect::<Vec<_>>();
+        let painted = rows
+            .iter()
+            .map(|&lane| {
+                let blocks = lane
+                    .segments(&transcript)
+                    .iter()
+                    .filter(|seg| {
+                        !lane.linked()
+                            || seg
+                                .translated_text
+                                .as_ref()
+                                .is_some_and(|t| !t.trim().is_empty())
+                    })
+                    .map(|seg| (seg.start_ms, seg.end_ms))
+                    .collect::<Vec<_>>();
+                (lane, blocks)
+            })
+            .collect::<Vec<_>>();
         let focus_lane = self.lane;
         let dur_paint = duration_ms.max(1);
         let ph_paint = playhead_ms;
-        let sel_paint = selected_cue.map(|seg|(seg.start_ms,seg.end_ms));
+        let sel_paint = selected_cue.map(|seg| (seg.start_ms, seg.end_ms));
         let snap_paint = self.snap_guide_ms;
         let bounds_slot = Arc::clone(&self.timeline_bounds);
         let viewport = (vw - 186.0).max(1.0);
@@ -853,27 +956,55 @@ impl Render for SubtitleEditorWindow {
                 let ruler_h = tracks::RULER;
                 let wf_y = ruler_h + painted.len() as f32 * tracks::HEIGHT;
                 let wf_h = (h - wf_y - 6.0).max(24.0);
-                for (row,(lane,blocks)) in painted.iter().enumerate() {
+                for (row, (lane, blocks)) in painted.iter().enumerate() {
                     let y = origin.y + px(ruler_h + row as f32 * tracks::HEIGHT);
-                    let focus = *lane==focus_lane;
-                    let color = if lane.linked() { t.success } else {t.accent};
+                    let focus = *lane == focus_lane;
+                    let color = if lane.linked() { t.success } else { t.accent };
                     if focus {
-                        window.paint_quad(fill(Bounds::new(point(origin.x,y),size(bounds.size.width,px(tracks::HEIGHT))),color.opacity(0.055)));
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(origin.x, y),
+                                size(bounds.size.width, px(tracks::HEIGHT)),
+                            ),
+                            color.opacity(0.055),
+                        ));
                     }
-                    window.paint_quad(fill(Bounds::new(point(origin.x,y),size(bounds.size.width,px(1.))),t.border_subtle));
-                    for &(start,end) in blocks {
-                        let x=ms_to_x(start);
-                        let bw=(ms_to_x(end)-x).max(6.);
-                        if x+bw < ox+visible_start || x>ox+visible_start+viewport {continue;}
-                        let selected = lane.other().is_none() && sel_paint.is_some_and(|pair| pair==(start,end));
+                    window.paint_quad(fill(
+                        Bounds::new(point(origin.x, y), size(bounds.size.width, px(1.))),
+                        t.border_subtle,
+                    ));
+                    for &(start, end) in blocks {
+                        let x = ms_to_x(start);
+                        let bw = (ms_to_x(end) - x).max(6.);
+                        if x + bw < ox + visible_start || x > ox + visible_start + viewport {
+                            continue;
+                        }
+                        let selected = lane.other().is_none()
+                            && sel_paint.is_some_and(|pair| pair == (start, end));
                         let emphasized = selected && focus;
-                        window.paint_quad(quad(Bounds::new(point(px(x),y+px(3.)),size(px(bw),px(33.))),
-                            px(4.), color.opacity(if emphasized {0.34} else if selected {0.23} else {0.12}),
-                            px(if emphasized {1.5}else{1.}),color.opacity(if emphasized {1.}else{0.58}),BorderStyle::Solid));
-                        if bw>=14. && focus && !lane.linked() {
-                            for grip in [x+2.,x+bw-5.] {
-                                window.paint_quad(fill(Bounds::new(point(px(grip),y+px(10.)),size(px(3.),px(19.))),
-                                    t.text_primary.opacity(if emphasized {0.95}else{0.45})));
+                        window.paint_quad(quad(
+                            Bounds::new(point(px(x), y + px(3.)), size(px(bw), px(33.))),
+                            px(4.),
+                            color.opacity(if emphasized {
+                                0.34
+                            } else if selected {
+                                0.23
+                            } else {
+                                0.12
+                            }),
+                            px(if emphasized { 1.5 } else { 1. }),
+                            color.opacity(if emphasized { 1. } else { 0.58 }),
+                            BorderStyle::Solid,
+                        ));
+                        if bw >= 14. && focus && !lane.linked() {
+                            for grip in [x + 2., x + bw - 5.] {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(px(grip), y + px(10.)),
+                                        size(px(3.), px(19.)),
+                                    ),
+                                    t.text_primary.opacity(if emphasized { 0.95 } else { 0.45 }),
+                                ));
                             }
                         }
                     }
@@ -1561,15 +1692,19 @@ fn timeline_labels(
                 .child(text),
         );
     }
-    for (row,lane) in tracks::rows(tr,false).into_iter().enumerate() {
+    for (row, lane) in tracks::rows(tr, false).into_iter().enumerate() {
         for seg in lane.segments(tr) {
-        let start = seg.start_ms as f32 * scale;
-        let w = (seg.duration_ms() as f32 * scale).max(6.);
-        if start > scroll + viewport || start + w < scroll {
-            continue;
-        }
-            let y=tracks::RULER+row as f32*tracks::HEIGHT+3.;
-            let value = if lane.linked() {seg.translated_text.as_deref()} else {Some(seg.text.as_str())};
+            let start = seg.start_ms as f32 * scale;
+            let w = (seg.duration_ms() as f32 * scale).max(6.);
+            if start > scroll + viewport || start + w < scroll {
+                continue;
+            }
+            let y = tracks::RULER + row as f32 * tracks::HEIGHT + 3.;
+            let value = if lane.linked() {
+                seg.translated_text.as_deref()
+            } else {
+                Some(seg.text.as_str())
+            };
             let Some(value) = value else { continue };
             if w > 32. {
                 labels.push(
@@ -1584,7 +1719,9 @@ fn timeline_labels(
                         .child(value.replace(['\n', '\r'], " ")),
                 );
             }
-            if lane.linked() {continue;}
+            if lane.linked() {
+                continue;
+            }
             for x in [start, start + w - (w * 0.3).min(8.)] {
                 labels.push(
                     div()

@@ -1,8 +1,8 @@
 pub mod batch;
 pub mod cloud;
-mod rust_asr;
 pub mod diarization;
 pub mod onnx;
+mod rust_asr;
 pub mod whisper_cpp;
 
 pub use batch::{
@@ -108,7 +108,10 @@ pub async fn transcribe_with_spec(
                 ));
             };
             let key = api_key.unwrap_or("").trim();
-            if key.is_empty() && !api_key_setting.is_empty() && spec.runtime != ModelRuntime::CloudCustomOpenAi {
+            if key.is_empty()
+                && !api_key_setting.is_empty()
+                && spec.runtime != ModelRuntime::CloudCustomOpenAi
+            {
                 return Err(AsrError::MissingApiKey(api_key_setting.clone()));
             }
             cloud::transcribe_openai_compat(base_url, remote_model_name, key, pcm_16khz, req)

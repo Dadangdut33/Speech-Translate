@@ -262,19 +262,29 @@ impl Transcript {
     }
 
     pub fn activate_track(&mut self, index: usize) {
-        if index >= self.other_tracks.len() { return; }
+        if index >= self.other_tracks.len() {
+            return;
+        }
         let old = self.track_index();
         let track = self.other_tracks.remove(index);
-        self.other_tracks.insert(old - usize::from(index < old), SubtitleTrack {
-            name: std::mem::replace(&mut self.track_name, track.name),
-            translation_name: std::mem::replace(&mut self.translation_name, track.translation_name),
-            segments: std::mem::replace(&mut self.segments, track.segments),
-        });
+        self.other_tracks.insert(
+            old - usize::from(index < old),
+            SubtitleTrack {
+                name: std::mem::replace(&mut self.track_name, track.name),
+                translation_name: std::mem::replace(
+                    &mut self.translation_name,
+                    track.translation_name,
+                ),
+                segments: std::mem::replace(&mut self.segments, track.segments),
+            },
+        );
         self.active_track_index = index + usize::from(index >= old);
     }
 
     pub fn remove_active_track(&mut self) {
-        if self.other_tracks.is_empty() { return; }
+        if self.other_tracks.is_empty() {
+            return;
+        }
         let next = self.track_index().min(self.other_tracks.len() - 1);
         let track = self.other_tracks.remove(next);
         self.track_name = track.name;
@@ -284,7 +294,11 @@ impl Transcript {
     }
 
     pub fn add_track(&mut self, name: String, segments: Vec<Segment>) {
-        self.other_tracks.push(SubtitleTrack { name, segments, translation_name: translation_track() });
+        self.other_tracks.push(SubtitleTrack {
+            name,
+            segments,
+            translation_name: translation_track(),
+        });
         self.activate_track(self.other_tracks.len() - 1);
     }
 

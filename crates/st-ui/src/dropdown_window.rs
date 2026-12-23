@@ -181,11 +181,21 @@ pub fn popup_anchor_below_click(
 
 /// A context menu starts at the pointer, even when it is inside another trigger.
 pub fn popup_at_pointer(window: &Window, pos: Point<Pixels>) -> Point<Pixels> {
-    popup_anchor(window, pos, 0.0, Some(Bounds::new(pos, size(px(0.),px(0.)))))
+    popup_anchor(
+        window,
+        pos,
+        0.0,
+        Some(Bounds::new(pos, size(px(0.), px(0.)))),
+    )
 }
 
-fn popup_anchor(window:&Window, click_pos:Point<Pixels>, fallback_width:f32, trigger:Option<Bounds<Pixels>>)->Point<Pixels>{
-    let offset=if fallback_width==0.0 { 2.0 } else { 18.0 };
+fn popup_anchor(
+    window: &Window,
+    click_pos: Point<Pixels>,
+    fallback_width: f32,
+    trigger: Option<Bounds<Pixels>>,
+) -> Point<Pixels> {
+    let offset = if fallback_width == 0.0 { 2.0 } else { 18.0 };
 
     if let Some(m) = get_window_client_and_monitor_physical(window) {
         let (trig_x, trig_y, trig_w, trig_h) = if let Some(b) = trigger {
@@ -316,9 +326,7 @@ fn compute_ideal_popup_height(
     if options.is_empty() {
         list_h = 38.0;
     }
-    let footer_h = if has_long
-        || options.iter().any(|o| o.label.chars().count() > 54)
-    {
+    let footer_h = if has_long || options.iter().any(|o| o.label.chars().count() > 54) {
         36.0
     } else {
         0.0
@@ -466,19 +474,21 @@ impl DropdownPopupWindow {
         } else if anchor.is_some_and(|a| a.trig_width_logical == 0.0) {
             // Rows are 16px high with 6px vertical padding, separated by 2px.
             // Win32 popup bounds include the lower non-client frame.
-            let frame=if cfg!(target_os="windows"){10.0}else{0.0};
+            let frame = if cfg!(target_os = "windows") {
+                10.0
+            } else {
+                0.0
+            };
             (req.options.len() as f32 * 30.0 + 10.0 + frame).min(req.max_height)
-        } else { compute_ideal_popup_height(
-            &req.options,
-            width,
-            req.searchable,
-            req.max_height.max(260.0),
-        ) };
-        let initial_sel = req
-            .options
-            .iter()
-            .position(|o| o.selected)
-            .unwrap_or(0);
+        } else {
+            compute_ideal_popup_height(
+                &req.options,
+                width,
+                req.searchable,
+                req.max_height.max(260.0),
+            )
+        };
+        let initial_sel = req.options.iter().position(|o| o.selected).unwrap_or(0);
 
         // Compute exact multi-monitor physical rect with automatic above/below flip
         let (logical_origin, desired_h, opened_above, physical_rect, display_id) =
@@ -586,8 +596,7 @@ impl DropdownPopupWindow {
                 })
                 .detach();
 
-                let search_input =
-                    cx.new(|cx| FluentTextInput::new("", "Search...", false, cx));
+                let search_input = cx.new(|cx| FluentTextInput::new("", "Search...", false, cx));
                 if searchable {
                     cx.observe(&search_input, |_, _, cx| cx.notify()).detach();
                 }
@@ -654,7 +663,8 @@ impl Render for DropdownPopupWindow {
         let anim_p = if !anim_enabled {
             1.0
         } else {
-            let raw = (self.opened_at.elapsed().as_secs_f32() * 1000.0 / dur_ms.max(40.0)).clamp(0.0, 1.0);
+            let raw = (self.opened_at.elapsed().as_secs_f32() * 1000.0 / dur_ms.max(40.0))
+                .clamp(0.0, 1.0);
             if raw < 1.0 {
                 window.request_animation_frame();
             }
@@ -695,10 +705,7 @@ impl Render for DropdownPopupWindow {
             .hovered_idx
             .and_then(|i| filtered.get(i))
             .or_else(|| filtered.get(self.highlighted_idx));
-        let show_preview_footer = self
-            .options
-            .iter()
-            .any(|o| o.label.chars().count() > 54)
+        let show_preview_footer = self.options.iter().any(|o| o.label.chars().count() > 54)
             || active_preview_opt
                 .map(|o| o.label.chars().count() > 44)
                 .unwrap_or(false);
@@ -774,13 +781,11 @@ impl Render for DropdownPopupWindow {
                                     d.child(language_flag_badge(fc, t))
                                 })
                                 .when_some(opt.icon, |d, icon_name| {
-                                    d.child(
-                                        div().flex_shrink_0().child(fluent_icon(
-                                            icon_name,
-                                            14.0,
-                                            if is_sel { t.accent } else { t.text_secondary },
-                                        )),
-                                    )
+                                    d.child(div().flex_shrink_0().child(fluent_icon(
+                                        icon_name,
+                                        14.0,
+                                        if is_sel { t.accent } else { t.text_secondary },
+                                    )))
                                 })
                                 .child(
                                     div()
@@ -819,9 +824,7 @@ impl Render for DropdownPopupWindow {
                                             .child(sub),
                                     )
                                 })
-                                .when(is_sel, |d| {
-                                    d.child(fluent_icon("check", 12.0, t.accent))
-                                }),
+                                .when(is_sel, |d| d.child(fluent_icon("check", 12.0, t.accent))),
                         ),
                 );
             }
@@ -859,7 +862,12 @@ impl Render for DropdownPopupWindow {
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(div().flex_1().min_w(px(0.0)).child(self.search_input.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(self.search_input.clone()),
+                        )
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -935,11 +943,14 @@ impl Render for DropdownPopupWindow {
         div()
             .id("ddwin-root")
             .track_focus(&self.focus_handle)
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .flex()
             .flex_col()
             .when(self.opened_above, |d| d.justify_end().pb(px(slide_offset)))
-            .when(!self.opened_above, |d| d.justify_start().pt(px(slide_offset)))
+            .when(!self.opened_above, |d| {
+                d.justify_start().pt(px(slide_offset))
+            })
             .on_mouse_move(|ev: &MouseMoveEvent, window, _| {
                 handle_scrollbar_drag_move(ev, window);
             })

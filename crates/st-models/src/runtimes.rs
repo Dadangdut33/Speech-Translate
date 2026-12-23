@@ -204,11 +204,21 @@ impl RuntimePackId {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Speech(RustEngine::Trit) => "Speech recognition with optional GPU acceleration on supported models.",
-            Self::Speech(RustEngine::Qwen) => "Alternate CPU runtime for Qwen3-ASR on Linux x64 and Apple Silicon.",
-            Self::Speech(RustEngine::QwenCandle) => "qwen3-asr 0.2.2 · 0.6B and 1.7B · CPU, CUDA or Metal.",
-            Self::Speech(RustEngine::CandleWhisper) => "Whisper and Distil-Whisper · CPU, CUDA or Metal.",
-            Self::Speech(RustEngine::CandleVoxtral) => "Voxtral Mini 3B · English transcription · CPU or CUDA.",
+            Self::Speech(RustEngine::Trit) => {
+                "Speech recognition with optional GPU acceleration on supported models."
+            }
+            Self::Speech(RustEngine::Qwen) => {
+                "Alternate CPU runtime for Qwen3-ASR on Linux x64 and Apple Silicon."
+            }
+            Self::Speech(RustEngine::QwenCandle) => {
+                "qwen3-asr 0.2.2 · 0.6B and 1.7B · CPU, CUDA or Metal."
+            }
+            Self::Speech(RustEngine::CandleWhisper) => {
+                "Whisper and Distil-Whisper · CPU, CUDA or Metal."
+            }
+            Self::Speech(RustEngine::CandleVoxtral) => {
+                "Voxtral Mini 3B · English transcription · CPU or CUDA."
+            }
             Self::Speech(RustEngine::Kyutai) => {
                 "kyutai-stt-rs · English and French (1B) or English (2.6B) · Word timestamps."
             }
@@ -222,7 +232,9 @@ impl RuntimePackId {
             Self::WhisperCuda => {
                 "Standalone whisper-cli executable with NVIDIA CUDA/cuBLAS acceleration."
             }
-            Self::PocketTts => "Kyutai’s standalone CPU synthesizer. The x64 release requires AVX2.",
+            Self::PocketTts => {
+                "Kyutai’s standalone CPU synthesizer. The x64 release requires AVX2."
+            }
             Self::OnnxCpu => {
                 "Shared ONNX Runtime library (CPU) for Parakeet, SenseVoice, Moonshine, Kokoro, and Piper."
             }
@@ -323,7 +335,9 @@ pub struct RuntimeInstallProgress {
 impl RuntimeInstallProgress {
     pub fn fraction(&self) -> f32 {
         match self.total_bytes {
-            Some(total) if total > 0 => (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0),
+            Some(total) if total > 0 => {
+                (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0)
+            }
             _ => 0.0,
         }
     }
@@ -368,8 +382,12 @@ fn read_marker(dir: &Path) -> Option<RuntimeMarker> {
 }
 
 fn write_marker(dir: &Path, marker: &RuntimeMarker) -> Result<(), String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("Failed to create runtime directory '{}': {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| {
+        format!(
+            "Failed to create runtime directory '{}': {e}",
+            dir.display()
+        )
+    })?;
     let json = serde_json::to_string_pretty(marker)
         .map_err(|e| format!("Failed to serialize runtime marker: {e}"))?;
     std::fs::write(dir.join(RUNTIME_MARKER_FILE), json)
@@ -388,7 +406,9 @@ fn pocket_cpu_supported() -> bool {
             && std::is_x86_feature_detected!("lzcnt")
     }
     #[cfg(not(target_arch = "x86_64"))]
-    { cfg!(target_arch = "aarch64") }
+    {
+        cfg!(target_arch = "aarch64")
+    }
 }
 
 fn is_whisper_cli_filename(name: &str) -> bool {
@@ -411,8 +431,7 @@ fn is_onnx_dylib_filename(name: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        n == "libonnxruntime.dylib"
-            || (n.starts_with("libonnxruntime.") && n.ends_with(".dylib"))
+        n == "libonnxruntime.dylib" || (n.starts_with("libonnxruntime.") && n.ends_with(".dylib"))
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
@@ -425,14 +444,25 @@ fn is_primary_file_for_pack(pack_id: RuntimePackId, filename: &str) -> bool {
         return filename == crate::rust_asr::binary_name(engine);
     }
     match pack_id.backend() {
-        "pocket-tts" => filename == if cfg!(windows) { "pocket-tts.exe" } else { "pocket-tts" },
+        "pocket-tts" => {
+            filename
+                == if cfg!(windows) {
+                    "pocket-tts.exe"
+                } else {
+                    "pocket-tts"
+                }
+        }
         "whisper" => is_whisper_cli_filename(filename),
         _ => is_onnx_dylib_filename(filename),
     }
 }
 
 /// Recursively walks up to `max_depth` levels looking for a matching primary binary/library.
-fn find_primary_file_in_dir(dir: &Path, pack_id: RuntimePackId, max_depth: usize) -> Option<PathBuf> {
+fn find_primary_file_in_dir(
+    dir: &Path,
+    pack_id: RuntimePackId,
+    max_depth: usize,
+) -> Option<PathBuf> {
     if !dir.is_dir() {
         return None;
     }
@@ -533,7 +563,13 @@ fn find_in_system_path(pack_id: RuntimePackId) -> Option<PathBuf> {
     }
     #[cfg(unix)]
     {
-        for extra in ["/usr/local/lib", "/usr/lib", "/opt/homebrew/lib", "/usr/local/bin", "/opt/homebrew/bin"] {
+        for extra in [
+            "/usr/local/lib",
+            "/usr/lib",
+            "/opt/homebrew/lib",
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+        ] {
             if let Some(found) = find_primary_file_in_dir(Path::new(extra), pack_id, 0) {
                 return Some(found);
             }
@@ -556,8 +592,14 @@ fn inspect_single_pack(
         _ => false,
     };
 
-    let check_app = matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto);
-    let check_system = matches!(mode, RuntimeResolutionMode::System | RuntimeResolutionMode::Auto);
+    let check_app = matches!(
+        mode,
+        RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto
+    );
+    let check_system = matches!(
+        mode,
+        RuntimeResolutionMode::System | RuntimeResolutionMode::Auto
+    );
 
     let mut installed_source = None;
     let state = if embedded {
@@ -738,7 +780,10 @@ pub fn find_managed_whisper_cli(
         ]
     };
 
-    if matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto) {
+    if matches!(
+        mode,
+        RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto
+    ) {
         for pid in order {
             let dir = pack_dir(runtimes_dir, pid);
             if let Some(marker) = read_marker(&dir) {
@@ -751,12 +796,17 @@ pub fn find_managed_whisper_cli(
             }
         }
         // Legacy flat folder fallback: `{runtimes_dir}/whisper/`
-        if let Some(p) = find_primary_file_in_dir(&runtimes_dir.join("whisper"), RuntimePackId::WhisperCpu, 1) {
+        if let Some(p) =
+            find_primary_file_in_dir(&runtimes_dir.join("whisper"), RuntimePackId::WhisperCpu, 1)
+        {
             return Some((p, "Local".into()));
         }
     }
 
-    if matches!(mode, RuntimeResolutionMode::Auto | RuntimeResolutionMode::System) {
+    if matches!(
+        mode,
+        RuntimeResolutionMode::Auto | RuntimeResolutionMode::System
+    ) {
         if let Some(p) = find_in_system_path(RuntimePackId::WhisperCpu) {
             return Some((p, "System".into()));
         }
@@ -785,7 +835,10 @@ pub fn find_managed_whisper_server(
             }
         }
     }
-    if matches!(mode, RuntimeResolutionMode::Auto | RuntimeResolutionMode::System) {
+    if matches!(
+        mode,
+        RuntimeResolutionMode::Auto | RuntimeResolutionMode::System
+    ) {
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
                 let candidate = dir.join(exe_name);
@@ -810,7 +863,10 @@ pub fn find_managed_onnx_dylib(
         [RuntimePackId::OnnxCpu, RuntimePackId::OnnxGpu]
     };
 
-    if matches!(mode, RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto) {
+    if matches!(
+        mode,
+        RuntimeResolutionMode::AppOnly | RuntimeResolutionMode::Auto
+    ) {
         for pid in order {
             let dir = pack_dir(runtimes_dir, pid);
             if let Some(marker) = read_marker(&dir) {
@@ -823,12 +879,17 @@ pub fn find_managed_onnx_dylib(
             }
         }
         // Legacy flat folder fallback: `{runtimes_dir}/onnx/`
-        if let Some(p) = find_primary_file_in_dir(&runtimes_dir.join("onnx"), RuntimePackId::OnnxCpu, 2) {
+        if let Some(p) =
+            find_primary_file_in_dir(&runtimes_dir.join("onnx"), RuntimePackId::OnnxCpu, 2)
+        {
             return Some((p, "Local".into()));
         }
     }
 
-    if matches!(mode, RuntimeResolutionMode::Auto | RuntimeResolutionMode::System) {
+    if matches!(
+        mode,
+        RuntimeResolutionMode::Auto | RuntimeResolutionMode::System
+    ) {
         if let Some(p) = find_in_system_path(RuntimePackId::OnnxCpu) {
             return Some((p, "System".into()));
         }
@@ -858,12 +919,16 @@ pub fn select_release_asset_for_platform(
                 _ => return None,
             };
             let target = format!("-{arch}-{suffix}");
-            assets.iter().find(|a| a.name.starts_with("pocket-tts-") && a.name.ends_with(&target))
+            assets
+                .iter()
+                .find(|a| a.name.starts_with("pocket-tts-") && a.name.ends_with(&target))
         }
         (RuntimePackId::Speech(RustEngine::Trit), _, _) => {
             let ext = if os == "windows" { "zip" } else { "tar.gz" };
             let suffix = format!("-{arch}-{os}.{ext}");
-            assets.iter().find(|a| a.name.starts_with("trit-v") && a.name.ends_with(&suffix))
+            assets
+                .iter()
+                .find(|a| a.name.starts_with("trit-v") && a.name.ends_with(&suffix))
         }
         (RuntimePackId::Speech(RustEngine::Qwen), _, _) => {
             let suffix = match (os, arch) {
@@ -871,7 +936,9 @@ pub fn select_release_asset_for_platform(
                 ("macos", "aarch64") => "-aarch64-apple-darwin.tar.gz",
                 _ => return None,
             };
-            assets.iter().find(|a| a.name.starts_with("qwen-asr-") && a.name.ends_with(suffix))
+            assets
+                .iter()
+                .find(|a| a.name.starts_with("qwen-asr-") && a.name.ends_with(suffix))
         }
         (RuntimePackId::Speech(_), _, _) => None,
         (RuntimePackId::WhisperCpu, "windows", "x86_64") => assets.iter().find(|a| {
@@ -1014,7 +1081,10 @@ fn safe_join(dest_root: &Path, entry_path: &Path) -> Result<PathBuf, String> {
             Component::Normal(c) => clean.push(c),
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("Blocked unsafe archive path: {}", entry_path.display()));
+                return Err(format!(
+                    "Blocked unsafe archive path: {}",
+                    entry_path.display()
+                ));
             }
         }
     }
@@ -1056,8 +1126,8 @@ fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), Strin
 }
 
 fn extract_tar_gz_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let file = std::fs::File::open(archive_path)
-        .map_err(|e| format!("Failed to open tarball: {e}"))?;
+    let file =
+        std::fs::File::open(archive_path).map_err(|e| format!("Failed to open tarball: {e}"))?;
     let dec = GzDecoder::new(file);
     let mut archive = Archive::new(dec);
     let entries = archive
@@ -1113,7 +1183,11 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
             copy_dir_recursive(&sp, &dp)?;
         } else if sp.is_file() {
             std::fs::copy(&sp, &dp).map_err(|e| {
-                format!("Failed to copy '{}' -> '{}': {e}", sp.display(), dp.display())
+                format!(
+                    "Failed to copy '{}' -> '{}': {e}",
+                    sp.display(),
+                    dp.display()
+                )
             })?;
         }
     }
@@ -1377,7 +1451,11 @@ fn release_client(proxy_url: Option<String>) -> Result<reqwest::Client, String> 
     let mut client_builder = reqwest::Client::builder()
         .user_agent("SpeechTranslate-v2/2.0")
         .connect_timeout(Duration::from_secs(20));
-    if let Some(p) = proxy_url.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+    if let Some(p) = proxy_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         let proxy = reqwest::Proxy::all(p).map_err(|_| "Invalid proxy URL".to_string())?;
         client_builder = client_builder.proxy(proxy);
     }
@@ -1549,7 +1627,9 @@ pub async fn install_runtime_pack_version(
             ));
         };
         if matches!(pack_id, RuntimePackId::Speech(_) | RuntimePackId::PocketTts) {
-            let digest = releases.iter().flat_map(|r| &r.assets)
+            let digest = releases
+                .iter()
+                .flat_map(|r| &r.assets)
                 .find(|asset| asset.browser_download_url == url)
                 .and_then(|a| a.digest.as_deref())
                 .and_then(|d| d.strip_prefix("sha256:"))
@@ -1625,7 +1705,9 @@ pub async fn install_runtime_pack_version(
             let _ = std::fs::remove_file(&archive_path);
             format!("Download stream error: {}", e.without_url())
         })?;
-        if expected_digest.is_some() { digest.update(&chunk); }
+        if expected_digest.is_some() {
+            digest.update(&chunk);
+        }
         out_file.write_all(&chunk).await.map_err(|e| {
             let _ = std::fs::remove_file(&archive_path);
             format!("Disk write error: {e}")
@@ -1660,7 +1742,9 @@ pub async fn install_runtime_pack_version(
         .map_err(|e| format!("Failed to flush archive: {e}"))?;
     drop(out_file);
 
-    if expected_digest.is_some_and(|hash| !hash.eq_ignore_ascii_case(&hex::encode(digest.finalize()))) {
+    if expected_digest
+        .is_some_and(|hash| !hash.eq_ignore_ascii_case(&hex::encode(digest.finalize())))
+    {
         let _ = std::fs::remove_file(&archive_path);
         return Err("Runtime download failed SHA-256 verification.".into());
     }
@@ -1683,7 +1767,9 @@ pub async fn install_runtime_pack_version(
         } else if lower_name.ends_with(".tgz") || lower_name.ends_with(".tar.gz") {
             extract_tar_gz_archive(&arch_clone, &stage_clone)
         } else {
-            Err(format!("Unsupported archive format: {lower_name} (expected .zip, .tgz, or .tar.gz)"))
+            Err(format!(
+                "Unsupported archive format: {lower_name} (expected .zip, .tgz, or .tar.gz)"
+            ))
         }
     })
     .await
@@ -1876,7 +1962,8 @@ mod tests {
     #[test]
     fn marker_roundtrip_and_missing_file_detection() {
         let dir = temp_rt_dir();
-        let packs_empty = inspect_runtime_packs_full(&dir, RuntimeResolutionMode::AppOnly, false, false);
+        let packs_empty =
+            inspect_runtime_packs_full(&dir, RuntimeResolutionMode::AppOnly, false, false);
         assert_eq!(packs_empty.len(), RuntimePackId::all().len());
         assert!(packs_empty.iter().all(|p| !p.ready));
 
@@ -1939,7 +2026,8 @@ mod tests {
         let pack = RuntimePackId::PocketTts;
         std::fs::write(&bin, b"stub").unwrap();
         import_runtime_folder(pack, &root, &source).unwrap();
-        let installed = verify_runtime_pack(pack, &root, RuntimeResolutionMode::AppOnly, true, true);
+        let installed =
+            verify_runtime_pack(pack, &root, RuntimeResolutionMode::AppOnly, true, true);
         assert!(installed.ready);
         assert!(Path::new(installed.primary_file.as_ref().unwrap()).is_file());
         uninstall_runtime_pack(pack, &root).unwrap();
@@ -1952,16 +2040,30 @@ mod tests {
     #[test]
     fn pocket_runtime_selects_the_upstream_target_triple() {
         let assets = [
-            "x86_64-pc-windows-msvc.zip", "x86_64-unknown-linux-gnu.tar.gz",
-            "aarch64-unknown-linux-gnu.tar.gz", "x86_64-apple-darwin.tar.gz",
+            "x86_64-pc-windows-msvc.zip",
+            "x86_64-unknown-linux-gnu.tar.gz",
+            "aarch64-unknown-linux-gnu.tar.gz",
+            "x86_64-apple-darwin.tar.gz",
             "aarch64-apple-darwin.tar.gz",
-        ].map(|target| GitHubAsset {
-            name: format!("pocket-tts-3.3.0-{target}"), size: 10,
-            browser_download_url: "https://example.invalid/runtime".into(), digest: None,
+        ]
+        .map(|target| GitHubAsset {
+            name: format!("pocket-tts-3.3.0-{target}"),
+            size: 10,
+            browser_download_url: "https://example.invalid/runtime".into(),
+            digest: None,
         });
-        let pick = |os, arch| select_release_asset_for_platform(RuntimePackId::PocketTts, &assets, os, arch);
-        for (i, (os, arch)) in [("windows", "x86_64"), ("linux", "x86_64"), ("linux", "aarch64"),
-            ("macos", "x86_64"), ("macos", "aarch64")].into_iter().enumerate()
+        let pick = |os, arch| {
+            select_release_asset_for_platform(RuntimePackId::PocketTts, &assets, os, arch)
+        };
+        for (i, (os, arch)) in [
+            ("windows", "x86_64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "x86_64"),
+            ("macos", "aarch64"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             assert_eq!(pick(os, arch).unwrap().0, assets[i].name);
         }
@@ -2018,13 +2120,23 @@ mod tests {
             },
         ];
         assert_eq!(
-            select_release_asset_for_platform(RuntimePackId::WhisperCpu, &assets, "windows", "x86_64")
-                .map(|x| x.0),
+            select_release_asset_for_platform(
+                RuntimePackId::WhisperCpu,
+                &assets,
+                "windows",
+                "x86_64"
+            )
+            .map(|x| x.0),
             Some("whisper-bin-x64.zip".into())
         );
         assert_eq!(
-            select_release_asset_for_platform(RuntimePackId::WhisperCuda, &assets, "windows", "x86_64")
-                .map(|x| x.0),
+            select_release_asset_for_platform(
+                RuntimePackId::WhisperCuda,
+                &assets,
+                "windows",
+                "x86_64"
+            )
+            .map(|x| x.0),
             Some("whisper-cublas-12.4.0-bin-x64.zip".into())
         );
         assert_eq!(

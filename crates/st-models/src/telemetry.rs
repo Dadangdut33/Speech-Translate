@@ -63,7 +63,11 @@ impl TelemetrySnapshot {
         if let Some(gpu) = self.primary_gpu() {
             let vram = match (gpu.vram_used_mb, gpu.vram_total_mb) {
                 (Some(used), Some(total)) => {
-                    format!(" • {:.1}/{:.1} GB VRAM", used as f32 / 1024.0, total as f32 / 1024.0)
+                    format!(
+                        " • {:.1}/{:.1} GB VRAM",
+                        used as f32 / 1024.0,
+                        total as f32 / 1024.0
+                    )
                 }
                 (None, Some(total)) => format!(" • {:.1} GB VRAM", total as f32 / 1024.0),
                 _ => String::new(),
@@ -76,7 +80,14 @@ impl TelemetrySnapshot {
                 .last_rtf
                 .map(|r| format!(" • {r:.2}x RTF"))
                 .unwrap_or_default();
-            format!("{}: {}{}{}{}", self.active_accelerator.label(), gpu.name, vram, util, rtf)
+            format!(
+                "{}: {}{}{}{}",
+                self.active_accelerator.label(),
+                gpu.name,
+                vram,
+                util,
+                rtf
+            )
         } else {
             let rtf = self
                 .last_rtf

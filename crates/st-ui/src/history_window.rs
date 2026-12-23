@@ -89,13 +89,21 @@ impl HistorySessionWindow {
 
 fn fmt_session_time(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_else(|_| iso.chars().take(19).collect())
 }
 
 fn fmt_short_time(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_else(|_| iso.chars().skip(11).take(8).collect())
 }
 
@@ -114,10 +122,22 @@ impl Render for HistorySessionWindow {
         let (theme_mode, mica, session_opt, entries) = {
             let s = self.state.lock();
             let grouped = s.grouped_history_sessions();
-            let found = grouped.into_iter().find(|(sess, _)| sess.id == self.session_id);
+            let found = grouped
+                .into_iter()
+                .find(|(sess, _)| sess.id == self.session_id);
             match found {
-                Some((sess, ents)) => (s.config.theme, s.config.enable_mica_backdrop, Some(sess), ents),
-                None => (s.config.theme, s.config.enable_mica_backdrop, None, Vec::new()),
+                Some((sess, ents)) => (
+                    s.config.theme,
+                    s.config.enable_mica_backdrop,
+                    Some(sess),
+                    ents,
+                ),
+                None => (
+                    s.config.theme,
+                    s.config.enable_mica_backdrop,
+                    None,
+                    Vec::new(),
+                ),
             }
         };
 
@@ -129,7 +149,8 @@ impl Render for HistorySessionWindow {
         let Some(sess) = session_opt else {
             return div()
                 .id("hsw-missing")
-                .size_full().font_family(crate::fluent::interface_font(cx))
+                .size_full()
+                .font_family(crate::fluent::interface_font(cx))
                 .bg(t.bg_window)
                 .p(px(24.0))
                 .flex()
@@ -137,7 +158,12 @@ impl Render for HistorySessionWindow {
                 .items_center()
                 .justify_center()
                 .gap(px(10.0))
-                .child(div().text_sm().text_color(t.text_primary).child("Session no longer exists."))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(t.text_primary)
+                        .child("Session no longer exists."),
+                )
                 .child(
                     fluent_btn(t, false)
                         .id("hsw-close-missing")
@@ -250,7 +276,11 @@ impl Render for HistorySessionWindow {
                                                 .child(fmt_short_time(&rec.created_at)),
                                         )
                                         .when(!rec.speaker_label.is_empty(), |d| {
-                                            d.child(badge(rgba(0x22d3ee1f), t.accent, rec.speaker_label.clone()))
+                                            d.child(badge(
+                                                rgba(0x22d3ee1f),
+                                                t.accent,
+                                                rec.speaker_label.clone(),
+                                            ))
                                         }),
                                 )
                                 .child(
@@ -259,8 +289,13 @@ impl Render for HistorySessionWindow {
                                         .h(px(22.0))
                                         .px(px(7.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(copy_txt.clone()));
-                                            this.state.lock().set_notice(InfoSeverity::Success, "Copied utterance to clipboard.");
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_txt.clone(),
+                                            ));
+                                            this.state.lock().set_notice(
+                                                InfoSeverity::Success,
+                                                "Copied utterance to clipboard.",
+                                            );
                                         }))
                                         .child(fluent_icon("copy", 11.0, t.text_secondary))
                                         .child("Copy"),

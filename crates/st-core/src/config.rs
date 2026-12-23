@@ -31,10 +31,18 @@ pub struct WebTranslatorsParams {
     pub is_detail_result: bool,
 }
 
-fn default_wt_timeout() -> f32 { 15.0 }
-fn default_wt_limit() -> usize { 20_000 }
-fn default_wt_freq() -> u32 { 1000 }
-fn default_wt_secs() -> u32 { 1500 }
+fn default_wt_timeout() -> f32 {
+    15.0
+}
+fn default_wt_limit() -> usize {
+    20_000
+}
+fn default_wt_freq() -> u32 {
+    1000
+}
+fn default_wt_secs() -> u32 {
+    1500
+}
 
 impl Default for WebTranslatorsParams {
     fn default() -> Self {
@@ -111,9 +119,15 @@ pub struct ProxySettings {
     pub asr_downloads: String,
 }
 
-fn default_proxy_col_id() -> String { "default".into() }
-fn default_use_tl() -> String { "use_tl_default".into() }
-fn default_use_asr() -> String { "use_asr_default".into() }
+fn default_proxy_col_id() -> String {
+    "default".into()
+}
+fn default_use_tl() -> String {
+    "use_tl_default".into()
+}
+fn default_use_asr() -> String {
+    "use_asr_default".into()
+}
 fn default_proxy_collections() -> Vec<ProxyCollection> {
     vec![ProxyCollection::default()]
 }
@@ -182,11 +196,16 @@ pub struct SoundFeedbackConfig {
     pub enabled: bool,
     #[serde(default = "default_sound_vol")]
     pub volume: f32,
-    #[serde(default = "default_sound_actions", deserialize_with = "read_sound_actions")]
+    #[serde(
+        default = "default_sound_actions",
+        deserialize_with = "read_sound_actions"
+    )]
     pub actions: Vec<SoundActionConfig>,
 }
 
-fn read_sound_actions<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<SoundActionConfig>, D::Error> {
+fn read_sound_actions<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<SoundActionConfig>, D::Error> {
     let mut actions = Vec::<SoundActionConfig>::deserialize(de)?;
     for action in default_sound_actions() {
         if !actions.iter().any(|saved| saved.id == action.id) {
@@ -196,22 +215,96 @@ fn read_sound_actions<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Sou
     Ok(actions)
 }
 
-fn default_sound_vol() -> f32 { 0.80 }
+fn default_sound_vol() -> f32 {
+    0.80
+}
 
 pub fn default_sound_actions() -> Vec<SoundActionConfig> {
     vec![
-        SoundActionConfig { id: "capture_start".into(), label: "Capture Start / Stop".into(), enabled: true, sound_id: "classic_beep".into(), custom_path: String::new() },
-        SoundActionConfig { id: "transcription_complete".into(), label: "Transcription Complete".into(), enabled: true, sound_id: "soft_chime".into(), custom_path: String::new() },
-        SoundActionConfig { id: "translation_complete".into(), label: "Translation Complete".into(), enabled: true, sound_id: "success_chord".into(), custom_path: String::new() },
-        SoundActionConfig { id: "overlay_ready".into(), label: "Subtitle Overlay Ready".into(), enabled: true, sound_id: "success_chord".into(), custom_path: String::new() },
-        SoundActionConfig { id: "copy_text".into(), label: "Copy Text".into(), enabled: true, sound_id: "subtle_tick".into(), custom_path: String::new() },
-        SoundActionConfig { id: "export_saved".into(), label: "Export / Save Subtitles".into(), enabled: true, sound_id: "crystal_ping".into(), custom_path: String::new() },
-        SoundActionConfig { id: "window_toggle".into(), label: "Window & Live Mode Toggle".into(), enabled: true, sound_id: "crisp_pop".into(), custom_path: String::new() },
-        SoundActionConfig { id: "custom_task_complete".into(), label: "Custom Task Complete".into(), enabled: true, sound_id: "crystal_ping".into(), custom_path: String::new() },
-        SoundActionConfig { id: "batch_start".into(), label: "Batch Process Started".into(), enabled: true, sound_id: "crisp_pop".into(), custom_path: String::new() },
-        SoundActionConfig { id: "batch_complete".into(), label: "Batch Process Complete".into(), enabled: true, sound_id: "success_chord".into(), custom_path: String::new() },
-        SoundActionConfig { id: "batch_error".into(), label: "Batch Process Error".into(), enabled: true, sound_id: "gentle_error".into(), custom_path: String::new() },
-        SoundActionConfig { id: "error_alert".into(), label: "Errors & Alerts".into(), enabled: true, sound_id: "gentle_error".into(), custom_path: String::new() },
+        SoundActionConfig {
+            id: "capture_start".into(),
+            label: "Capture Start / Stop".into(),
+            enabled: true,
+            sound_id: "classic_beep".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "transcription_complete".into(),
+            label: "Transcription Complete".into(),
+            enabled: true,
+            sound_id: "soft_chime".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "translation_complete".into(),
+            label: "Translation Complete".into(),
+            enabled: true,
+            sound_id: "success_chord".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "overlay_ready".into(),
+            label: "Subtitle Overlay Ready".into(),
+            enabled: true,
+            sound_id: "success_chord".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "copy_text".into(),
+            label: "Copy Text".into(),
+            enabled: true,
+            sound_id: "subtle_tick".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "export_saved".into(),
+            label: "Export / Save Subtitles".into(),
+            enabled: true,
+            sound_id: "crystal_ping".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "window_toggle".into(),
+            label: "Window & Live Mode Toggle".into(),
+            enabled: true,
+            sound_id: "crisp_pop".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "custom_task_complete".into(),
+            label: "Custom Task Complete".into(),
+            enabled: true,
+            sound_id: "crystal_ping".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "batch_start".into(),
+            label: "Batch Process Started".into(),
+            enabled: true,
+            sound_id: "crisp_pop".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "batch_complete".into(),
+            label: "Batch Process Complete".into(),
+            enabled: true,
+            sound_id: "success_chord".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "batch_error".into(),
+            label: "Batch Process Error".into(),
+            enabled: true,
+            sound_id: "gentle_error".into(),
+            custom_path: String::new(),
+        },
+        SoundActionConfig {
+            id: "error_alert".into(),
+            label: "Errors & Alerts".into(),
+            enabled: true,
+            sound_id: "gentle_error".into(),
+            custom_path: String::new(),
+        },
     ]
 }
 
@@ -238,9 +331,15 @@ pub struct NmtOfflineSettings {
     pub max_output_length: u32,
 }
 
-fn default_nmt_model() -> String { "onnx-nllb-200-distilled-600m".into() }
-fn default_nmt_beam() -> u32 { 2 }
-fn default_nmt_maxlen() -> u32 { 256 }
+fn default_nmt_model() -> String {
+    "onnx-nllb-200-distilled-600m".into()
+}
+fn default_nmt_beam() -> u32 {
+    2
+}
+fn default_nmt_maxlen() -> u32 {
+    256
+}
 
 impl Default for NmtOfflineSettings {
     fn default() -> Self {
@@ -313,24 +412,60 @@ pub struct TtsStudioSettings {
     pub cloud_similarity: f32,
 }
 
-fn default_pocket_model() -> String { "english".into() }
-fn default_pocket_voice() -> String { "alba".into() }
-fn default_tts_engine() -> String { "kokoro".into() }
-fn default_kokoro_variant() -> String { "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)".into() }
-fn default_kokoro_voice() -> String { "af_heart (English US Female)".into() }
-fn default_phonemizer() -> String { "Automatic (match text and voice)".into() }
-fn default_preview_lang() -> String { "English (US)".into() }
-fn default_tts_speed() -> f32 { 1.0 }
-fn default_sys_voice() -> String { "OS Default Speech Voice".into() }
-fn default_piper_voice() -> String { "en_US-lessac-medium".into() }
-fn default_piper_noise() -> f32 { 0.667 }
-fn default_edge_voice() -> String { "en-US-AriaNeural".into() }
-fn default_cloud_tts_provider() -> String { "elevenlabs".into() }
-fn default_cloud_tts_url() -> String { "https://api.openai.com/v1".into() }
-fn default_cloud_tts_model() -> String { "eleven_multilingual_v2".into() }
-fn default_cloud_tts_voice() -> String { "Rachel (21m00Tcm4TlvDq8ikWAM)".into() }
-fn default_cloud_stability() -> f32 { 0.50 }
-fn default_cloud_similarity() -> f32 { 0.75 }
+fn default_pocket_model() -> String {
+    "english".into()
+}
+fn default_pocket_voice() -> String {
+    "alba".into()
+}
+fn default_tts_engine() -> String {
+    "kokoro".into()
+}
+fn default_kokoro_variant() -> String {
+    "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)".into()
+}
+fn default_kokoro_voice() -> String {
+    "af_heart (English US Female)".into()
+}
+fn default_phonemizer() -> String {
+    "Automatic (match text and voice)".into()
+}
+fn default_preview_lang() -> String {
+    "English (US)".into()
+}
+fn default_tts_speed() -> f32 {
+    1.0
+}
+fn default_sys_voice() -> String {
+    "OS Default Speech Voice".into()
+}
+fn default_piper_voice() -> String {
+    "en_US-lessac-medium".into()
+}
+fn default_piper_noise() -> f32 {
+    0.667
+}
+fn default_edge_voice() -> String {
+    "en-US-AriaNeural".into()
+}
+fn default_cloud_tts_provider() -> String {
+    "elevenlabs".into()
+}
+fn default_cloud_tts_url() -> String {
+    "https://api.openai.com/v1".into()
+}
+fn default_cloud_tts_model() -> String {
+    "eleven_multilingual_v2".into()
+}
+fn default_cloud_tts_voice() -> String {
+    "Rachel (21m00Tcm4TlvDq8ikWAM)".into()
+}
+fn default_cloud_stability() -> f32 {
+    0.50
+}
+fn default_cloud_similarity() -> f32 {
+    0.75
+}
 
 impl Default for TtsStudioSettings {
     fn default() -> Self {
@@ -508,9 +643,15 @@ impl RuntimeResolutionMode {
 
     pub fn description(&self) -> &'static str {
         match self {
-            Self::AppOnly => "Strictly load isolated runtime packs from your configured Runtimes folder.",
-            Self::Auto => "Check your configured Runtimes folder first, then fall back to system-installed binaries or libraries.",
-            Self::System => "Use whisper-cli or onnxruntime installed on the system PATH instead of downloading packs.",
+            Self::AppOnly => {
+                "Strictly load isolated runtime packs from your configured Runtimes folder."
+            }
+            Self::Auto => {
+                "Check your configured Runtimes folder first, then fall back to system-installed binaries or libraries."
+            }
+            Self::System => {
+                "Use whisper-cli or onnxruntime installed on the system PATH instead of downloading packs."
+            }
         }
     }
 
@@ -564,7 +705,9 @@ pub enum TranslatorKind {
     LlmOpenAiCompat,
     LocalOnnxNmt,
     /// Any of the 39 zero-API-key free web translation providers (ported from `uliontse/translators`).
-    WebFree { provider: String },
+    WebFree {
+        provider: String,
+    },
 }
 
 impl TranslatorKind {
@@ -835,16 +978,27 @@ pub fn apply_text_processing(raw: &str, cfg: &TextProcessingConfig) -> String {
         }
         // Remove common parenthetical sound cues while keeping real parenthetical speech
         for cue in [
-            "(music)", "(Music)", "(MUSIC)", "(laughter)", "(Laughter)",
-            "(applause)", "(Applause)", "(silence)", "(Silence)", "(sigh)", "(Sigh)",
-            "(blank_audio)", "(BLANK_AUDIO)",
+            "(music)",
+            "(Music)",
+            "(MUSIC)",
+            "(laughter)",
+            "(Laughter)",
+            "(applause)",
+            "(Applause)",
+            "(silence)",
+            "(Silence)",
+            "(sigh)",
+            "(Sigh)",
+            "(blank_audio)",
+            "(BLANK_AUDIO)",
         ] {
             out = out.replace(cue, "");
         }
         s = out;
     }
     if cfg.enable_newline_replacement {
-        s = s.replace("\r\n", "\n")
+        s = s
+            .replace("\r\n", "\n")
             .replace('\r', "\n")
             .replace('\n', &cfg.newline_replacement);
     }
@@ -1497,7 +1651,11 @@ pub struct AppPaths {
 impl AppPaths {
     pub fn resolve(custom_models_dir: Option<&str>, custom_exports_dir: Option<&str>) -> Self {
         let boot = BootstrapConfig::load_or_default();
-        Self::resolve_from_base(PathBuf::from(boot.base_dir), custom_models_dir, custom_exports_dir)
+        Self::resolve_from_base(
+            PathBuf::from(boot.base_dir),
+            custom_models_dir,
+            custom_exports_dir,
+        )
     }
 
     pub fn resolve_from_base(
@@ -1946,7 +2104,10 @@ mod tests {
             auto_capitalize: true,
             ..Default::default()
         };
-        let cleaned = apply_text_processing("  [Music]  hello\n  world ,  how are you ? (laughter) ", &cfg);
+        let cleaned = apply_text_processing(
+            "  [Music]  hello\n  world ,  how are you ? (laughter) ",
+            &cfg,
+        );
         assert_eq!(cleaned, "Hello world, how are you?");
     }
 }

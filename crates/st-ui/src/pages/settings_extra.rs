@@ -198,7 +198,8 @@ pub fn render_performance_settings(
         )
     } else {
         let current = perf.app_ram_mb + perf.total_workers_ram_mb;
-        let peak = history_pts.iter()
+        let peak = history_pts
+            .iter()
             .map(|s| s.app_ram_mb + s.workers_ram_mb)
             .fold(current, f32::max);
         format!(
@@ -311,7 +312,13 @@ pub fn render_performance_settings(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(div().w(px(8.0)).h(px(8.0)).rounded(px(999.0)).bg(rgb(0x3b82f6)))
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .rounded(px(999.0))
+                            .bg(rgb(0x3b82f6)),
+                    )
                     .child(
                         div()
                             .flex()
@@ -323,16 +330,13 @@ pub fn render_performance_settings(
                                     .text_color(t.text_primary)
                                     .child("Speech Translate (Main App)"),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(t.text_muted)
-                                    .child(format!(
-                                        "PID {} · Uptime {}",
-                                        perf.app_pid,
-                                        fmt_duration_short(perf.app_uptime_secs)
-                                    )),
-                            ),
+                            .child(div().text_size(px(11.0)).text_color(t.text_muted).child(
+                                format!(
+                                    "PID {} · Uptime {}",
+                                    perf.app_pid,
+                                    fmt_duration_short(perf.app_uptime_secs)
+                                ),
+                            )),
                     ),
             )
             .child(
@@ -364,7 +368,9 @@ pub fn render_performance_settings(
                             t,
                             "perf-trim-app",
                             false,
-                            ActionGuard::ready("Release unused working-set pages from the GUI process"),
+                            ActionGuard::ready(
+                                "Release unused working-set pages from the GUI process",
+                            ),
                             cx.listener(|this, _, _, cx| {
                                 let ok = trim_current_process_memory();
                                 let mut s = this.state.lock();
@@ -561,7 +567,9 @@ pub fn render_performance_settings(
                     let cur = this.state.lock().config.performance.idle_timeout_mins;
                     let opts = [1u32, 2, 5, 10, 15, 30, 60]
                         .into_iter()
-                        .map(|m| DropdownOption::simple(m.to_string(), format!("{m} min"), m == cur))
+                        .map(|m| {
+                            DropdownOption::simple(m.to_string(), format!("{m} min"), m == cur)
+                        })
                         .collect();
                     let st = this.state.clone();
                     let st_cb = st.clone();
@@ -962,8 +970,11 @@ pub fn render_hallucination_filters_settings(
                         .id(SharedString::from(format!("hal-map-{prof_id_c}-{pk_id}")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
-                            if let Some(ap) =
-                                s.profiles.asr_profiles.iter_mut().find(|p| p.id == prof_id_c)
+                            if let Some(ap) = s
+                                .profiles
+                                .asr_profiles
+                                .iter_mut()
+                                .find(|p| p.id == prof_id_c)
                             {
                                 if let Some(pos) =
                                     ap.hallucination_pack_ids.iter().position(|x| x == &pk_id)
@@ -997,7 +1008,16 @@ pub fn render_hallucination_filters_settings(
                             .text_color(t.text_primary)
                             .child(prof.dropdown_label()),
                     )
-                    .child(div().text_xs().text_color(t.text_secondary).child(format!("{}  ·  {} lists selected",prof.model_id,packs.iter().filter(|p|prof.hallucination_pack_ids.contains(&p.id)).count())))
+                    .child(
+                        div().text_xs().text_color(t.text_secondary).child(format!(
+                            "{}  ·  {} lists selected",
+                            prof.model_id,
+                            packs
+                                .iter()
+                                .filter(|p| prof.hallucination_pack_ids.contains(&p.id))
+                                .count()
+                        )),
+                    )
                     .child(checks),
             );
         }
@@ -1017,9 +1037,19 @@ pub fn render_hallucination_filters_settings(
         .unwrap_or_else(HallucinationFilterPack::default_base_pack);
 
     let pack_name_empty = app.hal_pack_name_input.read(cx).value().trim().is_empty();
-    let rule_pat_empty = app.hal_rule_pattern_input.read(cx).value().trim().is_empty();
+    let rule_pat_empty = app
+        .hal_rule_pattern_input
+        .read(cx)
+        .value()
+        .trim()
+        .is_empty();
     let tag_empty = app.hal_tag_input.read(cx).value().trim().is_empty();
-    let rule_search = app.hal_rule_search_input.read(cx).value().trim().to_lowercase();
+    let rule_search = app
+        .hal_rule_search_input
+        .read(cx)
+        .value()
+        .trim()
+        .to_lowercase();
 
     let mut pack_tabs = div().flex().items_center().gap(px(6.0)).flex_wrap();
     for p in &packs {
@@ -1054,25 +1084,23 @@ pub fn render_hallucination_filters_settings(
     for (ti, tag) in selected_pack.tags.iter().enumerate() {
         let pid_t = sel_pid.clone();
         let tag_lbl = tag.clone();
-        tags_row = tags_row.child(
-            with_fluent_tooltip(
-                div()
-                    .id(SharedString::from(format!("hal-rmtag-{ti}")))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        if let Some(pk) = s.hallucination_packs.iter_mut().find(|p| p.id == pid_t) {
-                            pk.tags.retain(|x| x != &tag_lbl);
-                        }
-                        s.save_all();
-                        cx.notify();
-                    }))
-                    .child(badge(rgba(0x22d3ee1f), t.accent, format!("#{tag} ×"))),
-                t,
-                "Click to remove tag",
-                false,
-            ),
-        );
+        tags_row = tags_row.child(with_fluent_tooltip(
+            div()
+                .id(SharedString::from(format!("hal-rmtag-{ti}")))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    if let Some(pk) = s.hallucination_packs.iter_mut().find(|p| p.id == pid_t) {
+                        pk.tags.retain(|x| x != &tag_lbl);
+                    }
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(badge(rgba(0x22d3ee1f), t.accent, format!("#{tag} ×"))),
+            t,
+            "Click to remove tag",
+            false,
+        ));
     }
 
     // Searchable Language Filter ComboBox (replaces huge pill wall)
@@ -1107,8 +1135,7 @@ pub fn render_hallucination_filters_settings(
         .iter()
         .enumerate()
         .filter(|(_, rule)| {
-            let lang_ok =
-                lang_filter == "all" || rule.language.eq_ignore_ascii_case(&lang_filter);
+            let lang_ok = lang_filter == "all" || rule.language.eq_ignore_ascii_case(&lang_filter);
             let search_ok = rule_search.is_empty()
                 || rule.pattern.to_lowercase().contains(&rule_search)
                 || rule.language.to_lowercase().contains(&rule_search);
@@ -1592,7 +1619,6 @@ pub fn render_hallucination_filters_settings(
                         ),
                 ),
         )
-
 }
 
 // ---------------------------------------------------------------------------
@@ -1625,8 +1651,10 @@ pub fn render_overlay_toolbar_settings(
         .gap(px(6.0));
     let mut rendered_preview_rows = 0usize;
     for row_num in 1u8..=4u8 {
-        let row_items: Vec<&OverlayToolbarItem> =
-            items.iter().filter(|i| i.enabled && i.row == row_num).collect();
+        let row_items: Vec<&OverlayToolbarItem> = items
+            .iter()
+            .filter(|i| i.enabled && i.row == row_num)
+            .collect();
         if row_items.is_empty() {
             continue;
         }
@@ -1714,7 +1742,12 @@ pub fn render_overlay_toolbar_settings(
                             .gap(px(5.0))
                             .child(fluent_icon(&it.icon, 13.0, fg))
                             .when(it.show_text, |d| {
-                                d.child(div().text_size(px(11.0)).text_color(fg).child(it.label.clone()))
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(fg)
+                                        .child(it.label.clone()),
+                                )
                             }),
                     );
                 }
@@ -1748,7 +1781,8 @@ pub fn render_overlay_toolbar_settings(
                             .child(format!("ROW {}", it.row)),
                     )
                     .child(
-                        div().locate(app,t,"toolbar-buttons")
+                        div()
+                            .locate(app, t, "toolbar-buttons")
                             .text_size(px(10.0))
                             .text_color(t.text_muted)
                             .child("Items assigned to this toolbar row"),
@@ -1779,8 +1813,17 @@ pub fn render_overlay_toolbar_settings(
                         }))
                         .child(fluent_checkbox(t, it.enabled, "")),
                 )
-                .child(div().w(px(24.0)).child(fluent_icon(&it.icon, 14.0, t.text_secondary)))
-                .child(div().w(px(150.0)).text_color(t.text_primary).child(it.label.clone()))
+                .child(
+                    div()
+                        .w(px(24.0))
+                        .child(fluent_icon(&it.icon, 14.0, t.text_secondary)),
+                )
+                .child(
+                    div()
+                        .w(px(150.0))
+                        .text_color(t.text_primary)
+                        .child(it.label.clone()),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1943,13 +1986,11 @@ pub fn render_overlay_toolbar_settings(
                         SharedString::from(format!("otb-ed-{idx}")),
                         "edit",
                         false,
-                        ActionGuard::ready("Open item editor modal (action, row, colors, workflow)"),
+                        ActionGuard::ready(
+                            "Open item editor modal (action, row, colors, workflow)",
+                        ),
                         cx.listener(move |this, _, _, cx| {
-                            ToolbarItemEditorWindow::open(
-                                this.state.clone(),
-                                id_edit.clone(),
-                                cx,
-                            );
+                            ToolbarItemEditorWindow::open(this.state.clone(), id_edit.clone(), cx);
                         }),
                     )
                     .w(px(24.0))

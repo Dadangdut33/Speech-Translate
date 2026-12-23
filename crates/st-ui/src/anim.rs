@@ -64,7 +64,8 @@ impl Tween {
         if self.duration_ms <= 0.0 || (self.from - self.to).abs() < 0.001 {
             return self.to;
         }
-        let raw_t = ((self.started.elapsed().as_secs_f32() * 1000.0) / self.duration_ms).clamp(0.0, 1.0);
+        let raw_t =
+            ((self.started.elapsed().as_secs_f32() * 1000.0) / self.duration_ms).clamp(0.0, 1.0);
         // Smooth cubic ease-out matching Fluent Design / WinUI 3 deceleration curve
         let eased = 1.0 - (1.0 - raw_t).powi(3);
         self.from + (self.to - self.from) * eased

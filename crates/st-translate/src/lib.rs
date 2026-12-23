@@ -1,8 +1,8 @@
 pub mod web_free;
 
 pub use web_free::{
-    FREE_WEB_PROVIDERS, FreeWebProviderInfo, ProviderProbeResult, fetch_dynamic_languages, try_fetch_dynamic_languages,
-    probe_free_provider, provider_display_name, translate_free_web,
+    FREE_WEB_PROVIDERS, FreeWebProviderInfo, ProviderProbeResult, fetch_dynamic_languages,
+    probe_free_provider, provider_display_name, translate_free_web, try_fetch_dynamic_languages,
 };
 
 use async_trait::async_trait;
@@ -199,7 +199,8 @@ async fn translate_yandex(
 
     let payload = YandexReq {
         folder_id: (!cfg.yandex_folder_id.trim().is_empty()).then_some(cfg.yandex_folder_id.trim()),
-        source_language_code: (source_lang != "auto" && !source_lang.is_empty()).then_some(source_lang),
+        source_language_code: (source_lang != "auto" && !source_lang.is_empty())
+            .then_some(source_lang),
         target_language_code: target_lang,
         texts,
     };

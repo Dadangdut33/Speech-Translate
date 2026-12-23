@@ -2,8 +2,8 @@ use crate::diarization::OnlineSpeakerClusterer;
 use crate::{AsrError, AsrRequest, transcribe_with_spec};
 use st_audio::{DecodedAudio, decode_file_to_16khz_mono, segment_decoded_audio};
 use st_core::{
-    AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilterPack, is_hallucination_in_packs,
-    ModelSource, Transcript, TranslatorKind, TranslatorProfile, export_transcript_to_file,
+    AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilterPack, ModelSource, Transcript,
+    TranslatorKind, TranslatorProfile, export_transcript_to_file, is_hallucination_in_packs,
     remove_repetitions,
 };
 use st_models::ModelRegistry;
@@ -87,7 +87,9 @@ pub async fn process_media_file(
         Some(asr_profile.api_key.clone())
     } else {
         match &spec.source {
-            ModelSource::CloudApi { api_key_setting, .. } => config
+            ModelSource::CloudApi {
+                api_key_setting, ..
+            } => config
                 .translator
                 .cloud_api_keys
                 .get(api_key_setting)
@@ -102,7 +104,9 @@ pub async fn process_media_file(
         let mut dsp = st_audio::VoicePreprocessor::new(asr_profile.preprocessing.clone(), 16_000);
         dsp.process_buffer(&mut processed_pcm);
     }
-    let mut vad_cfg = asr_profile.preprocessing.to_live_vad_config(asr_profile.enable_vad);
+    let mut vad_cfg = asr_profile
+        .preprocessing
+        .to_live_vad_config(asr_profile.enable_vad);
     vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.max(25);
     let chunks = segment_decoded_audio(&processed_pcm, vad_cfg);
     let total_chunks = chunks.len().max(1);
@@ -169,7 +173,8 @@ pub async fn process_media_file(
             runtime_dir: Some(config.paths().runtimes_dir),
             runtime_mode: config.runtime_resolution_mode,
         };
-        let out = transcribe_with_spec(&spec, registry, api_key.as_deref(), &pcm_chunk, &req).await?;
+        let out =
+            transcribe_with_spec(&spec, registry, api_key.as_deref(), &pcm_chunk, &req).await?;
         if run.detected_language.is_none() {
             run.detected_language = out.detected_language.clone();
         }
@@ -183,7 +188,10 @@ pub async fn process_media_file(
             None
         };
 
-        let language = out.detected_language.as_deref().unwrap_or(&config.source_language);
+        let language = out
+            .detected_language
+            .as_deref()
+            .unwrap_or(&config.source_language);
         for mut seg in out.segments {
             let cleaned = st_core::apply_text_processing(&seg.text, &config.text_processing);
             if cleaned.is_empty()
@@ -215,7 +223,8 @@ pub async fn process_media_file(
     {
         send_prog("Translating...", total_chunks, total_chunks);
         let texts: Vec<String> = transcript.segments.iter().map(|s| s.text.clone()).collect();
-        let effective_tl_cfg = config_with_translator_profile(&config.translator, translator_profile);
+        let effective_tl_cfg =
+            config_with_translator_profile(&config.translator, translator_profile);
         let prompt = (!translator_profile.system_template.trim().is_empty())
             .then_some(translator_profile.system_template.as_str());
         let translated = translate_texts(
@@ -226,7 +235,8 @@ pub async fn process_media_file(
             &config.target_language,
             prompt,
         )
-        .await.map_err(|e|AsrError::Inference(e.to_string()))?;
+        .await
+        .map_err(|e| AsrError::Inference(e.to_string()))?;
         if translated.len() != transcript.segments.len() {
             return Err(AsrError::Inference(
                 "The translator returned an incomplete set of cues.".into(),
@@ -251,8 +261,10 @@ pub async fn process_media_file(
     };
     let mut exported_paths = Vec::new();
     for fmt in &config.export_formats {
-        if cancel.is_cancelled(){return Err(AsrError::Inference("Cancelled".into()));}
-        let p=export_transcript_to_file(&transcript, &export_dir, &title, *fmt, &opts)
+        if cancel.is_cancelled() {
+            return Err(AsrError::Inference("Cancelled".into()));
+        }
+        let p = export_transcript_to_file(&transcript, &export_dir, &title, *fmt, &opts)
             .map_err(|e| AsrError::Inference(format!("Export failed: {e}")))?;
         exported_paths.push(p);
     }

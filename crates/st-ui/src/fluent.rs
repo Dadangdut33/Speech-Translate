@@ -16,16 +16,18 @@ pub(crate) fn interface_font(cx: &App) -> SharedString {
 }
 
 pub(crate) fn sync_interface_font(requested: String, window: &Window, cx: &mut App) {
-    if cx.try_global::<InterfaceFont>().is_some_and(|font| font.requested == requested) {
+    if cx
+        .try_global::<InterfaceFont>()
+        .is_some_and(|font| font.requested == requested)
+    {
         return;
     }
-    let family = if !requested.is_empty()
-        && window.text_system().all_font_names().contains(&requested)
-    {
-        requested.clone().into()
-    } else {
-        ".SystemUIFont".into()
-    };
+    let family =
+        if !requested.is_empty() && window.text_system().all_font_names().contains(&requested) {
+            requested.clone().into()
+        } else {
+            ".SystemUIFont".into()
+        };
     cx.set_global(InterfaceFont { requested, family });
     cx.refresh_windows();
 }
@@ -171,7 +173,11 @@ pub struct FluentTooltip {
 }
 
 impl FluentTooltip {
-    pub fn new(theme: FluentTheme, text: impl Into<SharedString>, is_disabled_reason: bool) -> Self {
+    pub fn new(
+        theme: FluentTheme,
+        text: impl Into<SharedString>,
+        is_disabled_reason: bool,
+    ) -> Self {
         Self {
             theme,
             text: text.into(),
@@ -183,7 +189,8 @@ impl FluentTooltip {
 impl Render for FluentTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        div().font_family(interface_font(_cx))
+        div()
+            .font_family(interface_font(_cx))
             .px(px(10.0))
             .py(px(6.0))
             .max_w(px(300.0))
@@ -664,9 +671,7 @@ pub fn fluent_checkbox(t: FluentTheme, checked: bool, label: impl Into<SharedStr
                         .child(fluent_icon("check", 11.0, t.accent_text))
                 })
                 .when(!checked, |d| {
-                    d.bg(t.bg_input)
-                        .border_1()
-                        .border_color(t.border_control)
+                    d.bg(t.bg_input).border_1().border_color(t.border_control)
                 }),
         )
         .child(
@@ -699,16 +704,26 @@ pub fn fluent_switch(t: FluentTheme, on: bool) -> Div {
                 .flex()
                 .items_center()
                 .when(on, |d| {
-                    d.bg(t.accent)
-                        .justify_end()
-                        .child(div().w(px(13.0)).h(px(13.0)).rounded(px(999.0)).bg(t.accent_text))
+                    d.bg(t.accent).justify_end().child(
+                        div()
+                            .w(px(13.0))
+                            .h(px(13.0))
+                            .rounded(px(999.0))
+                            .bg(t.accent_text),
+                    )
                 })
                 .when(!on, |d| {
                     d.bg(t.bg_input)
                         .border_1()
                         .border_color(t.border_control)
                         .justify_start()
-                        .child(div().w(px(11.0)).h(px(11.0)).rounded(px(999.0)).bg(t.text_muted))
+                        .child(
+                            div()
+                                .w(px(11.0))
+                                .h(px(11.0))
+                                .rounded(px(999.0))
+                                .bg(t.text_muted),
+                        )
                 }),
         )
 }
@@ -752,17 +767,19 @@ pub fn pivot_tab(t: FluentTheme, label: impl Into<SharedString>, active: bool) -
         .child(
             div()
                 .text_xs()
-                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                .text_color(if active { t.text_primary } else { t.text_secondary })
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                })
                 .child(label.into()),
         )
-        .child(
-            div()
-                .w(px(bar_w))
-                .h(px(2.5))
-                .rounded(px(999.0))
-                .bg(bar_col),
-        )
+        .child(div().w(px(bar_w)).h(px(2.5)).rounded(px(999.0)).bg(bar_col))
 }
 
 /// 3-Step Readiness Stepper card (`Step 1 Runtime -> Step 2 Models -> Ready`).
@@ -1020,7 +1037,9 @@ fn scroll_thumb_fits_short_popup_tracks() {
         for track in [0., 1., 20., 24., 28., 100.] {
             let thumb = scroll_thumb(track, 0.1, minimum);
             assert!((0.0..=track).contains(&thumb));
-            if track > 0. { assert!(thumb < track); }
+            if track > 0. {
+                assert!(thumb < track);
+            }
         }
         assert_eq!(scroll_thumb(100., 0.1, minimum), minimum);
     }
@@ -1082,9 +1101,17 @@ pub fn handle_scrollbar_drag_move(ev: &MouseMoveEvent, window: &mut Window) -> b
         return false;
     }
     if drag.vertical {
-        apply_v_scroll_at(&drag.handle, f32::from(ev.position.y), Some(drag.grab_offset));
+        apply_v_scroll_at(
+            &drag.handle,
+            f32::from(ev.position.y),
+            Some(drag.grab_offset),
+        );
     } else {
-        apply_h_scroll_at(&drag.handle, f32::from(ev.position.x), Some(drag.grab_offset));
+        apply_h_scroll_at(
+            &drag.handle,
+            f32::from(ev.position.x),
+            Some(drag.grab_offset),
+        );
     }
     window.refresh();
     true
@@ -1348,32 +1375,84 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
     let nordic = |bg_c: u32, cross_c: u32| {
         frame()
             .bg(rgb(bg_c))
-            .child(div().absolute().top(px(4.5)).left_0().right_0().h(px(2.5)).bg(rgb(cross_c)))
-            .child(div().absolute().left(px(5.0)).top_0().bottom_0().w(px(2.5)).bg(rgb(cross_c)))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.5))
+                    .left_0()
+                    .right_0()
+                    .h(px(2.5))
+                    .bg(rgb(cross_c)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(5.0))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.5))
+                    .bg(rgb(cross_c)),
+            )
     };
 
     match raw.as_str() {
         "en-gb" | "en_gb" => frame()
             .bg(rgb(0x012169))
-            .child(div().absolute().top(px(4.0)).left_0().right_0().h(px(4.0)).bg(rgb(0xffffff)))
-            .child(div().absolute().left(px(7.0)).top_0().bottom_0().w(px(4.0)).bg(rgb(0xffffff)))
-            .child(div().absolute().top(px(4.8)).left_0().right_0().h(px(2.4)).bg(rgb(0xc8102e)))
-            .child(div().absolute().left(px(7.8)).top_0().bottom_0().w(px(2.4)).bg(rgb(0xc8102e))),
-        "zh-tw" | "zh-hant" => frame()
-            .bg(rgb(0xfe0000))
             .child(
                 div()
                     .absolute()
-                    .top_0()
+                    .top(px(4.0))
                     .left_0()
-                    .w(px(9.0))
-                    .h(px(6.0))
-                    .bg(rgb(0x000095))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(rgb(0xffffff))),
+                    .right_0()
+                    .h(px(4.0))
+                    .bg(rgb(0xffffff)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(7.0))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(4.0))
+                    .bg(rgb(0xffffff)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.8))
+                    .left_0()
+                    .right_0()
+                    .h(px(2.4))
+                    .bg(rgb(0xc8102e)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(7.8))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.4))
+                    .bg(rgb(0xc8102e)),
             ),
+        "zh-tw" | "zh-hant" => frame().bg(rgb(0xfe0000)).child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(9.0))
+                .h(px(6.0))
+                .bg(rgb(0x000095))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(3.5))
+                        .h(px(3.5))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xffffff)),
+                ),
+        ),
         "pt-br" => frame()
             .bg(rgb(0x009c3b))
             .items_center()
@@ -1387,7 +1466,13 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().w(px(4.5)).h(px(4.5)).rounded(px(999.0)).bg(rgb(0x002776))),
+                    .child(
+                        div()
+                            .w(px(4.5))
+                            .h(px(4.5))
+                            .rounded(px(999.0))
+                            .bg(rgb(0x002776)),
+                    ),
             ),
         _ => match base {
             // US English
@@ -1398,19 +1483,60 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
                 .child(div().flex_1().w_full().bg(rgb(0xb22234)))
                 .child(div().flex_1().w_full().bg(rgb(0xffffff)))
                 .child(div().flex_1().w_full().bg(rgb(0xb22234)))
-                .child(div().absolute().top_0().left_0().w(px(8.0)).h(px(6.0)).bg(rgb(0x3c3b6e))),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(8.0))
+                        .h(px(6.0))
+                        .bg(rgb(0x3c3b6e)),
+                ),
             // Japan
             "ja" | "jp" => frame()
                 .bg(rgb(0xffffff))
                 .items_center()
                 .justify_center()
-                .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(rgb(0xbc002d))),
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xbc002d)),
+                ),
             // China
             "zh" | "cn" => frame()
                 .bg(rgb(0xde2910))
-                .child(div().absolute().top(px(2.0)).left(px(2.5)).w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(rgb(0xffde00)))
-                .child(div().absolute().top(px(2.0)).left(px(7.0)).w(px(1.5)).h(px(1.5)).rounded(px(999.0)).bg(rgb(0xffde00)))
-                .child(div().absolute().top(px(4.5)).left(px(7.0)).w(px(1.5)).h(px(1.5)).rounded(px(999.0)).bg(rgb(0xffde00))),
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .left(px(2.5))
+                        .w(px(3.5))
+                        .h(px(3.5))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xffde00)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .left(px(7.0))
+                        .w(px(1.5))
+                        .h(px(1.5))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xffde00)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(4.5))
+                        .left(px(7.0))
+                        .w(px(1.5))
+                        .h(px(1.5))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xffde00)),
+                ),
             // South Korea
             "ko" | "kr" => frame()
                 .bg(rgb(0xffffff))
@@ -1448,7 +1574,16 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
                 .flex_row()
                 .child(div().w(px(7.0)).h_full().bg(rgb(0x006600)))
                 .child(div().flex_1().h_full().bg(rgb(0xff0000)))
-                .child(div().absolute().left(px(5.5)).top(px(4.0)).w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(rgb(0xffcc00))),
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(5.5))
+                        .top(px(4.0))
+                        .w(px(3.5))
+                        .h(px(3.5))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xffcc00)),
+                ),
             // Netherlands
             "nl" => h3(0xae1c28, 0xffffff, 0x21468b),
             // Poland
@@ -1458,13 +1593,25 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
                 .bg(rgb(0xe30a17))
                 .items_center()
                 .justify_center()
-                .child(div().w(px(5.0)).h(px(5.0)).rounded(px(999.0)).bg(rgb(0xffffff))),
+                .child(
+                    div()
+                        .w(px(5.0))
+                        .h(px(5.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xffffff)),
+                ),
             // Vietnam
             "vi" => frame()
                 .bg(rgb(0xda251d))
                 .items_center()
                 .justify_center()
-                .child(div().w(px(5.0)).h(px(5.0)).rounded(px(1.0)).bg(rgb(0xffff00))),
+                .child(
+                    div()
+                        .w(px(5.0))
+                        .h(px(5.0))
+                        .rounded(px(1.0))
+                        .bg(rgb(0xffff00)),
+                ),
             // Thailand
             "th" => frame()
                 .flex_col()
@@ -1493,7 +1640,15 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
                 .flex_col()
                 .child(div().flex_1().w_full().bg(rgb(0xffffff)))
                 .child(div().flex_1().w_full().bg(rgb(0xd7141a)))
-                .child(div().absolute().top_0().left_0().bottom_0().w(px(7.0)).bg(rgb(0x11457e))),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .bottom_0()
+                        .w(px(7.0))
+                        .bg(rgb(0x11457e)),
+                ),
             // Greece
             "el" => frame()
                 .flex_col()
@@ -1501,24 +1656,64 @@ pub fn language_flag_badge(code: &str, t: FluentTheme) -> Div {
                 .child(div().flex_1().w_full().bg(rgb(0xffffff)))
                 .child(div().flex_1().w_full().bg(rgb(0x0d5eaf)))
                 .child(div().flex_1().w_full().bg(rgb(0xffffff)))
-                .child(div().absolute().top_0().left_0().w(px(7.0)).h(px(6.0)).bg(rgb(0x0d5eaf))),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(7.0))
+                        .h(px(6.0))
+                        .bg(rgb(0x0d5eaf)),
+                ),
             // Hebrew
             "he" | "iw" => frame()
                 .bg(rgb(0xffffff))
-                .child(div().absolute().top(px(1.5)).left_0().right_0().h(px(2.0)).bg(rgb(0x0038b8)))
-                .child(div().absolute().bottom(px(1.5)).left_0().right_0().h(px(2.0)).bg(rgb(0x0038b8))),
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(1.5))
+                        .left_0()
+                        .right_0()
+                        .h(px(2.0))
+                        .bg(rgb(0x0038b8)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(1.5))
+                        .left_0()
+                        .right_0()
+                        .h(px(2.0))
+                        .bg(rgb(0x0038b8)),
+                ),
             // Malay / Filipino
             "ms" => frame()
                 .flex_col()
                 .child(div().flex_1().w_full().bg(rgb(0xcc0001)))
                 .child(div().flex_1().w_full().bg(rgb(0xffffff)))
                 .child(div().flex_1().w_full().bg(rgb(0xcc0001)))
-                .child(div().absolute().top_0().left_0().w(px(8.0)).h(px(6.0)).bg(rgb(0x010066))),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(8.0))
+                        .h(px(6.0))
+                        .bg(rgb(0x010066)),
+                ),
             "tl" | "fil" => frame()
                 .flex_col()
                 .child(div().flex_1().w_full().bg(rgb(0x0038a8)))
                 .child(div().flex_1().w_full().bg(rgb(0xce1126)))
-                .child(div().absolute().top_0().left_0().bottom_0().w(px(6.0)).bg(rgb(0xffffff))),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .bottom_0()
+                        .w(px(6.0))
+                        .bg(rgb(0xffffff)),
+                ),
             // Central/Eastern Europe
             "ro" => v3(0x002b7f, 0xfcd116, 0xce1126),
             "hu" => h3(0xcd2a3e, 0xffffff, 0x436f4d),
@@ -1626,7 +1821,11 @@ pub fn fluent_slider(
     } else {
         rgba(0x00000026)
     };
-    let thumb_outer = if t.is_dark { rgb(0x3a3a3d) } else { rgb(0xffffff) };
+    let thumb_outer = if t.is_dark {
+        rgb(0x3a3a3d)
+    } else {
+        rgb(0xffffff)
+    };
     let thumb_border = if t.is_dark {
         rgba(0xffffff38)
     } else {
@@ -1765,8 +1964,16 @@ pub fn audio_db_meter_canvas(
 ) -> Div {
     let to_norm = |db: f32| ((db + 70.0) / 70.0).clamp(0.0, 1.0);
     let rms_f = if is_active { to_norm(rms_db) } else { 0.0 };
-    let peak_f = if is_active { to_norm(peak_hold_db) } else { 0.0 };
-    let floor_f = if is_active { to_norm(noise_floor_db) } else { 0.0 };
+    let peak_f = if is_active {
+        to_norm(peak_hold_db)
+    } else {
+        0.0
+    };
+    let floor_f = if is_active {
+        to_norm(noise_floor_db)
+    } else {
+        0.0
+    };
     let gate_f = to_norm(threshold_db);
 
     let bar_col = if !is_active || is_paused {
@@ -1853,7 +2060,11 @@ pub fn audio_db_meter_canvas(
                     // Peak-hold tick
                     if peak_f > 0.02 {
                         let pk_x = ox + px((w * peak_f - 1.0).max(0.0));
-                        let pk_col = if peak_hold_db >= -6.0 { t.danger } else { t.text_primary };
+                        let pk_col = if peak_hold_db >= -6.0 {
+                            t.danger
+                        } else {
+                            t.text_primary
+                        };
                         window.paint_quad(PaintQuad {
                             bounds: Bounds::new(point(pk_x, oy), size(px(2.0), px(h))),
                             corner_radii: Corners::default(),
@@ -1917,7 +2128,9 @@ pub fn setup_flow_banner(t: FluentTheme, steps: Vec<SetupFlowStep>) -> Div {
             SetupStepStatus::Done => (t.success_bg, t.success, "✓".into()),
             SetupStepStatus::Warning => (rgba(0xf59e0b24), t.warning, "!".into()),
             SetupStepStatus::Active => (rgba(0x22d3ee24), t.accent, step.number.to_string().into()),
-            SetupStepStatus::Pending => (t.bg_control, t.text_muted, step.number.to_string().into()),
+            SetupStepStatus::Pending => {
+                (t.bg_control, t.text_muted, step.number.to_string().into())
+            }
         };
         let title_col = match step.status {
             SetupStepStatus::Pending => t.text_secondary,
@@ -1975,11 +2188,11 @@ pub fn setup_flow_banner(t: FluentTheme, steps: Vec<SetupFlowStep>) -> Div {
         );
 
         if idx + 1 < total {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .child(fluent_icon("chevrons-right", 13.0, t.text_muted)),
-            );
+            row = row.child(div().flex_shrink_0().child(fluent_icon(
+                "chevrons-right",
+                13.0,
+                t.text_muted,
+            )));
         }
     }
     row

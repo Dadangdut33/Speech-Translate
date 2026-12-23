@@ -26,8 +26,8 @@ fn devices(app: &SpeechTranslateApp, pack: RuntimePackId) -> Vec<BuildDevice> {
     BuildDevice::options(pack, nvidia)
 }
 use st_models::{
-    RuntimeInstallEvent, RuntimePackId, RuntimePackState, import_runtime_folder,
-    pack_dir, uninstall_runtime_pack, verify_runtime_pack,
+    RuntimeInstallEvent, RuntimePackId, RuntimePackState, import_runtime_folder, pack_dir,
+    uninstall_runtime_pack, verify_runtime_pack,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -354,7 +354,10 @@ pub fn render_runtime_packs_section(
     let total_count = packs.len();
     let total_disk_bytes: u64 = packs.iter().map(|p| p.size_bytes).sum();
     let summary_text = if total_disk_bytes > 0 {
-        format!("{ready_count}/{total_count} ready · {}", fmt_size_mb(total_disk_bytes))
+        format!(
+            "{ready_count}/{total_count} ready · {}",
+            fmt_size_mb(total_disk_bytes)
+        )
     } else {
         format!("{ready_count}/{total_count} ready")
     };
@@ -406,8 +409,16 @@ pub fn render_runtime_packs_section(
                                 }),
                         )
                         .child(badge(
-                            if ready_count > 0 { t.success_bg } else { t.bg_control },
-                            if ready_count > 0 { t.success } else { t.text_muted },
+                            if ready_count > 0 {
+                                t.success_bg
+                            } else {
+                                t.bg_control
+                            },
+                            if ready_count > 0 {
+                                t.success
+                            } else {
+                                t.text_muted
+                            },
                             summary_text,
                         )),
                 )
@@ -434,18 +445,23 @@ pub fn render_runtime_packs_section(
                                 t,
                                 SharedString::from(format!("{id_prefix}-rt-verify-all")),
                                 false,
-                                ActionGuard::ready("Rescan all managed runtime pack markers and files"),
+                                ActionGuard::ready(
+                                    "Rescan all managed runtime pack markers and files",
+                                ),
                                 cx.listener(|this, _, _, cx| {
                                     let mut s = this.state.lock();
                                     s.refresh_runtime_packs();
-                                    let ready_cnt = s.runtime_packs.iter().filter(|p| p.ready).count();
+                                    let ready_cnt =
+                                        s.runtime_packs.iter().filter(|p| p.ready).count();
                                     let total_cnt = s.runtime_packs.len();
                                     s.push_runtime_log(format!(
                                         "Rescanned runtimes: {ready_cnt}/{total_cnt} pack(s) ready."
                                     ));
                                     s.set_notice(
                                         InfoSeverity::Info,
-                                        format!("Verified runtime packs: {ready_cnt}/{total_cnt} ready."),
+                                        format!(
+                                            "Verified runtime packs: {ready_cnt}/{total_cnt} ready."
+                                        ),
                                     );
                                     cx.notify();
                                 }),
@@ -472,7 +488,9 @@ pub fn render_runtime_packs_section(
         let active_prog = installs.get(&pack.id).cloned();
         let is_installing = active_prog.is_some();
 
-        let (dot_col, status_bg, status_fg, status_lbl): (Rgba, Rgba, Rgba, String) = match &pack.state {
+        let (dot_col, status_bg, status_fg, status_lbl): (Rgba, Rgba, Rgba, String) = match &pack
+            .state
+        {
             RuntimePackState::Installed {
                 version,
                 size_bytes,
@@ -492,18 +510,28 @@ pub fn render_runtime_packs_section(
                 (t.accent, rgba(0x22d3ee1f), t.accent, "System PATH".into())
             }
             RuntimePackState::Embedded => (t.success, t.success_bg, t.success, "Built-in".into()),
-            RuntimePackState::MissingFiles { .. } => {
-                (t.warning, rgba(0xf59e0b24), t.warning, "Missing files".into())
-            }
+            RuntimePackState::MissingFiles { .. } => (
+                t.warning,
+                rgba(0xf59e0b24),
+                t.warning,
+                "Missing files".into(),
+            ),
             RuntimePackState::NotInstalled => (
                 t.text_muted,
                 t.bg_control,
                 t.text_muted,
                 if pack.has_official_prebuilt {
-                    if pack.approx_size_mb == 0 { "Not installed".into() }
-                    else { format!("Not installed (~{} MB)", pack.approx_size_mb) }
+                    if pack.approx_size_mb == 0 {
+                        "Not installed".into()
+                    } else {
+                        format!("Not installed (~{} MB)", pack.approx_size_mb)
+                    }
                 } else {
-                    if can_build { "Local build available".into() } else { "Local import only".into() }
+                    if can_build {
+                        "Local build available".into()
+                    } else {
+                        "Local import only".into()
+                    }
                 },
             ),
         };
@@ -519,7 +547,8 @@ pub fn render_runtime_packs_section(
             },
         );
         let install_guard = ActionGuard::check(
-            pack.has_official_prebuilt && !blocked
+            pack.has_official_prebuilt
+                && !blocked
                 && !is_installing
                 && !matches!(pack.state, RuntimePackState::Embedded),
             "Download the selected release for this OS and processor",
@@ -535,7 +564,11 @@ pub fn render_runtime_packs_section(
         );
         let import_guard = ActionGuard::check(
             !blocked && !is_installing && !matches!(pack.state, RuntimePackState::Embedded),
-            if speech { "Import an HTTPS archive, local ZIP or executable" } else { "Import an HTTPS archive or an extracted folder" },
+            if speech {
+                "Import an HTTPS archive, local ZIP or executable"
+            } else {
+                "Import an HTTPS archive or an extracted folder"
+            },
             if blocked {
                 "Switch to Auto or App only to import"
             } else if is_installing {
@@ -589,13 +622,18 @@ pub fn render_runtime_packs_section(
         let pack_name_uninst = pack.name.clone();
         let pack_name_verify = pack.name.clone();
 
-
         let mut row = div()
             .px(px(14.0))
             .py(px(10.0))
-            .when(idx < last_idx, |d| d.border_b_1().border_color(t.border_subtle))
+            .when(idx < last_idx, |d| {
+                d.border_b_1().border_color(t.border_subtle)
+            })
             .bg(if pack.ready {
-                if t.is_dark { rgba(0x22d3ee06) } else { rgba(0x0078d406) }
+                if t.is_dark {
+                    rgba(0x22d3ee06)
+                } else {
+                    rgba(0x0078d406)
+                }
             } else {
                 rgba(0x00000000)
             })
@@ -644,7 +682,11 @@ pub fn render_runtime_packs_section(
                                                     .text_color(t.text_primary)
                                                     .child(pack.name.clone()),
                                             )
-                                            .child(badge(t.bg_control, t.text_secondary, pack.device_label.clone()))
+                                            .child(badge(
+                                                t.bg_control,
+                                                t.text_secondary,
+                                                pack.device_label.clone(),
+                                            ))
                                             .child(badge(status_bg, status_fg, status_lbl)),
                                     )
                                     .child(
@@ -657,7 +699,8 @@ pub fn render_runtime_packs_section(
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(t.text_muted)
-                                            .truncate().child(pack.path.clone()),
+                                            .truncate()
+                                            .child(pack.path.clone()),
                                     ),
                             ),
                     )
@@ -687,7 +730,9 @@ pub fn render_runtime_packs_section(
                                     )
                                     .h(px(26.0))
                                     .px(px(10.0))
-                                    .debug_selector(move || format!("runtime-install-{}", pack_enum.as_str()))
+                                    .debug_selector(move || {
+                                        format!("runtime-install-{}", pack_enum.as_str())
+                                    })
                                     .child(if pinned {
                                         "Install version"
                                     } else if pack.installed {
@@ -697,21 +742,43 @@ pub fn render_runtime_packs_section(
                                     }),
                                 )
                             })
-                            .when_some(build_device.filter(|_|!is_installing && !blocked && !matches!(pack.state, RuntimePackState::Embedded)), |d,device| {
-                                d.child(fluent_btn(t, !pack.installed)
-                                    .id(SharedString::from(format!("{id_prefix}-build-{pid_str}")))
-                                    .debug_selector(move || format!("runtime-build-{}",pack_enum.as_str()))
-                                    .h(px(26.)).px(px(9.)).child(if pack.installed {"Rebuild…"} else {"Build…"})
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.runtime_dialog=Some(RuntimeDialog::Build(pack_enum,device));
-                                        this.settings_dialog_scroll=ScrollHandle::new();
-                                        cx.notify();
-                                    })))
-                            })
+                            .when_some(
+                                build_device.filter(|_| {
+                                    !is_installing
+                                        && !blocked
+                                        && !matches!(pack.state, RuntimePackState::Embedded)
+                                }),
+                                |d, device| {
+                                    d.child(
+                                        fluent_btn(t, !pack.installed)
+                                            .id(SharedString::from(format!(
+                                                "{id_prefix}-build-{pid_str}"
+                                            )))
+                                            .debug_selector(move || {
+                                                format!("runtime-build-{}", pack_enum.as_str())
+                                            })
+                                            .h(px(26.))
+                                            .px(px(9.))
+                                            .child(if pack.installed {
+                                                "Rebuild…"
+                                            } else {
+                                                "Build…"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.runtime_dialog =
+                                                    Some(RuntimeDialog::Build(pack_enum, device));
+                                                this.settings_dialog_scroll = ScrollHandle::new();
+                                                cx.notify();
+                                            })),
+                                    )
+                                },
+                            )
                             .when(is_installing, |d| {
                                 d.child(
                                     fluent_btn(t, false)
-                                        .id(SharedString::from(format!("{id_prefix}-cncl-{pid_cancel}")))
+                                        .id(SharedString::from(format!(
+                                            "{id_prefix}-cncl-{pid_cancel}"
+                                        )))
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -749,7 +816,9 @@ pub fn render_runtime_packs_section(
                                     SharedString::from(format!("{id_prefix}-ver-{pid_str}")),
                                     "check",
                                     false,
-                                    ActionGuard::ready("Verify marker JSON and executable/library files"),
+                                    ActionGuard::ready(
+                                        "Verify marker JSON and executable/library files",
+                                    ),
                                     cx.listener(move |this, _, _, cx| {
                                         let mut s = this.state.lock();
                                         let info = verify_runtime_pack(
@@ -767,7 +836,11 @@ pub fn render_runtime_packs_section(
                                         };
                                         s.push_runtime_log(msg.clone());
                                         s.set_notice(
-                                            if info.ready { InfoSeverity::Success } else { InfoSeverity::Warning },
+                                            if info.ready {
+                                                InfoSeverity::Success
+                                            } else {
+                                                InfoSeverity::Warning
+                                            },
                                             msg,
                                         );
                                         cx.notify();
@@ -811,7 +884,9 @@ pub fn render_runtime_packs_section(
                                                 s.set_notice(InfoSeverity::Info, msg);
                                             }
                                             Err(e) => {
-                                                s.push_runtime_log(format!("ERROR: Uninstall failed: {e}"));
+                                                s.push_runtime_log(format!(
+                                                    "ERROR: Uninstall failed: {e}"
+                                                ));
                                                 s.set_notice(InfoSeverity::Error, e);
                                             }
                                         }
@@ -906,7 +981,11 @@ pub fn render_runtime_packs_section(
             let pill = if pct >= 0.999 {
                 "Extracting...".into()
             } else if prog.downloaded_bytes == 0 {
-                if prog.filename.starts_with("resolving") { "Resolving…".into() } else { "Working…".into() }
+                if prog.filename.starts_with("resolving") {
+                    "Resolving…".into()
+                } else {
+                    "Working…".into()
+                }
             } else {
                 format!("{:.0}%", pct * 100.0)
             };
@@ -933,7 +1012,11 @@ pub fn render_runtime_packs_section(
             "Setup console is empty",
         );
 
-        let term_bg = if t.is_dark { rgb(0x141414) } else { rgb(0xf6f6f6) };
+        let term_bg = if t.is_dark {
+            rgb(0x141414)
+        } else {
+            rgb(0xf6f6f6)
+        };
         let mut log_rows = div()
             .id(SharedString::from(format!("{id_prefix}-rt-console-log")))
             .track_scroll(&app.runtime_log_scroll_handle)
@@ -1245,8 +1328,11 @@ pub fn settings_dialog(
                     BuildDevice::Cuda => "CUDA Toolkit (nvcc), NVIDIA driver and compatible GPU",
                     BuildDevice::Metal => "Apple Silicon with Xcode and the Metal toolchain",
                     BuildDevice::Vulkan => "Vulkan SDK with glslc and a Vulkan graphics driver",
-                    BuildDevice::Cpu if pack == RuntimePackId::Speech(st_core::RustEngine::CandleVoxtral) =>
-                        "Voxtral supports CPU and CUDA. CUDA requires an NVIDIA GPU on x64 Windows or Linux.",
+                    BuildDevice::Cpu
+                        if pack == RuntimePackId::Speech(st_core::RustEngine::CandleVoxtral) =>
+                    {
+                        "Voxtral supports CPU and CUDA. CUDA requires an NVIDIA GPU on x64 Windows or Linux."
+                    }
                     BuildDevice::Cpu
                         if choices.len() == 1 && matches!(pack, RuntimePackId::Speech(_)) =>
                     {
@@ -1455,9 +1541,19 @@ fn spawn_runtime_install(
                 eta_secs: None,
             },
         );
-        s.push_runtime_log(format!("Starting install for {}...", pack_id.display_name()));
-        let proxy = s.config.proxy.first_proxy_url(&s.config.proxy.asr_downloads);
-        (s.tokio_rt.clone(), proxy, s.runtime_versions.get(pack_id.as_str()).cloned())
+        s.push_runtime_log(format!(
+            "Starting install for {}...",
+            pack_id.display_name()
+        ));
+        let proxy = s
+            .config
+            .proxy
+            .first_proxy_url(&s.config.proxy.asr_downloads);
+        (
+            s.tokio_rt.clone(),
+            proxy,
+            s.runtime_versions.get(pack_id.as_str()).cloned(),
+        )
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel();

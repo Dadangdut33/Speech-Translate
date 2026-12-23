@@ -143,8 +143,9 @@ impl WorkerManager {
                 return Ok(existing.child.id());
             }
         }
-        let bin = Self::worker_binary_path()
-            .ok_or_else(|| "st-worker executable not found next to speech-translate binary".to_string())?;
+        let bin = Self::worker_binary_path().ok_or_else(|| {
+            "st-worker executable not found next to speech-translate binary".to_string()
+        })?;
         let mut cmd = Command::new(bin);
         cmd.arg("--role")
             .arg(role.as_str())
@@ -161,7 +162,9 @@ impl WorkerManager {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = cmd.spawn().map_err(|e| format!("Failed to launch st-worker: {e}"))?;
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch st-worker: {e}"))?;
         let pid = child.id();
         self.workers.insert(
             role,
@@ -208,9 +211,7 @@ impl WorkerManager {
         let dead: Vec<WorkerRole> = self
             .workers
             .iter_mut()
-            .filter_map(|(role, w)| {
-                w.child.try_wait().ok().flatten().map(|_| *role)
-            })
+            .filter_map(|(role, w)| w.child.try_wait().ok().flatten().map(|_| *role))
             .collect();
         for r in dead {
             self.workers.remove(&r);

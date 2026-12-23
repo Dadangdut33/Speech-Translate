@@ -1,6 +1,5 @@
 use interprocess::local_socket::{
-    GenericNamespaced, ListenerOptions, Name, ToNsName,
-    tokio::prelude::*,
+    GenericNamespaced, ListenerOptions, Name, ToNsName, tokio::prelude::*,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -151,7 +150,11 @@ pub async fn start_ipc_server_with_debug(
                 if let Ok(mut g) = d.lock() {
                     g.ipc_listening = false;
                     g.ipc_last_error = Some(e.to_string());
-                    g.push_event("IPC", "ERROR", format!("Failed to bind '{socket_name}': {e}"));
+                    g.push_event(
+                        "IPC",
+                        "ERROR",
+                        format!("Failed to bind '{socket_name}': {e}"),
+                    );
                 }
             }
             return Err(IpcError::Io(e));
@@ -163,7 +166,11 @@ pub async fn start_ipc_server_with_debug(
             g.ipc_listening = true;
             g.ipc_socket_name = socket_name.to_string();
             g.ipc_last_error = None;
-            g.push_event("IPC", "INFO", format!("Listening on socket '{socket_name}'"));
+            g.push_event(
+                "IPC",
+                "INFO",
+                format!("Listening on socket '{socket_name}'"),
+            );
         }
     }
 
@@ -231,7 +238,10 @@ pub async fn start_ipc_server_with_debug(
 }
 
 /// Sends a single IPC command from `stctl` CLI (or a secondary instance) to the running app.
-pub async fn send_ipc_command(socket_name: &str, cmd: &IpcCommand) -> Result<IpcResponse, IpcError> {
+pub async fn send_ipc_command(
+    socket_name: &str,
+    cmd: &IpcCommand,
+) -> Result<IpcResponse, IpcError> {
     let name = make_socket_name(socket_name)?;
     let stream = LocalSocketStream::connect(name).await?;
     let mut payload = serde_json::to_string(cmd)?;
@@ -271,7 +281,11 @@ pub async fn start_obs_caption_bridge_with_debug(
                     g.obs_listening = false;
                     g.obs_port = port;
                     g.obs_last_error = Some(e.to_string());
-                    g.push_event("OBS", "ERROR", format!("Failed to bind 127.0.0.1:{port}: {e}"));
+                    g.push_event(
+                        "OBS",
+                        "ERROR",
+                        format!("Failed to bind 127.0.0.1:{port}: {e}"),
+                    );
                 }
             }
             return Err(e);
@@ -283,7 +297,11 @@ pub async fn start_obs_caption_bridge_with_debug(
             g.obs_listening = true;
             g.obs_port = port;
             g.obs_last_error = None;
-            g.push_event("OBS", "INFO", format!("OBS Bridge listening on http://127.0.0.1:{port}/"));
+            g.push_event(
+                "OBS",
+                "INFO",
+                format!("OBS Bridge listening on http://127.0.0.1:{port}/"),
+            );
         }
     }
 

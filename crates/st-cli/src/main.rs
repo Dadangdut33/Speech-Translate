@@ -81,9 +81,9 @@ async fn main() -> anyhow::Result<()> {
             ProfileCmd::List => {
                 print_ipc(send_ipc_command(&socket, &IpcCommand::ProfileList).await)
             }
-            ProfileCmd::Use { profile_id } => print_ipc(
-                send_ipc_command(&socket, &IpcCommand::ProfileUse { profile_id }).await,
-            ),
+            ProfileCmd::Use { profile_id } => {
+                print_ipc(send_ipc_command(&socket, &IpcCommand::ProfileUse { profile_id }).await)
+            }
         },
         Commands::Model { action } => {
             let resolved = cfg.paths();

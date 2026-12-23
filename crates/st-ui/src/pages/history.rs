@@ -7,18 +7,28 @@ use crate::history_window::HistorySessionWindow;
 use crate::state::{HistoryRecord, InfoSeverity};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use st_core::{ExportFormat, ExportOptions, HistorySession, Segment, Transcript, export_transcript_to_file};
+use st_core::{
+    ExportFormat, ExportOptions, HistorySession, Segment, Transcript, export_transcript_to_file,
+};
 use std::sync::Arc;
 
 fn fmt_ts_short(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%b %d · %H:%M").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%b %d · %H:%M")
+                .to_string()
+        })
         .unwrap_or_else(|_| iso.chars().take(16).collect())
 }
 
 fn fmt_time_only(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_else(|_| iso.chars().skip(11).take(8).collect())
 }
 
@@ -52,7 +62,12 @@ pub fn render_history_page(
         )
     };
 
-    let q = app.history_search_input.read(cx).value().trim().to_lowercase();
+    let q = app
+        .history_search_input
+        .read(cx)
+        .value()
+        .trim()
+        .to_lowercase();
     let filtered: Vec<(HistorySession, Vec<HistoryRecord>)> = grouped
         .into_iter()
         .filter(|(sess, entries)| {
@@ -88,7 +103,10 @@ pub fn render_history_page(
         "History is already empty",
     );
 
-    let filter_chip = |id: &'static str, key: &'static str, label: &'static str, cx: &mut Context<SpeechTranslateApp>| {
+    let filter_chip = |id: &'static str,
+                       key: &'static str,
+                       label: &'static str,
+                       cx: &mut Context<SpeechTranslateApp>| {
         let active = source_filter == key;
         fluent_btn(t, active)
             .id(id)
@@ -437,11 +455,11 @@ pub fn render_history_page(
                                         .child(fmt_time_only(&rec.created_at)),
                                 )
                                 .when(!rec.speaker_label.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .child(badge(rgba(0x22d3ee1f), t.accent, rec.speaker_label.clone())),
-                                    )
+                                    d.child(div().flex_shrink_0().child(badge(
+                                        rgba(0x22d3ee1f),
+                                        t.accent,
+                                        rec.speaker_label.clone(),
+                                    )))
                                 })
                                 .child(
                                     div()
@@ -469,12 +487,9 @@ pub fn render_history_page(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(t.text_muted)
-                                        .child(format!("Showing first 12 of {} utterances.", entries.len())),
-                                )
+                                .child(div().text_size(px(11.0)).text_color(t.text_muted).child(
+                                    format!("Showing first 12 of {} utterances.", entries.len()),
+                                ))
                                 .child(
                                     fluent_btn(t, false)
                                         .id(SharedString::from(format!("hist-more-{sid}")))

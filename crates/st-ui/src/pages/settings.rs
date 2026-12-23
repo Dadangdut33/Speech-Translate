@@ -10,8 +10,9 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{
     AsrBackendTab, AsrEngineProfile, ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime,
-    ModelSource, ThemeMode, TranslatorKind, TranslatorProfile,
-    TranslatorTab, VoicePreprocessingConfig, VoicePreprocessingPreset, languages_for_asr_model, languages_for_asr_runtime, languages_for_translator,
+    ModelSource, ThemeMode, TranslatorKind, TranslatorProfile, TranslatorTab,
+    VoicePreprocessingConfig, VoicePreprocessingPreset, languages_for_asr_model,
+    languages_for_asr_runtime, languages_for_translator,
 };
 use st_models::{DownloadEvent, InstalledState, ModelDownloader};
 use st_translate::FREE_WEB_PROVIDERS;
@@ -103,26 +104,106 @@ pub fn render_settings_page(
     };
     let sections = [
         ("CORE", SettingsSection::General, "settings", "General"),
-        ("CORE", SettingsSection::Startup, "zap", "Startup & permissions"),
+        (
+            "CORE",
+            SettingsSection::Startup,
+            "zap",
+            "Startup & permissions",
+        ),
         ("CORE", SettingsSection::Appearance, "sliders", "Appearance"),
         ("CORE", SettingsSection::Sound, "speaker", "Sound"),
-        ("CORE", SettingsSection::Animations, "sparkles", "Animations"),
+        (
+            "CORE",
+            SettingsSection::Animations,
+            "sparkles",
+            "Animations",
+        ),
         ("CORE", SettingsSection::AudioVad, "mic", "Audio & VAD"),
-        ("SPEECH & MODELS", SettingsSection::Transcription, "mic", "Transcription"),
-        ("SPEECH & MODELS", SettingsSection::SpeechAsr, "waveform", "STT / ASR"),
-        ("SPEECH & MODELS", SettingsSection::KeyOverrides, "sliders", "Key Overrides"),
-        ("SPEECH & MODELS", SettingsSection::HallucinationFilters, "shield", "Filters"),
-        ("TRANSLATION & TTS", SettingsSection::Translation, "translate", "Translation"),
-        ("TRANSLATION & TTS", SettingsSection::TtsS2s, "headphones", "TTS / S2S"),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::Transcription,
+            "mic",
+            "Transcription",
+        ),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::SpeechAsr,
+            "waveform",
+            "STT / ASR",
+        ),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::KeyOverrides,
+            "sliders",
+            "Key Overrides",
+        ),
+        (
+            "SPEECH & MODELS",
+            SettingsSection::HallucinationFilters,
+            "shield",
+            "Filters",
+        ),
+        (
+            "TRANSLATION & TTS",
+            SettingsSection::Translation,
+            "translate",
+            "Translation",
+        ),
+        (
+            "TRANSLATION & TTS",
+            SettingsSection::TtsS2s,
+            "headphones",
+            "TTS / S2S",
+        ),
         ("NETWORK", SettingsSection::Proxy, "globe", "Proxy"),
-        ("SHORTCUTS & OVERLAYS", SettingsSection::Hotkeys, "keyboard", "Hotkeys"),
-        ("SHORTCUTS & OVERLAYS", SettingsSection::Overlays, "overlay", "Subtitle Overlay"),
-        ("SHORTCUTS & OVERLAYS", SettingsSection::OverlayToolbar, "layout", "Overlay Toolbar"),
-        ("SHORTCUTS & OVERLAYS", SettingsSection::IpcBridge, "terminal", "IPC & OBS Bridge"),
-        ("DATA & DIAGNOSTICS", SettingsSection::Performance, "gauge", "Performance"),
-        ("DATA & DIAGNOSTICS", SettingsSection::Storage, "storage", "Storage"),
-        ("DATA & DIAGNOSTICS", SettingsSection::Logging, "terminal", "Logging"),
-        ("DATA & DIAGNOSTICS", SettingsSection::HardwareDebug, "cpu", "Hardware & Audio"),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::Hotkeys,
+            "keyboard",
+            "Hotkeys",
+        ),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::Overlays,
+            "overlay",
+            "Subtitle Overlay",
+        ),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::OverlayToolbar,
+            "layout",
+            "Overlay Toolbar",
+        ),
+        (
+            "SHORTCUTS & OVERLAYS",
+            SettingsSection::IpcBridge,
+            "terminal",
+            "IPC & OBS Bridge",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::Performance,
+            "gauge",
+            "Performance",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::Storage,
+            "storage",
+            "Storage",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::Logging,
+            "terminal",
+            "Logging",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
+            SettingsSection::HardwareDebug,
+            "cpu",
+            "Hardware & Audio",
+        ),
     ];
     let mut prior = "";
     for &(group, target, icon, title) in &sections {
@@ -152,34 +233,38 @@ pub fn render_settings_page(
         .child(fluent_v_scrollbar(t, &app.settings_nav_scroll_handle));
 
     let content = if !query.is_empty() {
-        super::settings_search::results(app,t,&query,&sections,cx)
-    } else { match section {
-        SettingsSection::General => render_general(app, t, cx),
-        SettingsSection::Transcription => render_transcription(app, t, cx),
-        SettingsSection::Logging => render_logging(app, t, cx),
-        SettingsSection::Startup => render_startup(app, t, cx),
-        SettingsSection::Appearance => render_appearance(app, t, cx),
-        SettingsSection::Sound => settings_more::render_sound_settings(app, t, cx),
-        SettingsSection::Animations => settings_extra::render_animations_settings(app, t, cx),
-        SettingsSection::AudioVad => render_audio_vad(app, t, cx),
-        SettingsSection::SpeechAsr => render_speech_asr(app, t, cx),
-        SettingsSection::KeyOverrides => settings_more::render_key_overrides_settings(app, t, cx),
-        SettingsSection::HallucinationFilters => {
-            settings_extra::render_hallucination_filters_settings(app, t, cx)
+        super::settings_search::results(app, t, &query, &sections, cx)
+    } else {
+        match section {
+            SettingsSection::General => render_general(app, t, cx),
+            SettingsSection::Transcription => render_transcription(app, t, cx),
+            SettingsSection::Logging => render_logging(app, t, cx),
+            SettingsSection::Startup => render_startup(app, t, cx),
+            SettingsSection::Appearance => render_appearance(app, t, cx),
+            SettingsSection::Sound => settings_more::render_sound_settings(app, t, cx),
+            SettingsSection::Animations => settings_extra::render_animations_settings(app, t, cx),
+            SettingsSection::AudioVad => render_audio_vad(app, t, cx),
+            SettingsSection::SpeechAsr => render_speech_asr(app, t, cx),
+            SettingsSection::KeyOverrides => {
+                settings_more::render_key_overrides_settings(app, t, cx)
+            }
+            SettingsSection::HallucinationFilters => {
+                settings_extra::render_hallucination_filters_settings(app, t, cx)
+            }
+            SettingsSection::Translation => render_translation(app, t, cx),
+            SettingsSection::TtsS2s => settings_more::render_tts_studio_settings(app, t, cx),
+            SettingsSection::Proxy => settings_more::render_proxy_settings(app, t, cx),
+            SettingsSection::Hotkeys => render_hotkeys(app, t, cx),
+            SettingsSection::Overlays => render_overlays(app, t, cx),
+            SettingsSection::OverlayToolbar => {
+                settings_extra::render_overlay_toolbar_settings(app, t, cx)
+            }
+            SettingsSection::IpcBridge => render_ipc(app, t, cx),
+            SettingsSection::Performance => settings_extra::render_performance_settings(app, t, cx),
+            SettingsSection::Storage => render_storage(app, t, cx),
+            SettingsSection::HardwareDebug => render_hardware_debug(app, t, cx),
         }
-        SettingsSection::Translation => render_translation(app, t, cx),
-        SettingsSection::TtsS2s => settings_more::render_tts_studio_settings(app, t, cx),
-        SettingsSection::Proxy => settings_more::render_proxy_settings(app, t, cx),
-        SettingsSection::Hotkeys => render_hotkeys(app, t, cx),
-        SettingsSection::Overlays => render_overlays(app, t, cx),
-        SettingsSection::OverlayToolbar => {
-            settings_extra::render_overlay_toolbar_settings(app, t, cx)
-        }
-        SettingsSection::IpcBridge => render_ipc(app, t, cx),
-        SettingsSection::Performance => settings_extra::render_performance_settings(app, t, cx),
-        SettingsSection::Storage => render_storage(app, t, cx),
-        SettingsSection::HardwareDebug => render_hardware_debug(app, t, cx),
-    }};
+    };
 
     div()
         .size_full()
@@ -235,20 +320,29 @@ fn settings_nav_item(
         .when(active, |d| d.bg(t.bg_control))
         .when(!active, |d| d.hover(move |s| s.bg(rgba(0xffffff08))))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.settings_search_input.update(cx, |i,cx|i.set_value("",cx));
+            this.settings_search_input
+                .update(cx, |i, cx| i.set_value("", cx));
             this.navigate_to_settings_section(target, cx);
         }))
         .child(fluent_icon(
             icon_name,
             14.0,
-            if active { t.text_primary } else { t.text_secondary },
+            if active {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
         ))
         .when(show_label, |d| {
             d.child(
                 div()
                     .text_xs()
                     .whitespace_nowrap()
-                    .text_color(if active { t.text_primary } else { t.text_secondary })
+                    .text_color(if active {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    })
                     .child(label.to_string()),
             )
         })
@@ -320,14 +414,17 @@ fn render_speech_asr(
                     || spec.kind == ModelKind::Alignment
                     || spec.kind == ModelKind::Diarization
             }
-            AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => {
+            AsrBackendTab::Qwen
+            | AsrBackendTab::Trit
+            | AsrBackendTab::Kyutai
+            | AsrBackendTab::Candle => {
                 matches!(spec.runtime, st_core::ModelRuntime::RustAsr(engine)
                     if tab.engine().is_some_and(|e| e.family() == engine.family())
                         && (engine != st_core::RustEngine::Qwen
                             || st_models::RuntimePackId::Speech(engine).has_official_prebuilt()
                             || s.rust_runtimes.contains_key(&engine)
                             || sel.model_id == spec.id))
-            },
+            }
             AsrBackendTab::OnnxLocal => matches!(
                 spec.runtime,
                 ModelRuntime::OnnxParakeet
@@ -380,10 +477,7 @@ fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
-    let downloaded_count = models
-        .iter()
-        .filter(|m| m.state.is_ready())
-        .count();
+    let downloaded_count = models.iter().filter(|m| m.state.is_ready()).count();
     let is_gpu = !matches!(selected_prof.params.device, ComputeDevice::Cpu)
         && !(tab.engine().is_some() && matches!(selected_prof.params.device, ComputeDevice::Auto));
     let cpu_pack = tab
@@ -413,7 +507,19 @@ fn render_speech_asr(
     let m_start = safe_models_page * models_per_page;
     let m_end = (m_start + models_per_page).min(total_models);
 
-    let models_cols=app.columns.table("models",1,[(62.,48.),(0.,148.),(70.,48.),(76.,56.),(80.,60.),(105.,68.),(140.,122.)]);
+    let models_cols = app.columns.table(
+        "models",
+        1,
+        [
+            (62., 48.),
+            (0., 148.),
+            (70., 48.),
+            (76., 56.),
+            (80., 60.),
+            (105., 68.),
+            (140., 122.),
+        ],
+    );
     let mut model_rows = div().flex().flex_col();
     for item in &matches[m_start..m_end] {
         let spec = &item.spec;
@@ -735,9 +841,16 @@ fn render_speech_asr(
 
     // Paginated Supported Languages table for selected ASR model
     let bound_spec = if tab == AsrBackendTab::CloudOpenAi {
-        app.state.lock().registry.spec(&selected_prof.model_id).cloned()
+        app.state
+            .lock()
+            .registry
+            .spec(&selected_prof.model_id)
+            .cloned()
     } else {
-        models.iter().find(|m| m.spec.id == selected_prof.model_id && m.spec.kind == ModelKind::Asr).map(|m| m.spec.clone())
+        models
+            .iter()
+            .find(|m| m.spec.id == selected_prof.model_id && m.spec.kind == ModelKind::Asr)
+            .map(|m| m.spec.clone())
     };
     let bound_label = bound_spec
         .as_ref()
@@ -748,20 +861,39 @@ fn render_speech_asr(
     } else {
         let rt = match tab {
             AsrBackendTab::WhisperCpp => ModelRuntime::WhisperCpp,
-            AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle =>
-                st_core::ModelRuntime::RustAsr(tab.engine().unwrap_or(st_core::RustEngine::QwenCandle)),
+            AsrBackendTab::Qwen
+            | AsrBackendTab::Trit
+            | AsrBackendTab::Kyutai
+            | AsrBackendTab::Candle => st_core::ModelRuntime::RustAsr(
+                tab.engine().unwrap_or(st_core::RustEngine::QwenCandle),
+            ),
             AsrBackendTab::OnnxLocal => ModelRuntime::OnnxParakeet,
             AsrBackendTab::CloudOpenAi => ModelRuntime::CloudOpenAi,
         };
         languages_for_asr_runtime(&rt, &lang_cache)
     };
-    let refresh_source = bound_spec.as_ref().and_then(st_core::lang_cache::model_language_source);
+    let refresh_source = bound_spec
+        .as_ref()
+        .and_then(st_core::lang_cache::model_language_source);
     let lang_count = model_langs.iter().filter(|l| l.code != "auto").count();
     let refreshing_languages = app.state.lock().language_refresh;
     let refresh_id = selected_prof.model_id.clone();
-    let language_info = if let Some(record) = bound_spec.as_ref().and_then(|spec| lang_cache.cached_model_languages(spec)) {
-        format!("Cached {} · {}", record.checked.with_timezone(&chrono::Local).format("%b %d, %H:%M"),
-            if record.source.contains("/api/models/") { "Model card" } else { "Model configuration" })
+    let language_info = if let Some(record) = bound_spec
+        .as_ref()
+        .and_then(|spec| lang_cache.cached_model_languages(spec))
+    {
+        format!(
+            "Cached {} · {}",
+            record
+                .checked
+                .with_timezone(&chrono::Local)
+                .format("%b %d, %H:%M"),
+            if record.source.contains("/api/models/") {
+                "Model card"
+            } else {
+                "Model configuration"
+            }
+        )
     } else if lang_count == 0 {
         "The model does not list individual language options.".to_string()
     } else if refresh_source.is_none() {
@@ -769,7 +901,12 @@ fn render_speech_asr(
     } else {
         "Bundled model specification".to_string()
     };
-    let lang_q = app.model_lang_search_input.read(cx).value().trim().to_lowercase();
+    let lang_q = app
+        .model_lang_search_input
+        .read(cx)
+        .value()
+        .trim()
+        .to_lowercase();
     let filtered_langs: Vec<_> = model_langs
         .iter()
         .filter(|l| {
@@ -785,7 +922,9 @@ fn render_speech_asr(
     let l_start = safe_lang_page * langs_per_page;
     let l_end = (l_start + langs_per_page).min(total_langs);
 
-    let languages_cols=app.columns.table("languages",1,[(60.,45.),(0.,110.),(90.,60.)]);
+    let languages_cols = app
+        .columns
+        .table("languages", 1, [(60., 45.), (0., 110.), (90., 60.)]);
     let mut lang_rows = div().flex().flex_col();
     for l in &filtered_langs[l_start..l_end] {
         lang_rows = lang_rows.child(
@@ -798,9 +937,30 @@ fn render_speech_asr(
                 .items_center()
                 .gap(px(10.0))
                 .text_xs()
-                .child(div().w(languages_cols.width(0)).flex_shrink_0().text_color(t.accent).child(l.code.to_uppercase()))
-                .child(languages_cols.cell(1).text_color(t.text_primary).child(l.name.clone()))
-                .child(div().w(languages_cols.width(2)).flex_shrink_0().text_color(t.text_secondary).child(if l.code == "auto" { "Automatic" } else { "Language" })),
+                .child(
+                    div()
+                        .w(languages_cols.width(0))
+                        .flex_shrink_0()
+                        .text_color(t.accent)
+                        .child(l.code.to_uppercase()),
+                )
+                .child(
+                    languages_cols
+                        .cell(1)
+                        .text_color(t.text_primary)
+                        .child(l.name.clone()),
+                )
+                .child(
+                    div()
+                        .w(languages_cols.width(2))
+                        .flex_shrink_0()
+                        .text_color(t.text_secondary)
+                        .child(if l.code == "auto" {
+                            "Automatic"
+                        } else {
+                            "Language"
+                        }),
+                ),
         );
     }
 
@@ -3544,7 +3704,11 @@ fn tl_tab_btn(
         }))
 }
 
-pub(super) fn switch_translation_tab(this:&mut SpeechTranslateApp,target:TranslatorTab,cx:&mut Context<SpeechTranslateApp>){
+pub(super) fn switch_translation_tab(
+    this: &mut SpeechTranslateApp,
+    target: TranslatorTab,
+    cx: &mut Context<SpeechTranslateApp>,
+) {
     let anim_cfg = {
         let mut s = this.state.lock();
         s.settings_tl_tab = target;
@@ -3570,7 +3734,6 @@ pub(super) fn switch_translation_tab(this:&mut SpeechTranslateApp,target:Transla
     this.animator.trigger_tab_switch(&anim_cfg);
     this.load_selected_settings_profiles_into_inputs(cx);
     cx.notify();
-
 }
 
 // ---------------------------------------------------------------------------
@@ -3669,13 +3832,20 @@ fn storage_graph(
     } else if app.storage_chart.totals.lock().is_none() {
         "Calculating storage usage…".into()
     } else {
-        let (largest, bytes) = values.iter().enumerate().max_by_key(|(_, v)| *v).unwrap_or((0, &0));
+        let (largest, bytes) = values
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, v)| *v)
+            .unwrap_or((0, &0));
         if total == 0 {
             "Total 0 bytes".into()
         } else {
             format!(
                 "Total {}   ·   Largest category   {}   ·   {} ({:.1}%)",
-                fmt_bytes(total), names[largest], fmt_bytes(*bytes), *bytes as f64 * 100. / total as f64
+                fmt_bytes(total),
+                names[largest],
+                fmt_bytes(*bytes),
+                *bytes as f64 * 100. / total as f64
             )
         }
     };
@@ -3980,7 +4150,13 @@ fn storage_row(
             .items_center()
             .gap(px(10.0))
             .child(div().text_xs().text_color(t.text_secondary).child(size_str))
-            .child(fluent_btn(t, false).id(id).h(px(26.0)).on_click(on_open).child("Open")),
+            .child(
+                fluent_btn(t, false)
+                    .id(id)
+                    .h(px(26.0))
+                    .on_click(on_open)
+                    .child("Open"),
+            ),
     )
 }
 
@@ -3994,7 +4170,11 @@ fn render_hardware_debug(
 ) -> Div {
     let (snap, devs, dev_page) = {
         let s = app.state.lock();
-        (s.telemetry_snapshot.clone(), s.audio_devices.clone(), s.audio_dev_page)
+        (
+            s.telemetry_snapshot.clone(),
+            s.audio_devices.clone(),
+            s.audio_dev_page,
+        )
     };
 
     let per_page = 12usize;
@@ -4004,7 +4184,18 @@ fn render_hardware_debug(
     let start = safe_page * per_page;
     let end = (start + per_page).min(total_devs);
 
-    let devices_cols=app.columns.table("devices",1,[(30.,20.),(0.,150.),(120.,60.),(80.,55.),(60.,30.),(60.,40.)]);
+    let devices_cols = app.columns.table(
+        "devices",
+        1,
+        [
+            (30., 20.),
+            (0., 150.),
+            (120., 60.),
+            (80., 55.),
+            (60., 30.),
+            (60., 40.),
+        ],
+    );
     let mut dev_rows = div().flex().flex_col();
     for (offset, d) in devs[start..end].iter().enumerate() {
         let i = start + offset;
@@ -4016,25 +4207,57 @@ fn render_hardware_debug(
                 .border_color(t.border_subtle)
                 .flex()
                 .text_xs()
-                .child(div().w(devices_cols.width(0)).flex_shrink_0().text_color(t.text_muted).child(format!("{}", i + 1)))
-                .child(devices_cols.cell(1).text_color(t.text_primary).child(d.name.clone()))
-                .child(div().w(devices_cols.width(2)).flex_shrink_0().text_color(t.accent).child(format!("{:?}", d.kind)))
                 .child(
                     div()
-                        .w(devices_cols.width(3)).flex_shrink_0()
-                        .text_color(t.text_secondary)
-                        .child(d.sample_rate.map(|r| format!("{r} Hz")).unwrap_or_else(|| "—".into())),
+                        .w(devices_cols.width(0))
+                        .flex_shrink_0()
+                        .text_color(t.text_muted)
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    devices_cols
+                        .cell(1)
+                        .text_color(t.text_primary)
+                        .child(d.name.clone()),
                 )
                 .child(
                     div()
-                        .w(devices_cols.width(4)).flex_shrink_0()
-                        .text_color(t.text_secondary)
-                        .child(d.channels.map(|c| format!("{c} ch")).unwrap_or_else(|| "—".into())),
+                        .w(devices_cols.width(2))
+                        .flex_shrink_0()
+                        .text_color(t.accent)
+                        .child(format!("{:?}", d.kind)),
                 )
                 .child(
                     div()
-                        .w(devices_cols.width(5)).flex_shrink_0()
-                        .text_color(if d.is_default { t.success } else { t.text_muted })
+                        .w(devices_cols.width(3))
+                        .flex_shrink_0()
+                        .text_color(t.text_secondary)
+                        .child(
+                            d.sample_rate
+                                .map(|r| format!("{r} Hz"))
+                                .unwrap_or_else(|| "—".into()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(devices_cols.width(4))
+                        .flex_shrink_0()
+                        .text_color(t.text_secondary)
+                        .child(
+                            d.channels
+                                .map(|c| format!("{c} ch"))
+                                .unwrap_or_else(|| "—".into()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(devices_cols.width(5))
+                        .flex_shrink_0()
+                        .text_color(if d.is_default {
+                            t.success
+                        } else {
+                            t.text_muted
+                        })
                         .child(if d.is_default { "Yes" } else { "No" }),
                 ),
         );
@@ -4131,7 +4354,11 @@ fn render_hardware_debug(
 // ---------------------------------------------------------------------------
 // Remaining Clean Settings Sections (General, Appearance, AudioVad, Tts, Proxy, Hotkeys, Overlays, IPC)
 // ---------------------------------------------------------------------------
-fn render_general(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
+fn render_general(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
     let (cfg, paths) = {
         let s = app.state.lock();
         (s.config.clone(), s.paths.clone())
@@ -5076,7 +5303,11 @@ fn render_startup(
         ).locate(app,t,"run-as-administrator-at-system-startup")))
 }
 
-fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
+fn render_appearance(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
     let cfg = app.state.lock().config.clone();
     let theme_lbl = match cfg.theme {
         ThemeMode::Dark => "Dark Charcoal",
@@ -5087,109 +5318,162 @@ fn render_appearance(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Cont
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(div().text_lg().font_weight(FontWeight::BOLD).child("Appearance"))
-        .child(setting_card(
-            t,
-            "sliders",
-            "Theme Mode",
-            "Choose between Dark Charcoal, Light Fluent, or System theme.",
-            combo_trigger(t, theme_lbl, false)
-                .id("app-theme-cb")
-                .w(px(160.0))
-                .h(px(28.0))
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::BOLD)
+                .child("Appearance"),
+        )
+        .child(
+            setting_card(
+                t,
+                "sliders",
+                "Theme Mode",
+                "Choose between Dark Charcoal, Light Fluent, or System theme.",
+                combo_trigger(t, theme_lbl, false)
+                    .id("app-theme-cb")
+                    .w(px(160.0))
+                    .h(px(28.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let cur = this.state.lock().config.theme;
+                            let opts = vec![
+                                DropdownOption::simple(
+                                    "dark",
+                                    "Dark Charcoal",
+                                    cur == ThemeMode::Dark,
+                                ),
+                                DropdownOption::simple(
+                                    "light",
+                                    "Light Fluent",
+                                    cur == ThemeMode::Light,
+                                ),
+                                DropdownOption::simple(
+                                    "system",
+                                    "Follow System",
+                                    cur == ThemeMode::System,
+                                ),
+                            ];
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(
+                                        win,
+                                        ev.position,
+                                        170.0,
+                                    ),
+                                    width: 170.0,
+                                    max_height: 150.0,
+                                    searchable: false,
+                                    options: opts,
+                                    on_select: Arc::new(move |val| {
+                                        let mut s = st_cb.lock();
+                                        s.config.theme = match val.as_str() {
+                                            "light" => ThemeMode::Light,
+                                            "system" => ThemeMode::System,
+                                            _ => ThemeMode::Dark,
+                                        };
+                                        s.save_all();
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+            )
+            .locate(app, t, "theme-mode"),
+        )
+        .child(
+            setting_card(
+                t,
+                "edit",
+                "Interface font",
+                "Applies to app windows and menus. Missing fonts fall back to the system default.",
+                combo_trigger(
+                    t,
+                    if cfg.ui_font_family.is_empty() {
+                        "System default".to_string()
+                    } else {
+                        cfg.ui_font_family.clone()
+                    },
+                    false,
+                )
+                .id("app-font-cb")
+                .debug_selector(|| "app-font-cb".into())
+                .w(px(220.))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                    cx.listener(|this, ev: &MouseDownEvent, win, cx| {
                         cx.stop_propagation();
-                        let cur = this.state.lock().config.theme;
-                        let opts = vec![
-                            DropdownOption::simple("dark", "Dark Charcoal", cur == ThemeMode::Dark),
-                            DropdownOption::simple("light", "Light Fluent", cur == ThemeMode::Light),
-                            DropdownOption::simple("system", "Follow System", cur == ThemeMode::System),
-                        ];
-                        let st = this.state.clone();
-                        let st_cb = st.clone();
+                        let state = this.state.clone();
+                        let current = state.lock().config.ui_font_family.clone();
+                        let mut options = vec![DropdownOption::simple(
+                            "",
+                            "System default",
+                            current.is_empty(),
+                        )];
+                        options.extend(
+                            win.text_system()
+                                .all_font_names()
+                                .iter()
+                                .filter(|name| {
+                                    !name.starts_with(['.', '@']) && !name.trim().is_empty()
+                                })
+                                .map(|name| DropdownOption::simple(name, name, *name == current)),
+                        );
                         DropdownPopupWindow::open(
-                            st,
+                            state.clone(),
                             DropdownRequest {
-                                screen_origin: popup_anchor_below_click(win, ev.position, 170.0),
-                                width: 170.0,
-                                max_height: 150.0,
-                                searchable: false,
-                                options: opts,
-                                on_select: Arc::new(move |val| {
-                                    let mut s = st_cb.lock();
-                                    s.config.theme = match val.as_str() {
-                                        "light" => ThemeMode::Light,
-                                        "system" => ThemeMode::System,
-                                        _ => ThemeMode::Dark,
-                                    };
+                                screen_origin: popup_anchor_below_click(win, ev.position, 320.),
+                                width: 320.,
+                                max_height: 400.,
+                                searchable: true,
+                                options,
+                                on_select: Arc::new(move |family| {
+                                    let mut s = state.lock();
+                                    s.config.ui_font_family = family;
                                     s.save_all();
+                                    s.notify_ui();
                                 }),
                             },
                             cx,
                         );
                     }),
                 ),
-        ).locate(app,t,"theme-mode"))
-        .child(setting_card(
-            t,
-            "edit",
-            "Interface font",
-            "Applies to app windows and menus. Missing fonts fall back to the system default.",
-            combo_trigger(t, if cfg.ui_font_family.is_empty() {
-                "System default".to_string()
-            } else {
-                cfg.ui_font_family.clone()
-            }, false)
-                .id("app-font-cb")
-                .debug_selector(|| "app-font-cb".into())
-                .w(px(220.))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, win, cx| {
-                    cx.stop_propagation();
-                    let state = this.state.clone();
-                    let current = state.lock().config.ui_font_family.clone();
-                    let mut options = vec![DropdownOption::simple("", "System default", current.is_empty())];
-                    options.extend(win.text_system().all_font_names().iter()
-                        .filter(|name| !name.starts_with(['.', '@']) && !name.trim().is_empty())
-                        .map(|name| DropdownOption::simple(name, name, *name == current)));
-                    DropdownPopupWindow::open(
-                        state.clone(),
-                        DropdownRequest {
-                            screen_origin: popup_anchor_below_click(win, ev.position, 320.),
-                            width: 320.,
-                            max_height: 400.,
-                            searchable: true,
-                            options,
-                            on_select: Arc::new(move |family| {
-                                let mut s = state.lock();
-                                s.config.ui_font_family = family;
-                                s.save_all();
-                                s.notify_ui();
-                            }),
-                        },
-                        cx,
-                    );
-                })),
-        ).locate(app,t,"interface-font"))
-        .when(cfg!(windows), |d| d.child(setting_card(
-            t,
-            "overlay",
-            "Windows 11 Mica Backdrop",
-            "Apply native DWM Mica material on Windows 11 builds >= 22621.",
-            div()
-                .id("app-mica-btn")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.enable_mica_backdrop = !s.config.enable_mica_backdrop;
-                    s.save_all();
-                    cx.notify();
-                }))
-                .child(fluent_switch(t, cfg.enable_mica_backdrop)),
-        ).locate(app,t,"windows-11-mica-backdrop")))
+            )
+            .locate(app, t, "interface-font"),
+        )
+        .when(cfg!(windows), |d| {
+            d.child(
+                setting_card(
+                    t,
+                    "overlay",
+                    "Windows 11 Mica Backdrop",
+                    "Apply native DWM Mica material on Windows 11 builds >= 22621.",
+                    div()
+                        .id("app-mica-btn")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.config.enable_mica_backdrop = !s.config.enable_mica_backdrop;
+                            s.save_all();
+                            cx.notify();
+                        }))
+                        .child(fluent_switch(t, cfg.enable_mica_backdrop)),
+                )
+                .locate(app, t, "windows-11-mica-backdrop"),
+            )
+        })
 }
 
-fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
+fn render_audio_vad(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
     let (vad, merge, recording) = {
         let s = app.state.lock();
         (
@@ -5239,7 +5523,11 @@ fn render_audio_vad(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Conte
         ).locate(app,t,"strict-512-sample-framed-vad-gate"))
 }
 
-fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
+fn render_hotkeys(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
     let (hk, custom_tasks, selected_id, recording_id, page) = {
         let mut s = app.state.lock();
         if s.config.shortcuts.entries.is_empty() {
@@ -5272,9 +5560,7 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         .and_then(|id| entries.iter().position(|e| &e.id == id));
     let has_sel = selected_idx.is_some();
     let can_move_up = selected_idx.map(|i| i > 0).unwrap_or(false);
-    let can_move_dn = selected_idx
-        .map(|i| i + 1 < total_entries)
-        .unwrap_or(false);
+    let can_move_dn = selected_idx.map(|i| i + 1 < total_entries).unwrap_or(false);
 
     let per_page = 10usize;
     let total_pages = total_entries.div_ceil(per_page).max(1);
@@ -5291,13 +5577,27 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
     };
 
     let defaults = st_core::HotkeyTaskEntry::default_entries();
-    let hotkeys_cols=app.columns.table("hotkeys",2,[(28.,24.),(200.,140.),(0.,110.),(100.,65.),(222.,195.),(88.,78.),(26.,26.)]);
+    let hotkeys_cols = app.columns.table(
+        "hotkeys",
+        2,
+        [
+            (28., 24.),
+            (200., 140.),
+            (0., 110.),
+            (100., 65.),
+            (222., 195.),
+            (88., 78.),
+            (26., 26.),
+        ],
+    );
     let mut rows = div().flex().flex_col();
     for (rel_idx, entry) in entries[start_i..end_i].iter().enumerate() {
         let abs_idx = start_i + rel_idx;
-        let original = defaults.iter()
+        let original = defaults
+            .iter()
             .find(|d| d.id == entry.id && d.task_id == entry.task_id)
-            .map(|d| d.hotkey.clone()).unwrap_or_default();
+            .map(|d| d.hotkey.clone())
+            .unwrap_or_default();
         let changed = !original.is_empty() && entry.hotkey != original;
         let reset_id = entry.id.clone();
         let is_selected = selected_id.as_deref() == Some(entry.id.as_str());
@@ -6215,11 +6515,19 @@ fn render_hotkeys(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context
         )
 }
 
-fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
+fn render_overlays(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
     let (style_key, ov, yt_override) = {
         let s = app.state.lock();
         let k = s.settings_overlay_tab;
-        (k, s.config.overlay.appearance_for(k), s.overlay_preview_yt_override)
+        (
+            k,
+            s.config.overlay.appearance_for(k),
+            s.overlay_preview_yt_override,
+        )
     };
     let preview_yt = yt_override.unwrap_or(ov.subtitle_style_enabled);
 
@@ -7076,7 +7384,11 @@ fn render_overlays(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Contex
         )
 }
 
-fn render_ipc(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
+fn render_ipc(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
     let (ipc, dbg) = {
         let s = app.state.lock();
         let snap = s
@@ -7088,7 +7400,8 @@ fn render_ipc(app: &mut SpeechTranslateApp, t: FluentTheme, cx: &mut Context<Spe
     };
     let obs_url = format!("http://127.0.0.1:{}/", ipc.obs_bridge_port);
     let obs_url_copy = obs_url.clone();
-    let obs_css = "body { background-color: rgba(0, 0, 0, 0); margin: 0 auto; overflow: hidden; }".to_string();
+    let obs_css = "body { background-color: rgba(0, 0, 0, 0); margin: 0 auto; overflow: hidden; }"
+        .to_string();
     let log_text: String = dbg
         .recent_events
         .iter()
@@ -7535,7 +7848,13 @@ fn form_row(t: FluentTheme, label: &str, control: impl IntoElement) -> Div {
         .flex()
         .items_center()
         .gap(px(10.0))
-        .child(div().w(px(110.0)).text_xs().text_color(t.text_secondary).child(label.to_string()))
+        .child(
+            div()
+                .w(px(110.0))
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(label.to_string()),
+        )
         .child(div().flex_1().child(control))
 }
 
@@ -7717,12 +8036,20 @@ fn start_model_download(app: &SpeechTranslateApp, model_id: &str) {
         let rt = s.tokio_rt.clone();
         let cancel = CancellationToken::new();
         s.download_cancels.insert(model_id.to_string(), cancel);
-        s.set_notice(InfoSeverity::Info, format!("Downloading {}...", item.spec.display_name));
+        s.set_notice(
+            InfoSeverity::Info,
+            format!("Downloading {}...", item.spec.display_name),
+        );
         (item.spec, dest, mirror, rt)
     };
 
     let state = app.state.clone();
-    let cancel = state.lock().download_cancels.get(model_id).cloned().unwrap_or_default();
+    let cancel = state
+        .lock()
+        .download_cancels
+        .get(model_id)
+        .cloned()
+        .unwrap_or_default();
 
     rt.spawn(async move {
         let downloader = ModelDownloader::new(mirror);
@@ -7739,7 +8066,10 @@ fn start_model_download(app: &SpeechTranslateApp, model_id: &str) {
                     DownloadEvent::Completed { model_id, path } => {
                         s.active_downloads.remove(&model_id);
                         s.download_cancels.remove(&model_id);
-                        s.set_notice(InfoSeverity::Success, format!("Downloaded '{model_id}' → {}", path.display()));
+                        s.set_notice(
+                            InfoSeverity::Success,
+                            format!("Downloaded '{model_id}' → {}", path.display()),
+                        );
                     }
                     DownloadEvent::Failed { model_id, error } => {
                         s.active_downloads.remove(&model_id);
@@ -7754,7 +8084,9 @@ fn start_model_download(app: &SpeechTranslateApp, model_id: &str) {
                 }
             }
         });
-        let _ = downloader.download_model(&spec, &dest_dir, cancel, Some(tx)).await;
+        let _ = downloader
+            .download_model(&spec, &dest_dir, cancel, Some(tx))
+            .await;
     });
 }
 
@@ -7792,8 +8124,15 @@ fn check_deepl_quota(app: &SpeechTranslateApp) {
         {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let used = json.get("character_count").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let limit = json.get("character_limit").and_then(|v| v.as_u64()).unwrap_or(500_000).max(1);
+                    let used = json
+                        .get("character_count")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let limit = json
+                        .get("character_limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(500_000)
+                        .max(1);
                     let frac = used as f32 / limit as f32;
                     let mut s = state.lock();
                     s.deepl_quota_fraction = frac;

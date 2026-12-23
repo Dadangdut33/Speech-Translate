@@ -119,7 +119,9 @@ impl HallucinationFilterPack {
         Self {
             id: "base-filter".into(),
             name: "Whisper Hallucination Filters".into(),
-            description: "Built-in base hallucination filter loaded from base_hallucination_filter.json.".into(),
+            description:
+                "Built-in base hallucination filter loaded from base_hallucination_filter.json."
+                    .into(),
             tags: vec!["base".into()],
             enabled: true,
             builtin: true,
@@ -136,11 +138,8 @@ impl HallucinationFilterPack {
 
     /// Unique sorted list of languages present in this pack.
     pub fn languages(&self) -> Vec<String> {
-        let mut set: std::collections::BTreeSet<String> = self
-            .rules
-            .iter()
-            .map(|r| r.language.clone())
-            .collect();
+        let mut set: std::collections::BTreeSet<String> =
+            self.rules.iter().map(|r| r.language.clone()).collect();
         set.remove("");
         set.into_iter().collect()
     }
@@ -167,9 +166,8 @@ impl HallucinationFilterPack {
                 continue;
             }
             let rlang = rule.language.trim().to_lowercase();
-            let lang_matches = rlang == "*"
-                || rlang == "auto"
-                || lang_aliases.iter().any(|a| a == &rlang);
+            let lang_matches =
+                rlang == "*" || rlang == "auto" || lang_aliases.iter().any(|a| a == &rlang);
             if !lang_matches {
                 continue;
             }
@@ -391,7 +389,12 @@ impl HallucinationFilter {
         Self::from_json(BASE_HALLUCINATION_FILTER_JSON).unwrap_or_default()
     }
 
-    pub fn is_hallucination(&self, lang: &str, text: &str, cfg: &HallucinationFilterConfig) -> bool {
+    pub fn is_hallucination(
+        &self,
+        lang: &str,
+        text: &str,
+        cfg: &HallucinationFilterConfig,
+    ) -> bool {
         if !cfg.enabled {
             return false;
         }
@@ -544,11 +547,19 @@ mod tests {
         let packs = HallucinationFilterPack::default_packs();
         assert_eq!(packs.len(), 1);
         assert_eq!(packs[0].id, "base-filter");
-        assert!(packs[0].rules.len() > 200, "expected full base_hallucination_filter.json rules");
+        assert!(
+            packs[0].rules.len() > 200,
+            "expected full base_hallucination_filter.json rules"
+        );
         assert!(packs[0].languages().len() > 30);
         let active = vec!["base-filter".into()];
         assert!(is_hallucination_in_packs(&packs, &active, "af", "[Muziek]"));
         assert!(!is_hallucination_in_packs(&packs, &[], "af", "[Muziek]"));
-        assert!(!is_hallucination_in_packs(&packs, &active, "en", "Let's deploy the Rust build."));
+        assert!(!is_hallucination_in_packs(
+            &packs,
+            &active,
+            "en",
+            "Let's deploy the Rust build."
+        ));
     }
 }

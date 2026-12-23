@@ -38,15 +38,18 @@ fn planned_runtime(
     resolution: st_core::RuntimeResolutionMode,
 ) -> String {
     match p.backend {
-        AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai | AsrBackendTab::Candle => {
+        AsrBackendTab::Qwen
+        | AsrBackendTab::Trit
+        | AsrBackendTab::Kyutai
+        | AsrBackendTab::Candle => {
             let Some(engine) = rust else {
                 return "Choose a speech model in Settings".into();
             };
-            let device = if matches!(
-                engine,
-                st_core::RustEngine::Qwen
-            ) || matches!(p.params.device, st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto)
-            {
+            let device = if matches!(engine, st_core::RustEngine::Qwen)
+                || matches!(
+                    p.params.device,
+                    st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto
+                ) {
                 "CPU"
             } else {
                 "GPU requested"
@@ -441,7 +444,8 @@ impl Render for CaptureReviewWindow {
         };
         div()
             .id("capture-review")
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_popup)
             .text_color(t.text_primary)
             .on_mouse_move(|ev, win, _| {

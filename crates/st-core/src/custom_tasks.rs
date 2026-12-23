@@ -591,7 +591,8 @@ impl CustomTask {
             Self {
                 id: "preset-quick-copy".into(),
                 name: "Copy & Speak Latest Translation".into(),
-                description: "Copy the last translated line to clipboard and speak it aloud.".into(),
+                description: "Copy the last translated line to clipboard and speak it aloud."
+                    .into(),
                 icon: "copy".into(),
                 steps: vec![
                     CustomTaskStep::CopyLatestTranslated,
@@ -609,8 +610,16 @@ pub fn builtin_hotkey_tasks() -> Vec<(&'static str, &'static str, &'static str)>
         ("toggle_mic", "Toggle Microphone Capture", "mic"),
         ("toggle_speaker", "Toggle System Audio Capture", "speaker"),
         ("toggle_overlay", "Subtitle Overlay: Show / Hide", "overlay"),
-        ("toggle_quick_control", "Quick Control Window: Show / Hide", "gauge"),
-        ("toggle_click_through", "Subtitle Overlay: Click-Through", "lock"),
+        (
+            "toggle_quick_control",
+            "Quick Control Window: Show / Hide",
+            "gauge",
+        ),
+        (
+            "toggle_click_through",
+            "Subtitle Overlay: Click-Through",
+            "lock",
+        ),
         ("clear_subtitles", "Clear Live Subtitles", "trash"),
         ("toggle_s2s", "Toggle Speech-to-Speech (TTS)", "headphones"),
         ("copy_translated", "Copy Latest Translation", "copy"),
@@ -750,13 +759,55 @@ impl HotkeyTaskEntry {
     pub fn default_entries() -> Vec<Self> {
         vec![
             Self::new_default("toggle_mic", false, "toggle_mic", "shift+alt+r", "mic"),
-            Self::new_default("toggle_speaker", false, "toggle_speaker", "shift+alt+s", "speaker"),
-            Self::new_default("toggle_overlay", false, "toggle_overlay", "shift+alt+o", "overlay"),
-            Self::new_default("toggle_quick_control", false, "toggle_quick_control", "shift+alt+q", "gauge"),
-            Self::new_default("clear_subtitles", false, "clear_subtitles", "shift+alt+x", "trash"),
-            Self::new_default("copy_translated", false, "copy_translated", "shift+alt+c", "copy"),
-            Self::new_default("toggle_click_through", false, "toggle_click_through", "shift+alt+k", "lock"),
-            Self::new_default("toggle_s2s", false, "toggle_s2s", "shift+alt+t", "headphones"),
+            Self::new_default(
+                "toggle_speaker",
+                false,
+                "toggle_speaker",
+                "shift+alt+s",
+                "speaker",
+            ),
+            Self::new_default(
+                "toggle_overlay",
+                false,
+                "toggle_overlay",
+                "shift+alt+o",
+                "overlay",
+            ),
+            Self::new_default(
+                "toggle_quick_control",
+                false,
+                "toggle_quick_control",
+                "shift+alt+q",
+                "gauge",
+            ),
+            Self::new_default(
+                "clear_subtitles",
+                false,
+                "clear_subtitles",
+                "shift+alt+x",
+                "trash",
+            ),
+            Self::new_default(
+                "copy_translated",
+                false,
+                "copy_translated",
+                "shift+alt+c",
+                "copy",
+            ),
+            Self::new_default(
+                "toggle_click_through",
+                false,
+                "toggle_click_through",
+                "shift+alt+k",
+                "lock",
+            ),
+            Self::new_default(
+                "toggle_s2s",
+                false,
+                "toggle_s2s",
+                "shift+alt+t",
+                "headphones",
+            ),
             Self::new_default("open_editor", false, "open_editor", "shift+alt+e", "editor"),
         ]
     }

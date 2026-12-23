@@ -1,7 +1,9 @@
 use crate::config::TranslatorKind;
 use crate::model_spec::ModelRuntime;
 mod asr;
-pub use asr::{ModelLanguages, languages_for_asr_model, model_language_source, normalized_language_code};
+pub use asr::{
+    ModelLanguages, languages_for_asr_model, model_language_source, normalized_language_code,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -155,7 +157,10 @@ impl LanguageCache {
 }
 
 /// Returns the supported languages for a given local/cloud ASR runtime.
-pub fn languages_for_asr_runtime(runtime: &ModelRuntime, cache: &LanguageCache) -> Vec<LanguageEntry> {
+pub fn languages_for_asr_runtime(
+    runtime: &ModelRuntime,
+    cache: &LanguageCache,
+) -> Vec<LanguageEntry> {
     match runtime {
         ModelRuntime::OnnxParakeet => cache.for_provider("parakeet").to_vec(),
         ModelRuntime::OnnxMoonshine => cache.for_provider("moonshine").to_vec(),
@@ -168,7 +173,10 @@ pub fn languages_for_asr_runtime(runtime: &ModelRuntime, cache: &LanguageCache) 
 }
 
 /// Returns the supported languages for a specific translation method (`TranslatorKind`).
-pub fn languages_for_translator(kind: &TranslatorKind, cache: &LanguageCache) -> Vec<LanguageEntry> {
+pub fn languages_for_translator(
+    kind: &TranslatorKind,
+    cache: &LanguageCache,
+) -> Vec<LanguageEntry> {
     match kind {
         TranslatorKind::WhisperNativeToEnglish => cache.for_provider("en_only").to_vec(),
         TranslatorKind::DeepL => cache.for_provider("deepl").to_vec(),
@@ -176,7 +184,9 @@ pub fn languages_for_translator(kind: &TranslatorKind, cache: &LanguageCache) ->
         TranslatorKind::LocalOnnxNmt => cache.for_provider("nmt").to_vec(),
         TranslatorKind::LlmOpenAiCompat => cache.for_provider("llm").to_vec(),
         TranslatorKind::Yandex => cache.for_provider("web:yandex").to_vec(),
-        TranslatorKind::Google | TranslatorKind::MyMemory => cache.for_provider("web:google").to_vec(),
+        TranslatorKind::Google | TranslatorKind::MyMemory => {
+            cache.for_provider("web:google").to_vec()
+        }
         TranslatorKind::MicrosoftBing => cache.for_provider("web:bing").to_vec(),
         TranslatorKind::WebFree { provider } => {
             let key = format!("web:{}", provider.to_lowercase());

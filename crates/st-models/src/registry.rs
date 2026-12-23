@@ -154,7 +154,9 @@ impl ModelRegistry {
         self.builtins.iter().filter(move |spec| {
             spec.kind == ModelKind::Asr
                 && match &spec.runtime {
-                    st_core::ModelRuntime::RustAsr(e) => tab.engine().is_some_and(|selected| selected.family() == e.family()),
+                    st_core::ModelRuntime::RustAsr(e) => tab
+                        .engine()
+                        .is_some_and(|selected| selected.family() == e.family()),
                     st_core::ModelRuntime::WhisperCpp => tab == st_core::AsrBackendTab::WhisperCpp,
                     st_core::ModelRuntime::CloudOpenAi => false,
                     _ => tab == st_core::AsrBackendTab::OnnxLocal,
@@ -239,10 +241,23 @@ impl ModelRegistry {
     }
 
     /// Delete a custom model permanently (optionally deleting its downloaded local files).
-    pub fn delete_custom_model(&mut self, id: &str, delete_files: bool) -> Result<(), RegistryError> {
+    pub fn delete_custom_model(
+        &mut self,
+        id: &str,
+        delete_files: bool,
+    ) -> Result<(), RegistryError> {
         if delete_files {
-            if let Some(m) = self.overlay.custom_models.iter().find(|m| m.id == id).cloned() {
-                if !matches!(m.source, ModelSource::LocalPath { .. } | ModelSource::CloudApi { .. }) {
+            if let Some(m) = self
+                .overlay
+                .custom_models
+                .iter()
+                .find(|m| m.id == id)
+                .cloned()
+            {
+                if !matches!(
+                    m.source,
+                    ModelSource::LocalPath { .. } | ModelSource::CloudApi { .. }
+                ) {
                     let dir = self.model_dir_for(&m);
                     if dir.exists() {
                         let _ = std::fs::remove_dir_all(&dir);
@@ -262,7 +277,10 @@ impl ModelRegistry {
         let model = self
             .get(id)
             .ok_or_else(|| RegistryError::NotFound(id.to_string()))?;
-        if matches!(model.spec.source, ModelSource::LocalPath { .. } | ModelSource::CloudApi { .. }) {
+        if matches!(
+            model.spec.source,
+            ModelSource::LocalPath { .. } | ModelSource::CloudApi { .. }
+        ) {
             return Ok(());
         }
         let dir = self.model_dir_for(&model.spec);
@@ -281,7 +299,9 @@ impl ModelRegistry {
     pub fn primary_file_for(&self, spec: &ModelSpec) -> Option<PathBuf> {
         match &spec.source {
             ModelSource::LocalPath { path } => Some(PathBuf::from(path)),
-            ModelSource::DirectUrl { filename, .. } => Some(self.model_dir_for(spec).join(filename)),
+            ModelSource::DirectUrl { filename, .. } => {
+                Some(self.model_dir_for(spec).join(filename))
+            }
             ModelSource::HuggingFace { files, .. } => files.first().map(|f| {
                 let leaf = Path::new(f)
                     .file_name()
@@ -379,10 +399,7 @@ pub enum ParsedModelUrl {
         original_url: String,
     },
     /// Any other direct HTTP(S) download URL.
-    DirectFile {
-        url: String,
-        filename: String,
-    },
+    DirectFile { url: String, filename: String },
 }
 
 /// Parses a HuggingFace blob/resolve/repo URL, bare `owner/repo` ID, GitHub URL, or direct weight link.
@@ -559,11 +576,22 @@ mod tests {
 
         // Reload from disk and verify persistence
         let reloaded = ModelRegistry::load(tmp.join("user_models.json"), tmp.join("models"));
-        assert_eq!(reloaded.get("whisper-small-q5_1").unwrap().spec.params.beam_size, 5);
+        assert_eq!(
+            reloaded
+                .get("whisper-small-q5_1")
+                .unwrap()
+                .spec
+                .params
+                .beam_size,
+            5
+        );
         assert!(reloaded.get("whisper-small-q5_1").unwrap().spec.is_modified);
         custom.display_name = "Updated Custom".into();
         reg.update_model(custom.clone()).unwrap();
-        assert_eq!(reg.get("my-custom-whisper").unwrap().spec.display_name, "Updated Custom");
+        assert_eq!(
+            reg.get("my-custom-whisper").unwrap().spec.display_name,
+            "Updated Custom"
+        );
         reg.delete_custom_model("my-custom-whisper", false).unwrap();
         assert!(reg.get("my-custom-whisper").is_none());
         let _ = std::fs::remove_dir_all(&tmp);
@@ -614,7 +642,10 @@ mod tests {
             ParsedModelUrl::GitHubFile { ref filename, .. } if filename == "model-q5.bin"
         ));
 
-        assert_eq!(humanize_model_filename("ggml-large-v2.bin"), "ggml-large-v2");
+        assert_eq!(
+            humanize_model_filename("ggml-large-v2.bin"),
+            "ggml-large-v2"
+        );
         assert_eq!(
             humanize_model_filename("sub/dir/model.int8.onnx"),
             "model.int8"

@@ -24,7 +24,8 @@ struct TempTestDir(PathBuf);
 
 impl TempTestDir {
     fn new(prefix: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("st-ui-test-{prefix}-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("st-ui-test-{prefix}-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&dir);
         Self(dir)
     }
@@ -63,9 +64,8 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
     }
 
     let state_for_app = Arc::clone(&state);
-    let (app_view, vcx) = cx.add_window_view(|_window, cx| {
-        SpeechTranslateApp::new_headless(state_for_app, cx)
-    });
+    let (app_view, vcx) =
+        cx.add_window_view(|_window, cx| SpeechTranslateApp::new_headless(state_for_app, cx));
 
     let all_pages = [
         NavPage::Transcribe,
@@ -221,20 +221,28 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         state.lock().config.confirm_transcription = false;
 
         // Jump from a preview to a setting below the fold, even across sections.
-        app_view.update(vcx, |app,cx| {
-            app.navigate_to_settings_section(SettingsSection::General,cx);
-            app.settings_search_input.update(cx,|input,cx|input.set_value("words per line",cx));
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::General, cx);
+            app.settings_search_input
+                .update(cx, |input, cx| input.set_value("words per line", cx));
         });
         vcx.refresh().unwrap();
-        let result = vcx.debug_bounds("result-overlay-word-limit").expect("individual setting preview");
+        let result = vcx
+            .debug_bounds("result-overlay-word-limit")
+            .expect("individual setting preview");
         vcx.simulate_click(result.center(), Default::default());
         vcx.refresh().unwrap();
         vcx.refresh().unwrap();
         assert_eq!(state.lock().settings_section, SettingsSection::Overlays);
-        let highlighted=vcx.debug_bounds("highlight-overlay-word-limit").expect("highlighted control");
-        app_view.update(vcx,|app,cx|{
-            let viewport=app.settings_scroll_handle.bounds();
-            assert!(viewport.contains(&highlighted.center()),"row {highlighted:?} in {viewport:?}");
+        let highlighted = vcx
+            .debug_bounds("highlight-overlay-word-limit")
+            .expect("highlighted control");
+        app_view.update(vcx, |app, cx| {
+            let viewport = app.settings_scroll_handle.bounds();
+            assert!(
+                viewport.contains(&highlighted.center()),
+                "row {highlighted:?} in {viewport:?}"
+            );
             assert!(app.settings_search_input.read(cx).value().is_empty());
         });
 
@@ -303,7 +311,10 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 };
                 assert!(vcx.debug_bounds(install).is_some(), "{install}");
                 if asr_tab == AsrBackendTab::Candle {
-                    assert!(vcx.debug_bounds("runtime-build-st-candle-voxtral").is_some());
+                    assert!(
+                        vcx.debug_bounds("runtime-build-st-candle-voxtral")
+                            .is_some()
+                    );
                 }
                 if engine.has_source_build() {
                     let disabled = match engine {
@@ -409,7 +420,8 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 let mut tr = st_core::Transcript::new("Demo Lecture", "en");
                 tr.target_language = Some("ja".into());
                 tr.ensure_speaker("SPEAKER_00");
-                tr.segments.push(st_core::Segment::new(0, 2500, "Welcome everyone."));
+                tr.segments
+                    .push(st_core::Segment::new(0, 2500, "Welcome everyone."));
                 s.create_and_save_media_project_from_transcript(
                     "Demo Lecture".into(),
                     Some("C:/missing/demo.mp4".into()),
@@ -477,20 +489,23 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         vcx.refresh()
             .expect("render re-export without a source file");
         vcx.simulate_keystrokes("escape");
-        app_view.update(vcx,|app,cx|{
-            let mut s=app.state.lock();
+        app_view.update(vcx, |app, cx| {
+            let mut s = app.state.lock();
             s.media_hub_grid = !s.media_hub_grid;
-            s.imports.push_back((tmp.0.join("sample.mkv"),true));
+            s.imports.push_back((tmp.0.join("sample.mkv"), true));
             drop(s);
             cx.notify();
         });
-        vcx.refresh().expect("alternate layout and batch import review");
+        vcx.refresh()
+            .expect("alternate layout and batch import review");
         vcx.simulate_keystrokes("escape");
         app_view.update(vcx, |app, cx| {
             let mut s = app.state.lock();
-            s.batch_queue=vec![st_ui::state::BatchQueueItem {
-                path:"sample.mkv".into(), options:st_ui::state::BatchOptions::from_state(&s),
-                status:"Queued".into(),..Default::default()
+            s.batch_queue = vec![st_ui::state::BatchQueueItem {
+                path: "sample.mkv".into(),
+                options: st_ui::state::BatchOptions::from_state(&s),
+                status: "Queued".into(),
+                ..Default::default()
             }];
             s.media_hub_tab = MediaHubTab::BatchProcess;
             s.runtime_asr_overrides.enable_diarization = Some(true);
@@ -499,21 +514,32 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         vcx.refresh().expect("render Subtitle Hub Batch Process");
         let position = gpui::point(gpui::px(450.), gpui::px(270.));
         vcx.simulate_event(gpui::FileDropEvent::Entered {
-            position, paths: gpui::ExternalPaths([tmp.0.join("sample.mp4")].into_iter().collect()),
+            position,
+            paths: gpui::ExternalPaths([tmp.0.join("sample.mp4")].into_iter().collect()),
         });
         vcx.simulate_event(gpui::FileDropEvent::Pending { position });
         vcx.refresh().unwrap();
-        assert!(vcx.debug_bounds("media-drop-indicator").unwrap().contains(&position));
+        assert!(
+            vcx.debug_bounds("media-drop-indicator")
+                .unwrap()
+                .contains(&position)
+        );
         vcx.simulate_event(gpui::FileDropEvent::Submit { position });
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("media-drop-indicator").is_none());
-        assert!(vcx.debug_bounds("apply-import").is_some(), "review missing, waiting files: {:?}",state.lock().imports);
+        assert!(
+            vcx.debug_bounds("apply-import").is_some(),
+            "review missing, waiting files: {:?}",
+            state.lock().imports
+        );
 
         // Review repeated and distinct files in one drop, then append another drop.
         for files in [vec!["sample.mp4", "b.mkv"], vec!["extra.mp4"]] {
             vcx.simulate_event(gpui::FileDropEvent::Entered {
                 position,
-                paths: gpui::ExternalPaths(files.into_iter().map(|name| tmp.0.join(name)).collect()),
+                paths: gpui::ExternalPaths(
+                    files.into_iter().map(|name| tmp.0.join(name)).collect(),
+                ),
             });
             vcx.simulate_event(gpui::FileDropEvent::Pending { position });
             vcx.refresh().unwrap();
@@ -550,11 +576,15 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             s.config.s2s.enabled = true;
             s.runtime_asr_overrides.enable_diarization = Some(true);
             s.live_transcript.ensure_speaker("SPEAKER_00");
-            s.set_notice(InfoSeverity::Success, "Floating toast above workspace with max width and zero layout shift.");
+            s.set_notice(
+                InfoSeverity::Success,
+                "Floating toast above workspace with max width and zero layout shift.",
+            );
             drop(s);
             app.navigate_to_page(NavPage::Transcribe, cx);
         });
-        vcx.refresh().expect("render Live ASR-only + speakers + TTS + floating toast");
+        vcx.refresh()
+            .expect("render Live ASR-only + speakers + TTS + floating toast");
         let mode = state.lock().config.capture_mode;
         state.lock().config.capture_mode = st_core::AudioCaptureMode::Both;
         state.lock().config.audio_meter_expanded = true;
@@ -678,9 +708,33 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         s.config
             .overlay
             .update_appearance(OverlayStyleKey::SeparateTranslated, |a| a.opacity = 0.91);
-        assert!((s.config.overlay.appearance_for(OverlayStyleKey::Combined).opacity - 0.77).abs() < 0.01);
-        assert!((s.config.overlay.appearance_for(OverlayStyleKey::SeparateSource).opacity - 0.42).abs() < 0.01);
-        assert!((s.config.overlay.appearance_for(OverlayStyleKey::SeparateTranslated).opacity - 0.91).abs() < 0.01);
+        assert!(
+            (s.config
+                .overlay
+                .appearance_for(OverlayStyleKey::Combined)
+                .opacity
+                - 0.77)
+                .abs()
+                < 0.01
+        );
+        assert!(
+            (s.config
+                .overlay
+                .appearance_for(OverlayStyleKey::SeparateSource)
+                .opacity
+                - 0.42)
+                .abs()
+                < 0.01
+        );
+        assert!(
+            (s.config
+                .overlay
+                .appearance_for(OverlayStyleKey::SeparateTranslated)
+                .opacity
+                - 0.91)
+                .abs()
+                < 0.01
+        );
     }
 
     let modal_sid = {
@@ -736,7 +790,8 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
     });
 
     cx.run_until_parked();
-    cx.refresh().expect("render all secondary & modal windows (non-compact toolbar)");
+    cx.refresh()
+        .expect("render all secondary & modal windows (non-compact toolbar)");
 
     // Resolve a release list after the popup opens without contacting GitHub.
     let (send, receive) = tokio::sync::oneshot::channel();
@@ -825,7 +880,8 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         OverlayToolbarWindow::open(Arc::clone(&state), None, app);
     });
     cx.run_until_parked();
-    cx.refresh().expect("render separate dual overlays and toolbars");
+    cx.refresh()
+        .expect("render separate dual overlays and toolbars");
     {
         let s = state.lock();
         assert!(s.combined_overlay_win.is_none());

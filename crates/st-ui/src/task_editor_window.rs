@@ -251,7 +251,11 @@ impl Render for HotkeyTaskEditorWindow {
                 .child(fluent_icon(
                     icon,
                     14.0,
-                    if active { t.text_primary } else { t.text_secondary },
+                    if active {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    },
                 ))
                 .child(
                     div()
@@ -261,7 +265,11 @@ impl Render for HotkeyTaskEditorWindow {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(if active { t.text_primary } else { t.text_secondary })
+                        .text_color(if active {
+                            t.text_primary
+                        } else {
+                            t.text_secondary
+                        })
                         .child(label.to_string()),
                 )
                 .when(active, |el| {
@@ -294,9 +302,7 @@ impl Render for HotkeyTaskEditorWindow {
             0 => {
                 let mut task_opts: Vec<DropdownOption> = builtin_hotkey_tasks()
                     .into_iter()
-                    .map(|(id, lbl, ico)| {
-                        DropdownOption::with_icon(id, lbl, ico, d.task_id == id)
-                    })
+                    .map(|(id, lbl, ico)| DropdownOption::with_icon(id, lbl, ico, d.task_id == id))
                     .collect();
                 for ct in &custom_tasks {
                     let cid = format!("custom:{}", ct.id);
@@ -324,9 +330,17 @@ impl Render for HotkeyTaskEditorWindow {
                                 cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                     cx.stop_propagation();
                                     let opts = vec![
-                                        DropdownOption::simple("default", "Use global default", cur == "default"),
+                                        DropdownOption::simple(
+                                            "default",
+                                            "Use global default",
+                                            cur == "default",
+                                        ),
                                         DropdownOption::simple("on", "Force Enabled", cur == "on"),
-                                        DropdownOption::simple("off", "Force Disabled", cur == "off"),
+                                        DropdownOption::simple(
+                                            "off",
+                                            "Force Disabled",
+                                            cur == "off",
+                                        ),
                                     ];
                                     let dr = draft_ref.clone();
                                     let set_fn = setter.clone();
@@ -335,7 +349,11 @@ impl Render for HotkeyTaskEditorWindow {
                                     DropdownPopupWindow::open(
                                         st,
                                         DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                280.0,
+                                            ),
                                             width: 280.0,
                                             max_height: 160.0,
                                             searchable: false,
@@ -380,13 +398,18 @@ impl Render for HotkeyTaskEditorWindow {
                                     DropdownPopupWindow::open(
                                         st,
                                         DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(win, ev.position, 340.0),
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                340.0,
+                                            ),
                                             width: 340.0,
                                             max_height: 300.0,
                                             searchable: true,
                                             options: task_opts.clone(),
                                             on_select: Arc::new(move |chosen| {
-                                                let (_, ico) = resolve_hotkey_task_meta(&chosen, &tasks_snap);
+                                                let (_, ico) =
+                                                    resolve_hotkey_task_meta(&chosen, &tasks_snap);
                                                 let mut g = dr.lock();
                                                 g.task_id = chosen;
                                                 g.icon = ico;
@@ -451,7 +474,8 @@ impl Render for HotkeyTaskEditorWindow {
                                 fluent_btn(t, false)
                                     .id("hke-copy-cli")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let raw_ipc = this.ipc_input.read(cx).value().trim().to_string();
+                                        let raw_ipc =
+                                            this.ipc_input.read(cx).value().trim().to_string();
                                         let id_fb = this.draft.lock().id.clone();
                                         let name = if raw_ipc.is_empty() { id_fb } else { raw_ipc };
                                         cx.write_to_clipboard(ClipboardItem::new_string(format!(
@@ -487,7 +511,11 @@ impl Render for HotkeyTaskEditorWindow {
                                     DropdownPopupWindow::open(
                                         this.state.clone(),
                                         DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                280.0,
+                                            ),
                                             width: 280.0,
                                             max_height: 280.0,
                                             searchable: false,
@@ -515,7 +543,12 @@ impl Render for HotkeyTaskEditorWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(t.text_primary).child(d.delay_ms.to_string()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .child(d.delay_ms.to_string()),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -555,7 +588,11 @@ impl Render for HotkeyTaskEditorWindow {
                                                 g.delay_ms = g.delay_ms.saturating_sub(100);
                                                 cx.notify();
                                             }))
-                                            .child(fluent_icon("arrow-down", 12.0, t.text_secondary)),
+                                            .child(fluent_icon(
+                                                "arrow-down",
+                                                12.0,
+                                                t.text_secondary,
+                                            )),
                                     ),
                             ),
                     ))
@@ -568,11 +605,7 @@ impl Render for HotkeyTaskEditorWindow {
                                 g.override_after_capture = !g.override_after_capture;
                                 cx.notify();
                             }))
-                            .child(fluent_checkbox(
-                                t,
-                                ov_on,
-                                "Override after-capture tasks",
-                            )),
+                            .child(fluent_checkbox(t, ov_on, "Override after-capture tasks")),
                     )
                     .child(editor_row(
                         t,
@@ -588,16 +621,36 @@ impl Render for HotkeyTaskEditorWindow {
                                     cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                         cx.stop_propagation();
                                         let opts = vec![
-                                            DropdownOption::simple("transcribe_translate", "Transcribe and Translate", cur == "transcribe_translate"),
-                                            DropdownOption::simple("transcribe_only", "Transcribe Only", cur == "transcribe_only"),
-                                            DropdownOption::simple("overlay", "Overlay", cur == "overlay"),
-                                            DropdownOption::simple("clipboard", "Copy to Clipboard", cur == "clipboard"),
+                                            DropdownOption::simple(
+                                                "transcribe_translate",
+                                                "Transcribe and Translate",
+                                                cur == "transcribe_translate",
+                                            ),
+                                            DropdownOption::simple(
+                                                "transcribe_only",
+                                                "Transcribe Only",
+                                                cur == "transcribe_only",
+                                            ),
+                                            DropdownOption::simple(
+                                                "overlay",
+                                                "Overlay",
+                                                cur == "overlay",
+                                            ),
+                                            DropdownOption::simple(
+                                                "clipboard",
+                                                "Copy to Clipboard",
+                                                cur == "clipboard",
+                                            ),
                                         ];
                                         let dr = this.draft.clone();
                                         DropdownPopupWindow::open(
                                             this.state.clone(),
                                             DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    280.0,
+                                                ),
                                                 width: 280.0,
                                                 max_height: 180.0,
                                                 searchable: false,
@@ -791,7 +844,11 @@ impl Render for HotkeyTaskEditorWindow {
                                         DropdownPopupWindow::open(
                                             this.state.clone(),
                                             DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    320.0,
+                                                ),
                                                 width: 320.0,
                                                 max_height: 260.0,
                                                 searchable: true,
@@ -822,7 +879,11 @@ impl Render for HotkeyTaskEditorWindow {
                                         DropdownPopupWindow::open(
                                             this.state.clone(),
                                             DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    320.0,
+                                                ),
                                                 width: 320.0,
                                                 max_height: 260.0,
                                                 searchable: true,
@@ -888,15 +949,31 @@ impl Render for HotkeyTaskEditorWindow {
                                     cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                         cx.stop_propagation();
                                         let opts = vec![
-                                            DropdownOption::simple("default", "Use global default", cur == "default"),
-                                            DropdownOption::simple("custom", "Custom sound cue", cur == "custom"),
-                                            DropdownOption::simple("none", "Silent (Mute)", cur == "none"),
+                                            DropdownOption::simple(
+                                                "default",
+                                                "Use global default",
+                                                cur == "default",
+                                            ),
+                                            DropdownOption::simple(
+                                                "custom",
+                                                "Custom sound cue",
+                                                cur == "custom",
+                                            ),
+                                            DropdownOption::simple(
+                                                "none",
+                                                "Silent (Mute)",
+                                                cur == "none",
+                                            ),
                                         ];
                                         let dr = this.draft.clone();
                                         DropdownPopupWindow::open(
                                             this.state.clone(),
                                             DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(win, ev.position, 260.0),
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    260.0,
+                                                ),
                                                 width: 260.0,
                                                 max_height: 150.0,
                                                 searchable: false,
@@ -928,34 +1005,40 @@ impl Render for HotkeyTaskEditorWindow {
                                         let cur = d.sound_id.clone();
                                         el.on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                                cx.stop_propagation();
-                                                let opts: Vec<DropdownOption> = SOUND_CUES
-                                                    .iter()
-                                                    .map(|(k, l)| {
-                                                        DropdownOption::simple(*k, *l, cur == *k)
-                                                    })
-                                                    .collect();
-                                                let dr = this.draft.clone();
-                                                DropdownPopupWindow::open(
-                                                    this.state.clone(),
-                                                    DropdownRequest {
-                                                        screen_origin: popup_anchor_below_click(
-                                                            win,
-                                                            ev.position,
-                                                            240.0,
-                                                        ),
-                                                        width: 240.0,
-                                                        max_height: 180.0,
-                                                        searchable: false,
-                                                        options: opts,
-                                                        on_select: Arc::new(move |val| {
-                                                            dr.lock().sound_id = val;
-                                                        }),
-                                                    },
-                                                    cx,
-                                                );
-                                            }),
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, win, cx| {
+                                                    cx.stop_propagation();
+                                                    let opts: Vec<DropdownOption> = SOUND_CUES
+                                                        .iter()
+                                                        .map(|(k, l)| {
+                                                            DropdownOption::simple(
+                                                                *k,
+                                                                *l,
+                                                                cur == *k,
+                                                            )
+                                                        })
+                                                        .collect();
+                                                    let dr = this.draft.clone();
+                                                    DropdownPopupWindow::open(
+                                                        this.state.clone(),
+                                                        DropdownRequest {
+                                                            screen_origin: popup_anchor_below_click(
+                                                                win,
+                                                                ev.position,
+                                                                240.0,
+                                                            ),
+                                                            width: 240.0,
+                                                            max_height: 180.0,
+                                                            searchable: false,
+                                                            options: opts,
+                                                            on_select: Arc::new(move |val| {
+                                                                dr.lock().sound_id = val;
+                                                            }),
+                                                        },
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
                                         )
                                     }),
                             )
@@ -977,7 +1060,8 @@ impl Render for HotkeyTaskEditorWindow {
         div()
             .id("hke-root")
             .track_focus(&self.focus_handle)
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
@@ -1052,13 +1136,17 @@ impl Render for HotkeyTaskEditorWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let id = this.draft.lock().id.clone();
                                 let tid = this.draft.lock().task_id.clone();
-                                let reset = HotkeyTaskEntry::default_entries().into_iter()
+                                let reset = HotkeyTaskEntry::default_entries()
+                                    .into_iter()
                                     .find(|e| e.id == id && e.task_id == tid)
-                                    .unwrap_or_else(|| HotkeyTaskEntry::new_default(&id, false, &tid, "", "mic"));
+                                    .unwrap_or_else(|| {
+                                        HotkeyTaskEntry::new_default(&id, false, &tid, "", "mic")
+                                    });
                                 let binding = reset.hotkey.clone();
                                 *this.draft.lock() = reset;
                                 this.desc_input.update(cx, |i, cx| i.set_value("", cx));
-                                this.hotkey_input.update(cx, |i, cx| i.set_value(binding, cx));
+                                this.hotkey_input
+                                    .update(cx, |i, cx| i.set_value(binding, cx));
                                 this.ipc_input.update(cx, |i, cx| i.set_value("", cx));
                                 cx.notify();
                             }))
@@ -1079,9 +1167,12 @@ impl Render for HotkeyTaskEditorWindow {
                                 fluent_btn(t, true)
                                     .id("hke-apply")
                                     .on_click(cx.listener(|this, _, win, cx| {
-                                        let desc = this.desc_input.read(cx).value().trim().to_string();
-                                        let hk = this.hotkey_input.read(cx).value().trim().to_string();
-                                        let ipc = this.ipc_input.read(cx).value().trim().to_string();
+                                        let desc =
+                                            this.desc_input.read(cx).value().trim().to_string();
+                                        let hk =
+                                            this.hotkey_input.read(cx).value().trim().to_string();
+                                        let ipc =
+                                            this.ipc_input.read(cx).value().trim().to_string();
                                         let mut final_entry = this.draft.lock().clone();
                                         final_entry.description = desc;
                                         final_entry.hotkey = hk;
@@ -1182,7 +1273,11 @@ impl Render for CustomTasksManagerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme_mode, mica, tasks) = {
             let s = self.state.lock();
-            (s.config.theme, s.config.enable_mica_backdrop, s.custom_tasks.clone())
+            (
+                s.config.theme,
+                s.config.enable_mica_backdrop,
+                s.custom_tasks.clone(),
+            )
         };
         let t = FluentTheme::from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
@@ -1200,13 +1295,9 @@ impl Render for CustomTasksManagerWindow {
 
         let mut list = div().flex().flex_col();
         if tasks.is_empty() {
-            list = list.child(
-                div()
-                    .p(px(24.0))
-                    .text_xs()
-                    .text_color(t.text_muted)
-                    .child("No custom tasks yet. Click 'New Custom Task...' to build a multi-step workflow."),
-            );
+            list = list.child(div().p(px(24.0)).text_xs().text_color(t.text_muted).child(
+                "No custom tasks yet. Click 'New Custom Task...' to build a multi-step workflow.",
+            ));
         } else {
             for (idx, tk) in tasks.iter().enumerate() {
                 let active = sel_id.as_deref() == Some(tk.id.as_str());
@@ -1278,7 +1369,11 @@ impl Render for CustomTasksManagerWindow {
                                                 .child(if tk.description.is_empty() {
                                                     format!("{} step(s)", tk.steps.len())
                                                 } else {
-                                                    format!("{} · {} step(s)", tk.description, tk.steps.len())
+                                                    format!(
+                                                        "{} · {} step(s)",
+                                                        tk.description,
+                                                        tk.steps.len()
+                                                    )
                                                 }),
                                         ),
                                 ),
@@ -1528,9 +1623,8 @@ impl CustomTaskEditorWindow {
                         cx,
                     )
                 });
-                let step_cmd_input = cx.new(|cx| {
-                    FluentTextInput::new("", "Shell command or arguments...", false, cx)
-                });
+                let step_cmd_input = cx
+                    .new(|cx| FluentTextInput::new("", "Shell command or arguments...", false, cx));
 
                 let initial_sel = if initial.steps.is_empty() {
                     None
@@ -1670,7 +1764,11 @@ impl Render for CustomTaskEditorWindow {
                             .flex_1()
                             .min_w(px(0.0))
                             .text_xs()
-                            .text_color(if active { t.text_primary } else { t.text_secondary })
+                            .text_color(if active {
+                                t.text_primary
+                            } else {
+                                t.text_secondary
+                            })
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(step.summary()),
@@ -2523,10 +2621,20 @@ impl ToolbarItemEditorWindow {
                     FluentTextInput::new(item.label.clone(), "Button label / tooltip...", false, cx)
                 });
                 let bg_input = cx.new(|cx| {
-                    FluentTextInput::new(item.bg_color_hex.clone(), "Optional hex (#22D3EE)...", false, cx)
+                    FluentTextInput::new(
+                        item.bg_color_hex.clone(),
+                        "Optional hex (#22D3EE)...",
+                        false,
+                        cx,
+                    )
                 });
                 let fg_input = cx.new(|cx| {
-                    FluentTextInput::new(item.fg_color_hex.clone(), "Optional hex (#FFFFFF)...", false, cx)
+                    FluentTextInput::new(
+                        item.fg_color_hex.clone(),
+                        "Optional hex (#FFFFFF)...",
+                        false,
+                        cx,
+                    )
                 });
 
                 ToolbarItemEditorWindow {
@@ -2550,7 +2658,10 @@ impl Render for ToolbarItemEditorWindow {
             (
                 s.config.theme,
                 s.config.enable_mica_backdrop,
-                s.overlay_toolbar.iter().find(|i| i.id == self.item_id).cloned(),
+                s.overlay_toolbar
+                    .iter()
+                    .find(|i| i.id == self.item_id)
+                    .cloned(),
                 s.custom_tasks.clone(),
             )
         };
@@ -2583,7 +2694,11 @@ impl Render for ToolbarItemEditorWindow {
                     cx.notify();
                 }))
                 .text_xs()
-                .text_color(if active { t.text_primary } else { t.text_secondary })
+                .text_color(if active {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                })
                 .child(label.to_string())
                 .when(active, |d| {
                     d.child(
@@ -2626,7 +2741,12 @@ impl Render for ToolbarItemEditorWindow {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(div().text_sm().font_weight(FontWeight::BOLD).child("Toolbar Item"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Toolbar Item"),
+                    )
                     .child(editor_row(t, "Label:", self.label_input.clone()))
                     .child(editor_row(
                         t,
@@ -2644,15 +2764,27 @@ impl Render for ToolbarItemEditorWindow {
                                     DropdownPopupWindow::open(
                                         st,
                                         DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(win, ev.position, 280.0),
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                280.0,
+                                            ),
                                             width: 280.0,
                                             max_height: 300.0,
                                             searchable: true,
                                             options: action_opts.clone(),
                                             on_select: Arc::new(move |json_act| {
-                                                if let Ok(act) = serde_json::from_str::<OverlayToolbarAction>(&json_act) {
+                                                if let Ok(act) =
+                                                    serde_json::from_str::<OverlayToolbarAction>(
+                                                        &json_act,
+                                                    )
+                                                {
                                                     let mut s = st_cb.lock();
-                                                    if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id_target) {
+                                                    if let Some(x) = s
+                                                        .overlay_toolbar
+                                                        .iter_mut()
+                                                        .find(|i| i.id == id_target)
+                                                    {
                                                         x.action = act;
                                                     }
                                                     s.save_all();
@@ -2675,7 +2807,13 @@ impl Render for ToolbarItemEditorWindow {
                                 cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                     cx.stop_propagation();
                                     let opts = (1u8..=4u8)
-                                        .map(|r| DropdownOption::simple(r.to_string(), format!("Row {r}"), r == item.row))
+                                        .map(|r| {
+                                            DropdownOption::simple(
+                                                r.to_string(),
+                                                format!("Row {r}"),
+                                                r == item.row,
+                                            )
+                                        })
                                         .collect();
                                     let st = this.state.clone();
                                     let st_cb = st.clone();
@@ -2683,7 +2821,11 @@ impl Render for ToolbarItemEditorWindow {
                                     DropdownPopupWindow::open(
                                         st,
                                         DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(win, ev.position, 150.0),
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                150.0,
+                                            ),
                                             width: 150.0,
                                             max_height: 160.0,
                                             searchable: false,
@@ -2691,7 +2833,11 @@ impl Render for ToolbarItemEditorWindow {
                                             on_select: Arc::new(move |val| {
                                                 if let Ok(r) = val.parse::<u8>() {
                                                     let mut s = st_cb.lock();
-                                                    if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id_target) {
+                                                    if let Some(x) = s
+                                                        .overlay_toolbar
+                                                        .iter_mut()
+                                                        .find(|i| i.id == id_target)
+                                                    {
                                                         x.row = r;
                                                     }
                                                     s.save_all();
@@ -2708,7 +2854,12 @@ impl Render for ToolbarItemEditorWindow {
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(div().text_sm().font_weight(FontWeight::BOLD).child("Custom Colors"))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Custom Colors"),
+                )
                 .child(editor_row(t, "Background Hex:", self.bg_input.clone()))
                 .child(editor_row(t, "Foreground Hex:", self.fg_input.clone())),
             _ => {
@@ -2719,51 +2870,72 @@ impl Render for ToolbarItemEditorWindow {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(div().text_sm().font_weight(FontWeight::BOLD).child("After-Capture Override"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .child("After-Capture Override"),
+                    )
                     .child(
                         div()
                             .id("tbe-wf-ov")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut s = this.state.lock();
-                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id1) {
+                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id1)
+                                {
                                     x.workflow.override_enabled = !x.workflow.override_enabled;
                                 }
                                 s.save_all();
                                 cx.notify();
                             }))
-                            .child(fluent_checkbox(t, item.workflow.override_enabled, "Override after-capture workflow")),
+                            .child(fluent_checkbox(
+                                t,
+                                item.workflow.override_enabled,
+                                "Override after-capture workflow",
+                            )),
                     )
                     .child(
                         div()
                             .id("tbe-wf-cp")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut s = this.state.lock();
-                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id2) {
+                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id2)
+                                {
                                     x.workflow.copy_translated = !x.workflow.copy_translated;
                                 }
                                 s.save_all();
                                 cx.notify();
                             }))
-                            .child(fluent_checkbox(t, item.workflow.copy_translated, "Copy translated result to clipboard")),
+                            .child(fluent_checkbox(
+                                t,
+                                item.workflow.copy_translated,
+                                "Copy translated result to clipboard",
+                            )),
                     )
                     .child(
                         div()
                             .id("tbe-wf-tts")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut s = this.state.lock();
-                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id3) {
+                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id3)
+                                {
                                     x.workflow.speak_tts = !x.workflow.speak_tts;
                                 }
                                 s.save_all();
                                 cx.notify();
                             }))
-                            .child(fluent_checkbox(t, item.workflow.speak_tts, "Speak translated result with TTS")),
+                            .child(fluent_checkbox(
+                                t,
+                                item.workflow.speak_tts,
+                                "Speak translated result with TTS",
+                            )),
                     )
             }
         };
 
         div()
-            .size_full().font_family(crate::fluent::interface_font(cx))
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
             .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
@@ -2814,7 +2986,9 @@ impl Render for ToolbarItemEditorWindow {
                                 let fg = this.fg_input.read(cx).value().trim().to_string();
                                 {
                                     let mut s = this.state.lock();
-                                    if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == this.item_id) {
+                                    if let Some(x) =
+                                        s.overlay_toolbar.iter_mut().find(|i| i.id == this.item_id)
+                                    {
                                         if !lbl.is_empty() {
                                             x.label = lbl;
                                         }

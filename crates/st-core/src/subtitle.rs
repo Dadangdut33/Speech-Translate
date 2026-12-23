@@ -202,10 +202,17 @@ fn render_vtt(transcript: &Transcript, opts: &ExportOptions) -> String {
         if text.trim().is_empty() {
             continue;
         }
-        let mut text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let mut text = text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         let mut position = String::new();
         if let Some(style) = &seg.style {
-            for (on, tag) in [(style.bold, "b"), (style.italic, "i"), (style.underline, "u")] {
+            for (on, tag) in [
+                (style.bold, "b"),
+                (style.italic, "i"),
+                (style.underline, "u"),
+            ] {
                 if on {
                     text = format!("<{tag}>{text}</{tag}>");
                 }
@@ -411,7 +418,11 @@ pub fn split_long_segments(segments: &[Segment], max_chars: usize) -> Vec<Segmen
         if !current.is_empty() {
             chunks.push(current);
         }
-        let total_chars: usize = chunks.iter().map(|c| c.chars().count()).sum::<usize>().max(1);
+        let total_chars: usize = chunks
+            .iter()
+            .map(|c| c.chars().count())
+            .sum::<usize>()
+            .max(1);
         let dur = seg.duration_ms();
         let mut cursor = seg.start_ms;
         for (i, chunk) in chunks.iter().enumerate() {
@@ -437,7 +448,11 @@ pub fn import_srt(raw: &str, title: impl Into<String>) -> Transcript {
     let mut t = Transcript::new(title, "auto");
     let normalized = raw.replace("\r\n", "\n");
     for block in normalized.split("\n\n") {
-        let lines: Vec<&str> = block.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let lines: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
         if lines.len() < 2 {
             continue;
         }
@@ -458,34 +473,60 @@ pub fn import_srt(raw: &str, title: impl Into<String>) -> Transcript {
 
 /// Parse a `.vtt` file into a `Transcript` for the Subtitle Editor.
 pub fn import_vtt(raw: &str, title: impl Into<String>) -> Transcript {
-    let stripped = raw.trim_start_matches('\u{feff}').trim_start_matches("WEBVTT");
+    let stripped = raw
+        .trim_start_matches('\u{feff}')
+        .trim_start_matches("WEBVTT");
     let mut tr = import_srt(stripped, title);
-    let normalized = stripped.replace("\r\n","\n");
+    let normalized = stripped.replace("\r\n", "\n");
     let timings = normalized.split("\n\n").filter_map(|block| {
-        block.lines().take(2).find(|line| parse_ts_range(line).is_some())
+        block
+            .lines()
+            .take(2)
+            .find(|line| parse_ts_range(line).is_some())
     });
-    for (seg,timing) in tr.segments.iter_mut().zip(timings) {
+    for (seg, timing) in tr.segments.iter_mut().zip(timings) {
         let mut style = crate::transcript::CueStyle::default();
         let mut styled = false;
         for setting in timing.split_whitespace() {
             if let Some(align) = setting.strip_prefix("align:") {
-                let row = if timing.contains("line:5%,start") {6}
-                    else if timing.contains("line:50%,center") {3} else {0};
-                style.alignment = row + match align { "left" | "start" => 1, "right" | "end" => 3, _ => 2 };
+                let row = if timing.contains("line:5%,start") {
+                    6
+                } else if timing.contains("line:50%,center") {
+                    3
+                } else {
+                    0
+                };
+                style.alignment = row
+                    + match align {
+                        "left" | "start" => 1,
+                        "right" | "end" => 3,
+                        _ => 2,
+                    };
                 styled = true;
             }
         }
         for _ in 0..3 {
-            for (tag,flag) in [("b",&mut style.bold),("i",&mut style.italic),("u",&mut style.underline)] {
-                if let Some(inner) = seg.text.strip_prefix(&format!("<{tag}>"))
-                    .and_then(|v| v.strip_suffix(&format!("</{tag}>"))) {
+            for (tag, flag) in [
+                ("b", &mut style.bold),
+                ("i", &mut style.italic),
+                ("u", &mut style.underline),
+            ] {
+                if let Some(inner) = seg
+                    .text
+                    .strip_prefix(&format!("<{tag}>"))
+                    .and_then(|v| v.strip_suffix(&format!("</{tag}>")))
+                {
                     seg.text = inner.to_owned();
                     *flag = true;
                     styled = true;
                 }
             }
         }
-        seg.text = seg.text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+        seg.text = seg
+            .text
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
         seg.style = styled.then_some(style);
     }
     tr
@@ -575,15 +616,17 @@ mod tests {
         let vtt = export_transcript(&restored, ExportFormat::Vtt, &opts).unwrap();
         assert!(vtt.contains("line:5%,start align:right"));
         assert!(vtt.contains("<b>"));
-        let imported = import_vtt(&vtt,"Demo");
+        let imported = import_vtt(&vtt, "Demo");
         let style = imported.segments[0].style.as_ref().unwrap();
         assert!(style.bold);
-        assert_eq!(style.alignment,9);
+        assert_eq!(style.alignment, 9);
         assert_eq!(imported.segments[0].text, restored.segments[0].text);
         let ass = export_transcript(&restored, ExportFormat::Ass, &opts).unwrap();
         assert_eq!(
-            ass.matches(r"{\fnSegoe UI\fs48\an9\1c&H3290FE&\3c&H332211&\4c&HAA00FF&\b1\i0\u0\bord3\shad1}")
-                .count(),
+            ass.matches(
+                r"{\fnSegoe UI\fs48\an9\1c&H3290FE&\3c&H332211&\4c&HAA00FF&\b1\i0\u0\bord3\shad1}"
+            )
+            .count(),
             2
         );
         assert!(

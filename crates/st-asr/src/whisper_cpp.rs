@@ -365,7 +365,13 @@ pub async fn warm_whisper_server(
     }
     #[cfg(feature = "whisper-cpp")]
     {
-        let _ = (model_path, runtime_dir, runtime_mode, prefer_gpu, cpu_threads);
+        let _ = (
+            model_path,
+            runtime_dir,
+            runtime_mode,
+            prefer_gpu,
+            cpu_threads,
+        );
         Ok("embedded".into())
     }
 }
@@ -411,11 +417,9 @@ pub async fn transcribe_whisper_cpp(
     tokio::task::spawn_blocking(move || {
         let mut ctx_params = WhisperContextParameters::default();
         ctx_params.use_gpu(!matches!(req.params.device, st_core::ComputeDevice::Cpu));
-        let ctx = WhisperContext::new_with_params(
-            model_path.to_string_lossy().as_ref(),
-            ctx_params,
-        )
-        .map_err(|e| AsrError::Inference(format!("whisper.cpp load error: {e}")))?;
+        let ctx =
+            WhisperContext::new_with_params(model_path.to_string_lossy().as_ref(), ctx_params)
+                .map_err(|e| AsrError::Inference(format!("whisper.cpp load error: {e}")))?;
 
         let mut state = ctx
             .create_state()
@@ -556,14 +560,8 @@ pub async fn transcribe_whisper_cpp(
                             if text.is_empty() {
                                 continue;
                             }
-                            let start_s = item
-                                .get("start")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0);
-                            let end_s = item
-                                .get("end")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(start_s);
+                            let start_s = item.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let end_s = item.get("end").and_then(|v| v.as_f64()).unwrap_or(start_s);
                             let from_ms = (start_s.max(0.0) * 1000.0).round() as u64;
                             let to_ms = (end_s.max(start_s) * 1000.0).round() as u64;
                             segments.push(Segment::new(
@@ -602,7 +600,9 @@ pub async fn transcribe_whisper_cpp(
                     });
                 }
                 Err(e) => {
-                    tracing::warn!("whisper-server failed ({e}); stopping and falling back to whisper-cli");
+                    tracing::warn!(
+                        "whisper-server failed ({e}); stopping and falling back to whisper-cli"
+                    );
                     warm_server::stop();
                 }
             }
