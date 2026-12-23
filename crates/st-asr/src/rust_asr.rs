@@ -16,6 +16,25 @@ fn fail(message: impl Into<String>) -> AsrError {
     AsrError::Inference(message.into())
 }
 
+// qwen-asr-cli v0.10.4 normalizes English names, not ISO codes.
+// Trit accepts ISO codes, including when running Qwen3-ASR weights.
+fn language_argument(engine: RustEngine, source: &str) -> Option<String> {
+    let code = source.trim();
+    if code.is_empty() || code.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    if engine == RustEngine::Qwen {
+        let base = code.split(['-', '_']).next().unwrap_or(code);
+        if let Some(entry) = st_core::builtin_languages()
+            .into_iter()
+            .find(|entry| entry.code.eq_ignore_ascii_case(base))
+        {
+            return Some(entry.name);
+        }
+    }
+    Some(code.to_owned())
+}
+
 fn trit_device(device: &ComputeDevice) -> (&'static str, Device) {
     // The text CLI reports no per-operation backend. A GPU request may still
     // use CPU kernels, particularly on short clips.
@@ -69,8 +88,6 @@ pub async fn recognize(
             "Qwen ASR CLI requires CPU. Select a Qwen3-ASR model in Trit for GPU support.",
         ));
     }
-    let lang = req.source_language.trim();
-    let lang = if lang.is_empty() { "auto" } else { lang };
     match engine {
         RustEngine::Qwen => {
             command
@@ -90,8 +107,8 @@ pub async fn recognize(
                 .env_remove("TRIT_DEVICE");
         }
     }
-    if lang != "auto" {
-        command.args(["--language", lang]);
+    if let Some(lang) = language_argument(engine, &req.source_language) {
+        command.arg("--language").arg(lang);
     }
     let output = tokio::time::timeout(std::time::Duration::from_secs(600), command.output())
         .await
@@ -193,6 +210,23 @@ mod tests {
         }
         assert!(!result.segments[0].text.is_empty());
     }
+    #[test]
+    fn language_flags_follow_the_selected_cli() {
+        assert_eq!(
+            language_argument(RustEngine::Qwen, "en-US").as_deref(),
+            Some("English")
+        );
+        assert_eq!(
+            language_argument(RustEngine::Qwen, "yue").as_deref(),
+            Some("Cantonese")
+        );
+        assert_eq!(
+            language_argument(RustEngine::Trit, "en").as_deref(),
+            Some("en")
+        );
+        assert_eq!(language_argument(RustEngine::Qwen, "auto"), None);
+    }
+
     #[test]
     fn trit_modes_and_segment_offsets() {
         for (device, mode, expected) in [
