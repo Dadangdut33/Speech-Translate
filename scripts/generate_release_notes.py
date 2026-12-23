@@ -178,6 +178,7 @@ def generate(
             "### Install from source with Cargo",
             "",
             "Requires stable Rust, platform build dependencies, and FFmpeg and ffprobe on PATH for media features.",
+            f"For Kyutai STT, [build the workers separately]({base}/blob/{tag}/runtimes/README.md#building-kyutai-from-source) or use a packaged download.",
             "",
             "```sh",
             f"cargo install --locked --git {base}.git --tag {tag} st-app st-cli st-worker",

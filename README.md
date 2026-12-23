@@ -16,6 +16,7 @@
 - **100% Transparent Model Hub & Named Profiles**: Inspect, modify, download (resumable + SHA-256 verified), delete, or add custom local/HuggingFace/Cloud models (`user_models.json`), and switch named presets (`profiles.json`) in one click or via IPC.
 - **Multi-Model Local & Cloud ASR (Beyond Whisper)**:
   - **Local `whisper.cpp` (GGML)**: Tiny → Large-v3-Turbo, Distil-Large-v3, Q4/Q5/Q8 quantized models (CPU / Vulkan / CUDA / Metal) (`#43`, `#97`).
+  - **[Kyutai STT](runtimes/README.md#kyutai-stt)** ships with CPU support in desktop packages. Download an English or English/French model separately. Enable NVIDIA CUDA on Windows or Linux x64, or select Metal on Apple Silicon.
   - **[Trit](runtimes/README.md)** includes Qwen3-ASR in **Settings → STT / ASR**. Install an upstream binary or import a trusted runtime. Download weights or add a custom model on the corresponding tab.
   - **Local ONNX (`ort`)**: NVIDIA Parakeet TDT, Canary, Moonshine, FunASR SenseVoice, Streaming Zipformer, Silero VAD, Wav2Vec2/CTC Forced Alignment (`#38`, `#86`), Pyannote/WeSpeaker Diarization (`#72`, `#94`), Offline NLLB/Opus-MT NMT, Kokoro-82M & Piper TTS (`#65`).
   - **Cloud & Remote**: Groq, OpenAI, Deepgram, AssemblyAI, and **Custom OpenAI-Compatible URLs** (Google Colab / self-hosted WhisperX, `#79`).
@@ -124,6 +125,8 @@ cargo run -p st-cli -- clear-subtitles
 cargo run -p st-cli -- profile list
 cargo run -p st-cli -- model list
 ```
+
+For source builds, [build the Kyutai workers](runtimes/README.md#building-kyutai-from-source) next to the app to enable the Kyutai tab. The main Cargo workspace excludes these native dependencies.
 
 ### Local whisper.cpp setup
 
