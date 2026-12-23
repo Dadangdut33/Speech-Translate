@@ -3159,6 +3159,7 @@ async fn process_live_partial(
         text_proc_cfg,
         rt_dir,
         rt_mode,
+        idle_timeout,
     ) = {
         let mut s = state.lock();
         if cancel.is_cancelled() || !s.is_recording || s.is_paused || !s.config.true_live_streaming
@@ -3221,6 +3222,7 @@ async fn process_live_partial(
             s.config.text_processing.clone(),
             s.paths.runtimes_dir.clone(),
             s.config.runtime_resolution_mode,
+            s.config.performance.asr_idle_timeout(),
         )
     };
 
@@ -3232,6 +3234,7 @@ async fn process_live_partial(
         params: asr_profile.params,
         runtime_dir: Some(rt_dir),
         runtime_mode: rt_mode,
+        idle_timeout,
     };
 
     if let Ok(out) = transcribe_with_spec(
@@ -3310,6 +3313,7 @@ async fn process_live_segment(
         text_proc_cfg,
         rt_dir,
         rt_mode,
+        idle_timeout,
     ) = {
         let mut s = state.lock();
         if cancel.is_cancelled() {
@@ -3392,6 +3396,7 @@ async fn process_live_segment(
             s.config.text_processing.clone(),
             s.paths.runtimes_dir.clone(),
             s.config.runtime_resolution_mode,
+            s.config.performance.asr_idle_timeout(),
         )
     };
 
@@ -3415,6 +3420,7 @@ async fn process_live_segment(
         params: asr_profile.params.clone(),
         runtime_dir: Some(rt_dir),
         runtime_mode: rt_mode,
+        idle_timeout,
     };
 
     match transcribe_with_spec(

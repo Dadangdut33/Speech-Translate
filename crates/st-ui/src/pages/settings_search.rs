@@ -476,7 +476,7 @@ const ITEMS: &[Item] = &[
         SpeechAsr,
         "runtime",
         "Speech runtime",
-        "Install, build or import the executable for Whisper, Trit or Qwen.",
+        "Set up Whisper, Trit or Qwen, or install NVIDIA CUDA for Kyutai.",
     ),
     Item(
         SpeechAsr,

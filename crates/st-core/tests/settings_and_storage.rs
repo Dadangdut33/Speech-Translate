@@ -253,3 +253,30 @@ fn speech_profiles_match_available_tabs() {
         assert_eq!(profiles[0].model_id, tab.default_model());
     }
 }
+
+#[test]
+fn kyutai_profile_starts_on_cpu_and_respects_asr_unloading() {
+    let profiles = st_core::ProfileStore::default();
+    let tab = st_core::AsrBackendTab::Kyutai;
+    let profile = profiles
+        .asr_profiles
+        .iter()
+        .find(|p| p.backend == tab)
+        .unwrap();
+    assert_eq!(profile.model_id, tab.default_model());
+    assert_eq!(profile.params.device, st_core::ComputeDevice::Cpu);
+
+    let mut policy = st_core::PerformancePolicy {
+        idle_timeout_mins: 3,
+        ..Default::default()
+    };
+    assert_eq!(
+        policy.asr_idle_timeout(),
+        Some(std::time::Duration::from_secs(180))
+    );
+    policy.auto_unload_asr = false;
+    assert_eq!(policy.asr_idle_timeout(), None);
+    policy.auto_unload_asr = true;
+    policy.idle_timeout_mins = 0;
+    assert_eq!(policy.asr_idle_timeout(), None);
+}

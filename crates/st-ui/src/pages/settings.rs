@@ -414,7 +414,7 @@ fn render_speech_asr(
                     || spec.kind == ModelKind::Alignment
                     || spec.kind == ModelKind::Diarization
             }
-            AsrBackendTab::Qwen | AsrBackendTab::Trit => {
+            AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai => {
                 matches!(spec.runtime, st_core::ModelRuntime::RustAsr(engine)
                     if tab.engine().is_some_and(|e| e.family() == engine.family())
                         && (engine != st_core::RustEngine::Qwen
@@ -474,7 +474,9 @@ fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
-    let is_auto = tab == AsrBackendTab::Trit && selected_prof.params.device == ComputeDevice::Auto;
+    let auto_supported = matches!(tab, AsrBackendTab::Trit | AsrBackendTab::Kyutai);
+    let gpu_available = tab != AsrBackendTab::Kyutai || app.state.lock().kyutai.gpu_ready;
+    let is_auto = auto_supported && selected_prof.params.device == ComputeDevice::Auto;
     let is_gpu = !is_auto && selected_prof.params.device != ComputeDevice::Cpu;
 
     let asr_prof_opts: Vec<DropdownOption> = tab_profiles
@@ -856,7 +858,7 @@ fn render_speech_asr(
     } else {
         let rt = match tab {
             AsrBackendTab::WhisperCpp => ModelRuntime::WhisperCpp,
-            AsrBackendTab::Qwen | AsrBackendTab::Trit => {
+            AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai => {
                 st_core::ModelRuntime::RustAsr(tab.engine().unwrap_or(st_core::RustEngine::Qwen))
             }
             AsrBackendTab::OnnxLocal => ModelRuntime::OnnxParakeet,
@@ -1028,6 +1030,10 @@ fn render_speech_asr(
                     "Qwen3-ASR",
                     "Supports language identification and speech recognition for 30 languages and 22 Chinese dialects.",
                 ),
+                AsrBackendTab::Kyutai => (
+                    "Kyutai STT",
+                    "Choose 1B for English and French or 2.6B for English. The model recognizes the spoken language automatically.",
+                ),
                 AsrBackendTab::Trit => (
                     "Trit",
                     "Offline speech-to-text and text-to-speech engine written in Rust.",
@@ -1088,6 +1094,8 @@ fn render_speech_asr(
             let model_ready = models.iter().any(|m| m.spec.id == selected_prof.model_id && m.state.is_ready());
             let rt_sub: SharedString = if rt_ready {
                 "Runtime verified".into()
+            } else if tab == AsrBackendTab::Kyutai {
+                "Bundled worker missing".into()
             } else if tab.engine().is_some_and(|engine| !st_models::RuntimePackId::Speech(engine).has_official_prebuilt()) {
                 "Build or import below".into()
             } else {
@@ -1152,14 +1160,14 @@ fn render_speech_asr(
         .when(!matches!(tab, AsrBackendTab::CloudOpenAi | AsrBackendTab::Qwen), |d| {
             let mut choices = vec![("asr-dev-cpu", "CPU", ComputeDevice::Cpu, !is_gpu && !is_auto),
                                 ("asr-dev-gpu", "GPU", ComputeDevice::Gpu, is_gpu)];
-            if tab == AsrBackendTab::Trit {
+            if auto_supported {
                 choices.push(("asr-dev-auto", "Auto", ComputeDevice::Auto, is_auto));
             }
             d.child(group_box(t).flex().flex_col().gap_2()
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Compute Device").locate(app,t,"compute-device"))
                 .child(div().flex().gap_1().children(choices.into_iter().map(|(id,label,device,active)| {
-                    fluent_btn(t,active).id(id).flex_1().justify_center().child(label)
-                        .on_click(cx.listener(move |this,_,_,cx| {
+                    let guard = ActionGuard::check(device != ComputeDevice::Gpu || gpu_available, label, "Set up GPU support above or use CPU.");
+                    guarded_btn(t, id, active, guard, cx.listener(move |this,_,_,cx| {
                             {
                                 let mut s = this.state.lock();
                                 let sel = s.settings_selected_asr_profile_id.clone();
@@ -1169,8 +1177,11 @@ fn render_speech_asr(
                                 s.save_all();
                             }
                             cx.notify();
-                        }))
+                        })).debug_selector(move || id.into()).flex_1().justify_center().child(label)
                 })))
+                .when(tab == AsrBackendTab::Kyutai, |d| d.child(div().text_xs().text_color(t.text_secondary).child(
+                    "Auto uses the GPU when available and retries on CPU if GPU inference fails."
+                )))
                 .when(tab == AsrBackendTab::Trit, |d| d.child(div().text_xs().text_color(t.text_secondary).child(
                     "Auto lets Trit choose by model and hardware. GPU requires a compatible adapter. Some operations and short clips can still run on CPU."
                 ))))

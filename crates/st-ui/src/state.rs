@@ -540,6 +540,7 @@ pub struct AppState {
     pub catalog_loading: std::collections::BTreeSet<String>,
     pub lang_cache: LanguageCache,
     pub language_refresh: bool,
+    pub kyutai: st_models::kyutai::Availability,
     pub rust_runtimes: std::collections::HashMap<st_core::RustEngine, PathBuf>,
     pub runtime_packs: Vec<RuntimePackInfo>,
     pub runtime_versions: BTreeMap<String, String>,
@@ -749,6 +750,7 @@ impl AppState {
         let profiles = ProfileStore::load_or_create(&paths.profiles_file());
         let registry = ModelRegistry::load(paths.user_models_file(), paths.models_dir.clone());
         let lang_cache = LanguageCache::load_or_default(&paths.cache_dir.join("languages.json"));
+        let kyutai = st_models::kyutai::Availability::inspect(&paths.runtimes_dir);
         let rust_runtimes =
             Self::find_rust_runtimes(&paths.runtimes_dir, config.runtime_resolution_mode);
         let runtime_packs = inspect_runtime_packs_full(
@@ -837,6 +839,7 @@ impl AppState {
             catalog_loading: Default::default(),
             lang_cache,
             language_refresh: false,
+            kyutai,
             rust_runtimes,
             runtime_packs,
             runtime_versions: BTreeMap::new(),
@@ -1190,6 +1193,7 @@ impl AppState {
 
     pub fn cpu_only_pack(&self, engine: st_core::RustEngine) -> bool {
         engine == st_core::RustEngine::Qwen
+            || (engine == st_core::RustEngine::Kyutai && !self.kyutai.gpu_ready)
     }
 
     /// Returns only ASR profiles that are actually usable in the main ComboBox:
@@ -2215,6 +2219,7 @@ impl AppState {
     }
 
     pub fn refresh_runtime_packs(&mut self) {
+        self.kyutai = st_models::kyutai::Availability::inspect(&self.paths.runtimes_dir);
         self.rust_runtimes = Self::find_rust_runtimes(
             &self.paths.runtimes_dir,
             self.config.runtime_resolution_mode,
@@ -2388,6 +2393,9 @@ impl AppState {
             .map(|spec| &spec.runtime)
             && self.cpu_only_pack(*engine)
         {
+            if *engine == st_core::RustEngine::Kyutai {
+                return Some("Kyutai GPU support is unavailable. Choose CPU or set up the GPU in Settings → STT / ASR → Kyutai.".into());
+            }
             return Some("This speech runtime uses CPU. Choose CPU or import a GPU build in Settings → STT / ASR.".into());
         }
         let ready = self.ready_asr_profiles();
@@ -2415,6 +2423,11 @@ impl AppState {
         if let st_core::ModelRuntime::RustAsr(engine) = model.spec.runtime
             && !self.rust_runtimes.contains_key(&engine)
         {
+            if engine == st_core::RustEngine::Kyutai {
+                return Some(
+                    "The bundled Kyutai worker is missing. Reinstall Speech Translate.".into(),
+                );
+            }
             return Some(format!(
                 "Install {} under Settings → STT / ASR.",
                 engine.label()

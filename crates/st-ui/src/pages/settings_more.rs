@@ -352,7 +352,7 @@ pub fn render_key_overrides_settings(
             .into_iter()
             .filter(|m| match tab {
                 AsrBackendTab::WhisperCpp => m.spec.runtime == st_core::ModelRuntime::WhisperCpp,
-                AsrBackendTab::Qwen | AsrBackendTab::Trit => {
+                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai => {
                     matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(engine)
                         if tab.engine().is_some_and(|e| e.family() == engine.family()))
                 }
@@ -387,9 +387,11 @@ pub fn render_key_overrides_settings(
         } else {
             let rt = match tab {
                 AsrBackendTab::WhisperCpp => st_core::ModelRuntime::WhisperCpp,
-                AsrBackendTab::Qwen | AsrBackendTab::Trit => st_core::ModelRuntime::RustAsr(
-                    tab.engine().unwrap_or(st_core::RustEngine::Qwen),
-                ),
+                AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai => {
+                    st_core::ModelRuntime::RustAsr(
+                        tab.engine().unwrap_or(st_core::RustEngine::Qwen),
+                    )
+                }
                 AsrBackendTab::OnnxLocal => st_core::ModelRuntime::OnnxParakeet,
                 AsrBackendTab::CloudOpenAi => st_core::ModelRuntime::CloudOpenAi,
             };

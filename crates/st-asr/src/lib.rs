@@ -1,6 +1,7 @@
 pub mod batch;
 pub mod cloud;
 pub mod diarization;
+mod kyutai;
 pub mod onnx;
 mod rust_asr;
 pub mod whisper_cpp;
@@ -8,6 +9,7 @@ pub mod whisper_cpp;
 pub use batch::{
     BatchFileResult, BatchProgress, config_with_translator_profile, process_media_file,
 };
+pub use kyutai::{kyutai_is_idle, unload_idle_kyutai};
 pub use whisper_cpp::{stop_whisper_server, warm_whisper_server};
 
 pub const WHISPER_CPP_ENABLED: bool = cfg!(feature = "whisper-cpp");
@@ -44,6 +46,7 @@ pub struct AsrRequest {
     /// Optional app-managed runtimes directory for external `whisper-cli` / `onnxruntime` execution.
     pub runtime_dir: Option<std::path::PathBuf>,
     pub runtime_mode: st_core::RuntimeResolutionMode,
+    pub idle_timeout: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone)]

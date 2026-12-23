@@ -62,26 +62,30 @@ pub enum ModelRuntime {
 pub enum RustEngine {
     Qwen,
     Trit,
+    Kyutai,
 }
 
 impl RustEngine {
-    pub const ALL: [Self; 2] = [Self::Qwen, Self::Trit];
+    pub const ALL: [Self; 3] = [Self::Qwen, Self::Trit, Self::Kyutai];
     pub fn family(self) -> &'static str {
         match self {
             Self::Qwen => "qwen",
             Self::Trit => "trit",
+            Self::Kyutai => "kyutai",
         }
     }
     pub fn binary(self) -> &'static str {
         match self {
             Self::Qwen => "qwen-asr",
             Self::Trit => "trit",
+            Self::Kyutai => "st-kyutai",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::Qwen => "Qwen ASR CLI",
             Self::Trit => "Trit",
+            Self::Kyutai => "Kyutai STT",
         }
     }
 }

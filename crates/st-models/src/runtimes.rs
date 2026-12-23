@@ -85,6 +85,7 @@ impl RuntimePackId {
             Self::OnnxGpu => "onnx/gpu",
             Self::Speech(RustEngine::Qwen) => "rust-asr/qwen-asr",
             Self::Speech(RustEngine::Trit) => "rust-asr/trit",
+            Self::Speech(RustEngine::Kyutai) => "rust-asr/st-kyutai",
         }
     }
 
@@ -110,7 +111,7 @@ impl RuntimePackId {
             Self::PocketTts => "CPU",
             Self::OnnxCpu => "CPU",
             Self::OnnxGpu => "GPU",
-            Self::Speech(RustEngine::Trit) => "CPU / GPU",
+            Self::Speech(RustEngine::Trit | RustEngine::Kyutai) => "CPU / GPU",
             Self::Speech(_) => "CPU",
         }
     }
@@ -133,6 +134,7 @@ impl RuntimePackId {
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
         match (self, os, arch) {
+            (Self::Speech(RustEngine::Kyutai), _, _) => false,
             (Self::Speech(RustEngine::Trit), "linux", "aarch64") => true,
             (Self::Speech(RustEngine::Qwen), "windows", _) => false,
             (Self::Speech(_), "windows" | "linux", "x86_64")
@@ -159,6 +161,7 @@ impl RuntimePackId {
             Self::PocketTts => "kyutai-labs/pocket-tts",
             Self::OnnxCpu | Self::OnnxGpu => "microsoft/onnxruntime",
             Self::Speech(RustEngine::Trit) => "Hi9841/trit",
+            Self::Speech(RustEngine::Kyutai) => "kyutai-labs/delayed-streams-modeling",
             Self::Speech(RustEngine::Qwen) => "huanglizhuo/QwenASR",
         }
     }
@@ -175,12 +178,16 @@ impl RuntimePackId {
             Self::PocketTts => "https://github.com/kyutai-labs/pocket-tts/releases",
             Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
             Self::Speech(RustEngine::Trit) => "https://github.com/Hi9841/trit/releases",
+            Self::Speech(RustEngine::Kyutai) => {
+                "https://github.com/kyutai-labs/delayed-streams-modeling"
+            }
             Self::Speech(RustEngine::Qwen) => "https://github.com/huanglizhuo/QwenASR/releases",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::Speech(RustEngine::Kyutai) => "Bundled Kyutai speech recognizer.",
             Self::Speech(RustEngine::Trit) => {
                 "Speech recognition with optional GPU acceleration on supported models."
             }
@@ -881,6 +888,7 @@ pub fn select_release_asset_for_platform(
                 .iter()
                 .find(|a| a.name.starts_with("pocket-tts-") && a.name.ends_with(&target))
         }
+        (RuntimePackId::Speech(RustEngine::Kyutai), _, _) => return None,
         (RuntimePackId::Speech(RustEngine::Trit), _, _) => {
             let ext = if os == "windows" { "zip" } else { "tar.gz" };
             let suffix = format!("-{arch}-{os}.{ext}");
@@ -1184,6 +1192,9 @@ pub fn install_speech_binary(
     origin: &str,
 ) -> Result<RuntimeMarker, String> {
     use std::fs;
+    if engine == RustEngine::Kyutai {
+        return Err("Kyutai ships with Speech Translate and cannot be imported.".into());
+    }
     let id = RuntimePackId::Speech(engine);
     let name = crate::rust_asr::binary_name(engine);
     if source.file_name() != Some(std::ffi::OsStr::new(&name))
@@ -1981,7 +1992,8 @@ mod tests {
     #[test]
     fn speech_pack_lifecycle_and_platform_selection() {
         let root = temp_rt_dir();
-        for engine in RustEngine::ALL {
+        assert!(!RuntimePackId::all().contains(&RuntimePackId::Speech(RustEngine::Kyutai)));
+        for engine in [RustEngine::Trit, RustEngine::Qwen] {
             let id = RuntimePackId::Speech(engine);
             assert_eq!(RuntimePackId::from_str_id(id.as_str()), Some(id));
             let name = crate::rust_asr::binary_name(engine);

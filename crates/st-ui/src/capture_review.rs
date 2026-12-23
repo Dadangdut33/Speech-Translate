@@ -38,7 +38,7 @@ fn planned_runtime(
     resolution: st_core::RuntimeResolutionMode,
 ) -> String {
     match p.backend {
-        AsrBackendTab::Qwen | AsrBackendTab::Trit => {
+        AsrBackendTab::Qwen | AsrBackendTab::Trit | AsrBackendTab::Kyutai => {
             let Some(engine) = rust else {
                 return "Choose a speech model in Settings".into();
             };

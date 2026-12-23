@@ -329,6 +329,9 @@ pub fn render_runtime_packs_section(
     show_dir_card: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
+    if backend_filter == Some("kyutai") {
+        return kyutai_card(app, t, cx);
+    }
     let (packs, installs, rt_dir, logs, console_open, auto_scroll, system_only) = {
         let s = app.state.lock();
         let filtered: Vec<_> = s
@@ -1659,5 +1662,161 @@ fn spawn_runtime_install(
                 s.notify_ui();
             }
         }
+    });
+}
+
+fn kyutai_card(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    use st_models::kyutai::{CUDA_PLATFORM, DOWNLOAD_BYTES, INSTALL_ID, METAL_PLATFORM};
+    let (cpu, availability, progress) = {
+        let s = app.state.lock();
+        (
+            s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
+            s.kyutai,
+            s.runtime_installs.get(INSTALL_ID).cloned(),
+        )
+    };
+    let message = if !cpu {
+        "The Kyutai worker is missing. Reinstall Speech Translate or build the worker from source."
+            .to_owned()
+    } else if METAL_PLATFORM {
+        "CPU and Apple Metal are bundled. Choose a device below.".to_owned()
+    } else if availability.gpu_ready {
+        "CPU is bundled and NVIDIA CUDA is installed.".to_owned()
+    } else if availability.cuda_worker {
+        format!(
+            "CPU is bundled. CUDA requires an NVIDIA GPU with compute capability 8.0 or newer. Download size is {} MB.",
+            DOWNLOAD_BYTES.div_ceil(1_000_000)
+        )
+    } else {
+        "This build includes CPU support only.".to_owned()
+    };
+    let installing = progress.is_some();
+    let action = div().when(CUDA_PLATFORM && !availability.gpu_ready, |d| {
+        d.child(
+            guarded_btn(
+                t,
+                "kyutai-install",
+                !installing,
+                ActionGuard::check(
+                    installing || (cpu && availability.cuda_worker),
+                    "Manage NVIDIA libraries for Kyutai",
+                    "The bundled Kyutai worker is missing.",
+                ),
+                cx.listener(move |this, _, _, cx| {
+                    if installing {
+                        if let Some(token) = this.state.lock().runtime_cancels.get(INSTALL_ID) {
+                            token.cancel();
+                        }
+                    } else {
+                        install_kyutai_cuda(this.state.clone());
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(if installing {
+                "Cancel"
+            } else {
+                "Install CUDA and use GPU"
+            }),
+        )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            setting_card(t, "download", "Kyutai runtime", message, action)
+                .id("kyutai-runtime")
+                .debug_selector(|| "kyutai-runtime".into()),
+        )
+        .when_some(progress, |d, p| {
+            let fraction = p.fraction();
+            d.child(fluent_download_progress_card(
+                t,
+                p.filename,
+                format!("{:.0}%", fraction * 100.),
+                format!(
+                    "{} / {}",
+                    fmt_size_mb(p.downloaded_bytes),
+                    fmt_size_mb(DOWNLOAD_BYTES)
+                ),
+                fraction,
+                false,
+            ))
+        })
+}
+
+fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
+    use st_models::kyutai::{self, INSTALL_ID};
+    let token = CancellationToken::new();
+    let (rt, root, proxy, profile) = {
+        let mut s = state.lock();
+        if s.runtime_installs.contains_key(INSTALL_ID) {
+            return;
+        }
+        s.runtime_cancels.insert(INSTALL_ID.into(), token.clone());
+        s.runtime_installs.insert(
+            INSTALL_ID.into(),
+            st_models::RuntimeInstallProgress {
+                pack_id: INSTALL_ID.into(),
+                filename: "Checking the NVIDIA GPU".into(),
+                downloaded_bytes: 0,
+                total_bytes: Some(kyutai::DOWNLOAD_BYTES),
+                elapsed_secs: 0,
+                speed_bps: 0,
+                eta_secs: None,
+            },
+        );
+        (
+            s.tokio_rt.clone(),
+            s.paths.runtimes_dir.clone(),
+            s.config
+                .proxy
+                .first_proxy_url(&s.config.proxy.asr_downloads),
+            s.settings_selected_asr_profile_id.clone(),
+        )
+    };
+    rt.spawn(async move {
+        let result = kyutai::install(&root, proxy, &token, |progress| {
+            let mut s = state.lock();
+            s.runtime_installs.insert(INSTALL_ID.into(), progress);
+            s.notify_ui();
+        })
+        .await;
+        let availability = kyutai::Availability::inspect(&root);
+        let mut s = state.lock();
+        s.runtime_cancels.remove(INSTALL_ID);
+        s.runtime_installs.remove(INSTALL_ID);
+        match result {
+            Ok(()) if s.paths.runtimes_dir == root && availability.gpu_ready => {
+                s.kyutai = availability;
+                if let Some(p) = s
+                    .profiles
+                    .asr_profiles
+                    .iter_mut()
+                    .find(|p| p.id == profile && p.backend == st_core::AsrBackendTab::Kyutai)
+                {
+                    p.params.device = st_core::ComputeDevice::Gpu;
+                    s.save_all();
+                }
+                s.set_notice(InfoSeverity::Success, "Kyutai CUDA is ready.");
+            }
+            Ok(()) => s.set_notice(
+                InfoSeverity::Warning,
+                "Check the current runtime folder for Kyutai CUDA.",
+            ),
+            Err(_) if token.is_cancelled() => {
+                s.set_notice(InfoSeverity::Info, "CUDA installation cancelled.")
+            }
+            Err(err) => s.set_notice(
+                InfoSeverity::Error,
+                format!("Could not install Kyutai CUDA. {err}"),
+            ),
+        }
+        s.notify_ui();
     });
 }

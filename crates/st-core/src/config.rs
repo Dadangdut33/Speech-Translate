@@ -676,6 +676,13 @@ fn default_idle_mins() -> u32 {
     10
 }
 
+impl PerformancePolicy {
+    pub fn asr_idle_timeout(&self) -> Option<std::time::Duration> {
+        (self.auto_unload_idle && self.auto_unload_asr && self.idle_timeout_mins > 0)
+            .then(|| std::time::Duration::from_secs(u64::from(self.idle_timeout_mins) * 60))
+    }
+}
+
 impl Default for PerformancePolicy {
     fn default() -> Self {
         Self {

@@ -26,6 +26,7 @@ pub enum AsrBackendTab {
     OnnxLocal,
     Qwen,
     Trit,
+    Kyutai,
     CloudOpenAi,
 }
 
@@ -34,18 +35,19 @@ impl AsrBackendTab {
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
-    pub const SPEECH_ENGINES: [Self; 2] = [Self::Trit, Self::Qwen];
+    pub const SPEECH_ENGINES: [Self; 3] = [Self::Trit, Self::Kyutai, Self::Qwen];
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     )))]
-    pub const SPEECH_ENGINES: [Self; 1] = [Self::Trit];
+    pub const SPEECH_ENGINES: [Self; 2] = [Self::Trit, Self::Kyutai];
 
     pub fn engine(self) -> Option<crate::RustEngine> {
         use crate::RustEngine::*;
         match self {
             Self::Qwen => Some(Qwen),
             Self::Trit => Some(Trit),
+            Self::Kyutai => Some(Kyutai),
             _ => None,
         }
     }
@@ -57,6 +59,7 @@ impl AsrBackendTab {
             Self::CloudOpenAi => "cloud-custom-openai",
             Self::Qwen => "qwen-06",
             Self::Trit => "trit-moonshine",
+            Self::Kyutai => "kyutai-1b",
         }
     }
 
@@ -65,6 +68,7 @@ impl AsrBackendTab {
             Self::WhisperCpp => "whisper.cpp",
             Self::Qwen => "Qwen3-ASR",
             Self::Trit => "Trit",
+            Self::Kyutai => "Kyutai",
             Self::OnnxLocal => "ONNX (Parakeet / SenseVoice / Moonshine)",
             Self::CloudOpenAi => "Cloud / OpenAI-Compatible",
         }
@@ -75,6 +79,7 @@ impl AsrBackendTab {
             Self::WhisperCpp => "whisper.cpp",
             Self::Qwen => "Qwen3-ASR",
             Self::Trit => "Trit",
+            Self::Kyutai => "Kyutai",
             Self::OnnxLocal => "ONNX",
             Self::CloudOpenAi => "Cloud",
         }

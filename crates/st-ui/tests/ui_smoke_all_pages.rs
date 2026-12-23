@@ -106,6 +106,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         AsrBackendTab::WhisperCpp,
         AsrBackendTab::OnnxLocal,
         AsrBackendTab::Trit,
+        AsrBackendTab::Kyutai,
         AsrBackendTab::CloudOpenAi,
     ];
 
@@ -301,6 +302,12 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 let install = match engine {
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
                     st_core::RustEngine::Trit => "runtime-install-trit",
+                    st_core::RustEngine::Kyutai => {
+                        assert!(vcx.debug_bounds("kyutai-runtime").is_some());
+                        assert!(vcx.debug_bounds("asr-dev-auto").is_some());
+                        assert!(vcx.debug_bounds("runtime-install-st-kyutai").is_none());
+                        continue;
+                    }
                 };
                 assert!(vcx.debug_bounds(install).is_some(), "{install}");
                 app_view.update(vcx, |app, cx| {

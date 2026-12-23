@@ -292,7 +292,7 @@ pub fn render_performance_settings(
     .h(px(120.0));
 
     let unload_all_guard = ActionGuard::check(
-        !perf.workers.is_empty(),
+        !perf.workers.is_empty() || st_asr::kyutai_is_idle(),
         "Terminate all loaded background workers and reclaim RAM/VRAM",
         "No background workers are currently running",
     );
@@ -519,12 +519,16 @@ pub fn render_performance_settings(
                                     cx.listener(move |this, _, _, cx| {
                                         let mut s = this.state.lock();
                                         s.worker_manager.unload_worker(role);
+                                        if role == st_models::WorkerRole::Asr {
+                                            st_asr::unload_idle_kyutai();
+                                        }
                                         if s.config.performance.trim_memory_after_unload {
                                             trim_current_process_memory();
                                         }
                                         let pol = s.config.performance.clone();
                                         s.perf_snapshot = s.worker_manager.sample_now(&pol);
                                         s.set_notice(InfoSeverity::Info, format!("Unloaded {}.", role.display_name()));
+                                        drop(s);
                                         cx.notify();
                                     }),
                                 )
@@ -695,7 +699,7 @@ pub fn render_performance_settings(
                                         unload_all_guard,
                                         cx.listener(|this, _, _, cx| {
                                             let mut s = this.state.lock();
-                                            let n = s.worker_manager.unload_all();
+                                            let n = s.worker_manager.unload_all() + usize::from(st_asr::unload_idle_kyutai());
                                             if s.config.performance.trim_memory_after_unload {
                                                 trim_current_process_memory();
                                             }
@@ -705,6 +709,7 @@ pub fn render_performance_settings(
                                                 InfoSeverity::Success,
                                                 format!("Unloaded {n} worker process(es)."),
                                             );
+                                            drop(s);
                                             cx.notify();
                                         }),
                                     )

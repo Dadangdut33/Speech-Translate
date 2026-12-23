@@ -66,6 +66,10 @@ pub async fn recognize(
         .runtime_dir
         .as_deref()
         .ok_or_else(|| fail("Missing runtime directory"))?;
+    if engine == RustEngine::Kyutai {
+        return super::kyutai::recognize(dir, root, pcm, req).await;
+    }
+    super::unload_idle_kyutai();
     let exe = locate(engine, root, req.runtime_mode).ok_or_else(|| {
         fail(format!(
             "Set up {} in Settings → STT / ASR",
@@ -88,24 +92,21 @@ pub async fn recognize(
             "Qwen ASR CLI requires CPU. Select a Qwen3-ASR model in Trit for GPU support.",
         ));
     }
-    match engine {
-        RustEngine::Qwen => {
-            command
-                .arg("-d")
-                .arg(dir)
-                .arg("-i")
-                .arg(&audio.0)
-                .arg("--silent");
-        }
-        RustEngine::Trit => {
-            command
-                .arg("transcribe")
-                .arg(&audio.0)
-                .arg("--model")
-                .arg(dir)
-                .args(["--device", mode, "--format", "text"])
-                .env_remove("TRIT_DEVICE");
-        }
+    if engine == RustEngine::Qwen {
+        command
+            .arg("-d")
+            .arg(dir)
+            .arg("-i")
+            .arg(&audio.0)
+            .arg("--silent");
+    } else {
+        command
+            .arg("transcribe")
+            .arg(&audio.0)
+            .arg("--model")
+            .arg(dir)
+            .args(["--device", mode, "--format", "text"])
+            .env_remove("TRIT_DEVICE");
     }
     if let Some(lang) = language_argument(engine, &req.source_language) {
         command.arg("--language").arg(lang);
@@ -189,6 +190,7 @@ mod tests {
             },
             runtime_dir: Some(root.clone()),
             runtime_mode: st_core::RuntimeResolutionMode::AppOnly,
+            idle_timeout: None,
         };
         let result = recognize(engine, &path(model), &audio.pcm_16khz, &request).await;
         assert_eq!(

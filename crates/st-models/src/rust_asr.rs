@@ -12,6 +12,10 @@ pub fn binary_name(engine: RustEngine) -> String {
 
 pub fn locate(engine: RustEngine, root: &Path, mode: RuntimeResolutionMode) -> Option<PathBuf> {
     let exe = binary_name(engine);
+    if engine == RustEngine::Kyutai {
+        let path = std::env::current_exe().ok()?.with_file_name(exe);
+        return executable(&path).then_some(path);
+    }
     if mode != RuntimeResolutionMode::System {
         let path = root.join("rust-asr").join(engine.binary()).join(&exe);
         if executable(&path) {
@@ -63,6 +67,14 @@ pub fn catalog() -> Vec<ModelSpec> {
                     "30 listed languages · {} checkpoint",
                     if id.ends_with("-06") { "0.6B" } else { "1.7B" }
                 ),
+                RustEngine::Kyutai => format!(
+                    "Kyutai STT · {}",
+                    if langs == "en" {
+                        "English"
+                    } else {
+                        "English and French"
+                    }
+                ),
                 RustEngine::Trit => {
                     format!("Trit adapter · {}", name.trim_start_matches("Trit · "))
                 }
@@ -87,7 +99,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             vram_mb: 0,
             languages: langs.split_whitespace().map(String::from).collect(),
             supports_translate_to_en: false,
-            supports_word_timestamps: false,
+            supports_word_timestamps: engine == Kyutai,
             supports_streaming: false,
             params,
             is_user_defined: false,
@@ -132,6 +144,24 @@ pub fn catalog() -> Vec<ModelSpec> {
             languages,
         );
     }
+    add(
+        Kyutai,
+        "kyutai-1b",
+        "Kyutai · 1B English / French",
+        "kyutai/stt-1b-en_fr-candle",
+        "config.json tokenizer_en_fr_audio_8000.model mimi-pytorch-e351c8d8@125.safetensors model.safetensors",
+        2364,
+        "en fr",
+    );
+    add(
+        Kyutai,
+        "kyutai-26b",
+        "Kyutai · 2.6B English",
+        "kyutai/stt-2.6b-en-candle",
+        "config.json tokenizer_en_audio_4000.model mimi-pytorch-e351c8d8@125.safetensors model.safetensors",
+        5620,
+        "en",
+    );
     for &(id, name, repo, files, mb, lang) in crate::checkpoints::TRIT {
         let langs = match lang {
             "european" => {
@@ -164,7 +194,11 @@ mod tests {
                 matches!(&spec.source,ModelSource::HuggingFace{files,..} if files.iter().any(|name|name.ends_with(".safetensors") || name.ends_with(".gguf") || name.ends_with(".nemo")))
             );
         }
-        for (engine, count) in [(RustEngine::Trit, 92), (RustEngine::Qwen, 2)] {
+        for (engine, count) in [
+            (RustEngine::Trit, 92),
+            (RustEngine::Qwen, 2),
+            (RustEngine::Kyutai, 2),
+        ] {
             assert_eq!(
                 models
                     .iter()
