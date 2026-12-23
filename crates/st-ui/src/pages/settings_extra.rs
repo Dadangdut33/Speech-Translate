@@ -1008,16 +1008,14 @@ pub fn render_hallucination_filters_settings(
                             .text_color(t.text_primary)
                             .child(prof.dropdown_label()),
                     )
-                    .child(
-                        div().text_xs().text_color(t.text_secondary).child(format!(
+                    .child(div().text_xs().text_color(t.text_secondary).child(format!(
                             "{}  ·  {} lists selected",
                             prof.model_id,
                             packs
                                 .iter()
                                 .filter(|p| prof.hallucination_pack_ids.contains(&p.id))
                                 .count()
-                        )),
-                    )
+                        )))
                     .child(checks),
             );
         }

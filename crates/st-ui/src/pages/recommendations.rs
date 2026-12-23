@@ -25,14 +25,14 @@ fn shortlist(free_mib: u64, english: bool, european: bool) -> Vec<Pick> {
         picks.push(Pick {
             id: "trit-parakeet",
             tab: Trit,
-            reason: "Compact dictation model for 25 European languages",
+            reason: "25 languages · low memory use",
             memory: "528 MB",
         });
         if free_mib >= 961 {
             picks.push(Pick {
                 id: "trit-parakeet-tdt-0.6b-v3",
                 tab: Trit,
-                reason: "Lowest word error rate in Trit’s six-model English comparison",
+                reason: "Parakeet TDT · 25 European languages",
                 memory: "961 MB",
             });
         }
@@ -41,7 +41,7 @@ fn shortlist(free_mib: u64, english: bool, european: bool) -> Vec<Pick> {
         picks.push(Pick {
             id: "trit-moonshine",
             tab: Trit,
-            reason: "Small English-only model for short clips",
+            reason: "English · small download",
             memory: "211 MB",
         });
     }
@@ -49,7 +49,7 @@ fn shortlist(free_mib: u64, english: bool, european: bool) -> Vec<Pick> {
         picks.push(Pick {
             id: "trit-whisper",
             tab: Trit,
-            reason: "Multilingual recognition with a small memory footprint",
+            reason: "Multilingual · small download",
             memory: "205 MB",
         });
     }
@@ -64,7 +64,7 @@ fn shortlist(free_mib: u64, english: bool, european: bool) -> Vec<Pick> {
         picks.push(Pick {
             id,
             tab: WhisperCpp,
-            reason: "Largest standard Whisper tier within the current RAM estimate",
+            reason: "Largest Whisper tier within estimated free RAM",
             memory,
         });
     }
@@ -74,7 +74,7 @@ fn shortlist(free_mib: u64, english: bool, european: bool) -> Vec<Pick> {
 const VRAM: &str = "https://github.com/openai/whisper#available-models-and-languages";
 
 // OpenAI documents these reference values for the original full-precision tiers.
-// They are not measurements of a specific GGML, Candle, or Trit build.
+// They are not measurements of a specific GGML or Trit build.
 pub(super) fn whisper_reference(id: &str) -> Option<u64> {
     match id.strip_prefix("whisper-")?.trim_end_matches(".en") {
         "tiny" | "base" => Some(1),
@@ -92,24 +92,20 @@ fn gpu_picks(available: Option<u64>, european: bool, metal: bool) -> Vec<Pick> {
         (
             "whisper-large-v3",
             "~10 GB",
-            "Full-size multilingual model for offline transcription",
+            "Multilingual · highest memory use",
         ),
         (
             "whisper-large-v3-turbo",
             "~6 GB",
-            "Faster decoding for multilingual transcription",
+            "Multilingual · reduced decoding work",
         ),
         (
             "whisper-medium",
             "~5 GB",
-            "Multilingual transcription with less memory than Large",
+            "Multilingual · less memory than Large",
         ),
-        (
-            "whisper-small",
-            "~2 GB",
-            "Lighter multilingual model for live previews",
-        ),
-        ("whisper-base", "~1 GB", "Start here for lower memory use"),
+        ("whisper-small", "~2 GB", "Multilingual · lower memory use"),
+        ("whisper-base", "~1 GB", "Multilingual · low memory use"),
     ];
     let mut options = Vec::new();
     if let Some((id, memory, reason)) = tiers.into_iter().find(|(id, ..)| {
@@ -126,7 +122,7 @@ fn gpu_picks(available: Option<u64>, european: bool, metal: bool) -> Vec<Pick> {
             options.push(Pick {
                 id: "whisper-small",
                 tab: WhisperCpp,
-                reason: "Smaller alternative for frequent live previews",
+                reason: "Smaller Whisper option",
                 memory: "~2 GB",
             });
         }
@@ -252,7 +248,7 @@ pub fn modal(
         (
             format!("{} · {} threads", hw.cpu_brand, hw.cpu_cores),
             format!("{} free RAM", mib(free)),
-            "For live speech, smaller models reduce the time spent loading weights and decoding each preview.",
+            "Choose a model that fits the available memory and includes the languages you need.",
         )
     };
     let mut list=div().id("recommendations-list").flex_1().min_w(px(0.)).w_full().overflow_x_hidden().h_full().overflow_y_scroll()
