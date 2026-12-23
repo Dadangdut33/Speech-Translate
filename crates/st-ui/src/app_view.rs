@@ -3044,9 +3044,11 @@ impl Render for SpeechTranslateApp {
                                                 })
                                                 .hover(move |s| s.opacity(0.9))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut s = this.state.lock();
-                                                    s.pending_confirm = None;
-                                                    on_ok(&mut s);
+                                                    {
+                                                        let mut s = this.state.lock();
+                                                        s.pending_confirm = None;
+                                                        on_ok(&mut s);
+                                                    }
                                                     cx.notify();
                                                 }))
                                                 .child(pc.confirm_label),
