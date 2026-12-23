@@ -32,7 +32,8 @@ pub use filter::{
 };
 pub use lang_cache::{
     LanguageCache, LanguageEntry, builtin_languages, languages_for_asr_model,
-    languages_for_asr_runtime, languages_for_translator, resolve_language_key,
+    languages_for_asr_runtime, languages_for_translator, languages_from_model_metadata,
+    model_language_source, normalized_language_code, resolve_language_key,
 };
 pub use model_spec::{
     ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime, ModelSource, ModelSpec,

@@ -7,6 +7,9 @@ use st_core::{LanguageEntry, ModelSpec};
 use std::time::Duration;
 
 fn parse(data: &Value) -> Option<Vec<LanguageEntry>> {
+    if let Some(languages) = st_core::languages_from_model_metadata(data) {
+        return Some(with_auto_detect(languages));
+    }
     let mut raw = vec![];
     if let Some(map) = data["lang_to_id"].as_object() {
         for (token, id) in map {
@@ -66,6 +69,19 @@ fn parse(data: &Value) -> Option<Vec<LanguageEntry>> {
     Some(list)
 }
 
+fn with_auto_detect(mut languages: Vec<LanguageEntry>) -> Vec<LanguageEntry> {
+    if languages.len() > 1 && !languages.iter().any(|entry| entry.code == "auto") {
+        languages.insert(
+            0,
+            LanguageEntry {
+                code: "auto".into(),
+                name: "Auto Detect".into(),
+            },
+        );
+    }
+    languages
+}
+
 async fn fetch(spec: Option<&ModelSpec>, proxy: Option<String>) -> Option<ModelLanguages> {
     let spec = spec?;
     let source = model_language_source(spec)?;
@@ -91,7 +107,8 @@ async fn fetch(spec: Option<&ModelSpec>, proxy: Option<String>) -> Option<ModelL
         }
         bytes.extend_from_slice(&chunk);
     }
-    let languages = parse(&serde_json::from_slice(&bytes).ok()?)?;
+    let data = serde_json::from_slice(&bytes).ok()?;
+    let languages = parse(&data)?;
     Some(ModelLanguages {
         source,
         checked: chrono::Utc::now(),

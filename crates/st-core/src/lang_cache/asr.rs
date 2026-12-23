@@ -94,6 +94,34 @@ pub fn model_language_source(spec: &ModelSpec) -> Option<String> {
     ))
 }
 
+/// Parse supported language declarations from the selected checkpoint's metadata.
+pub fn languages_from_model_metadata(data: &serde_json::Value) -> Option<Vec<LanguageEntry>> {
+    let values = data.get("support_languages")?.as_array()?;
+    let mut languages = values
+        .iter()
+        .map(serde_json::Value::as_str)
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .map(|tag| {
+            builtin_languages()
+                .into_iter()
+                .find(|entry| {
+                    entry.name.eq_ignore_ascii_case(tag) || entry.code.eq_ignore_ascii_case(tag)
+                })
+                .or_else(|| {
+                    let code = normalized_language_code(tag)?;
+                    Some(LanguageEntry {
+                        name: code.to_ascii_uppercase(),
+                        code,
+                    })
+                })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    languages.sort_by(|a, b| a.name.cmp(&b.name));
+    languages.dedup_by(|a, b| a.code == b.code);
+    (!languages.is_empty()).then_some(languages)
+}
+
 impl LanguageCache {
     pub fn cached_model_languages(&self, spec: &ModelSpec) -> Option<&ModelLanguages> {
         let record = self.asr_models.get(&spec.id)?;
@@ -138,6 +166,7 @@ pub fn languages_for_asr_model(spec: &ModelSpec, cache: &LanguageCache) -> Vec<L
     let mut codes = spec
         .languages
         .iter()
+        .filter(|tag| !matches!(tag.as_str(), "multilingual" | "universal"))
         .filter_map(|tag| normalized_language_code(tag))
         .collect::<Vec<_>>();
     codes.sort();
@@ -177,4 +206,17 @@ pub fn languages_for_asr_model(spec: &ModelSpec, cache: &LanguageCache) -> Vec<L
         }
     }
     entries(&[("auto", "Auto Detect")])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_language_metadata_is_rejected_whole() {
+        assert!(
+            languages_from_model_metadata(&serde_json::json!({"support_languages":["en", 5]}))
+                .is_none()
+        );
+    }
 }

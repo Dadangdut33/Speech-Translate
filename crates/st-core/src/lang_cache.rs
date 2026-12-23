@@ -2,7 +2,8 @@ use crate::config::TranslatorKind;
 use crate::model_spec::ModelRuntime;
 mod asr;
 pub use asr::{
-    ModelLanguages, languages_for_asr_model, model_language_source, normalized_language_code,
+    ModelLanguages, languages_for_asr_model, languages_from_model_metadata, model_language_source,
+    normalized_language_code,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
