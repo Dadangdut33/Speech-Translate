@@ -410,7 +410,9 @@ impl Render for OnboardingWindow {
                 s.config.theme,
                 s.config.enable_mica_backdrop,
                 s.whisper_runtime_ready(),
-                s.onnx_runtime_ready(),
+                s.runtime_packs
+                    .iter()
+                    .any(|p| p.backend == "sherpa" && p.ready),
                 s.ready_asr_profiles().len(),
                 ml,
                 mo,
@@ -623,7 +625,7 @@ impl Render for OnboardingWindow {
                     t,
                     "sparkles",
                     "Local ONNX Models",
-                    "Alternative speech & TTS models (Parakeet, SenseVoice, Moonshine, Kokoro, Piper).",
+                    "Speech recognition with Sherpa ONNX, including Parakeet, SenseVoice and Moonshine.",
                     badge(
                         if onnx_ready { t.success_bg } else { t.bg_control },
                         if onnx_ready { t.success } else { t.text_muted },

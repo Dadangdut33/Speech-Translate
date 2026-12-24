@@ -356,14 +356,7 @@ pub fn render_key_overrides_settings(
                     matches!(m.spec.runtime, st_core::ModelRuntime::RustAsr(engine)
                         if tab.engine().is_some_and(|e| e.family() == engine.family()))
                 }
-                AsrBackendTab::OnnxLocal => matches!(
-                    m.spec.runtime,
-                    st_core::ModelRuntime::OnnxParakeet
-                        | st_core::ModelRuntime::OnnxCanary
-                        | st_core::ModelRuntime::OnnxMoonshine
-                        | st_core::ModelRuntime::OnnxSenseVoice
-                        | st_core::ModelRuntime::OnnxZipformerStreaming
-                ),
+                AsrBackendTab::OnnxLocal => m.spec.runtime.is_onnx_asr(),
                 AsrBackendTab::CloudOpenAi => !m.spec.runtime.is_local(),
             })
             .map(|m| (m.spec.id.clone(), m.spec.display_name.clone(), m.spec))
@@ -2963,7 +2956,7 @@ pub fn render_custom_model_modal(
     let Some(base) = base else {
         return div().child("Choose a local speech method first.");
     };
-    let folder = matches!(base.runtime, ModelRuntime::RustAsr(_));
+    let folder = matches!(base.runtime, ModelRuntime::RustAsr(_)) || base.runtime.is_onnx_asr();
     let state = app.state.clone();
     let (fetch_status, editing_id) = {
         let s = app.state.lock();
@@ -3047,6 +3040,8 @@ pub fn render_custom_model_modal(
             })))
         .child(prx_row(t, "Display name:", app.custom_model_name_input.clone()))
         .child(prx_row(t, "Weight file(s):", app.custom_model_file_input.clone()))
+        .when(base.runtime.is_onnx_asr(),|d|d.child(div().text_xs().text_color(t.text_secondary)
+            .child("Use a Sherpa ONNX export matching the template. Include tokens.txt and one file per graph. Leave blank for the template filenames.")))
         .child(prx_row(t, "Original / Docs URL:", app.custom_model_docs_input.clone()))
         .child(prx_row(t, "Notes:", app.custom_model_notes_input.clone()))
         .when(!fetch_status.is_empty(), |d| {
@@ -3090,10 +3085,20 @@ pub fn render_custom_model_modal(
                             let docs_in = this.custom_model_docs_input.read(cx).value().trim().to_string();
                             let notes = this.custom_model_notes_input.read(cx).value().trim().to_string();
 
-                            let model = st_models::custom::custom_model(
-                                &base, &name, &raw_url, &file_in, &docs_in, &notes,
-                            );
+                            let (rt,editing,template)={
+                                let s=this.state.lock();
+                                (s.tokio_rt.clone(),s.editing_custom_model_id.clone(),s.model_template.clone())
+                            };
+                            let base=base.clone();
+                            let model_name=name.clone();
+                            let task=rt.spawn_blocking(move|| st_models::custom::custom_model(
+                                &base, &model_name, &raw_url, &file_in, &docs_in, &notes,
+                            ));
+                            cx.spawn(async move|weak,cx|{
+                            let model=task.await.unwrap_or_else(|_|Err("Could not validate the model files.".into()));
+                            let _=weak.update(cx,|this,cx|{
                             let mut s = this.state.lock();
+                            if !s.custom_model_modal_open || s.editing_custom_model_id!=editing || s.model_template!=template || s.settings_asr_tab!=tab {return;}
                             let result = model.and_then(|mut spec| {
                                 if let Some(id) = s.editing_custom_model_id.clone() {
                                     spec.id = id;
@@ -3117,6 +3122,8 @@ pub fn render_custom_model_modal(
                                 this.model_search_input.update(cx, |i, cx| i.set_value(name, cx));
                             }
                             cx.notify();
+                            });
+                            }).detach();
                         }),
                     )
                     .child(if is_editing { "Save Changes" } else { "Save" }),

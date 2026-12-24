@@ -54,7 +54,10 @@ fn planned_runtime(
             format!("{} · {device} · Per segment", engine.label())
         }
         AsrBackendTab::CloudOpenAi => format!("Remote API · {}", p.remote_model),
-        AsrBackendTab::OnnxLocal => "ONNX · Model decoder unavailable in this build".into(),
+        AsrBackendTab::OnnxLocal => format!(
+            "Sherpa ONNX · {} · Per segment",
+            st_models::sherpa::Provider::selected(&p.params).label()
+        ),
         AsrBackendTab::WhisperCpp => {
             let prefer_gpu = !matches!(p.params.device, st_core::ComputeDevice::Cpu);
             let policy = if !prefer_gpu {

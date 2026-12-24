@@ -1196,6 +1196,13 @@ impl AppState {
             || (engine == st_core::RustEngine::Kyutai && !self.kyutai.gpu_ready)
     }
 
+    pub fn onnx_asr_ready(&self, params: &st_core::ModelInferenceParams) -> bool {
+        let pack = st_models::sherpa::Provider::selected(params).pack();
+        self.runtime_packs
+            .iter()
+            .any(|p| p.id == pack.as_str() && p.ready)
+    }
+
     /// Returns only ASR profiles that are actually usable in the main ComboBox:
     /// local models MUST be downloaded on disk before appearing; cloud API profiles appear when configured.
     pub fn ready_asr_profiles(&self) -> Vec<st_core::AsrEngineProfile> {
@@ -1207,7 +1214,12 @@ impl AppState {
                     p.verified && !p.base_url.trim().is_empty() && !p.remote_model.trim().is_empty()
                 } else if let Some(m) = self.registry.get(&p.model_id) {
                     m.state.is_ready()
+                        && m.spec.kind == st_core::ModelKind::Asr
                         && match m.spec.runtime {
+                            ref runtime if runtime.is_onnx_asr() => {
+                                p.backend == AsrBackendTab::OnnxLocal
+                                    && self.onnx_asr_ready(&p.params)
+                            }
                             st_core::ModelRuntime::RustAsr(engine) => {
                                 self.rust_runtimes.contains_key(&engine)
                                     && (matches!(
@@ -2384,6 +2396,22 @@ impl AppState {
 
     pub fn asr_readiness_reason(&self) -> Option<String> {
         let active = self.profiles.active_asr();
+        if active.backend == AsrBackendTab::OnnxLocal {
+            if !self
+                .registry
+                .spec(&active.model_id)
+                .is_some_and(|s| s.runtime.is_onnx_asr())
+            {
+                return Some("Select an ONNX speech model in Settings → STT / ASR.".into());
+            }
+            if !self.onnx_asr_ready(&active.params) {
+                let pack = st_models::sherpa::Provider::selected(&active.params).pack();
+                return Some(format!(
+                    "Set up {} in Settings → STT / ASR → ONNX.",
+                    pack.display_name()
+                ));
+            }
+        }
         if !matches!(
             active.params.device,
             st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto

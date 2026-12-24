@@ -370,12 +370,80 @@ fn settings_nav_item(
 // SPEECH & ASR (Images #11, #12, #13): Provider Tabs + 3-Step Stepper +
 // Compute Toggle + Per-Engine Profiles + Models Table + Inference Params
 // ---------------------------------------------------------------------------
+fn onnx_devices(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    profile: &AsrEngineProfile,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    use st_models::sherpa::Provider;
+    let selected = Provider::selected(&profile.params);
+    let options =
+        Provider::available()
+            .iter()
+            .map(|&provider| {
+                let id = SharedString::from(format!("asr-onnx-{}", provider.label()));
+                let profile_id = profile.id.clone();
+                guarded_btn(
+                    t,
+                    id,
+                    provider == selected,
+                    ActionGuard::ready(provider.pack().description()),
+                    cx.listener(move |this, _, _, cx| {
+                        {
+                            let mut s = this.state.lock();
+                            if let Some(profile) = s.profiles.asr_profiles.iter_mut().find(|p| {
+                                p.id == profile_id && p.backend == AsrBackendTab::OnnxLocal
+                            }) {
+                                provider.select(&mut profile.params);
+                                s.save_all();
+                            }
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(provider.label())
+            })
+            .collect::<Vec<_>>();
+    let pack = selected.pack();
+    let ready = app.state.lock().onnx_asr_ready(&profile.params);
+    let instruction = if ready && selected == Provider::Cpu {
+        "Speech recognition will use the CPU.".into()
+    } else if ready {
+        format!(
+            "{} selected. Some operations may run on CPU.",
+            selected.label()
+        )
+    } else if pack.has_official_prebuilt() {
+        format!("Install {} above.", pack.display_name())
+    } else {
+        pack.description().into()
+    };
+    group_box(t)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text_primary)
+                .child("Compute Device")
+                .locate(app, t, "compute-device"),
+        )
+        .child(div().flex().flex_wrap().gap_1().children(options))
+        .child(
+            div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(instruction),
+        )
+}
+
 fn model_search_url(tab: AsrBackendTab) -> Option<&'static str> {
     Some(match tab {
         AsrBackendTab::WhisperCpp => "https://huggingface.co/models?search=whisper.cpp",
-        AsrBackendTab::OnnxLocal => {
-            "https://huggingface.co/models?search=sherpa-onnx"
-        }
+        AsrBackendTab::OnnxLocal => "https://huggingface.co/models?search=sherpa-onnx",
         AsrBackendTab::Qwen => "https://huggingface.co/models?search=Qwen3-ASR&library=safetensors",
         AsrBackendTab::Trit => "https://huggingface.co/models?author=handy-computer&search=gguf",
         AsrBackendTab::Kyutai => "https://huggingface.co/models?author=kyutai&search=candle",
@@ -435,22 +503,18 @@ fn render_speech_asr(
                             || s.rust_runtimes.contains_key(&engine)
                             || sel.model_id == spec.id))
             }
-            AsrBackendTab::OnnxLocal => matches!(
-                spec.runtime,
-                ModelRuntime::OnnxParakeet
-                    | ModelRuntime::OnnxCanary
-                    | ModelRuntime::OnnxMoonshine
-                    | ModelRuntime::OnnxSenseVoice
-                    | ModelRuntime::OnnxZipformerStreaming
-                    | ModelRuntime::OnnxSileroVad
-                    | ModelRuntime::OnnxWav2Vec2Align
-                    | ModelRuntime::OnnxPyannoteDiarize
-            ),
+            AsrBackendTab::OnnxLocal => {
+                spec.runtime.is_onnx_asr()
+                    || matches!(
+                        spec.kind,
+                        ModelKind::Vad | ModelKind::Alignment | ModelKind::Diarization
+                    )
+            }
             AsrBackendTab::CloudOpenAi => false,
         });
 
         let whisper_installed = s.whisper_runtime_ready();
-        let onnx_installed = s.onnx_runtime_ready();
+        let onnx_installed = s.onnx_asr_ready(&sel.params);
         let active_ready = s.asr_readiness_reason().is_none();
         let active_lbl = if active_ready {
             s.profiles.active_asr().dropdown_label()
@@ -584,7 +648,8 @@ fn render_speech_asr(
                     div()
                         .id(SharedString::from(format!("m-use-{mid_use}")))
                         .w(models_cols.width(0)).flex_shrink_0()
-                        .cursor_pointer()
+                        .when(spec.kind != ModelKind::Asr, |d|d.text_color(t.text_muted).child("Helper"))
+                        .when(spec.kind == ModelKind::Asr, |d|d.cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
                             let sel_id = s.settings_selected_asr_profile_id.clone();
@@ -597,7 +662,7 @@ fn render_speech_asr(
                             s.save_all();
                             cx.notify();
                         }))
-                        .child(fluent_checkbox(t, is_bound, "Use")),
+                        .child(fluent_checkbox(t, is_bound, "Use"))),
                 )
                 .child(
                     models_cols.cell(1)
@@ -1110,7 +1175,7 @@ fn render_speech_asr(
         .when(tab != AsrBackendTab::CloudOpenAi, |d| {
             let (backend, rt_ready) = match tab {
                 AsrBackendTab::WhisperCpp => ("whisper", whisper_rt_installed),
-                AsrBackendTab::OnnxLocal => ("onnx", onnx_rt_installed),
+                AsrBackendTab::OnnxLocal => ("sherpa", onnx_rt_installed),
                 _ => {
                     let engine = bound_spec.as_ref().and_then(|spec| match spec.runtime {
                         ModelRuntime::RustAsr(engine) => Some(engine),
@@ -1120,7 +1185,7 @@ fn render_speech_asr(
                     (engine.family(), app.state.lock().rust_runtimes.contains_key(&engine))
                 }
             };
-            let model_ready = models.iter().any(|m| m.spec.id == selected_prof.model_id && m.state.is_ready());
+            let model_ready = models.iter().any(|m| m.spec.kind == ModelKind::Asr && m.spec.id == selected_prof.model_id && m.state.is_ready());
             let rt_sub: SharedString = if rt_ready {
                 "Runtime verified".into()
             } else if tab == AsrBackendTab::Kyutai {
@@ -1187,6 +1252,9 @@ fn render_speech_asr(
             ).locate(app,t,"runtime"))
         })
         .when(!matches!(tab, AsrBackendTab::CloudOpenAi | AsrBackendTab::Qwen), |d| {
+            if tab == AsrBackendTab::OnnxLocal {
+                return d.child(onnx_devices(app,t,&selected_prof,cx));
+            }
             let mut choices = vec![("asr-dev-cpu", "CPU", ComputeDevice::Cpu, !is_gpu && !is_auto),
                                 ("asr-dev-gpu", "GPU", ComputeDevice::Gpu, is_gpu)];
             if auto_supported {
@@ -1294,7 +1362,7 @@ fn render_speech_asr(
                                             } else {
                                                 String::new()
                                             },
-                                            params: if tab.engine().is_some() {
+                                            params: if tab.engine().is_some() || tab==AsrBackendTab::OnnxLocal {
                                                 ModelInferenceParams { device: ComputeDevice::Cpu, ..Default::default() }
                                             } else if tab==AsrBackendTab::WhisperCpp {
                                                 ModelInferenceParams {device:ComputeDevice::Gpu,..Default::default()}

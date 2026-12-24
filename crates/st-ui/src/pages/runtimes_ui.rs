@@ -379,7 +379,10 @@ pub fn render_runtime_packs_section(
         let filtered: Vec<_> = s
             .runtime_packs
             .iter()
-            .filter(|p| backend_filter.map(|b| p.backend == b).unwrap_or(true))
+            .filter(|p| {
+                backend_filter
+                    .is_none_or(|b| p.backend == b || (b == "sherpa" && p.backend == "onnx"))
+            })
             .filter(|p| p.id != "qwen-asr" || p.has_official_prebuilt || p.installed)
             .cloned()
             .collect();
@@ -448,6 +451,7 @@ pub fn render_runtime_packs_section(
                                 .text_color(t.text_primary)
                                 .child(match backend_filter {
                                     Some("whisper") => "whisper.cpp Runtime Packs",
+                                    Some("sherpa") => "ONNX speech and shared runtimes",
                                     Some("onnx") => "ONNX Runtime Packs",
                                     Some("pocket-tts") => "Pocket TTS runtime",
                                     Some("qwen") => "Qwen3-ASR runtimes",
@@ -527,7 +531,8 @@ pub fn render_runtime_packs_section(
         };
         let speech = matches!(pack_enum, RuntimePackId::Speech(_));
         let build_device = devices(app, pack_enum).first().copied();
-        let blocked = system_only && (speech || pack_enum == RuntimePackId::PocketTts);
+        let blocked = system_only
+            && (speech || pack.backend == "sherpa" || pack_enum == RuntimePackId::PocketTts);
         let pid_str = pack.id.clone();
         let active_prog = installs.get(&pack.id).cloned();
         let is_installing = active_prog.is_some();

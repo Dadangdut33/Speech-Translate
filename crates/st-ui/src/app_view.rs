@@ -988,9 +988,14 @@ impl SpeechTranslateApp {
             s.tokio_rt.clone()
         };
         let state = self.state.clone();
-        let (template, method) = {
+        let (template, method, onnx_layout) = {
             let s = self.state.lock();
-            (s.model_template.clone(), s.settings_asr_tab)
+            let layout = s
+                .registry
+                .spec(&s.model_template)
+                .filter(|spec| spec.runtime.is_onnx_asr())
+                .cloned();
+            (s.model_template.clone(), s.settings_asr_tab, layout)
         };
         let requested_url = raw.clone();
         let name_inp = self.custom_model_name_input.clone();
@@ -1055,6 +1060,13 @@ impl SpeechTranslateApp {
                                 .json()
                                 .await
                                 .map_err(|e| e.to_string())?;
+                            if let Some(spec)=onnx_layout {
+                                let available=json["siblings"].as_array().ok_or("No files found in this repository.")?
+                                    .iter().filter_map(|f|f["rfilename"].as_str()).map(str::to_owned).collect::<Vec<_>>();
+                                let files=st_models::sherpa::repository_files(&spec,&available)?;
+                                let name=repo_id.rsplit('/').next().unwrap_or(&repo_id).to_owned();
+                                return Ok((name,files.join(", "),original_url,format!("Matched {} files for {}.",files.len(),spec.runtime.label())));
+                            }
                             let all_weights: Vec<String> = json
                                 .get("siblings")
                                 .and_then(|v| v.as_array())
