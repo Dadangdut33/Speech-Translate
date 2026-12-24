@@ -23,6 +23,7 @@ flowchart TD
     UI --> HK["st-hotkeys"]
     UI --> MODELS["st-models"]
     UI --> CORE["st-core"]
+    UI --> FW["gpui-fluent-widgets (external crate)"]
     ASR --> AUDIO
     ASR --> MODELS
     ASR --> CORE
@@ -61,7 +62,7 @@ If you are coming from React, TypeScript, or another component framework, here i
 | Global store / Context (Zustand / Redux) | `Arc<Mutex<AppState>>` split across domain `impl AppState` submodules | `state/{types,editor,languages,audio,readiness,persistence,history,projects}.rs` |
 | Custom hooks & effect controllers (`useXxx`) | Domain `impl SpeechTranslateApp` blocks & sibling `actions.rs` modules | `app_view/{startup,navigation,profiles,capture,live_pipeline,ipc_handler}.rs`, `pages/settings/speech_asr/actions.rs`, `pages/runtimes_ui/actions.rs` |
 | Props object for large sub-components | Small borrowed context struct (`*Ctx<'a>`) instead of 15+ positional arguments | `DrawerCtx<'a>`, `MeterCtx<'a>`, `WebTabCtx<'a>`, `ApiTabCtx<'a>`, `EngineContext<'a>`, `StepEngineCtx<'a>` |
-| Design system / UI kit (`components/`) | `crates/st-ui/src/fluent/` re-exported flat from `fluent.rs` | `theme`, `tooltip`, `controls`, `scrollbar`, `flags`, `slider`, `meters`, `setup_flow` |
+| Design system / UI kit (`components/`) | External `gpui-fluent-widgets` crate re-exported through thin `crates/st-ui/src/fluent/` facades | `theme`, `tooltip`, `controls`, `scrollbar`, `flags`, `slider`, `meters`, `setup_flow`, `icons`, `text_input`, `anim`, `columns` |
 | Barrel file (`index.ts`) | Modern Rust 2024 facade file (`foo.rs` alongside `foo/` — no `mod.rs`) | `config.rs`, `profile.rs`, `runtimes.rs`, `web_free.rs`, `fluent.rs`, `state.rs`, `app_view.rs`, `settings.rs` |
 
 ### Why Modern Rust 2024 Facades (`foo.rs` + `foo/`)?
@@ -126,17 +127,16 @@ Callers import from the facade (for example `st_core::AppConfig` or `pages::sett
 
 ### `crates/st-ui/src/`
 
-**Design system & shared infrastructure**
+**Design system & shared infrastructure (delegated to `gpui-fluent-widgets`)**
 - `fluent.rs` + `fluent/`:
-  - `theme.rs` — `InterfaceFont`, `FluentTheme` (Dark/Light tokens), `parse_hex_color`.
-  - `tooltip.rs` — `ActionGuard`, `FluentTooltip`, `with_fluent_tooltip`.
-  - `controls.rs` — `fluent_icon`, `group_box`, `setting_card`, `fluent_btn`, `guarded_*`, `combo_trigger*`, `floating_dropdown`, `fluent_switch`, `fluent_checkbox`, `pivot_tab`, `stepper_step`, `badge`, `fluent_pagination_bar`, `fluent_divider`, `settings_page_header`, `word_limit`.
-  - `scrollbar.rs` — `fluent_v_scrollbar`, `fluent_h_scrollbar`, drag tracking.
-  - `slider.rs` — `fluent_slider` and drag state.
-  - `flags.rs` — vector `language_flag_badge` renderer.
-  - `meters.rs` — `audio_signal_status`, `audio_db_meter_canvas`, `dual_input_meter`.
-  - `setup_flow.rs` — `SetupStepStatus`, `SetupFlowStep`, `setup_flow_banner`.
-- `text_input.rs`, `dropdown_window.rs`, `anim.rs`, `columns.rs`, `icons.rs`, `platform.rs` (+ `platform/{dictation,closing_input}.rs`).
+  - `theme.rs` — re-exports `FluentTheme`, `ThemeColor`, `interface_font`, `sync_interface_font`, `parse_hex_color` from `gpui-fluent-widgets`, plus `to_fw_theme_mode` / `theme_from_mode` adapters for `st_core::ThemeMode`.
+  - `tooltip.rs`, `scrollbar.rs`, `slider.rs`, `flags.rs`, `meters.rs`, `setup_flow.rs` — thin re-exports of `gpui-fluent-widgets`.
+  - `controls.rs` — re-exports `fluent_icon`, `group_box`, `setting_card`, `fluent_btn`, `guarded_*`, `fluent_checkbox`, `badge`, `section_label`, `fluent_divider`, `settings_page_header` from `gpui-fluent-widgets`, keeping only app-specific wrappers (`combo_trigger*` wired to `trigger_bounds_tracker()`, `floating_dropdown`, `searchable_floating_dropdown`, `fluent_switch`, `pivot_tab`, `stepper_step`, `fluent_download_progress_card`, `fluent_pagination_bar`, `word_limit`).
+- `text_input.rs` — re-exports `FluentTextInput`, `TextInputEvent` from `gpui-fluent-widgets`.
+- `columns.rs` — re-exports `ColumnOwner`, `Columns`, `Table` and implements `ColumnOwner for SpeechTranslateApp`.
+- `anim.rs` — re-exports `Tween` and wraps `gpui_fluent_widgets::UiAnimator` with `st_core::AnimationConfig` adapters.
+- `icons.rs` — composite `FluentAssets` serving `app/icon.png` and delegating all `icons/*.svg` assets to `gpui_fluent_widgets::FluentAssets`.
+- `dropdown_window.rs`, `platform.rs` (+ `platform/{dictation,closing_input}.rs`) — host OS popup window & native platform integration.
 
 **Application state (`AppState`)**
 - `state.rs` + `state/`:
