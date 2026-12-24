@@ -95,6 +95,10 @@ st-ui = { path = "crates/st-ui" }
 [profile.dev.package.gpui_renderer_d3d11]
 debug-assertions = false
 
+# Large CUDA packs use bzip2. Keep extraction responsive in desktop dev builds.
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

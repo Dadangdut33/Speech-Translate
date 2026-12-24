@@ -23,6 +23,11 @@ pub enum RuntimePackId {
     WhisperMetal,
     WhisperCuda,
     PocketTts,
+    SherpaCpu,
+    SherpaCuda12,
+    SherpaCuda13,
+    SherpaDirectMl,
+    SherpaOpenVino,
     OnnxCpu,
     OnnxGpu,
     Speech(RustEngine),
@@ -39,6 +44,15 @@ impl RuntimePackId {
             #[cfg(target_os = "macos")]
             Self::WhisperMetal,
             Self::PocketTts,
+            Self::SherpaCpu,
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+            Self::SherpaCuda12,
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+            Self::SherpaCuda13,
+            #[cfg(windows)]
+            Self::SherpaDirectMl,
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+            Self::SherpaOpenVino,
             Self::OnnxCpu,
             Self::OnnxGpu,
             Self::Speech(RustEngine::Qwen),
@@ -53,6 +67,11 @@ impl RuntimePackId {
             Self::WhisperMetal => "whisper-metal",
             Self::WhisperCuda => "whisper-cuda",
             Self::PocketTts => "pocket-tts",
+            Self::SherpaCpu => "sherpa-cpu",
+            Self::SherpaCuda12 => "sherpa-cuda12",
+            Self::SherpaCuda13 => "sherpa-cuda13",
+            Self::SherpaDirectMl => "sherpa-directml",
+            Self::SherpaOpenVino => "sherpa-openvino",
             Self::OnnxCpu => "onnx-cpu",
             Self::OnnxGpu => "onnx-gpu",
             Self::Speech(engine) => engine.binary(),
@@ -69,6 +88,11 @@ impl RuntimePackId {
                 "whisper"
             }
             Self::PocketTts => "pocket-tts",
+            Self::SherpaCpu
+            | Self::SherpaCuda12
+            | Self::SherpaCuda13
+            | Self::SherpaDirectMl
+            | Self::SherpaOpenVino => "sherpa",
             Self::OnnxCpu | Self::OnnxGpu => "onnx",
             Self::Speech(engine) => engine.family(),
         }
@@ -81,6 +105,11 @@ impl RuntimePackId {
             Self::WhisperMetal => "whisper/metal",
             Self::WhisperCuda => "whisper/cuda",
             Self::PocketTts => "tts/pocket-tts",
+            Self::SherpaCpu => "sherpa/cpu",
+            Self::SherpaCuda12 => "sherpa/cuda12",
+            Self::SherpaCuda13 => "sherpa/cuda13",
+            Self::SherpaDirectMl => "sherpa/directml",
+            Self::SherpaOpenVino => "sherpa/openvino",
             Self::OnnxCpu => "onnx/cpu",
             Self::OnnxGpu => "onnx/gpu",
             Self::Speech(RustEngine::Qwen) => "rust-asr/qwen-asr",
@@ -96,6 +125,12 @@ impl RuntimePackId {
             Self::WhisperMetal => "whisper.cpp Runtime (Metal GPU)",
             Self::WhisperCuda => "whisper.cpp Runtime (NVIDIA CUDA)",
             Self::PocketTts => "Pocket TTS",
+            Self::SherpaCpu if cfg!(target_os = "macos") => "Sherpa ONNX (CPU / Core ML)",
+            Self::SherpaCpu => "Sherpa ONNX (CPU)",
+            Self::SherpaCuda12 => "Sherpa ONNX (CUDA 12)",
+            Self::SherpaCuda13 => "Sherpa ONNX (CUDA 13)",
+            Self::SherpaDirectMl => "Sherpa ONNX (DirectML)",
+            Self::SherpaOpenVino => "Sherpa ONNX (OpenVINO)",
             Self::OnnxCpu => "ONNX Runtime (CPU)",
             Self::OnnxGpu => "ONNX Runtime (GPU)",
             Self::Speech(e) => e.label(),
@@ -109,6 +144,11 @@ impl RuntimePackId {
             Self::WhisperMetal => "Metal",
             Self::WhisperCuda => "CUDA",
             Self::PocketTts => "CPU",
+            Self::SherpaCpu => "CPU",
+            Self::SherpaCuda12 => "CUDA 12",
+            Self::SherpaCuda13 => "CUDA 13",
+            Self::SherpaDirectMl => "DirectML",
+            Self::SherpaOpenVino => "OpenVINO GPU",
             Self::OnnxCpu => "CPU",
             Self::OnnxGpu => "GPU",
             Self::Speech(RustEngine::Trit | RustEngine::Kyutai) => "CPU / GPU",
@@ -123,6 +163,15 @@ impl RuntimePackId {
             Self::WhisperMetal => 35,
             Self::WhisperCuda => 702,
             Self::PocketTts => 8,
+            Self::SherpaCpu if cfg!(windows) => 28,
+            Self::SherpaCpu if cfg!(target_os = "macos") => 33,
+            Self::SherpaCpu => 41,
+            Self::SherpaCuda12 if cfg!(target_os = "linux") => 411,
+            Self::SherpaCuda13 if cfg!(target_os = "linux") => 273,
+            Self::SherpaCuda12 => 607,
+            Self::SherpaCuda13 => 489,
+            Self::SherpaDirectMl => 0,
+            Self::SherpaOpenVino => 0,
             Self::OnnxCpu => 93,
             Self::OnnxGpu => 442,
             Self::Speech(_) => 0,
@@ -145,6 +194,8 @@ impl RuntimePackId {
             (Self::WhisperVulkan | Self::WhisperMetal, _, _) => false,
             (Self::PocketTts, "windows", "x86_64")
             | (Self::PocketTts, "linux" | "macos", "x86_64" | "aarch64") => pocket_cpu_supported(),
+            (Self::SherpaCpu, "windows" | "linux" | "macos", "x86_64" | "aarch64") => true,
+            (Self::SherpaCuda12 | Self::SherpaCuda13, "windows" | "linux", "x86_64") => true,
             (Self::OnnxCpu, "windows", "x86_64" | "aarch64") => true,
             (Self::OnnxCpu, "linux", "x86_64" | "aarch64") => true,
             (Self::OnnxCpu | Self::OnnxGpu, "macos", "aarch64" | "x86_64") => true,
@@ -159,6 +210,11 @@ impl RuntimePackId {
                 "ggml-org/whisper.cpp"
             }
             Self::PocketTts => "kyutai-labs/pocket-tts",
+            Self::SherpaCpu
+            | Self::SherpaCuda12
+            | Self::SherpaCuda13
+            | Self::SherpaDirectMl
+            | Self::SherpaOpenVino => "k2-fsa/sherpa-onnx",
             Self::OnnxCpu | Self::OnnxGpu => "microsoft/onnxruntime",
             Self::Speech(RustEngine::Trit) => "Hi9841/trit",
             Self::Speech(RustEngine::Kyutai) => "kyutai-labs/delayed-streams-modeling",
@@ -176,6 +232,11 @@ impl RuntimePackId {
                 "https://github.com/ggml-org/whisper.cpp/releases"
             }
             Self::PocketTts => "https://github.com/kyutai-labs/pocket-tts/releases",
+            Self::SherpaCpu
+            | Self::SherpaCuda12
+            | Self::SherpaCuda13
+            | Self::SherpaDirectMl
+            | Self::SherpaOpenVino => "https://github.com/k2-fsa/sherpa-onnx/releases",
             Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
             Self::Speech(RustEngine::Trit) => "https://github.com/Hi9841/trit/releases",
             Self::Speech(RustEngine::Kyutai) => {
@@ -207,11 +268,25 @@ impl RuntimePackId {
             Self::PocketTts => {
                 "Kyutai’s standalone CPU synthesizer. The x64 release requires AVX2."
             }
+            Self::SherpaCpu if cfg!(target_os = "macos") => {
+                "Speech recognition on CPU or Apple Core ML."
+            }
+            Self::SherpaCpu => "Speech recognition on CPU. Includes the ONNX Runtime library.",
+            Self::SherpaCuda12 => {
+                "Requires NVIDIA CUDA 12.x, cuBLAS, cuFFT and cuDNN 9 installed separately."
+            }
+            Self::SherpaCuda13 => {
+                "Requires NVIDIA CUDA 13.x, cuBLAS, cuFFT and cuDNN 9 installed separately."
+            }
+            Self::SherpaDirectMl => "Import a DirectML-enabled sherpa-onnx build for Windows GPUs.",
+            Self::SherpaOpenVino => {
+                "Import sherpa-onnx with the OpenVINO execution provider for Intel GPUs."
+            }
             Self::OnnxCpu => {
-                "Shared ONNX Runtime library (CPU) for Parakeet, SenseVoice, Moonshine, Kokoro, and Piper."
+                "Shared ONNX Runtime library for other features. Speech recognition uses Sherpa ONNX."
             }
             Self::OnnxGpu => {
-                "Shared ONNX Runtime library (GPU: CUDA / DirectML / CoreML) for accelerated local models."
+                "Shared GPU library for other features. Speech recognition uses Sherpa ONNX."
             }
         }
     }
@@ -454,6 +529,14 @@ fn is_primary_file_for_pack(pack_id: RuntimePackId, filename: &str) -> bool {
                 }
         }
         "whisper" => is_whisper_cli_filename(filename),
+        "sherpa" => {
+            filename
+                == if cfg!(windows) {
+                    "sherpa-onnx-offline.exe"
+                } else {
+                    "sherpa-onnx-offline"
+                }
+        }
         _ => is_onnx_dylib_filename(filename),
     }
 }
@@ -555,6 +638,10 @@ pub fn dir_total_size_bytes(dir: &Path) -> u64 {
 fn find_in_system_path(pack_id: RuntimePackId) -> Option<PathBuf> {
     if let RuntimePackId::Speech(engine) = pack_id {
         return crate::rust_asr::locate(engine, Path::new(""), RuntimeResolutionMode::System);
+    }
+    // A generic executable on PATH cannot establish which GPU providers it includes.
+    if pack_id.backend() == "sherpa" && pack_id != RuntimePackId::SherpaCpu {
+        return None;
     }
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
@@ -905,6 +992,44 @@ pub fn select_release_asset_for_platform(
     };
 
     let found = match (pack_id, os, arch) {
+        (RuntimePackId::SherpaCpu, _, _) => {
+            let suffix = match (os, arch) {
+                ("windows", "x86_64") => "-win-x64-shared-MD-Release-no-tts.tar.bz2",
+                ("windows", "aarch64") => "-win-arm64-shared-MD-Release-no-tts.tar.bz2",
+                ("linux", "x86_64") => "-linux-x64-shared-no-tts.tar.bz2",
+                ("linux", "aarch64") => "-linux-aarch64-shared-cpu.tar.bz2",
+                ("macos", "aarch64") => "-osx-arm64-shared-no-tts.tar.bz2",
+                ("macos", "x86_64") => "-osx-x64-shared-no-tts.tar.bz2",
+                _ => return None,
+            };
+            assets.iter().find(|a| {
+                a.name
+                    .strip_prefix("sherpa-onnx-v")
+                    .and_then(|n| n.strip_suffix(suffix))
+                    .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            })
+        }
+        (
+            RuntimePackId::SherpaCuda12 | RuntimePackId::SherpaCuda13,
+            "windows" | "linux",
+            "x86_64",
+        ) => {
+            let cuda = if pack_id == RuntimePackId::SherpaCuda12 {
+                "-cuda-12.x-cudnn-9.x-"
+            } else {
+                "-cuda-13.x-cudnn-9.x-"
+            };
+            let suffix = if os == "windows" {
+                "-win-x64-cuda.tar.bz2"
+            } else {
+                "-linux-x64-gpu.tar.bz2"
+            };
+            assets.iter().find(|a| {
+                a.name.starts_with("sherpa-onnx-v")
+                    && a.name.contains(cuda)
+                    && a.name.ends_with(suffix)
+            })
+        }
         (RuntimePackId::PocketTts, _, _) => {
             let suffix = match (os, arch) {
                 ("windows", "x86_64") => "pc-windows-msvc.zip",
@@ -1056,6 +1181,9 @@ pub fn pick_latest_release_with_asset(
             continue;
         }
         let tag_lower = rel.tag_name.to_lowercase();
+        if pack_id.backend() == "sherpa" && !tag_lower.starts_with('v') {
+            continue;
+        }
         if pack_id.backend() == "onnx" && tag_lower.starts_with("plugin-ep-") {
             continue;
         }
@@ -1198,7 +1326,7 @@ fn extract_zip_archive(
     Ok(())
 }
 
-fn extract_tar_gz_archive(
+fn extract_tar_archive(
     archive_path: &Path,
     dest_dir: &Path,
     cancel: &CancellationToken,
@@ -1210,7 +1338,17 @@ fn extract_tar_gz_archive(
     // one pass without decompressing the archive twice or losing Unix modes.
     let total = file.metadata().map_err(|err| err.to_string())?.len();
     let mut meter = Extraction::new(total, cancel, report);
-    let dec = GzDecoder::new(meter.track(file));
+    use std::io::BufRead;
+    let mut reader = io::BufReader::new(meter.track(file));
+    let dec: Box<dyn io::Read + '_> = if reader
+        .fill_buf()
+        .map_err(|e| e.to_string())?
+        .starts_with(b"BZh")
+    {
+        Box::new(bzip2::read::BzDecoder::new(reader))
+    } else {
+        Box::new(GzDecoder::new(reader))
+    };
     let mut archive = Archive::new(dec);
     let entries = archive
         .entries()
@@ -1477,7 +1615,7 @@ fn commit_runtime(
     let primary_abs = find_primary_file_in_dir(stage, pack_id, 4)
         .ok_or_else(|| "Primary runtime file missing after import.".to_string())?;
     #[cfg(unix)]
-    if matches!(pack_id.backend(), "whisper" | "pocket-tts") {
+    if matches!(pack_id.backend(), "whisper" | "pocket-tts" | "sherpa") {
         ensure_executable(&primary_abs);
     }
 
@@ -1671,8 +1809,13 @@ async fn query_releases(
     pack_id: RuntimePackId,
 ) -> Result<Vec<GitHubRelease>, String> {
     let api_url = format!(
-        "https://api.github.com/repos/{}/releases?per_page=100",
-        pack_id.release_repo()
+        "https://api.github.com/repos/{}/releases?per_page={}",
+        pack_id.release_repo(),
+        if pack_id.backend() == "sherpa" {
+            10
+        } else {
+            100
+        }
     );
 
     let resp = client
@@ -1709,7 +1852,8 @@ fn compatible_releases(
         .iter()
         .filter_map(|rel| {
             let item = pick_latest_release_with_asset(pack, std::slice::from_ref(rel), os, arch)?;
-            if matches!(pack, RuntimePackId::Speech(_) | RuntimePackId::PocketTts)
+            if (matches!(pack, RuntimePackId::Speech(_) | RuntimePackId::PocketTts)
+                || pack.backend() == "sherpa")
                 && !rel.assets.iter().any(|a| {
                     a.browser_download_url == item.2
                         && a.digest
@@ -1762,11 +1906,11 @@ pub fn runtime_archive_url(input: &str) -> Result<reqwest::Url, String> {
         return Err("Use HTTPS without embedded credentials.".into());
     }
     let file = url.path().to_ascii_lowercase();
-    if ![".zip", ".tar.gz", ".tgz"]
+    if ![".zip", ".tar.gz", ".tgz", ".tar.bz2"]
         .iter()
         .any(|ext| file.ends_with(ext))
     {
-        return Err("Use a direct .zip, .tar.gz or .tgz download link.".into());
+        return Err("Use a direct .zip, .tar.bz2, .tar.gz or .tgz download link.".into());
     }
     Ok(url)
 }
@@ -1826,7 +1970,9 @@ pub async fn install_runtime_pack_version(
                 arch
             ));
         };
-        if matches!(pack_id, RuntimePackId::Speech(_) | RuntimePackId::PocketTts) {
+        if matches!(pack_id, RuntimePackId::Speech(_) | RuntimePackId::PocketTts)
+            || pack_id.backend() == "sherpa"
+        {
             let digest = releases
                 .iter()
                 .flat_map(|r| &r.assets)
@@ -1980,11 +2126,11 @@ pub async fn install_runtime_pack_version(
             .map_err(|e| format!("Failed to create staging dir: {e}"))?;
         if lower_name.ends_with(".zip") {
             extract_zip_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
-        } else if lower_name.ends_with(".tgz") || lower_name.ends_with(".tar.gz") {
-            extract_tar_gz_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
+        } else if lower_name.ends_with(".tgz") || lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tar.bz2") {
+            extract_tar_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
         } else {
             Err(format!(
-                "Unsupported archive format: {lower_name} (expected .zip, .tgz, or .tar.gz)"
+                "Unsupported archive format: {lower_name} (expected .zip, .tar.bz2, .tgz, or .tar.gz)"
             ))
         }
     })
@@ -2092,6 +2238,42 @@ mod tests {
     }
 
     #[test]
+    fn sherpa_assets_are_platform_and_cuda_specific() {
+        use RuntimePackId::*;
+        let assets = [
+            "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts-lib.tar.bz2",
+            "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts.tar.bz2",
+            "sherpa-onnx-v2.0.4-cuda-13.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2",
+            "sherpa-onnx-v2.0.4-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-linux-x64-gpu.tar.bz2",
+            "sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts.tar.bz2",
+        ]
+        .map(|name| GitHubAsset {
+            name: name.into(),
+            browser_download_url: format!("https://example.com/{name}"),
+            size: 1,
+            digest: None,
+        });
+        for (pack, os, arch, i) in [
+            (SherpaCpu, "windows", "x86_64", 1),
+            (SherpaCuda13, "windows", "x86_64", 2),
+            (SherpaCuda12, "linux", "x86_64", 3),
+            (SherpaCpu, "macos", "aarch64", 4),
+        ] {
+            assert_eq!(
+                select_release_asset_for_platform(pack, &assets, os, arch)
+                    .unwrap()
+                    .0,
+                assets[i].name
+            );
+        }
+        for pack in [SherpaCuda12, SherpaDirectMl, SherpaOpenVino] {
+            assert!(
+                select_release_asset_for_platform(pack, &assets, "windows", "x86_64").is_none()
+            );
+        }
+    }
+
+    #[test]
     fn tar_extraction_reports_input_bytes() {
         let root = temp_rt_dir();
         let path = root.join("runtime.tgz");
@@ -2108,7 +2290,7 @@ mod tests {
         tar.into_inner().unwrap().finish().unwrap();
         let total = std::fs::metadata(&path).unwrap().len();
         let updates = std::cell::RefCell::new(Vec::new());
-        extract_tar_gz_archive(
+        extract_tar_archive(
             &path,
             &root.join("out"),
             &CancellationToken::new(),
