@@ -166,6 +166,16 @@ uv tool install "WHEEL_URL_OR_PATH"
 
 To update, close the app and re-run the install command with `--force` and the new wheel.
 
+### What happens when you install with `pipx` or `uvx`
+
+- **It is a native binary wrapper, not a Python ML stack.** The wheel (`py3-none-{platform}`, `Root-Is-Purelib: false`) packages the prebuilt `speech-translate`, `stctl`, `st-worker`, `st-kyutai` (plus `st-kyutai-cuda` on Windows/Linux x64), bundled `media-tools/ffmpeg` & `media-tools/ffprobe`, `assets/changelog.txt`, and a 22-line Python launcher (`packaging/python/launcher.py`). No PyTorch, Whisper Python packages, or Rust compiler are installed.
+- **How commands launch:** `pipx` and `uv` create `speech-translate` and `stctl` console scripts that invoke the native binary directly beside its bundled worker and FFmpeg tools (`os.execv` on Linux/macOS, `subprocess.call` on Windows).
+- **`pipx install` vs `uv tool install` vs `uvx`:**
+  - `pipx install` / `uv tool install` keep the native bundle in an isolated tool environment and put `speech-translate` and `stctl` on your `PATH`.
+  - `uvx --from ... speech-translate` unpacks the wheel into `uv`'s cache and runs it without permanently installing CLI shims on your `PATH`.
+- **Your settings and models are not wiped on upgrade or `uvx` cache cleanup.** All configuration, SQLite history/projects, downloaded models, and managed runtimes live in your user `{base_dir}` (configurable in Settings), outside the Python tool environment.
+- **First launch still needs a speech backend:** Like the portable archive, you choose and install a runtime pack (e.g., `whisper.cpp`, `Sherpa ONNX`, `Trit`, or `Kyutai`) and download a model — or configure a Cloud API endpoint — during onboarding or in **Settings → STT / ASR**.
+
 ## Install from Git with Cargo
 
 With stable Rust and the [platform build dependencies](.github/workflows/release.yml) installed:
