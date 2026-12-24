@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod config;
 pub mod custom_tasks;
 pub mod db;

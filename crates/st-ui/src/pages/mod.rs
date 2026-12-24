@@ -1,4 +1,5 @@
 pub mod about;
+pub mod backup_ui;
 pub mod batch;
 pub mod history;
 pub mod live;

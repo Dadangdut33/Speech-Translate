@@ -165,6 +165,8 @@ impl MediaProject {
     }
 }
 
+pub const DB_SCHEMA_VERSION: u32 = 2;
+
 /// SQLite-backed application database (`{base_dir}/speech_translate.db`).
 /// Stores settings, history, hallucination filter packs, overlay toolbar layouts, and custom tasks,
 /// while keeping transparent JSON exports for profiles and custom models in `{base_dir}/config/`.
@@ -295,6 +297,13 @@ impl AppDatabase {
             params![json, now],
         )?;
         Ok(())
+    }
+
+    pub fn integrity_check(&self) -> Result<String, DbError> {
+        let status: String = self
+            .conn
+            .query_row("PRAGMA integrity_check;", [], |row| row.get(0))?;
+        Ok(status)
     }
 
     // ---- History & Sessions CRUD ----

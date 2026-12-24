@@ -539,6 +539,12 @@ const ITEMS: &[Item] = &[
         "Check disk space and clear safe caches.",
     ),
     Item(
+        BackupImport,
+        "backup-import",
+        "Backup & Import",
+        "Selectively export or restore settings JSON backups and verify SQLite database integrity.",
+    ),
+    Item(
         Transcription,
         "auto-capitalize-sentence-start",
         "Auto-capitalize sentence start",
