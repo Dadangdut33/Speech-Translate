@@ -782,7 +782,19 @@ pub fn render_runtime_packs_section(
                                                 // system install or another device's pack is independent.
                                                 match has_runtime_files(&dir, pack_enum).await {
                                                     Ok(false) => {
-                                                        spawn_runtime_install(st, pack_enum, dir, None, None);
+                                                        let release = if pinned {format!("version {version}")} else {"the latest compatible release".into()};
+                                                        let size = if pack.approx_size_mb > 0 {format!(" Estimated download size is {} MB.",pack.approx_size_mb)} else {String::new()};
+                                                        let state=Arc::downgrade(&st);
+                                                        st.lock().request_confirm(
+                                                            format!("Install {title}?"),
+                                                            format!("Download and install {release} in the managed runtimes folder?{size}"),
+                                                            "Install", false,
+                                                            move |s| {
+                                                                let Some(state)=state.upgrade() else {return};
+                                                                let dir=dir.clone();
+                                                                s.tokio_rt.spawn(async move {spawn_runtime_install(state,pack_enum,dir,None,None);});
+                                                            },
+                                                        );
                                                         return;
                                                     }
                                                     Err(err) => {
@@ -836,16 +848,16 @@ pub fn render_runtime_packs_section(
                                                 } else {
                                                     format!("Replace the existing files in the {title} folder with the latest compatible release?")
                                                 };
-                                                let state = st.clone();
+                                                let state = Arc::downgrade(&st);
                                                 st.lock().request_confirm(
                                                     prompt,
                                                     body,
                                                     action,
                                                     false,
-                                                    move |_| {
-                                                        let state = state.clone();
+                                                    move |s| {
+                                                        let Some(state) = state.upgrade() else {return};
                                                         let dir = dir.clone();
-                                                        std::thread::spawn(move || {
+                                                        s.tokio_rt.spawn(async move {
                                                             spawn_runtime_install(state, pack_enum, dir, None, None);
                                                         });
                                                     },
@@ -992,24 +1004,30 @@ pub fn render_runtime_packs_section(
                                     false,
                                     uninstall_guard,
                                     cx.listener(move |this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        match uninstall_runtime_pack(pack_enum, &rt_dir_uninst) {
-                                            Ok(freed) => {
-                                                s.refresh_runtime_packs();
-                                                let msg = format!(
-                                                    "Removed {pack_name_uninst} (freed {}).",
-                                                    fmt_size_mb(freed)
-                                                );
-                                                s.push_runtime_log(msg.clone());
-                                                s.set_notice(InfoSeverity::Info, msg);
+                                        let state=Arc::downgrade(&this.state);
+                                        let root=rt_dir_uninst.clone();
+                                        this.state.lock().request_confirm(
+                                            format!("Delete {pack_name_uninst}?"),
+                                            "Remove this runtime from the managed runtimes folder? Downloaded models and other runtimes will be kept.",
+                                            "Delete", true,
+                                            move |s| {
+                                                let Some(state)=state.upgrade() else {return};
+                                                let root=root.clone();
+                                                s.tokio_rt.spawn_blocking(move ||{
+                                                    let result=uninstall_runtime_pack(pack_enum,&root);
+                                                    let mut s=state.lock();
+                                                    match result{
+                                                        Ok(freed)=>{
+                                                            s.refresh_runtime_packs();
+                                                            let msg=format!("Removed {} (freed {}).",pack_enum.display_name(),fmt_size_mb(freed));
+                                                            s.push_runtime_log(msg.clone());
+                                                            s.set_notice(InfoSeverity::Info,msg);
+                                                        }
+                                                        Err(err)=>s.set_notice(InfoSeverity::Error,err),
+                                                    }
+                                                });
                                             }
-                                            Err(e) => {
-                                                s.push_runtime_log(format!(
-                                                    "ERROR: Uninstall failed: {e}"
-                                                ));
-                                                s.set_notice(InfoSeverity::Error, e);
-                                            }
-                                        }
+                                        );
                                         cx.notify();
                                     }),
                                 )
@@ -1772,7 +1790,17 @@ fn kyutai_card(
                             token.cancel();
                         }
                     } else {
-                        install_kyutai_cuda(this.state.clone());
+                        let state=Arc::downgrade(&this.state);
+                        this.state.lock().request_confirm(
+                            "Install Kyutai CUDA?",
+                            format!("Download {} MB of NVIDIA libraries, test the GPU and use it for this Kyutai profile?",DOWNLOAD_BYTES.div_ceil(1_000_000)),
+                            "Install", false,
+                            move |s| {
+                                if let Some(state)=state.upgrade(){
+                                    s.tokio_rt.spawn(async move { install_kyutai_cuda(state); });
+                                }
+                            },
+                        );
                     }
                     cx.notify();
                 }),

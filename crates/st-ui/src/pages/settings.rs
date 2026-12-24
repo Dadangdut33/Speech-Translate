@@ -682,7 +682,7 @@ fn render_speech_asr(
                                     .h(px(24.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        start_model_download(this, &mid_dl);
+                                        confirm_model_action(this, &mid_dl, ModelAction::Download);
                                         cx.notify();
                                     }))
                                     .child(fluent_icon("download", 12.0, t.text_primary))
@@ -754,16 +754,7 @@ fn render_speech_asr(
                                         "Delete this custom model from catalog (and remove downloaded files)",
                                     ),
                                     cx.listener(move |this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let _ = s.registry.delete_custom_model(&mid_rm, true);
-                                        if s.editing_custom_model_id.as_deref() == Some(&mid_rm) {
-                                            s.editing_custom_model_id = None;
-                                            s.custom_model_modal_open = false;
-                                        }
-                                        s.set_notice(
-                                            InfoSeverity::Info,
-                                            format!("Deleted custom model '{mid_rm}'."),
-                                        );
+                                        confirm_model_action(this, &mid_rm, ModelAction::RemoveCustom);
                                         cx.notify();
                                     }),
                                 )
@@ -785,8 +776,7 @@ fn render_speech_asr(
                                         false,
                                         ActionGuard::ready("Delete downloaded model weights"),
                                         cx.listener(move |this, _, _, cx| {
-                                            let s = this.state.lock();
-                                            let _ = s.registry.delete_downloaded_files(&mid_del);
+                                            confirm_model_action(this, &mid_del, ModelAction::DeleteWeights);
                                             cx.notify();
                                         }),
                                     )
@@ -7957,69 +7947,152 @@ pub(super) fn switch_asr_tab(
     cx.notify();
 }
 
-fn start_model_download(app: &SpeechTranslateApp, model_id: &str) {
-    let (spec, dest_dir, mirror, rt) = {
-        let mut s = app.state.lock();
-        let Some(item) = s.registry.get(model_id) else {
-            return;
-        };
-        let dest = s.registry.model_dir_for(&item.spec);
-        let mirror = s.config.huggingface_mirror.clone();
-        let rt = s.tokio_rt.clone();
-        let cancel = CancellationToken::new();
-        s.download_cancels.insert(model_id.to_string(), cancel);
-        s.set_notice(
-            InfoSeverity::Info,
-            format!("Downloading {}...", item.spec.display_name),
-        );
-        (item.spec, dest, mirror, rt)
+#[derive(Clone, Copy)]
+enum ModelAction {
+    Download,
+    DeleteWeights,
+    RemoveCustom,
+}
+
+fn confirm_model_action(app: &SpeechTranslateApp, model_id: &str, action: ModelAction) {
+    let mut s = app.state.lock();
+    let Some(spec) = s.registry.spec(model_id) else {
+        return;
     };
-
-    let state = app.state.clone();
-    let cancel = state
-        .lock()
-        .download_cancels
-        .get(model_id)
-        .cloned()
-        .unwrap_or_default();
-
-    rt.spawn(async move {
-        let downloader = ModelDownloader::new(mirror);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let state_rx = state.clone();
-        tokio::spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                let mut s = state_rx.lock();
-                match ev {
-                    DownloadEvent::Progress(p) => {
-                        s.active_downloads.insert(p.model_id.clone(), p);
-                        s.notify_ui();
-                    }
-                    DownloadEvent::Completed { model_id, path } => {
-                        s.active_downloads.remove(&model_id);
-                        s.download_cancels.remove(&model_id);
-                        s.set_notice(
-                            InfoSeverity::Success,
-                            format!("Downloaded '{model_id}' → {}", path.display()),
-                        );
-                    }
-                    DownloadEvent::Failed { model_id, error } => {
-                        s.active_downloads.remove(&model_id);
-                        s.download_cancels.remove(&model_id);
-                        s.set_notice(InfoSeverity::Error, format!("Download failed: {error}"));
-                    }
-                    DownloadEvent::Cancelled { model_id } => {
-                        s.active_downloads.remove(&model_id);
-                        s.download_cancels.remove(&model_id);
-                        s.set_notice(InfoSeverity::Warning, format!("Cancelled '{model_id}'"));
+    let name = spec.display_name.clone();
+    let id = spec.id.clone();
+    let (title, body, button, danger) = match action {
+        ModelAction::Download => {
+            let size = if spec.size_mb > 0 {
+                format!(" (about {} MB)", spec.size_mb)
+            } else {
+                String::new()
+            };
+            (
+                "Download model?",
+                format!("Download {name}{size} to your models folder?"),
+                "Download",
+                false,
+            )
+        }
+        ModelAction::DeleteWeights => (
+            "Delete model files?",
+            format!(
+                "Delete the downloaded files for {name}? You can download them again from this list."
+            ),
+            "Delete",
+            true,
+        ),
+        ModelAction::RemoveCustom => {
+            let detail = if matches!(spec.source, ModelSource::LocalPath { .. }) {
+                "Your original files will be kept."
+            } else {
+                "Any downloaded files for this model will also be deleted."
+            };
+            (
+                "Delete custom model?",
+                format!("Remove {name} from the catalog? {detail}"),
+                "Delete",
+                true,
+            )
+        }
+    };
+    let state = Arc::downgrade(&app.state);
+    s.request_confirm(title, body, button, danger, move |s| {
+        let Some(state) = state.upgrade() else { return };
+        if s.download_cancels.contains_key(&id) {
+            return;
+        }
+        let id = id.clone();
+        let name = name.clone();
+        if matches!(action, ModelAction::Download) {
+            let Some(spec) = s.registry.spec(&id).cloned() else {
+                return;
+            };
+            let dest_dir = s.registry.model_dir_for(&spec);
+            let mirror = s.config.huggingface_mirror.clone();
+            let cancel = CancellationToken::new();
+            s.download_cancels.insert(id, cancel.clone());
+            s.set_notice(InfoSeverity::Info, format!("Downloading {name}…"));
+            s.tokio_rt
+                .spawn(download_model(state, spec, dest_dir, mirror, cancel));
+            return;
+        }
+        let registry = s.registry.clone();
+        s.tokio_rt.spawn_blocking(move || {
+            let result = registry.delete_downloaded_files(&id);
+            let mut s = state.lock();
+            let result = result.and_then(|_| {
+                if matches!(action, ModelAction::RemoveCustom) {
+                    s.registry.delete_custom_model(&id, false)?;
+                    if s.editing_custom_model_id.as_deref() == Some(&id) {
+                        s.editing_custom_model_id = None;
+                        s.custom_model_modal_open = false;
                     }
                 }
+                Ok(())
+            });
+            match result {
+                Ok(()) => s.set_notice(InfoSeverity::Info, format!("Deleted {name}.")),
+                Err(err) => s.set_notice(
+                    InfoSeverity::Error,
+                    format!("Could not delete {name}. {err}"),
+                ),
             }
         });
-        let _ = downloader
-            .download_model(&spec, &dest_dir, cancel, Some(tx))
-            .await;
     });
+}
+
+async fn download_model(
+    state: Arc<parking_lot::Mutex<crate::state::AppState>>,
+    spec: st_core::ModelSpec,
+    dest_dir: std::path::PathBuf,
+    mirror: String,
+    cancel: CancellationToken,
+) {
+    let downloader = ModelDownloader::new(mirror);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let state_rx = state.clone();
+    let events = tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            let mut s = state_rx.lock();
+            match ev {
+                DownloadEvent::Progress(p) => {
+                    s.active_downloads.insert(p.model_id.clone(), p);
+                    s.notify_ui();
+                }
+                DownloadEvent::Completed { model_id, path } => {
+                    s.active_downloads.remove(&model_id);
+                    s.download_cancels.remove(&model_id);
+                    s.set_notice(
+                        InfoSeverity::Success,
+                        format!("Downloaded '{model_id}' → {}", path.display()),
+                    );
+                }
+                DownloadEvent::Failed { model_id, error } => {
+                    s.active_downloads.remove(&model_id);
+                    s.download_cancels.remove(&model_id);
+                    s.set_notice(InfoSeverity::Error, format!("Download failed: {error}"));
+                }
+                DownloadEvent::Cancelled { model_id } => {
+                    s.active_downloads.remove(&model_id);
+                    s.download_cancels.remove(&model_id);
+                    s.set_notice(InfoSeverity::Warning, format!("Cancelled '{model_id}'"));
+                }
+            }
+        }
+    });
+    let result = downloader
+        .download_model(&spec, &dest_dir, cancel, Some(tx))
+        .await;
+    let _ = events.await;
+    if let Err(err) = result {
+        let mut s = state.lock();
+        if s.download_cancels.remove(&spec.id).is_some() {
+            s.active_downloads.remove(&spec.id);
+            s.set_notice(InfoSeverity::Error, format!("Download failed. {err}"));
+        }
+    }
 }
 
 fn check_deepl_quota(app: &SpeechTranslateApp) {
