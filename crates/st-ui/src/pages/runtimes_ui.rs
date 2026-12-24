@@ -620,6 +620,7 @@ pub fn render_runtime_packs_section(
         let pack_name_uninst = pack.name.clone();
         let pack_name_verify = pack.name.clone();
         let pack_name_install = pack.name.clone();
+        let installed = matches!(pack.state, RuntimePackState::Installed { .. });
         let install_version = version.clone();
         let install_dir = rt_dir_install.clone();
 
@@ -727,7 +728,6 @@ pub fn render_runtime_packs_section(
                                             let version = install_version.clone().unwrap_or_else(|| "Latest".into());
                                             let dir = install_dir.clone();
                                             let installed_version = pack.version.clone();
-                                            let installed = pack.installed;
                                             let (rt, proxy) = {
                                                 let s = st.lock();
                                                 (
@@ -736,6 +736,19 @@ pub fn render_runtime_packs_section(
                                                 )
                                             };
                                             rt.spawn(async move {
+                                                // Only the selected managed folder can be replaced. A
+                                                // system install or another device's pack is independent.
+                                                match has_runtime_files(&dir, pack_enum).await {
+                                                    Ok(false) => {
+                                                        spawn_runtime_install(st, pack_enum, dir, None, None);
+                                                        return;
+                                                    }
+                                                    Err(err) => {
+                                                        st.lock().set_notice(InfoSeverity::Error, format!("Cannot inspect the {title} folder. {err}"));
+                                                        return;
+                                                    }
+                                                    Ok(true) => {}
+                                                }
                                                 let releases = if pinned {
                                                     Vec::new()
                                                 } else {
@@ -772,21 +785,21 @@ pub fn render_runtime_packs_section(
                                                 } else if update_available {
                                                     "Update Runtime?"
                                                 } else {
-                                                    "Install Runtime?"
+                                                    "Replace Runtime Files?"
                                                 };
                                                 let body = if pinned {
                                                     format!("Download {title} version {version} and replace the managed runtime files?")
                                                 } else if update_available {
                                                     format!("A newer compatible {title} release ({}) is available. Replace the installed runtime?", latest.as_deref().unwrap_or_default())
                                                 } else {
-                                                    format!("Install the latest compatible {title} release and replace the managed runtime files?")
+                                                    format!("Replace the existing files in the {title} folder with the latest compatible release?")
                                                 };
                                                 let state = st.clone();
                                                 st.lock().request_confirm(
                                                     prompt,
                                                     body,
                                                     action,
-                                                    true,
+                                                    false,
                                                     move |_| {
                                                         let state = state.clone();
                                                         let dir = dir.clone();
@@ -804,7 +817,7 @@ pub fn render_runtime_packs_section(
                                     .debug_selector(move || {
                                         format!("runtime-install-{}", pack_enum.as_str())
                                     })
-                                    .child(if pinned { "Install version" } else if pack.installed { "Check for update" } else { "Install" }),
+                                    .child(if pinned { "Install version" } else if installed { "Check for update" } else { "Install" }),
                                 )
                             })
                             .when_some(
@@ -1553,6 +1566,14 @@ fn choose_version(
     );
 }
 
+async fn has_runtime_files(root: &std::path::Path, pack: RuntimePackId) -> std::io::Result<bool> {
+    match tokio::fs::read_dir(pack_dir(root, pack)).await {
+        Ok(mut entries) => Ok(entries.next_entry().await?.is_some()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 fn spawn_runtime_install(
     state: Arc<parking_lot::Mutex<crate::state::AppState>>,
     pack_id: RuntimePackId,
@@ -1819,4 +1840,25 @@ fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
         }
         s.notify_ui();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_existing_files_in_the_selected_pack_need_confirmation() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("st-install-{}", uuid::Uuid::new_v4()));
+        let gpu = RuntimePackId::OnnxGpu;
+        let cpu_dir = pack_dir(&root, RuntimePackId::OnnxCpu);
+        std::fs::create_dir_all(&cpu_dir)?;
+        std::fs::write(cpu_dir.join("onnxruntime.dll"), b"cpu")?;
+        assert!(!has_runtime_files(&root, gpu).await?);
+        let gpu_dir = pack_dir(&root, gpu);
+        std::fs::create_dir_all(&gpu_dir)?;
+        assert!(!has_runtime_files(&root, gpu).await?);
+        std::fs::write(gpu_dir.join("partial.dll"), b"incomplete")?;
+        assert!(has_runtime_files(&root, gpu).await?);
+        std::fs::remove_dir_all(root)
+    }
 }
