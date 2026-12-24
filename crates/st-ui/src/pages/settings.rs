@@ -1015,32 +1015,43 @@ fn render_speech_asr(
                         })),
                 ),
         )
-        // ASR information card: upstream-derived title and one concise description.
         .child({
-            let (title, description): (&str, &str) = match tab {
+            let (title, description, source, url) = match tab {
                 AsrBackendTab::WhisperCpp => (
                     "whisper.cpp",
                     "Port of OpenAI’s Whisper model in C/C++.",
+                    "ggml-org/whisper.cpp",
+                    "https://github.com/ggml-org/whisper.cpp",
                 ),
                 AsrBackendTab::OnnxLocal => (
                     "ONNX ASR",
-                    "ONNX ASR models are unavailable because model-specific decoding is not implemented in this build.",
+                    "ONNX Runtime is a cross-platform accelerator for machine learning inference and training.",
+                    "microsoft/onnxruntime",
+                    "https://github.com/microsoft/onnxruntime",
                 ),
                 AsrBackendTab::Qwen => (
                     "Qwen3-ASR",
                     "Supports language identification and speech recognition for 30 languages and 22 Chinese dialects.",
+                    "QwenLM/Qwen3-ASR",
+                    "https://github.com/QwenLM/Qwen3-ASR",
                 ),
                 AsrBackendTab::Kyutai => (
                     "Kyutai STT",
-                    "Choose 1B for English and French or 2.6B for English. The model recognizes the spoken language automatically.",
+                    "A model for streaming speech-to-text.",
+                    "kyutai-labs/delayed-streams-modeling",
+                    "https://github.com/kyutai-labs/delayed-streams-modeling",
                 ),
                 AsrBackendTab::Trit => (
                     "Trit",
                     "Offline speech-to-text and text-to-speech engine written in Rust.",
+                    "Hi9841/trit",
+                    "https://github.com/Hi9841/trit",
                 ),
                 AsrBackendTab::CloudOpenAi => (
                     "Cloud / OpenAI-Compatible STT/ASR API",
                     "Transcribe audio using a hosted or OpenAI-compatible speech API.",
+                    "OpenAI speech-to-text guide",
+                    "https://platform.openai.com/docs/guides/speech-to-text",
                 ),
             };
             group_box(t)
@@ -1066,6 +1077,21 @@ fn render_speech_asr(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
                                 .child(title),
+                        )
+                        .child(
+                            div()
+                                .id("asr-engine-source")
+                                .debug_selector(|| "asr-engine-source".into())
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .text_xs()
+                                .text_color(t.accent)
+                                .cursor_pointer()
+                                .hover(move |style| style.text_color(t.accent_hover))
+                                .on_click(move |_, _, cx| cx.open_url(url))
+                                .child(fluent_icon("globe", 12.0, t.accent))
+                                .child(source),
                         ),
                 )
                 .child(

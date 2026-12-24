@@ -298,6 +298,10 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 cx.notify();
             });
             vcx.refresh().expect("render ASR tab");
+            assert!(
+                vcx.debug_bounds("asr-engine-source").is_some(),
+                "{asr_tab:?}"
+            );
             if let Some(engine) = asr_tab.engine() {
                 let install = match engine {
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
