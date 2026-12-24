@@ -2561,13 +2561,13 @@ fn render_speech_asr(
                                         .child("Speaker Diarization (Live & Batch)"),
                                 ),
                         )
-                        .child(badge(t.bg_control, t.text_secondary, "Online voice clustering")),
+                        .child(badge(t.bg_control, t.text_secondary, "Voice Diarization")),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(t.text_muted)
-                        .child("Tags each utterance by voice signature. In Live mode, click any speaker chip on the Transcribe screen to rename speakers or reset clusters. Best on System Audio, calls, meetings, and multi-speaker batch media."),
+                        .child("Tags each transcription by voice signature."),
                 )
                 .child(
                     div()
