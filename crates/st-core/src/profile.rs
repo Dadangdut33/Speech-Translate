@@ -1,4 +1,4 @@
-use crate::config::TranslatorKind;
+use crate::config::{TranslatorKind, TtsStudioSettings};
 use crate::model_spec::{ComputeDevice, ModelInferenceParams};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -427,16 +427,242 @@ impl TranslatorProfile {
     }
 }
 
+/// Which TTS / Speech-to-Speech backend tab owns a TTS profile.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TtsBackendTab {
+    #[default]
+    System,
+    Pocket,
+    Kokoro,
+    Piper,
+    Cloud,
+}
+
+impl TtsBackendTab {
+    pub const ALL: [Self; 5] = [
+        Self::System,
+        Self::Pocket,
+        Self::Kokoro,
+        Self::Piper,
+        Self::Cloud,
+    ];
+
+    pub fn engine_id(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Pocket => "pocket",
+            Self::Kokoro => "kokoro",
+            Self::Piper => "piper",
+            Self::Cloud => "cloud",
+        }
+    }
+
+    pub fn from_engine_id(id: &str) -> Self {
+        match id {
+            "pocket" => Self::Pocket,
+            "kokoro" => Self::Kokoro,
+            "piper" => Self::Piper,
+            "cloud" => Self::Cloud,
+            _ => Self::System,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Pocket => "Pocket TTS",
+            Self::Kokoro => "Kokoro-ONNX",
+            Self::Piper => "Piper-TTS",
+            Self::Cloud => "Cloud TTS",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Pocket => "Pocket",
+            Self::Kokoro => "Kokoro",
+            Self::Piper => "Piper",
+            Self::Cloud => "Cloud",
+        }
+    }
+
+    pub fn default_model_id(self) -> &'static str {
+        match self {
+            Self::System => "system-os-tts",
+            Self::Pocket => "pocket-tts",
+            Self::Kokoro => "kokoro-82m-onnx",
+            Self::Piper => "piper-en-us-lessac",
+            Self::Cloud => "cloud-openai-tts",
+        }
+    }
+
+    pub fn supports_gpu(self) -> bool {
+        matches!(self, Self::Kokoro | Self::Piper)
+    }
+}
+
 /// A user-configurable TTS / Speech-to-Speech profile (#65).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TtsProfile {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub engine: TtsBackendTab,
+    #[serde(default)]
     pub model_id: String,
+    #[serde(default)]
     pub voice: String,
+    #[serde(default = "default_tts_profile_speed")]
     pub speed: f32,
     #[serde(default)]
+    pub compute_device: ComputeDevice,
+    #[serde(default)]
     pub api_key: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub settings: TtsStudioSettings,
+}
+
+fn default_tts_profile_speed() -> f32 {
+    1.0
+}
+
+impl TtsProfile {
+    pub fn from_engine(id: String, name: String, engine: TtsBackendTab) -> Self {
+        let mut settings = TtsStudioSettings::default();
+        settings.active_engine = engine.engine_id().into();
+        let compute_device = ComputeDevice::Cpu;
+        settings.compute_device = compute_device.clone();
+        let voice = match engine {
+            TtsBackendTab::System => settings.system_voice.clone(),
+            TtsBackendTab::Pocket => settings.pocket_voice.clone(),
+            TtsBackendTab::Kokoro => settings.default_voice.clone(),
+            TtsBackendTab::Piper => settings.piper_voice_model.clone(),
+            TtsBackendTab::Cloud => settings.cloud_voice.clone(),
+        };
+        let base_url = if engine == TtsBackendTab::Cloud {
+            settings.cloud_base_url.clone()
+        } else {
+            String::new()
+        };
+        Self {
+            id,
+            name,
+            engine,
+            model_id: engine.default_model_id().into(),
+            voice,
+            speed: 1.0,
+            compute_device,
+            api_key: String::new(),
+            base_url,
+            settings,
+        }
+    }
+
+    pub fn active_voice(&self) -> &str {
+        match self.engine {
+            TtsBackendTab::System => &self.settings.system_voice,
+            TtsBackendTab::Pocket => &self.settings.pocket_voice,
+            TtsBackendTab::Kokoro => &self.settings.default_voice,
+            TtsBackendTab::Piper => &self.settings.piper_voice_model,
+            TtsBackendTab::Cloud => &self.settings.cloud_voice,
+        }
+    }
+
+    pub fn effective_speed(&self) -> f32 {
+        match self.engine {
+            TtsBackendTab::System => self.settings.system_rate,
+            TtsBackendTab::Kokoro | TtsBackendTab::Cloud => self.settings.speaking_speed,
+            _ => self.speed,
+        }
+    }
+
+    pub fn sync_from_settings(&mut self, s: &TtsStudioSettings) {
+        self.settings = s.clone();
+        self.settings.active_engine = self.engine.engine_id().into();
+        self.compute_device = if self.engine.supports_gpu() {
+            s.compute_device.clone()
+        } else {
+            ComputeDevice::Cpu
+        };
+        self.settings.compute_device = self.compute_device.clone();
+        self.voice = self.active_voice().to_string();
+        self.speed = self.effective_speed();
+        if self.engine == TtsBackendTab::Cloud {
+            self.base_url = s.cloud_base_url.clone();
+        }
+    }
+
+    pub fn to_studio_settings(&self) -> TtsStudioSettings {
+        let mut s = self.settings.clone();
+        s.active_engine = self.engine.engine_id().into();
+        s.compute_device = if self.engine.supports_gpu() {
+            self.compute_device.clone()
+        } else {
+            ComputeDevice::Cpu
+        };
+        if self.engine == TtsBackendTab::Cloud && !self.base_url.trim().is_empty() {
+            s.cloud_base_url = self.base_url.clone();
+        }
+        s
+    }
+
+    pub fn dropdown_label(&self) -> String {
+        let dev = match self.engine {
+            TtsBackendTab::Cloud => "API",
+            TtsBackendTab::Kokoro | TtsBackendTab::Piper => {
+                if matches!(self.compute_device, ComputeDevice::Cpu) {
+                    "CPU"
+                } else {
+                    "GPU"
+                }
+            }
+            TtsBackendTab::System | TtsBackendTab::Pocket => "CPU",
+        };
+        format!("[{} · {dev}] {}", self.engine.short_tag(), self.name)
+    }
+
+    pub fn normalize_legacy(&mut self) {
+        if self.settings.active_engine == "edge" {
+            self.settings.active_engine = "system".into();
+        }
+        if self.engine == TtsBackendTab::System && self.settings.active_engine != "system" {
+            // Migrate legacy profile where `engine` was defaulted on deserialize
+            self.engine = if self.id == "tts-kokoro" || self.model_id.contains("kokoro") {
+                TtsBackendTab::Kokoro
+            } else if self.id == "tts-openai" || self.model_id.contains("openai") {
+                TtsBackendTab::Cloud
+            } else if self.model_id.contains("piper") {
+                TtsBackendTab::Piper
+            } else if self.model_id.contains("pocket") {
+                TtsBackendTab::Pocket
+            } else {
+                TtsBackendTab::System
+            };
+        }
+        if self.engine == TtsBackendTab::Cloud
+            && self.id == "tts-openai"
+            && self.settings.cloud_provider == "elevenlabs"
+            && !self.voice.contains('(')
+        {
+            self.settings.cloud_provider = "openai_tts".into();
+            self.settings.cloud_model = "gpt-4o-mini-tts".into();
+            self.settings.cloud_voice = if self.voice.trim().is_empty() {
+                "alloy".into()
+            } else {
+                self.voice.clone()
+            };
+        }
+        if !self.engine.supports_gpu() || matches!(self.compute_device, ComputeDevice::Auto) {
+            self.compute_device = ComputeDevice::Cpu;
+        }
+        self.settings.active_engine = self.engine.engine_id().into();
+        self.settings.compute_device = self.compute_device.clone();
+        self.voice = self.active_voice().to_string();
+    }
 }
 
 /// Backward-compatible legacy alias kept for `st-core` exports while exposing full per-engine profiles.
@@ -640,32 +866,33 @@ impl Default for ProfileStore {
             },
         ];
 
-        let tts_profiles = vec![
-            TtsProfile {
-                id: "tts-system".into(),
-                name: "System OS Neural/SAPI Voice".into(),
-                model_id: "kokoro-82m-onnx".into(),
-                voice: "default".into(),
-                speed: 1.0,
-                api_key: String::new(),
-            },
-            TtsProfile {
-                id: "tts-kokoro".into(),
-                name: "Kokoro-82M (Local ONNX)".into(),
-                model_id: "kokoro-82m-onnx".into(),
-                voice: "af_heart".into(),
-                speed: 1.0,
-                api_key: String::new(),
-            },
-            TtsProfile {
-                id: "tts-openai".into(),
-                name: "OpenAI gpt-4o-mini-tts".into(),
-                model_id: "cloud-openai-gpt4o-transcribe".into(),
-                voice: "alloy".into(),
-                speed: 1.0,
-                api_key: String::new(),
-            },
-        ];
+        let mut sys_prof = TtsProfile::from_engine(
+            "tts-system".into(),
+            "System OS Voice".into(),
+            TtsBackendTab::System,
+        );
+        sys_prof.settings.system_voice = "OS Default Speech Voice".into();
+        sys_prof.voice = sys_prof.settings.system_voice.clone();
+
+        let mut kokoro_prof = TtsProfile::from_engine(
+            "tts-kokoro".into(),
+            "Kokoro-82M".into(),
+            TtsBackendTab::Kokoro,
+        );
+        kokoro_prof.settings.default_voice = "af_heart (English US Female)".into();
+        kokoro_prof.voice = kokoro_prof.settings.default_voice.clone();
+
+        let mut openai_prof = TtsProfile::from_engine(
+            "tts-openai".into(),
+            "OpenAI gpt-4o-mini-tts".into(),
+            TtsBackendTab::Cloud,
+        );
+        openai_prof.settings.cloud_provider = "openai_tts".into();
+        openai_prof.settings.cloud_model = "gpt-4o-mini-tts".into();
+        openai_prof.settings.cloud_voice = "alloy".into();
+        openai_prof.voice = "alloy".into();
+
+        let tts_profiles = vec![sys_prof, kokoro_prof, openai_prof];
 
         Self {
             active_asr_profile_id: String::new(),
@@ -708,8 +935,16 @@ impl ProfileStore {
                             store.translator_profiles[0].id.clone();
                     }
                     if store.tts_profiles.is_empty() {
-                        store.tts_profiles = Self::default().tts_profiles;
+                        store.active_tts_profile_id.clear();
+                    } else if !store
+                        .tts_profiles
+                        .iter()
+                        .any(|p| p.id == store.active_tts_profile_id)
+                    {
                         store.active_tts_profile_id = store.tts_profiles[0].id.clone();
+                    }
+                    for tp in &mut store.tts_profiles {
+                        tp.normalize_legacy();
                     }
 
                     for p in &mut store.asr_profiles {
@@ -796,11 +1031,68 @@ impl ProfileStore {
         Ok(self.active_translator())
     }
 
-    pub fn active_tts(&self) -> &TtsProfile {
+    pub fn active_tts(&self) -> Option<&TtsProfile> {
         self.tts_profiles
             .iter()
             .find(|p| p.id == self.active_tts_profile_id)
-            .unwrap_or(&self.tts_profiles[0])
+            .or_else(|| self.tts_profiles.first())
+    }
+
+    pub fn active_tts_mut(&mut self) -> Option<&mut TtsProfile> {
+        if self.tts_profiles.is_empty() {
+            return None;
+        }
+        let idx = self
+            .tts_profiles
+            .iter()
+            .position(|p| p.id == self.active_tts_profile_id)
+            .unwrap_or(0);
+        self.tts_profiles.get_mut(idx)
+    }
+
+    pub fn set_active_tts(&mut self, id: &str) -> Result<&TtsProfile, ProfileError> {
+        if !self.tts_profiles.iter().any(|p| p.id == id) {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+        self.active_tts_profile_id = id.to_string();
+        self.active_tts()
+            .ok_or_else(|| ProfileError::NotFound(id.to_string()))
+    }
+
+    pub fn add_tts_profile(&mut self, profile: TtsProfile) {
+        self.active_tts_profile_id = profile.id.clone();
+        self.tts_profiles.push(profile);
+    }
+
+    pub fn duplicate_tts_profile(&mut self, source_id: &str) -> Result<TtsProfile, ProfileError> {
+        let mut copy = self
+            .tts_profiles
+            .iter()
+            .find(|p| p.id == source_id)
+            .ok_or_else(|| ProfileError::NotFound(source_id.to_string()))?
+            .clone();
+        let n = self.tts_profiles.len() + 1;
+        copy.id = format!("{}-copy-{n}", copy.id);
+        copy.name = format!("{} (Copy)", copy.name);
+        self.tts_profiles.push(copy.clone());
+        Ok(copy)
+    }
+
+    pub fn delete_tts_profile(&mut self, id: &str) -> Result<(), ProfileError> {
+        let pos = self
+            .tts_profiles
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| ProfileError::NotFound(id.to_string()))?;
+        self.tts_profiles.remove(pos);
+        if self.active_tts_profile_id == id {
+            self.active_tts_profile_id = self
+                .tts_profiles
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
+        }
+        Ok(())
     }
 
     pub fn add_asr_profile(&mut self, profile: AsrEngineProfile) {
@@ -981,5 +1273,52 @@ mod tests {
         assert!(tdup.dropdown_label().starts_with("OpenRouter · "));
         store.set_active_translator(&tdup.id).unwrap();
         store.delete_translator_profile(&tdup.id).unwrap();
+    }
+
+    #[test]
+    fn tts_profiles_crud_and_legacy_edge_migration() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join("profiles.json");
+        let mut store = ProfileStore::default();
+        assert!(store.tts_profiles.len() >= 3);
+
+        let mut kokoro =
+            TtsProfile::from_engine("k-gpu".into(), "Studio JA".into(), TtsBackendTab::Kokoro);
+        kokoro.compute_device = ComputeDevice::Gpu;
+        store.add_tts_profile(kokoro);
+        assert!(
+            store
+                .active_tts()
+                .unwrap()
+                .dropdown_label()
+                .contains("[Kokoro · GPU]")
+        );
+
+        let dup = store.duplicate_tts_profile("k-gpu").unwrap();
+        assert!(dup.name.contains("(Copy)"));
+        store.delete_tts_profile(&dup.id).unwrap();
+
+        // Simulate a legacy saved "edge" TTS profile and ensure it normalizes to System
+        let mut legacy = TtsProfile::from_engine(
+            "old-edge".into(),
+            "Legacy Edge".into(),
+            TtsBackendTab::System,
+        );
+        legacy.settings.active_engine = "edge".into();
+        legacy.compute_device = ComputeDevice::Gpu; // System does not support GPU
+        store.tts_profiles.push(legacy);
+        std::fs::create_dir_all(&root).unwrap();
+        store.save(&path).unwrap();
+
+        let loaded = ProfileStore::load_or_create(&path);
+        let mig = loaded
+            .tts_profiles
+            .iter()
+            .find(|p| p.id == "old-edge")
+            .unwrap();
+        assert_eq!(mig.engine, TtsBackendTab::System);
+        assert_eq!(mig.settings.active_engine, "system");
+        assert_eq!(mig.compute_device, ComputeDevice::Cpu);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

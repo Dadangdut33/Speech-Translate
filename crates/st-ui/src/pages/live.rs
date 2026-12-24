@@ -59,8 +59,11 @@ pub fn render_transcribe_page(
         enable_translate,
         s2s_on,
         s2s_source,
+        s2s_prof_label,
+        s2s_prof_opts,
         s2s_voice,
         s2s_dest,
+        s2s_out_opts,
         s2s_status,
         vad_on,
         vad_overridden,
@@ -136,13 +139,49 @@ pub fn render_transcribe_page(
         }
         let (mic_lbl, mic_opts) = s.audio_device_dropdown(AudioCaptureMode::Microphone);
         let (spk_lbl, spk_opts) = s.audio_device_dropdown(AudioCaptureMode::SystemLoopback);
-        let tts_voice = s.profiles.active_tts().voice.clone();
+        let active_tts = s.profiles.active_tts();
+        let tts_prof_lbl = active_tts
+            .map(|p| p.dropdown_label())
+            .unwrap_or_else(|| "No TTS profile".into());
+        let tts_voice = active_tts
+            .map(|p| p.active_voice().to_string())
+            .unwrap_or_else(|| "None".into());
+        let tts_opts: Vec<DropdownOption> = if s.profiles.tts_profiles.is_empty() {
+            vec![DropdownOption::simple(
+                "__open_tts_settings__",
+                "Open Settings -> TTS / S2S to add a profile",
+                false,
+            )]
+        } else {
+            let aid = active_tts.map(|p| p.id.as_str()).unwrap_or("");
+            s.profiles
+                .tts_profiles
+                .iter()
+                .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == aid))
+                .collect()
+        };
         let tts_dest = s
             .config
             .s2s
             .output_device
             .clone()
             .unwrap_or_else(|| "System Default Output".into());
+        let mut tts_out_opts = vec![DropdownOption::with_icon(
+            "__default__",
+            "System Default Output",
+            "speaker",
+            s.config.s2s.output_device.is_none(),
+        )];
+        for d in &s.audio_devices {
+            if d.kind == st_audio::AudioDeviceKind::Output {
+                tts_out_opts.push(DropdownOption::with_icon(
+                    d.name.clone(),
+                    d.name.clone(),
+                    "speaker",
+                    s.config.s2s.output_device.as_deref() == Some(d.name.as_str()),
+                ));
+            }
+        }
         (
             s.is_recording,
             s.is_paused,
@@ -181,8 +220,11 @@ pub fn render_transcribe_page(
             s.config.enable_translate,
             s.config.s2s.enabled,
             s.config.s2s.speak_source,
+            tts_prof_lbl,
+            tts_opts,
             tts_voice,
             tts_dest,
+            tts_out_opts,
             s.last_s2s_status.clone(),
             s.effective_vad(),
             s.runtime_asr_overrides.enable_vad.is_some(),
@@ -1030,9 +1072,125 @@ pub fn render_transcribe_page(
                     d.child(div().my(px(2.0)).h(px(1.0)).bg(t.border_subtle))
                         .child(
                             div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_muted)
+                                        .child("TTS / STS PROFILE"),
+                                )
+                                .child(
+                                    combo_trigger(t, s2s_prof_label.clone(), false)
+                                        .id("drw-tts-profile")
+                                        .w_full()
+                                        .h(px(26.0))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(
+                                                            win,
+                                                            ev.position,
+                                                            260.0,
+                                                        ),
+                                                        width: 260.0,
+                                                        max_height: 280.0,
+                                                        searchable: true,
+                                                        options: s2s_prof_opts.clone(),
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            if val == "__open_tts_settings__" {
+                                                                let _ = s.ui_tx.send(
+                                                                    crate::state::UiEvent::OpenSettingsSection(
+                                                                        SettingsSection::TtsS2s,
+                                                                    ),
+                                                                );
+                                                            } else if s.profiles.set_active_tts(&val).is_ok() {
+                                                                s.settings_selected_tts_profile_id = val;
+                                                                if let Some(eng) = s.profiles.active_tts().map(|p| p.engine) {
+                                                                    s.settings_tts_tab = eng;
+                                                                }
+                                                                s.sync_active_tts_to_config();
+                                                                s.save_all();
+                                                            }
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_muted)
+                                        .child("OUTPUT / VIRTUAL MIC"),
+                                )
+                                .child(
+                                    combo_trigger_with_leading(
+                                        t,
+                                        Some(fluent_icon("speaker", 12.0, t.accent).into_any_element()),
+                                        s2s_dest.clone(),
+                                        false,
+                                    )
+                                    .id("drw-tts-output")
+                                    .w_full()
+                                    .h(px(26.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                            cx.stop_propagation();
+                                            let st = this.state.clone();
+                                            let st_cb = st.clone();
+                                            DropdownPopupWindow::open(
+                                                st,
+                                                DropdownRequest {
+                                                    screen_origin: popup_anchor_below_click(
+                                                        win,
+                                                        ev.position,
+                                                        280.0,
+                                                    ),
+                                                    width: 280.0,
+                                                    max_height: 260.0,
+                                                    searchable: true,
+                                                    options: s2s_out_opts.clone(),
+                                                    on_select: Arc::new(move |val| {
+                                                        let mut s = st_cb.lock();
+                                                        s.config.s2s.output_device =
+                                                            if val == "__default__" {
+                                                                None
+                                                            } else {
+                                                                Some(val)
+                                                            };
+                                                        s.save_all();
+                                                    }),
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
                                 .text_size(px(10.5))
                                 .text_color(t.text_muted)
-                                .child(format!("Output: {s2s_dest}\nStatus: {s2s_status}")),
+                                .child(format!("Status: {s2s_status}")),
                         )
                         .child(
                             fluent_btn(t, false)
@@ -1041,7 +1199,7 @@ pub fn render_transcribe_page(
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.navigate_to_page(NavPage::SpeechToSpeech, cx);
                                 }))
-                                .child("Configure S2S..."),
+                                .child("Configure TTS / S2S..."),
                         )
                 })
                 .into_any_element()

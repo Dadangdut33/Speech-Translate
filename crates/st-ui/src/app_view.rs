@@ -62,6 +62,9 @@ pub struct SpeechTranslateApp {
     pub tl_prof_key_input: Entity<FluentTextInput>,
     pub tl_prof_model_input: Entity<FluentTextInput>,
     pub tl_prof_prompt_input: Entity<FluentTextInput>,
+    pub tts_prof_name_input: Entity<FluentTextInput>,
+    pub tts_prof_url_input: Entity<FluentTextInput>,
+    pub tts_prof_key_input: Entity<FluentTextInput>,
     pub hal_pack_name_input: Entity<FluentTextInput>,
     pub hal_rule_lang_input: Entity<FluentTextInput>,
     pub hal_rule_pattern_input: Entity<FluentTextInput>,
@@ -156,6 +159,7 @@ impl SpeechTranslateApp {
             ui_rx,
             init_asr,
             init_tl,
+            init_tts,
             init_prx,
             check_upd_on_start,
             init_max_rows,
@@ -166,6 +170,7 @@ impl SpeechTranslateApp {
             let c = s.config.clone();
             let asr = s.profiles.active_asr().cloned();
             let tl = s.profiles.active_translator().clone();
+            let tts = s.profiles.active_tts().cloned();
             let prx = c
                 .proxy
                 .collections
@@ -180,6 +185,7 @@ impl SpeechTranslateApp {
                 s.ui_rx.take(),
                 asr,
                 tl,
+                tts,
                 prx,
                 c.check_updates_on_start,
                 c.main_max_visible_segments,
@@ -347,6 +353,39 @@ impl SpeechTranslateApp {
                 "Translate from {{source_language}} to {{target_language}}...",
                 104.0,
                 false,
+                cx,
+            )
+        });
+        let tts_prof_name_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_tts
+                    .as_ref()
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default(),
+                "TTS profile display name...",
+                false,
+                cx,
+            )
+        });
+        let tts_prof_url_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_tts
+                    .as_ref()
+                    .map(|p| p.base_url.clone())
+                    .unwrap_or_default(),
+                "https://api.openai.com/v1",
+                false,
+                cx,
+            )
+        });
+        let tts_prof_key_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_tts
+                    .as_ref()
+                    .map(|p| p.api_key.clone())
+                    .unwrap_or_default(),
+                "API key (leave blank to use global key)",
+                true,
                 cx,
             )
         });
@@ -886,6 +925,9 @@ impl SpeechTranslateApp {
             tl_prof_key_input,
             tl_prof_model_input,
             tl_prof_prompt_input,
+            tts_prof_name_input,
+            tts_prof_url_input,
+            tts_prof_key_input,
             hal_pack_name_input,
             hal_rule_lang_input,
             hal_rule_pattern_input,
@@ -1315,7 +1357,7 @@ impl SpeechTranslateApp {
     }
 
     pub fn load_selected_settings_profiles_into_inputs(&self, cx: &mut Context<Self>) {
-        let (asr_opt, tl_opt) = {
+        let (asr_opt, tl_opt, tts_opt) = {
             let s = self.state.lock();
             let asr = s
                 .profiles
@@ -1343,7 +1385,20 @@ impl SpeechTranslateApp {
                         .find(|p| p.tab == s.settings_tl_tab)
                         .cloned()
                 });
-            (asr, tl)
+            let tts = s
+                .profiles
+                .tts_profiles
+                .iter()
+                .find(|p| p.id == s.settings_selected_tts_profile_id)
+                .cloned()
+                .or_else(|| {
+                    s.profiles
+                        .tts_profiles
+                        .iter()
+                        .find(|p| p.engine == s.settings_tts_tab)
+                        .cloned()
+                });
+            (asr, tl, tts)
         };
 
         if let Some(asr) = asr_opt {
@@ -1367,6 +1422,42 @@ impl SpeechTranslateApp {
                 .update(cx, |i, cx| i.set_value(tl.model, cx));
             self.tl_prof_prompt_input
                 .update(cx, |i, cx| i.set_value(tl.system_template, cx));
+        }
+        if let Some(tts) = tts_opt {
+            self.tts_prof_name_input
+                .update(cx, |i, cx| i.set_value(tts.name, cx));
+            self.tts_prof_url_input
+                .update(cx, |i, cx| i.set_value(tts.base_url, cx));
+            self.tts_prof_key_input
+                .update(cx, |i, cx| i.set_value(tts.api_key, cx));
+        }
+    }
+
+    pub fn save_tts_profile_inputs(&self, cx: &App) {
+        let name = self.tts_prof_name_input.read(cx).value().trim().to_string();
+        let url = self.tts_prof_url_input.read(cx).value().trim().to_string();
+        let key = self.tts_prof_key_input.read(cx).value().trim().to_string();
+
+        let mut s = self.state.lock();
+        let sel_id = s.settings_selected_tts_profile_id.clone();
+        let updated_active =
+            if let Some(p) = s.profiles.tts_profiles.iter_mut().find(|p| p.id == sel_id) {
+                if !name.is_empty() {
+                    p.name = name;
+                }
+                p.base_url = url.clone();
+                p.settings.cloud_base_url = url;
+                p.api_key = key;
+                Some(p.to_studio_settings())
+            } else {
+                None
+            };
+        if let Some(studio) = updated_active {
+            if s.profiles.active_tts_profile_id == sel_id {
+                s.config.tts_studio = studio;
+            }
+            s.save_all();
+            s.set_notice(InfoSeverity::Success, "Saved TTS profile settings.");
         }
     }
 
@@ -2479,6 +2570,9 @@ impl Render for SpeechTranslateApp {
             &self.tl_prof_key_input,
             &self.tl_prof_model_input,
             &self.tl_prof_prompt_input,
+            &self.tts_prof_name_input,
+            &self.tts_prof_url_input,
+            &self.tts_prof_key_input,
             &self.hal_pack_name_input,
             &self.hal_rule_lang_input,
             &self.hal_rule_pattern_input,

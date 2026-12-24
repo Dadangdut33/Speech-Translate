@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 /// Resolve the selected Pocket runtime from the app's last scan. A missing binary
 /// keeps the selection intact and produces a setup error instead of using OS speech.
-pub(crate) fn pocket_tts(s: &AppState) -> Option<st_tts::pocket::PocketTts> {
-    let t = &s.config.tts_studio;
+pub(crate) fn pocket_tts_for(
+    s: &AppState,
+    t: &st_core::TtsStudioSettings,
+) -> Option<st_tts::pocket::PocketTts> {
     if t.active_engine != "pocket" {
         return None;
     }
@@ -38,32 +40,76 @@ pub(crate) fn pocket_tts(s: &AppState) -> Option<st_tts::pocket::PocketTts> {
 
 pub(crate) enum SpeechOutput {
     Pocket(st_tts::pocket::PocketTts),
+    System {
+        voice: String,
+    },
+    Cloud {
+        provider: String,
+        key: String,
+        model: String,
+        voice: String,
+    },
     Profile(Box<st_core::ModelSpec>, String, Option<String>),
 }
 
 impl SpeechOutput {
     pub(crate) fn selected(s: &AppState) -> Option<Self> {
-        if let Some(engine) = pocket_tts(s) {
-            return Some(Self::Pocket(engine));
-        }
-        let profile = s.profiles.active_tts();
-        let spec = s.registry.spec(&profile.model_id)?.clone();
-        let key = if !profile.api_key.is_empty() {
-            Some(profile.api_key.clone())
-        } else {
-            let keys = &s.config.translator.cloud_api_keys;
-            match spec.runtime {
-                st_core::ModelRuntime::CloudOpenAi => keys.get("openai_api_key").cloned(),
-                st_core::ModelRuntime::CloudElevenLabs => keys.get("elevenlabs_api_key").cloned(),
-                _ => None,
+        let profile = s.profiles.active_tts()?;
+        let settings = profile.to_studio_settings();
+        match profile.engine {
+            st_core::TtsBackendTab::Pocket => pocket_tts_for(s, &settings).map(Self::Pocket),
+            st_core::TtsBackendTab::System => Some(Self::System {
+                voice: settings.system_voice,
+            }),
+            st_core::TtsBackendTab::Cloud => {
+                let provider = if settings.cloud_provider == "elevenlabs" {
+                    "elevenlabs"
+                } else {
+                    "openai"
+                };
+                let key = if !profile.api_key.trim().is_empty() {
+                    profile.api_key.clone()
+                } else {
+                    s.config
+                        .translator
+                        .cloud_api_keys
+                        .get(&format!("{provider}_api_key"))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let voice = if provider == "elevenlabs" {
+                    settings
+                        .cloud_voice
+                        .split_once('(')
+                        .map(|(_, id)| id.trim_end_matches(')'))
+                        .unwrap_or(&settings.cloud_voice)
+                        .to_owned()
+                } else {
+                    settings.cloud_voice.clone()
+                };
+                Some(Self::Cloud {
+                    provider: provider.into(),
+                    key,
+                    model: settings.cloud_model,
+                    voice,
+                })
             }
-        };
-        Some(Self::Profile(Box::new(spec), profile.voice.clone(), key))
+            st_core::TtsBackendTab::Kokoro | st_core::TtsBackendTab::Piper => {
+                let spec = s.registry.spec(&profile.model_id)?.clone();
+                Some(Self::Profile(
+                    Box::new(spec),
+                    profile.active_voice().to_string(),
+                    (!profile.api_key.trim().is_empty()).then(|| profile.api_key.clone()),
+                ))
+            }
+        }
     }
 
     pub(crate) fn voice(&self) -> &str {
         match self {
             Self::Pocket(engine) => &engine.voice,
+            Self::System { voice } => voice,
+            Self::Cloud { voice, .. } => voice,
             Self::Profile(_, voice, _) => voice,
         }
     }
@@ -76,6 +122,15 @@ impl SpeechOutput {
     ) -> Result<(), st_tts::TtsError> {
         match self {
             Self::Pocket(engine) => engine.speak(text, speed, output).await,
+            Self::System { voice } => {
+                st_tts::preview_voice("system", "", text, voice, "", speed, output).await
+            }
+            Self::Cloud {
+                provider,
+                key,
+                model,
+                voice,
+            } => st_tts::preview_voice(provider, key, text, voice, model, speed, output).await,
             Self::Profile(spec, voice, key) => {
                 st_tts::speak_to_device(spec, key.as_deref(), text, Some(voice), speed, output)
                     .await
@@ -94,6 +149,8 @@ pub fn render_s2s_studio(
     let (
         s2s_cfg,
         tts_studio,
+        active_tts_label,
+        tts_prof_opts,
         outputs,
         enable_translate,
         tgt_lang,
@@ -108,9 +165,31 @@ pub fn render_s2s_studio(
             .filter(|d| d.kind == AudioDeviceKind::Output)
             .map(|d| d.name.clone())
             .collect();
+        let active_prof = s.profiles.active_tts();
+        let active_id = active_prof.map(|p| p.id.as_str()).unwrap_or("");
+        let prof_lbl = active_prof
+            .map(|p| p.dropdown_label())
+            .unwrap_or_else(|| "No TTS profile — open Settings".into());
+        let opts: Vec<DropdownOption> = if s.profiles.tts_profiles.is_empty() {
+            vec![DropdownOption::simple(
+                "__open_tts_settings__",
+                "Open Settings -> TTS / S2S to add a profile",
+                false,
+            )]
+        } else {
+            s.profiles
+                .tts_profiles
+                .iter()
+                .map(|p| {
+                    DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == active_id)
+                })
+                .collect()
+        };
         (
             s.config.s2s.clone(),
-            s.config.tts_studio.clone(),
+            s.active_tts_settings(),
+            prof_lbl,
+            opts,
             outs,
             s.config.enable_translate,
             s.config.target_language.to_uppercase(),
@@ -121,13 +200,12 @@ pub fn render_s2s_studio(
     };
 
     super::settings_more::sync_preview_text(app, &tts_studio, cx);
-    let (preview, tts_ready) = super::settings_more::preview_button(app, t, true, cx);
+    let (preview, tts_ready) = super::settings_more::preview_button_for(app, t, true, false, cx);
     let voice = match tts_studio.active_engine.as_str() {
         "pocket" => &tts_studio.pocket_voice,
         "system" => &tts_studio.system_voice,
         "cloud" => &tts_studio.cloud_voice,
         "piper" => &tts_studio.piper_voice_model,
-        "edge" => &tts_studio.edge_voice,
         _ => &tts_studio.default_voice,
     };
     let dest_label = s2s_cfg
@@ -244,7 +322,7 @@ pub fn render_s2s_studio(
                         t,
                         "s2s-go-settings",
                         false,
-                        ActionGuard::ready("Configure TTS engines (System, Kokoro, Piper, Edge, Cloud) and voices"),
+                        ActionGuard::ready("Configure TTS profiles, engines (System, Pocket, Kokoro, Piper, Cloud), and voices"),
                         cx.listener(|this, _, _, cx| {
                             this.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
                         }),
@@ -380,12 +458,86 @@ pub fn render_s2s_studio(
                 .child(src_btn(S2sSpeakSource::Translated, "Translated Text", cx))
                 .child(src_btn(S2sSpeakSource::Original, "Original Transcript", cx)),
         ))
-        // Output Device ComboBox + Speed / Interrupt
+        // Profile + Output Device ComboBox + Speed / Interrupt
         .child(
             group_box(t)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(180.0))
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("TTS / STS Profile:"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .child(
+                                    combo_trigger(t, active_tts_label.clone(), false)
+                                        .id("s2s-profile-cb")
+                                        .debug_selector(|| "s2s-profile-cb".into())
+                                        .w_full()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(
+                                                            win,
+                                                            ev.position,
+                                                            320.0,
+                                                        ),
+                                                        width: 320.0,
+                                                        max_height: 280.0,
+                                                        searchable: true,
+                                                        options: tts_prof_opts.clone(),
+                                                        on_select: Arc::new(move |val| {
+                                                            let mut s = st_cb.lock();
+                                                            if val == "__open_tts_settings__" {
+                                                                let _ = s.ui_tx.send(
+                                                                    crate::state::UiEvent::OpenSettingsSection(
+                                                                        SettingsSection::TtsS2s,
+                                                                    ),
+                                                                );
+                                                            } else if s.profiles.set_active_tts(&val).is_ok() {
+                                                                s.settings_selected_tts_profile_id = val;
+                                                                if let Some(eng) = s.profiles.active_tts().map(|p| p.engine) {
+                                                                    s.settings_tts_tab = eng;
+                                                                }
+                                                                s.sync_active_tts_to_config();
+                                                                s.save_all();
+                                                            }
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("s2s-manage-profiles")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
+                                }))
+                                .child("Manage Profiles..."),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
@@ -508,8 +660,8 @@ pub fn render_s2s_studio(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
                                 .child(format!(
-                                    "Test Voice Output · Profile: {} ({})",
-                                    tts_studio.active_engine, voice
+                                    "Test Voice Output · {} ({voice})",
+                                    active_tts_label
                                 )),
                         )
                         .child(
@@ -548,9 +700,16 @@ mod tests {
         let state = AppState::init_in_dir(tokio::runtime::Handle::current(), Some(root.clone()));
         {
             let mut s = state.lock();
-            s.config.tts_studio.active_engine = "pocket".into();
-            s.config.tts_studio.pocket_model = "french".into();
-            s.config.tts_studio.pocket_voice = "estelle".into();
+            let mut p = st_core::TtsProfile::from_engine(
+                "tts-pocket-test".into(),
+                "French Pocket".into(),
+                st_core::TtsBackendTab::Pocket,
+            );
+            p.settings.pocket_model = "french".into();
+            p.settings.pocket_voice = "estelle".into();
+            p.voice = "estelle".into();
+            s.profiles.add_tts_profile(p);
+            s.sync_active_tts_to_config();
             s.runtime_packs.clear();
             let Some(SpeechOutput::Pocket(tts)) = SpeechOutput::selected(&s) else {
                 panic!("Pocket TTS must remain selected even before installation");

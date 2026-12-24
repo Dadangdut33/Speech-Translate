@@ -42,7 +42,7 @@ pub use model_spec::{
 };
 pub use profile::{
     AsrBackendTab, AsrEngineProfile, Profile, ProfileStore, TranslatorProfile, TranslatorTab,
-    TtsProfile, VoicePreprocessingConfig, VoicePreprocessingPreset,
+    TtsBackendTab, TtsProfile, VoicePreprocessingConfig, VoicePreprocessingPreset,
 };
 pub use subtitle::{
     ExportFormat, ExportOptions, export_transcript, export_transcript_to_file, import_srt,

@@ -1206,7 +1206,6 @@ fn prx_row(t: FluentTheme, label: &str, ctrl: impl IntoElement) -> Div {
 fn preview_sentence(tts: &st_core::TtsStudioSettings, target: &str) -> &'static str {
     let language = match tts.active_engine.as_str() {
         "pocket" => tts.pocket_model.as_str(),
-        "edge" => tts.edge_voice.as_str(),
         "piper" => tts.piper_voice_model.as_str(),
         "system" => tts
             .system_voice
@@ -1353,13 +1352,14 @@ fn pocket_controls(
                         options: models.clone(),
                         on_select: Arc::new(move |value| {
                             let mut s = state.lock();
-                            let tts = &mut s.config.tts_studio;
-                            if tts.pocket_voice == default_voice(&tts.pocket_model)
-                                || !VOICES.contains(&tts.pocket_voice.as_str())
-                            {
-                                tts.pocket_voice = default_voice(&value).into();
-                            }
-                            tts.pocket_model = value;
+                            mutate_selected_tts(&mut s, |tts| {
+                                if tts.pocket_voice == default_voice(&tts.pocket_model)
+                                    || !VOICES.contains(&tts.pocket_voice.as_str())
+                                {
+                                    tts.pocket_voice = default_voice(&value).into();
+                                }
+                                tts.pocket_model = value;
+                            });
                             s.save_all();
                             s.notify_ui();
                         }),
@@ -1387,7 +1387,9 @@ fn pocket_controls(
                         options: voice_options.clone(),
                         on_select: Arc::new(move |value| {
                             let mut s = state.lock();
-                            s.config.tts_studio.pocket_voice = value;
+                            mutate_selected_tts(&mut s, |tts| {
+                                tts.pocket_voice = value;
+                            });
                             s.save_all();
                             s.notify_ui();
                         }),
@@ -1454,8 +1456,9 @@ fn pocket_controls(
                                         .child("INT8")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let mut s = this.state.lock();
-                                            let tts = &mut s.config.tts_studio;
-                                            tts.pocket_quantize = !tts.pocket_quantize;
+                                            mutate_selected_tts(&mut s, |tts| {
+                                                tts.pocket_quantize = !tts.pocket_quantize;
+                                            });
                                             s.save_all();
                                             drop(s);
                                             cx.notify();
@@ -1502,14 +1505,91 @@ fn pocket_controls(
         )
 }
 
+fn mutate_selected_tts(
+    s: &mut crate::state::AppState,
+    f: impl FnOnce(&mut st_core::TtsStudioSettings),
+) {
+    let sel_id = s.settings_selected_tts_profile_id.clone();
+    if let Some(prof) = s.profiles.tts_profiles.iter_mut().find(|p| p.id == sel_id) {
+        let mut cur = prof.to_studio_settings();
+        f(&mut cur);
+        prof.sync_from_settings(&cur);
+        if s.profiles.active_tts_profile_id == sel_id {
+            s.config.tts_studio = cur;
+        }
+    } else {
+        f(&mut s.config.tts_studio);
+    }
+}
+
+fn selected_tts_profile_snapshot(s: &crate::state::AppState) -> Option<st_core::TtsProfile> {
+    let tab = s.settings_tts_tab;
+    s.profiles
+        .tts_profiles
+        .iter()
+        .find(|p| p.id == s.settings_selected_tts_profile_id && p.engine == tab)
+        .or_else(|| s.profiles.tts_profiles.iter().find(|p| p.engine == tab))
+        .cloned()
+}
+
 pub fn render_tts_studio_settings(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (tts, s2s, paths, onnx_ready, kokoro_ready, piper_ready, out_devices, has_el_key) = {
-        let s = app.state.lock();
+    let (
+        tab,
+        tab_profiles,
+        selected_prof_opt,
+        tts,
+        s2s,
+        paths,
+        onnx_ready,
+        onnx_cpu_ready,
+        onnx_gpu_ready,
+        kokoro_ready,
+        piper_ready,
+        out_devices,
+        has_el_key,
+        has_oai_key,
+        active_tts_label,
+    ) = {
+        let mut s = app.state.lock();
+        let tab = s.settings_tts_tab;
+        let matching: Vec<_> = s
+            .profiles
+            .tts_profiles
+            .iter()
+            .filter(|p| p.engine == tab)
+            .cloned()
+            .collect();
+        let sel_opt = matching
+            .iter()
+            .find(|p| p.id == s.settings_selected_tts_profile_id)
+            .cloned()
+            .or_else(|| matching.first().cloned());
+        if let Some(ref p) = sel_opt {
+            if s.settings_selected_tts_profile_id != p.id {
+                s.settings_selected_tts_profile_id = p.id.clone();
+            }
+        }
+        let eff_tts = sel_opt
+            .as_ref()
+            .map(|p| p.to_studio_settings())
+            .unwrap_or_else(|| {
+                let mut fallback = st_core::TtsStudioSettings::default();
+                fallback.active_engine = tab.engine_id().into();
+                fallback
+            });
         let onnx_ok = s.onnx_runtime_ready();
+        let onnx_cpu_ok = st_asr::ONNX_ENABLED
+            || s.runtime_packs
+                .iter()
+                .any(|p| p.backend == "onnx" && p.ready);
+        let onnx_gpu_ok = s
+            .runtime_packs
+            .iter()
+            .any(|p| p.id == "onnx-gpu" && p.ready);
         let kokoro_ok = s
             .registry
             .get("kokoro-82m-onnx")
@@ -1526,38 +1606,84 @@ pub fn render_tts_studio_settings(
             .filter(|d| d.kind == st_audio::AudioDeviceKind::Output)
             .map(|d| d.name.clone())
             .collect();
-        let el_key = s
-            .config
-            .translator
-            .cloud_api_keys
-            .get("elevenlabs_api_key")
-            .map(|k| !k.trim().is_empty())
-            .unwrap_or(false);
+        let prof_key_ok = sel_opt
+            .as_ref()
+            .is_some_and(|p| !p.api_key.trim().is_empty());
+        let el_key = prof_key_ok
+            || s.config
+                .translator
+                .cloud_api_keys
+                .get("elevenlabs_api_key")
+                .is_some_and(|k| !k.trim().is_empty());
+        let oai_key = prof_key_ok
+            || s.config
+                .translator
+                .cloud_api_keys
+                .get("openai_api_key")
+                .is_some_and(|k| !k.trim().is_empty());
+        let active_lbl = s
+            .profiles
+            .active_tts()
+            .map(|p| p.dropdown_label())
+            .unwrap_or_else(|| "No active TTS profile".into());
         (
-            s.config.tts_studio.clone(),
+            tab,
+            matching,
+            sel_opt,
+            eff_tts,
             s.config.s2s.clone(),
             s.paths.clone(),
             onnx_ok,
+            onnx_cpu_ok,
+            onnx_gpu_ok,
             kokoro_ok,
             piper_ok,
             outs,
             el_key,
+            oai_key,
+            active_lbl,
         )
     };
+    let has_tab_profile = selected_prof_opt.is_some();
 
-    let tts_tab = |id: &'static str, label: &'static str, cx: &mut Context<SpeechTranslateApp>| {
-        pivot_tab(t, label, tts.active_engine == id)
-            .id(SharedString::from(format!("ttstab-{id}")))
+    let tts_tab = |target: st_core::TtsBackendTab, cx: &mut Context<SpeechTranslateApp>| {
+        pivot_tab(t, target.label(), tab == target)
+            .id(SharedString::from(format!("ttstab-{}", target.engine_id())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let anim_cfg = {
                     let mut s = this.state.lock();
-                    s.config.tts_studio.active_engine = id.into();
+                    s.settings_tts_tab = target;
+                    if let Some(first) = s
+                        .profiles
+                        .tts_profiles
+                        .iter()
+                        .find(|p| p.engine == target)
+                        .map(|p| p.id.clone())
+                    {
+                        s.settings_selected_tts_profile_id = first.clone();
+                        let _ = s.profiles.set_active_tts(&first);
+                        s.sync_active_tts_to_config();
+                    } else {
+                        s.config.tts_studio.active_engine = target.engine_id().into();
+                    }
                     s.save_all();
                     s.config.animations.clone()
                 };
+                this.load_selected_settings_profiles_into_inputs(cx);
                 this.animator.trigger_tab_switch(&anim_cfg);
                 cx.notify();
             }))
+    };
+
+    let tts_prof_opts: Vec<DropdownOption> = {
+        let sel_id = selected_prof_opt
+            .as_ref()
+            .map(|p| p.id.as_str())
+            .unwrap_or("");
+        tab_profiles
+            .iter()
+            .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == sel_id))
+            .collect()
     };
 
     let cache_dir = paths.cache_dir.join("tts");
@@ -1588,28 +1714,30 @@ pub fn render_tts_studio_settings(
         .unwrap_or("System Default Playback Device")
         .to_string();
 
-    let engine = tts.active_engine.as_str();
+    let engine = tab.engine_id();
     let is_gpu = !matches!(tts.compute_device, ComputeDevice::Cpu);
 
     // Engine-specific body card(s)
     sync_preview_text(app, &tts, cx);
-    let (preview_btn, preview_ready) = preview_button(app, t, true, cx);
-    let active_target_label = match engine {
-        "pocket" => format!("Pocket TTS · {} · {}", tts.pocket_model, tts.pocket_voice),
-        "system" => format!("System · {}", tts.system_voice),
-        "piper" => format!("Piper-TTS · {}", tts.piper_voice_model),
-        "edge" => format!("Edge TTS · {}", tts.edge_voice),
-        "cloud" => format!(
-            "Cloud · {} · {}",
-            if tts.cloud_provider == "elevenlabs" {
-                "ElevenLabs"
-            } else {
-                "OpenAI"
-            },
-            tts.cloud_voice
-        ),
-        _ => format!("Kokoro-ONNX · {}", tts.default_voice),
-    };
+    let (preview_btn, preview_ready) = preview_button_for(app, t, true, true, cx);
+    let active_target_label = selected_prof_opt
+        .as_ref()
+        .map(|p| p.dropdown_label())
+        .unwrap_or_else(|| match engine {
+            "pocket" => format!("Pocket TTS · {} · {}", tts.pocket_model, tts.pocket_voice),
+            "system" => format!("System · {}", tts.system_voice),
+            "piper" => format!("Piper-TTS · {}", tts.piper_voice_model),
+            "cloud" => format!(
+                "Cloud · {} · {}",
+                if tts.cloud_provider == "elevenlabs" {
+                    "ElevenLabs"
+                } else {
+                    "OpenAI"
+                },
+                tts.cloud_voice
+            ),
+            _ => format!("Kokoro-ONNX · {}", tts.default_voice),
+        });
     let preview_note: Option<&'static str> = match engine {
         "pocket" => {
             if st_models::inspect_runtime_packs_with_mode(
@@ -1625,22 +1753,12 @@ pub fn render_tts_studio_settings(
             }
         }
         "cloud" if !has_el_key && tts.cloud_provider == "elevenlabs" => {
-            Some("Add your ElevenLabs API key before testing voice output.")
+            Some("Add your ElevenLabs API key in this profile or global keys before testing.")
         }
-        "cloud"
-            if tts.cloud_provider != "elevenlabs"
-                && app
-                    .state
-                    .lock()
-                    .config
-                    .translator
-                    .cloud_api_keys
-                    .get("openai_api_key")
-                    .is_none_or(|k| k.trim().is_empty()) =>
-        {
-            Some("Add your OpenAI API key before testing voice output.")
+        "cloud" if tts.cloud_provider != "elevenlabs" && !has_oai_key => {
+            Some("Add your OpenAI API key in this profile or global keys before testing.")
         }
-        "kokoro" | "piper" | "edge" => {
+        "kokoro" | "piper" => {
             Some("Synthesis backend for this engine is not yet enabled in this build.")
         }
         _ => None,
@@ -1785,7 +1903,9 @@ pub fn render_tts_studio_settings(
                                                         options: sys_opts.clone(),
                                                         on_select: Arc::new(move |val| {
                                                             let mut s = st_cb.lock();
-                                                            s.config.tts_studio.system_voice = val;
+                                                            mutate_selected_tts(&mut s, |tts| {
+                                                                tts.system_voice = val;
+                                                            });
                                                             s.save_all();
                                                         }),
                                                     },
@@ -1808,7 +1928,9 @@ pub fn render_tts_studio_settings(
                                     cx.listener(|this, v: &f32, _, cx| {
                                         let mut s = this.state.lock();
                                         let r = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
-                                        s.config.tts_studio.system_rate = r;
+                                        mutate_selected_tts(&mut s, |tts| {
+                                            tts.system_rate = r;
+                                        });
                                         s.config.s2s.speed = r;
                                         s.mark_save_dirty();
                                         cx.notify();
@@ -1828,8 +1950,10 @@ pub fn render_tts_studio_settings(
                                     ((tts.system_pitch - 0.5) / 1.0).clamp(0.0, 1.0),
                                     cx.listener(|this, v: &f32, _, cx| {
                                         let mut s = this.state.lock();
-                                        s.config.tts_studio.system_pitch =
-                                            ((0.5 + *v * 1.0) * 20.0).round() / 20.0;
+                                        let p = ((0.5 + *v * 1.0) * 20.0).round() / 20.0;
+                                        mutate_selected_tts(&mut s, |tts| {
+                                            tts.system_pitch = p;
+                                        });
                                         s.mark_save_dirty();
                                         cx.notify();
                                     }),
@@ -1947,7 +2071,9 @@ pub fn render_tts_studio_settings(
                                                         options: piper_opts.clone(),
                                                         on_select: Arc::new(move |val| {
                                                             let mut s = st_cb.lock();
-                                                            s.config.tts_studio.piper_voice_model = val;
+                                                            mutate_selected_tts(&mut s, |tts| {
+                                                                tts.piper_voice_model = val;
+                                                            });
                                                             s.save_all();
                                                         }),
                                                     },
@@ -1969,8 +2095,10 @@ pub fn render_tts_studio_settings(
                                     ((tts.piper_length_scale - 0.5) / 1.5).clamp(0.0, 1.0),
                                     cx.listener(|this, v: &f32, _, cx| {
                                         let mut s = this.state.lock();
-                                        s.config.tts_studio.piper_length_scale =
-                                            ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                        let l = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                        mutate_selected_tts(&mut s, |tts| {
+                                            tts.piper_length_scale = l;
+                                        });
                                         s.mark_save_dirty();
                                         cx.notify();
                                     }),
@@ -1989,163 +2117,15 @@ pub fn render_tts_studio_settings(
                                     tts.piper_noise_scale.clamp(0.0, 1.0),
                                     cx.listener(|this, v: &f32, _, cx| {
                                         let mut s = this.state.lock();
-                                        s.config.tts_studio.piper_noise_scale =
-                                            (*v * 100.0).round() / 100.0;
+                                        let n = (*v * 100.0).round() / 100.0;
+                                        mutate_selected_tts(&mut s, |tts| {
+                                            tts.piper_noise_scale = n;
+                                        });
                                         s.mark_save_dirty();
                                         cx.notify();
                                     }),
                                 ))
                                 .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}", tts.piper_noise_scale))),
-                        ),
-                )
-        }
-        "edge" => {
-            const EDGE_VOICES: &[&str] = &[
-                "en-US-AriaNeural",
-                "en-US-GuyNeural",
-                "en-GB-SoniaNeural",
-                "ja-JP-NanamiNeural",
-                "ja-JP-KeitaNeural",
-                "id-ID-GadisNeural",
-                "id-ID-ArdiNeural",
-                "zh-CN-XiaoxiaoNeural",
-                "ko-KR-SunHiNeural",
-                "de-DE-KatjaNeural",
-                "fr-FR-DeniseNeural",
-                "es-ES-ElviraNeural",
-            ];
-            let edge_opts: Vec<DropdownOption> = EDGE_VOICES
-                .iter()
-                .map(|v| DropdownOption::simple(*v, *v, tts.edge_voice == *v))
-                .collect();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(setting_card(
-                    t,
-                    "globe",
-                    "Microsoft Edge Neural TTS (Free Online)",
-                    "You can save voice preferences. Edge synthesis is unavailable in this build.",
-                    badge(t.bg_control, t.text_muted, "Preview unavailable"),
-                ))
-                .child(
-                    group_box(t)
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(140.0))
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child("Neural voice:"),
-                                )
-                                .child(
-                                    combo_trigger(t, tts.edge_voice.clone(), false)
-                                        .id("tts-edge-voice-cb")
-                                        .flex_1()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, ev: &MouseDownEvent, win, cx| {
-                                                    cx.stop_propagation();
-                                                    let st = this.state.clone();
-                                                    let st_cb = st.clone();
-                                                    DropdownPopupWindow::open(
-                                                        st,
-                                                        DropdownRequest {
-                                                            screen_origin: popup_anchor_below_click(
-                                                                win,
-                                                                ev.position,
-                                                                300.0,
-                                                            ),
-                                                            width: 300.0,
-                                                            max_height: 280.0,
-                                                            searchable: true,
-                                                            options: edge_opts.clone(),
-                                                            on_select: Arc::new(move |val| {
-                                                                let mut s = st_cb.lock();
-                                                                s.config.tts_studio.edge_voice =
-                                                                    val;
-                                                                s.save_all();
-                                                            }),
-                                                        },
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(140.0))
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child("Rate offset:"),
-                                )
-                                .child(fluent_slider(
-                                    "tts-edge-rate-sl",
-                                    t,
-                                    ((tts.edge_rate_pct as f32 + 50.0) / 150.0).clamp(0.0, 1.0),
-                                    cx.listener(|this, v: &f32, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.tts_studio.edge_rate_pct =
-                                            (-50.0 + *v * 150.0).round() as i32;
-                                        s.mark_save_dirty();
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(48.0))
-                                        .text_xs()
-                                        .text_color(t.text_primary)
-                                        .child(format!("{:+}%", tts.edge_rate_pct)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(140.0))
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child("Pitch offset:"),
-                                )
-                                .child(fluent_slider(
-                                    "tts-edge-pitch-sl",
-                                    t,
-                                    ((tts.edge_pitch_hz as f32 + 50.0) / 100.0).clamp(0.0, 1.0),
-                                    cx.listener(|this, v: &f32, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.tts_studio.edge_pitch_hz =
-                                            (-50.0 + *v * 100.0).round() as i32;
-                                        s.mark_save_dirty();
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(48.0))
-                                        .text_xs()
-                                        .text_color(t.text_primary)
-                                        .child(format!("{:+}Hz", tts.edge_pitch_hz)),
-                                ),
                         ),
                 )
         }
@@ -2250,19 +2230,20 @@ pub fn render_tts_studio_settings(
                                                 options: opts,
                                                 on_select: Arc::new(move |val| {
                                                     let mut s = st_cb.lock();
-                                                    s.config.tts_studio.cloud_provider =
-                                                        val.clone();
-                                                    if val == "elevenlabs" {
-                                                        s.config.tts_studio.cloud_model =
-                                                            "eleven_multilingual_v2".into();
-                                                        s.config.tts_studio.cloud_voice =
-                                                            "Rachel (21m00Tcm4TlvDq8ikWAM)".into();
-                                                    } else {
-                                                        s.config.tts_studio.cloud_model =
-                                                            "gpt-4o-mini-tts".into();
-                                                        s.config.tts_studio.cloud_voice =
-                                                            "alloy".into();
-                                                    }
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.cloud_provider = val.clone();
+                                                        if val == "elevenlabs" {
+                                                            tts.cloud_model =
+                                                                "eleven_multilingual_v2".into();
+                                                            tts.cloud_voice =
+                                                                "Rachel (21m00Tcm4TlvDq8ikWAM)"
+                                                                    .into();
+                                                        } else {
+                                                            tts.cloud_model =
+                                                                "gpt-4o-mini-tts".into();
+                                                            tts.cloud_voice = "alloy".into();
+                                                        }
+                                                    });
                                                     s.save_all();
                                                 }),
                                             },
@@ -2308,7 +2289,9 @@ pub fn render_tts_studio_settings(
                                                 options: model_opts.clone(),
                                                 on_select: Arc::new(move |val| {
                                                     let mut s = st_cb.lock();
-                                                    s.config.tts_studio.cloud_model = val;
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.cloud_model = val;
+                                                    });
                                                     s.save_all();
                                                 }),
                                             },
@@ -2354,7 +2337,9 @@ pub fn render_tts_studio_settings(
                                                 options: voice_opts.clone(),
                                                 on_select: Arc::new(move |val| {
                                                     let mut s = st_cb.lock();
-                                                    s.config.tts_studio.cloud_voice = val;
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.cloud_voice = val;
+                                                    });
                                                     s.save_all();
                                                 }),
                                             },
@@ -2385,8 +2370,10 @@ pub fn render_tts_studio_settings(
                                 tts.cloud_stability.clamp(0.0, 1.0),
                                 cx.listener(|this, v: &f32, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.tts_studio.cloud_stability =
-                                        (*v * 100.0).round() / 100.0;
+                                    let val = (*v * 100.0).round() / 100.0;
+                                    mutate_selected_tts(&mut s, |tts| {
+                                        tts.cloud_stability = val;
+                                    });
                                     s.mark_save_dirty();
                                     cx.notify();
                                 }),
@@ -2417,8 +2404,10 @@ pub fn render_tts_studio_settings(
                                 tts.cloud_similarity.clamp(0.0, 1.0),
                                 cx.listener(|this, v: &f32, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.tts_studio.cloud_similarity =
-                                        (*v * 100.0).round() / 100.0;
+                                    let val = (*v * 100.0).round() / 100.0;
+                                    mutate_selected_tts(&mut s, |tts| {
+                                        tts.cloud_similarity = val;
+                                    });
                                     s.mark_save_dirty();
                                     cx.notify();
                                 }),
@@ -2451,7 +2440,9 @@ pub fn render_tts_studio_settings(
                             cx.listener(|this, v: &f32, _, cx| {
                                 let mut s = this.state.lock();
                                 let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
-                                s.config.tts_studio.speaking_speed = spd;
+                                mutate_selected_tts(&mut s, |tts| {
+                                    tts.speaking_speed = spd;
+                                });
                                 s.config.s2s.speed = spd;
                                 s.mark_save_dirty();
                                 cx.notify();
@@ -2467,6 +2458,7 @@ pub fn render_tts_studio_settings(
                 );
             }
 
+            let key_ok = if is_el { has_el_key } else { has_oai_key };
             div()
                 .flex()
                 .flex_col()
@@ -2476,14 +2468,14 @@ pub fn render_tts_studio_settings(
                     "globe",
                     "Cloud TTS API Credentials",
                     if is_el {
-                        "Uses `elevenlabs_api_key` from your saved cloud API keys in STT / ASR / Translation."
+                        "Uses this profile's API key override, or falls back to `elevenlabs_api_key` in global cloud keys."
                     } else {
-                        "Uses your OpenAI-compatible API key (`openai_api_key`) for `/audio/speech` synthesis."
+                        "Uses this profile's API key override, or falls back to `openai_api_key` for `/audio/speech` synthesis."
                     },
                     badge(
-                        if has_el_key { t.success_bg } else { rgba(0xf59e0b22) },
-                        if has_el_key { t.success } else { t.warning },
-                        if has_el_key { "API Key Set" } else { "API Key Required" },
+                        if key_ok { t.success_bg } else { rgba(0xf59e0b22) },
+                        if key_ok { t.success } else { t.warning },
+                        if key_ok { "API Key Set" } else { "API Key Required" },
                     ),
                 ))
                 .child(card)
@@ -2507,83 +2499,10 @@ pub fn render_tts_studio_settings(
                 .map(|v| DropdownOption::simple(*v, *v, tts.default_voice == *v))
                 .collect();
 
-            let (tts_cpu_ready, tts_gpu_ready) = {
-                let s = app.state.lock();
-                let cpu = st_asr::ONNX_ENABLED
-                    || s.runtime_packs
-                        .iter()
-                        .any(|p| p.backend == "onnx" && p.ready);
-                let gpu = s
-                    .runtime_packs
-                    .iter()
-                    .any(|p| p.id == "onnx-gpu" && p.ready);
-                (cpu, gpu)
-            };
-
             div()
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(
-                    group_box(t)
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Kokoro-ONNX Compute Device"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(6.0))
-                                .child(
-                                    guarded_btn(
-                                        t,
-                                        "tts-dev-cpu",
-                                        !is_gpu,
-                                        ActionGuard::check(
-                                            tts_cpu_ready,
-                                            "Run Kokoro-ONNX on CPU",
-                                            "Install ONNX Runtime (CPU) first",
-                                        ),
-                                        cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.config.tts_studio.compute_device = ComputeDevice::Cpu;
-                                            s.save_all();
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .flex_1()
-                                    .justify_center()
-                                    .child("CPU"),
-                                )
-                                .child(
-                                    guarded_btn(
-                                        t,
-                                        "tts-dev-gpu",
-                                        is_gpu,
-                                        ActionGuard::check(
-                                            tts_gpu_ready,
-                                            "Run Kokoro-ONNX on GPU",
-                                            "Install ONNX Runtime (GPU) first",
-                                        ),
-                                        cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.config.tts_studio.compute_device = ComputeDevice::Gpu;
-                                            s.save_all();
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .flex_1()
-                                    .justify_center()
-                                    .child("GPU (ONNX)"),
-                                ),
-                        ),
-                )
                 .child(setup_flow_banner(
                     t,
                     vec![
@@ -2770,9 +2689,12 @@ pub fn render_tts_studio_settings(
                                                             options: opts,
                                                             on_select: Arc::new(move |val| {
                                                                 let mut s = st_cb.lock();
-                                                                s.config
-                                                                    .tts_studio
-                                                                    .kokoro_variant = val;
+                                                                mutate_selected_tts(
+                                                                    &mut s,
+                                                                    |tts| {
+                                                                        tts.kokoro_variant = val;
+                                                                    },
+                                                                );
                                                                 s.save_all();
                                                             }),
                                                         },
@@ -2833,8 +2755,12 @@ pub fn render_tts_studio_settings(
                                                             options: voice_opts.clone(),
                                                             on_select: Arc::new(move |val| {
                                                                 let mut s = st_cb.lock();
-                                                                s.config.tts_studio.default_voice =
-                                                                    val;
+                                                                mutate_selected_tts(
+                                                                    &mut s,
+                                                                    |tts| {
+                                                                        tts.default_voice = val;
+                                                                    },
+                                                                );
                                                                 s.save_all();
                                                             }),
                                                         },
@@ -2901,9 +2827,12 @@ pub fn render_tts_studio_settings(
                                                             options: opts,
                                                             on_select: Arc::new(move |val| {
                                                                 let mut s = st_cb.lock();
-                                                                s.config
-                                                                    .tts_studio
-                                                                    .phonemizer_lang = val;
+                                                                mutate_selected_tts(
+                                                                    &mut s,
+                                                                    |tts| {
+                                                                        tts.phonemizer_lang = val;
+                                                                    },
+                                                                );
                                                                 s.save_all();
                                                             }),
                                                         },
@@ -2933,7 +2862,9 @@ pub fn render_tts_studio_settings(
                                     cx.listener(|this, v: &f32, _, cx| {
                                         let mut s = this.state.lock();
                                         let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
-                                        s.config.tts_studio.speaking_speed = spd;
+                                        mutate_selected_tts(&mut s, |tts| {
+                                            tts.speaking_speed = spd;
+                                        });
                                         s.config.s2s.speed = spd;
                                         s.mark_save_dirty();
                                         cx.notify();
@@ -2969,7 +2900,16 @@ pub fn render_tts_studio_settings(
                         "Reset Defaults",
                         true,
                         |s| {
-                            s.config.tts_studio = Default::default();
+                            let tab = s.settings_tts_tab;
+                            let sel_id = s.settings_selected_tts_profile_id.clone();
+                            if let Some(p) = s.profiles.tts_profiles.iter_mut().find(|x| x.id == sel_id) {
+                                let fresh = st_core::TtsProfile::from_engine(p.id.clone(), p.name.clone(), tab);
+                                p.settings = fresh.settings;
+                                p.voice = fresh.voice;
+                                p.compute_device = fresh.compute_device;
+                                p.speed = fresh.speed;
+                            }
+                            s.sync_active_tts_to_config();
                             s.config.s2s.speed = 1.0;
                             s.save_all();
                             s.set_notice(InfoSeverity::Info, "TTS & S2S settings reset to defaults.");
@@ -3082,20 +3022,363 @@ pub fn render_tts_studio_settings(
                         .child(fluent_icon("folder", 12.0, t.text_primary)),
                 ),
         ).locate(app,t,"saved-speech-audio-cache"))
-        // Horizontal Engine Tabs (distinct voice settings per engine!)
+        // Horizontal Engine Tabs (distinct voice settings per engine)
         .child(
             div().locate(app,t,"voice-engine")
                 .flex()
                 .border_b_1()
                 .border_color(t.border_subtle)
                 .flex_wrap()
-                .child(tts_tab("system", "System", cx))
-                .child(tts_tab("pocket", "Pocket TTS", cx))
-                .child(tts_tab("kokoro", "Kokoro-ONNX", cx))
-                .child(tts_tab("piper", "Piper-TTS", cx))
-                .child(tts_tab("edge", "Edge TTS (Free)", cx))
-                .child(tts_tab("cloud", "Cloud TTS", cx)),
+                .child(tts_tab(st_core::TtsBackendTab::System, cx))
+                .child(tts_tab(st_core::TtsBackendTab::Pocket, cx))
+                .child(tts_tab(st_core::TtsBackendTab::Kokoro, cx))
+                .child(tts_tab(st_core::TtsBackendTab::Piper, cx))
+                .child(tts_tab(st_core::TtsBackendTab::Cloud, cx)),
         )
+        // Per-Engine TTS / S2S Profile Chooser Card (with Compute Device moved onto the profile!)
+        .child({
+            let sel_id_dup = selected_prof_opt
+                .as_ref()
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
+            let sel_id_del = sel_id_dup.clone();
+            let sel_id_dev_cpu = sel_id_dup.clone();
+            let sel_id_dev_gpu = sel_id_dup.clone();
+            let delete_name = selected_prof_opt
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let sel_label = selected_prof_opt
+                .as_ref()
+                .map(|p| p.dropdown_label())
+                .unwrap_or_else(|| format!("No {} profile", tab.label()));
+            let cur_cur_tab = tab;
+
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(format!("{} profiles", tab.label())),
+                        )
+                        .child(badge(
+                            t.bg_control,
+                            t.text_secondary,
+                            format!("Active: {active_tts_label}"),
+                        )),
+                )
+                .when(!has_tab_profile, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.0))
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(format!(
+                                        "No {} profiles yet. Add one to save voice settings and select it in Live Transcribe & S2S.",
+                                        tab.label()
+                                    )),
+                            )
+                            .child(
+                                fluent_btn(t, true)
+                                    .id("s-tts-prof-add-empty")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        {
+                                            let mut s = this.state.lock();
+                                            let n = s.profiles.tts_profiles.len() + 1;
+                                            let id = format!("tts-profile-{n}");
+                                            let prof = st_core::TtsProfile::from_engine(
+                                                id.clone(),
+                                                format!("{} {n}", cur_cur_tab.short_tag()),
+                                                cur_cur_tab,
+                                            );
+                                            s.profiles.add_tts_profile(prof);
+                                            s.settings_selected_tts_profile_id = id;
+                                            s.sync_active_tts_to_config();
+                                            s.save_all();
+                                        }
+                                        this.load_selected_settings_profiles_into_inputs(cx);
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_icon("plus", 12.0, t.accent_text))
+                                    .child(format!("Add {} profile", tab.short_tag())),
+                            ),
+                    )
+                })
+                .when(has_tab_profile, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div().flex_1().child(
+                                    combo_trigger(t, sel_label, false)
+                                        .id("s-tts-prof-cb")
+                                        .debug_selector(|| "s-tts-prof-cb".into())
+                                        .w_full()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                cx.stop_propagation();
+                                                let st = this.state.clone();
+                                                let st_cb = st.clone();
+                                                let opts = tts_prof_opts.clone();
+                                                DropdownPopupWindow::open(
+                                                    st,
+                                                    DropdownRequest {
+                                                        screen_origin: popup_anchor_below_click(
+                                                            win,
+                                                            ev.position,
+                                                            300.0,
+                                                        ),
+                                                        width: 300.0,
+                                                        max_height: 280.0,
+                                                        searchable: true,
+                                                        options: opts,
+                                                        on_select: Arc::new(move |pid| {
+                                                            let mut s = st_cb.lock();
+                                                            s.settings_selected_tts_profile_id =
+                                                                pid.clone();
+                                                            let _ = s.profiles.set_active_tts(&pid);
+                                                            s.sync_active_tts_to_config();
+                                                            s.save_all();
+                                                        }),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("s-tts-prof-add")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        {
+                                            let mut s = this.state.lock();
+                                            let n = s.profiles.tts_profiles.len() + 1;
+                                            let id = format!("tts-profile-{n}");
+                                            let prof = st_core::TtsProfile::from_engine(
+                                                id.clone(),
+                                                format!("Custom {} {n}", cur_cur_tab.short_tag()),
+                                                cur_cur_tab,
+                                            );
+                                            s.profiles.add_tts_profile(prof);
+                                            s.settings_selected_tts_profile_id = id;
+                                            s.sync_active_tts_to_config();
+                                            s.save_all();
+                                        }
+                                        this.load_selected_settings_profiles_into_inputs(cx);
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_icon("plus", 12.0, t.text_primary))
+                                    .child("Add"),
+                            )
+                            .child(guarded_icon_btn(
+                                t,
+                                "s-tts-prof-dup",
+                                "copy",
+                                false,
+                                ActionGuard::ready("Duplicate selected TTS profile"),
+                                cx.listener(move |this, _, _, cx| {
+                                    {
+                                        let mut s = this.state.lock();
+                                        if let Ok(copy) =
+                                            s.profiles.duplicate_tts_profile(&sel_id_dup)
+                                        {
+                                            s.settings_selected_tts_profile_id = copy.id.clone();
+                                            let _ = s.profiles.set_active_tts(&copy.id);
+                                            s.sync_active_tts_to_config();
+                                            s.save_all();
+                                        }
+                                    }
+                                    this.load_selected_settings_profiles_into_inputs(cx);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(guarded_icon_btn(
+                                t,
+                                "s-tts-prof-del",
+                                "trash",
+                                false,
+                                ActionGuard::ready("Delete selected TTS profile"),
+                                cx.listener(move |this, _, _, cx| {
+                                    let del_id = sel_id_del.clone();
+                                    let tab_del = cur_cur_tab;
+                                    this.state.lock().request_confirm(
+                                        "Delete TTS profile?",
+                                        format!("Delete the profile “{delete_name}”? Downloaded runtimes and models will be kept."),
+                                        "Delete",
+                                        true,
+                                        move |s| {
+                                            if let Err(e) = s.profiles.delete_tts_profile(&del_id) {
+                                                s.set_notice(InfoSeverity::Warning, e.to_string());
+                                            } else {
+                                                s.settings_selected_tts_profile_id = s
+                                                    .profiles
+                                                    .tts_profiles
+                                                    .iter()
+                                                    .find(|p| p.engine == tab_del)
+                                                    .or_else(|| s.profiles.tts_profiles.first())
+                                                    .map(|p| p.id.clone())
+                                                    .unwrap_or_default();
+                                                s.sync_active_tts_to_config();
+                                                s.save_all();
+                                            }
+                                        },
+                                    );
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(prx_row(t, "Profile name:", app.tts_prof_name_input.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .w(px(110.0))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child("Compute device:"),
+                            )
+                            .child(if tab.supports_gpu() {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        guarded_btn(
+                                            t,
+                                            "tts-prof-dev-cpu",
+                                            !is_gpu,
+                                            ActionGuard::check(
+                                                onnx_cpu_ready,
+                                                "Run this TTS profile on CPU",
+                                                "Install ONNX Runtime (CPU) below first",
+                                            ),
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut s = this.state.lock();
+                                                if let Some(p) = s
+                                                    .profiles
+                                                    .tts_profiles
+                                                    .iter_mut()
+                                                    .find(|x| x.id == sel_id_dev_cpu)
+                                                {
+                                                    p.compute_device = ComputeDevice::Cpu;
+                                                    p.settings.compute_device = ComputeDevice::Cpu;
+                                                }
+                                                s.sync_active_tts_to_config();
+                                                s.save_all();
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .h(px(28.0))
+                                        .px(px(12.0))
+                                        .child(fluent_icon(
+                                            "cpu",
+                                            12.0,
+                                            if !is_gpu {
+                                                t.accent_text
+                                            } else {
+                                                t.text_secondary
+                                            },
+                                        ))
+                                        .child("CPU"),
+                                    )
+                                    .child(
+                                        guarded_btn(
+                                            t,
+                                            "tts-prof-dev-gpu",
+                                            is_gpu,
+                                            ActionGuard::check(
+                                                onnx_gpu_ready,
+                                                "Run this TTS profile on GPU (ONNX)",
+                                                "Install ONNX Runtime (GPU) below first",
+                                            ),
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut s = this.state.lock();
+                                                if let Some(p) = s
+                                                    .profiles
+                                                    .tts_profiles
+                                                    .iter_mut()
+                                                    .find(|x| x.id == sel_id_dev_gpu)
+                                                {
+                                                    p.compute_device = ComputeDevice::Gpu;
+                                                    p.settings.compute_device = ComputeDevice::Gpu;
+                                                }
+                                                s.sync_active_tts_to_config();
+                                                s.save_all();
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .h(px(28.0))
+                                        .px(px(12.0))
+                                        .child(fluent_icon(
+                                            "zap",
+                                            12.0,
+                                            if is_gpu {
+                                                t.accent_text
+                                            } else {
+                                                t.text_secondary
+                                            },
+                                        ))
+                                        .child("GPU (ONNX)"),
+                                    )
+                                    .into_any_element()
+                            } else if tab == st_core::TtsBackendTab::Cloud {
+                                badge(t.bg_control, t.text_secondary, "Cloud API (remote)")
+                                    .into_any_element()
+                            } else {
+                                badge(t.bg_control, t.text_secondary, "CPU only (local)")
+                                    .into_any_element()
+                            }),
+                    )
+                    .when(tab == st_core::TtsBackendTab::Cloud, |d| {
+                        d.child(prx_row(t, "Base URL:", app.tts_prof_url_input.clone()))
+                            .child(prx_row(t, "API Key:", app.tts_prof_key_input.clone()))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                fluent_btn(t, true)
+                                    .id("s-tts-prof-save")
+                                    .h(px(26.0))
+                                    .px(px(12.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_tts_profile_inputs(cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Save Profile"),
+                            ),
+                    )
+                })
+        })
         // Selected engine's runtime + voice settings (directly above Voice Preview)
         .child(engine_body)
         // Consistent Voice Preview anchored at the very bottom beneath the active tab's voice settings
@@ -3608,24 +3891,40 @@ pub fn render_translator_tester_card(
                 .child(app.tl_test_output_input.clone()),
         )
 }
-pub(super) fn preview_button(
+pub(super) fn preview_button_for(
     app: &SpeechTranslateApp,
     t: FluentTheme,
     primary: bool,
+    use_selected: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> (Stateful<Div>, bool) {
-    let (tts, s2s) = {
+    let (tts, s2s, prof_key, pocket, previewing) = {
         let s = app.state.lock();
-        (s.config.tts_studio.clone(), s.config.s2s.clone())
-    };
-    let engine = tts.active_engine.as_str();
-    let (pocket, previewing) = {
-        let s = app.state.lock();
+        let prof = if use_selected {
+            selected_tts_profile_snapshot(&s)
+        } else {
+            s.profiles.active_tts().cloned()
+        };
+        let eff_tts = prof
+            .as_ref()
+            .map(|p| p.to_studio_settings())
+            .unwrap_or_else(|| {
+                let mut fb = s.config.tts_studio.clone();
+                if use_selected {
+                    fb.active_engine = s.settings_tts_tab.engine_id().into();
+                }
+                fb
+            });
+        let p_key = prof.as_ref().map(|p| p.api_key.clone()).unwrap_or_default();
         (
-            super::s2s::pocket_tts(&s).map(Arc::new),
+            eff_tts.clone(),
+            s.config.s2s.clone(),
+            p_key,
+            super::s2s::pocket_tts_for(&s, &eff_tts).map(Arc::new),
             s.voice_preview_running,
         )
     };
+    let engine = tts.active_engine.as_str();
     let provider = match engine {
         "pocket" => "Pocket TTS",
         "cloud" if tts.cloud_provider == "elevenlabs" => "elevenlabs",
@@ -3633,15 +3932,18 @@ pub(super) fn preview_button(
         "system" => "system",
         _ => "unavailable",
     };
-    let preview_key = app
-        .state
-        .lock()
-        .config
-        .translator
-        .cloud_api_keys
-        .get(&format!("{provider}_api_key"))
-        .cloned()
-        .unwrap_or_default();
+    let preview_key = if !prof_key.trim().is_empty() {
+        prof_key
+    } else {
+        app.state
+            .lock()
+            .config
+            .translator
+            .cloud_api_keys
+            .get(&format!("{provider}_api_key"))
+            .cloned()
+            .unwrap_or_default()
+    };
     let preview_guard = match provider {
         _ if previewing => ActionGuard::disabled("Wait for the current preview to finish"),
         "Pocket TTS" if pocket.as_ref().is_none_or(|p| p.validate().is_err()) => {
