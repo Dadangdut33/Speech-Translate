@@ -54,7 +54,7 @@ impl HistorySessionWindow {
                 let (is_dark, mica) = {
                     let s = st.lock();
                     (
-                        FluentTheme::from_mode(s.config.theme).is_dark,
+                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
                         s.config.enable_mica_backdrop,
                     )
                 };
@@ -141,10 +141,11 @@ impl Render for HistorySessionWindow {
             }
         };
 
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
-        self.search_input
-            .update(cx, |inp, _| inp.set_theme_mode(theme_mode));
+        self.search_input.update(cx, |inp, _| {
+            inp.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
+        });
 
         let Some(sess) = session_opt else {
             return div()

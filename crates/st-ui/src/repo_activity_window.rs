@@ -263,7 +263,7 @@ impl RepoActivityWindow {
 impl Render for RepoActivityWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_mode = self.state.lock().config.theme;
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         let data = self.payload.lock().clone();
 
         let table_header = match self.tab {

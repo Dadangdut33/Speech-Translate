@@ -1,225 +1,14 @@
 use super::flags::language_flag_badge;
 use super::slider::fluent_slider;
 use super::theme::FluentTheme;
-use super::tooltip::{ActionGuard, with_fluent_tooltip};
+use super::tooltip::ActionGuard;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-/// Crisp monochrome Fluent SVG icon helper.
-pub fn fluent_icon(name: &str, size_px: f32, color: Rgba) -> Svg {
-    svg()
-        .path(SharedString::from(format!("icons/{name}.svg")))
-        .size(px(size_px))
-        .text_color(color)
-        .flex_shrink_0()
-}
-
-/// Group container card matching Screen Translate's subtle rounded dark panels.
-pub fn group_box(t: FluentTheme) -> Div {
-    div()
-        .bg(t.bg_card)
-        .border_1()
-        .border_color(t.border_subtle)
-        .rounded(px(6.0))
-        .p(px(14.0))
-}
-
-/// PyQt-Fluent-Widgets SettingCard (monochrome icon + title + subtitle + right control).
-/// Properly constrains text column width (`min_w(0)` + `flex_1`) so right controls never clip off narrow windows.
-pub fn setting_card(
-    t: FluentTheme,
-    icon_name: &str,
-    title: impl Into<SharedString>,
-    subtitle: impl Into<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    div()
-        .bg(t.bg_card)
-        .border_1()
-        .border_color(t.border_subtle)
-        .rounded(px(6.0))
-        .px(px(14.0))
-        .py(px(10.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .w_full()
-        .min_w(px(0.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .child(fluent_icon(icon_name, 16.0, t.text_secondary))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(title.into()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .child(subtitle.into()),
-                        ),
-                ),
-        )
-        .child(div().flex_shrink_0().child(control))
-}
-
-/// Compact `32x32` monochrome icon toolbar button.
-pub fn toolbar_icon_btn(t: FluentTheme, icon_name: &str, active: bool) -> Div {
-    div()
-        .w(px(32.0))
-        .h(px(32.0))
-        .rounded(px(5.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(active, |d| {
-            d.bg(t.accent)
-                .child(fluent_icon(icon_name, 15.0, t.accent_text))
-        })
-        .when(!active, |d| {
-            d.bg(t.bg_control)
-                .border_1()
-                .border_color(t.border_control)
-                .hover(move |s| s.bg(t.bg_control_hover))
-                .child(fluent_icon(icon_name, 15.0, t.text_primary))
-        })
-}
-
-/// Guarded `32x32` toolbar icon button: dims when disabled, ignores clicks, and always displays a tooltip.
-pub fn guarded_icon_btn(
-    t: FluentTheme,
-    id: impl Into<ElementId>,
-    icon_name: &str,
-    active: bool,
-    guard: ActionGuard,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let enabled = guard.enabled;
-    let tip = guard.tooltip;
-    let base = div()
-        .id(id)
-        .w(px(32.0))
-        .h(px(32.0))
-        .rounded(px(5.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(!enabled, |d| {
-            d.bg(t.bg_control)
-                .border_1()
-                .border_color(t.border_subtle)
-                .opacity(0.42)
-                .cursor_default()
-                .child(fluent_icon(icon_name, 15.0, t.text_muted))
-        })
-        .when(enabled && active, |d| {
-            d.bg(t.accent)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.accent_hover))
-                .child(fluent_icon(icon_name, 15.0, t.accent_text))
-        })
-        .when(enabled && !active, |d| {
-            d.bg(t.bg_control)
-                .border_1()
-                .border_color(t.border_control)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.bg_control_hover))
-                .child(fluent_icon(icon_name, 15.0, t.text_primary))
-        })
-        .when(enabled, |d| d.on_click(on_click));
-
-    with_fluent_tooltip(base, t, tip, !enabled)
-}
-
-/// Standard Fluent button (subtle dark `#323232` or electric cyan primary CTA).
-pub fn fluent_btn(t: FluentTheme, primary: bool) -> Div {
-    if primary {
-        div()
-            .h(px(30.0))
-            .px(px(14.0))
-            .rounded(px(5.0))
-            .bg(t.accent)
-            .text_color(t.accent_text)
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.accent_hover))
-    } else {
-        div()
-            .h(px(30.0))
-            .px(px(12.0))
-            .rounded(px(5.0))
-            .bg(t.bg_control)
-            .border_1()
-            .border_color(t.border_control)
-            .text_color(t.text_primary)
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.bg_control_hover))
-    }
-}
-
-/// Guarded Fluent button: dims and blocks clicks when `!guard.enabled`, showing an explanatory tooltip on hover.
-pub fn guarded_btn(
-    t: FluentTheme,
-    id: impl Into<ElementId>,
-    primary: bool,
-    guard: ActionGuard,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let enabled = guard.enabled;
-    let tip = guard.tooltip;
-    let base = if !enabled {
-        div()
-            .id(id)
-            .h(px(30.0))
-            .px(px(12.0))
-            .rounded(px(5.0))
-            .bg(t.bg_control)
-            .border_1()
-            .border_color(t.border_subtle)
-            .text_color(t.text_muted)
-            .opacity(0.45)
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .cursor_default()
-    } else {
-        fluent_btn(t, primary).id(id).on_click(on_click)
-    };
-    with_fluent_tooltip(base, t, tip, !enabled)
-}
+pub use gpui_fluent_widgets::{
+    badge, fluent_btn, fluent_checkbox, fluent_divider, fluent_icon, group_box, guarded_btn,
+    guarded_icon_btn, section_label, setting_card, settings_page_header, toolbar_icon_btn,
+};
 
 /// Exact PyQt-Fluent-Widgets ComboBox trigger with optional leading icon/flag & right chevron.
 /// Automatically tracks its painted `Bounds<Pixels>` so `DropdownPopupWindow` matches its exact
@@ -433,37 +222,6 @@ pub fn fluent_download_progress_card(
         )
 }
 
-/// Exact PyQt-Fluent-Widgets Checkbox (`16x16` cyan box with dark check + label).
-pub fn fluent_checkbox(t: FluentTheme, checked: bool, label: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .cursor_pointer()
-        .child(
-            div()
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(checked, |d| {
-                    d.bg(t.accent)
-                        .child(fluent_icon("check", 11.0, t.accent_text))
-                })
-                .when(!checked, |d| {
-                    d.bg(t.bg_input).border_1().border_color(t.border_control)
-                }),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.text_primary)
-                .child(label.into()),
-        )
-}
-
 /// Exact PyQt-Fluent-Widgets Toggle Switch (`On` / `Off` with cyan active pill).
 pub fn fluent_switch(t: FluentTheme, on: bool) -> Div {
     div()
@@ -626,30 +384,6 @@ pub fn stepper_step(
         )
 }
 
-pub fn badge(bg_color: Rgba, fg_color: Rgba, label: impl Into<SharedString>) -> Div {
-    div()
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded(px(4.0))
-        .bg(bg_color)
-        .text_color(fg_color)
-        .text_size(px(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .child(label.into())
-}
-
-pub fn section_label(t: FluentTheme, text: impl Into<SharedString>) -> Div {
-    div()
-        .flex_shrink_0()
-        .text_size(px(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.text_muted)
-        .px(px(10.0))
-        .pt(px(10.0))
-        .pb(px(4.0))
-        .child(text.into())
-}
-
 /// Reusable Fluent Pagination Bar for all tables (Hallucinations, Key Overrides, Models, Languages, History, Audio Devices).
 pub fn fluent_pagination_bar(
     t: FluentTheme,
@@ -746,51 +480,6 @@ pub fn fluent_pagination_bar(
                     .child(">>"),
                 ),
         )
-}
-
-/// Crisp subtle horizontal divider line matching Fluent / Screen Translate row & section separators.
-pub fn fluent_divider(t: FluentTheme) -> Div {
-    div().w_full().h(px(1.0)).bg(t.border_subtle).my(px(2.0))
-}
-
-/// Standardized Settings page header that constrains title + subtitle width so long descriptions
-/// wrap cleanly and NEVER collide with or push right-side action buttons off-screen.
-pub fn settings_page_header(
-    t: FluentTheme,
-    title: impl Into<SharedString>,
-    subtitle: impl Into<SharedString>,
-    actions: impl IntoElement,
-) -> Div {
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .items_start()
-        .justify_between()
-        .gap(px(16.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .max_w(px(560.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(t.text_primary)
-                        .child(title.into()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_muted)
-                        .child(subtitle.into()),
-                ),
-        )
-        .child(div().flex_shrink_0().child(actions))
 }
 
 /// Zero preserves manual line breaks without imposing an additional limit.

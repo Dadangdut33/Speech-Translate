@@ -74,9 +74,12 @@ rfd = "0.18"
 raw-window-handle = "0.6"
 clap = { version = "4.6", features = ["derive"] }
 
-# UI (GPUI 0.3 + Platform)
+# UI (GPUI 0.3 + Platform + extracted Fluent widget library)
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
+# Swap to the GitHub git dependency below once W:\Codes\Personal\Rust\gpui-fluent-widgets is pushed:
+# gpui-fluent-widgets = { git = "https://github.com/Dadangdut33/gpui-fluent-widgets.git", branch = "main" }
+gpui-fluent-widgets = { path = "../../Rust/gpui-fluent-widgets/crates/gpui-fluent-widgets" }
 
 # Workspace crates
 st-core = { path = "crates/st-core" }

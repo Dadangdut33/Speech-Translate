@@ -131,7 +131,7 @@ impl OnboardingWindow {
                         .map(|p| p.engine)
                         .unwrap_or(TtsBackendTab::System);
                     (
-                        FluentTheme::from_mode(s.config.theme).is_dark,
+                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
                         s.config.enable_mica_backdrop,
                         backend,
                         init_rt,
@@ -487,7 +487,7 @@ impl Render for OnboardingWindow {
                 s.paths.runtimes_dir.clone(),
             )
         };
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
 
         let cur = self.step;

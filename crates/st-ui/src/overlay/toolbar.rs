@@ -349,7 +349,7 @@ impl Render for OverlayToolbarWindow {
         };
         let is_compact =
             f32::from(window.viewport_size().width) < TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL;
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         let slot = self.slot;
 
         let src_opts: Vec<DropdownOption> = src_langs

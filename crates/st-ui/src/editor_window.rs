@@ -135,7 +135,7 @@ impl SubtitleEditorWindow {
                 let (is_dark, mica) = {
                     let s = state_clone.lock();
                     (
-                        FluentTheme::from_mode(s.config.theme).is_dark,
+                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
                         s.config.enable_mica_backdrop,
                     )
                 };
@@ -481,12 +481,14 @@ impl Render for SubtitleEditorWindow {
         if self.text_input.read(cx).focus_handle(cx).is_focused(window) {
             self.lane = Lane::Subtitle;
         }
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
-        self.text_input
-            .update(cx, |i, _| i.set_theme_mode(theme_mode));
-        self.tl_input
-            .update(cx, |i, _| i.set_theme_mode(theme_mode));
+        self.text_input.update(cx, |i, _| {
+            i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
+        });
+        self.tl_input.update(cx, |i, _| {
+            i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
+        });
 
         for input in [
             &self.duration_input,
@@ -494,7 +496,9 @@ impl Render for SubtitleEditorWindow {
             &self.shift_input,
             &self.hub_search,
         ] {
-            input.update(cx, |i, _| i.set_theme_mode(theme_mode));
+            input.update(cx, |i, _| {
+                i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
+            });
         }
         let (home, opening, preview, busy, animated) = {
             let s = self.state.lock();

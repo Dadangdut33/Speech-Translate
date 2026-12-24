@@ -114,7 +114,7 @@ impl Render for SpeechTranslateApp {
         let page_p = self.animator.page_enter.value();
         let page_slide_y = (1.0 - page_p) * 8.0;
 
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
 
         // Keep input entities in sync with active theme
@@ -169,7 +169,9 @@ impl Render for SpeechTranslateApp {
             &self.main_max_words_input,
             &self.perf_idle_timeout_input,
         ] {
-            input.update(cx, |inp, _| inp.set_theme_mode(theme_mode));
+            input.update(cx, |inp, _| {
+                inp.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
+            });
         }
 
         let page_content = match self.active_page {

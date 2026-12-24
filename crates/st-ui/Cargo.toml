@@ -14,6 +14,7 @@ st-tts.workspace = true
 st-ipc.workspace = true
 st-hotkeys.workspace = true
 gpui.workspace = true
+gpui-fluent-widgets.workspace = true
 image = { version = "0.25", default-features = false }
 rfd.workspace = true
 raw-window-handle.workspace = true

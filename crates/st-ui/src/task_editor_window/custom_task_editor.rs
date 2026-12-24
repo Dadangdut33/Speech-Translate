@@ -167,11 +167,13 @@ impl Render for CustomTaskEditorWindow {
                 s.profiles.translator_profiles.clone(),
             )
         };
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
 
         for inp in [&self.name_input, &self.desc_input, &self.step_cmd_input] {
-            inp.update(cx, |i, _| i.set_theme_mode(theme_mode));
+            inp.update(cx, |i, _| {
+                i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
+            });
         }
 
         if *self.pending_input_sync.lock() {

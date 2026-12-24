@@ -248,7 +248,9 @@ pub(crate) fn review_modal(
     let checking = !editing_import && app.import_queue.checking();
     let blocked = duplicate.is_some() && !r.allow_duplicate;
     for input in [&r.title, &r.tags] {
-        input.update(cx, |i, _| i.set_theme_mode(theme));
+        input.update(cx, |i, _| {
+            i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme))
+        });
     }
     let ext = r
         .path

@@ -655,9 +655,10 @@ impl Render for DropdownPopupWindow {
                 s.config.animations.duration_ms(135.0),
             )
         };
-        let t = FluentTheme::from_mode(theme_mode);
-        self.search_input
-            .update(cx, |inp, _| inp.set_theme_mode(theme_mode));
+        let t = crate::fluent::theme_from_mode(theme_mode);
+        self.search_input.update(cx, |inp, _| {
+            inp.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
+        });
 
         // Smooth Fluent unfold/appear animation (cubic ease-out)
         let anim_p = if !anim_enabled {

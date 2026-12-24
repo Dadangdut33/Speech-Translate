@@ -143,7 +143,7 @@ impl Render for OverlayContextMenuWindow {
                 s.config.overlay_mode,
             )
         };
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
 
         let item = |id: &'static str,
                     checked: Option<bool>,

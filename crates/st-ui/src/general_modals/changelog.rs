@@ -79,7 +79,7 @@ impl ChangelogWindow {
                 let (is_dark, mica) = {
                     let s = st.lock();
                     (
-                        FluentTheme::from_mode(s.config.theme).is_dark,
+                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
                         s.config.enable_mica_backdrop,
                     )
                 };
@@ -108,7 +108,7 @@ impl Render for ChangelogWindow {
             let s = self.state.lock();
             (s.config.theme, s.config.enable_mica_backdrop)
         };
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
 
         let mut timeline = div().flex().flex_col().gap(px(14.0)).pr(px(14.0));

@@ -84,7 +84,7 @@ impl Render for CustomTasksManagerWindow {
                 s.custom_tasks.clone(),
             )
         };
-        let t = FluentTheme::from_mode(theme_mode);
+        let t = crate::fluent::theme_from_mode(theme_mode);
         apply_fluent_window_backdrop(window, t.is_dark, mica);
 
         if self
