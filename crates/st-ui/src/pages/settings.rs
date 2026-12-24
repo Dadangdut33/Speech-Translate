@@ -1117,12 +1117,12 @@ fn render_speech_asr(
         .as_ref()
         .and_then(st_core::lang_cache::model_language_source);
     let lang_count = model_langs.iter().filter(|l| l.code != "auto").count();
-    let (refreshing_languages, is_manual_model_langs, model_lang_editor_open) = {
+    let (refreshing_languages, is_manual_model_langs) = {
         let s = app.state.lock();
         let manual = bound_spec
             .as_ref()
             .is_some_and(|sp| s.lang_cache.has_manual_model_languages(&sp.id));
-        (s.language_refresh, manual, s.model_lang_picker.open)
+        (s.language_refresh, manual)
     };
     let refresh_id = selected_prof.model_id.clone();
     let manual_model_id = bound_spec.as_ref().map(|sp| sp.id.clone());
@@ -2966,24 +2966,26 @@ fn render_speech_asr(
                             },
                         ))
                         .child(div().flex_1().min_w(px(160.0)).text_xs().text_color(t.text_secondary).child(language_info))
-                        .when_some(manual_model_id.clone(), |row, _| {
+                        .when_some(manual_model_id.clone(), |row, mid| {
+                            let lbl_for_modal = bound_label.clone();
                             row.child(
-                                fluent_btn(t, model_lang_editor_open)
+                                fluent_btn(t, false)
                                     .id("model-lang-edit-btn")
                                     .debug_selector(|| "model-lang-edit-btn".into())
                                     .h(px(26.0))
                                     .px(px(9.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.model_lang_picker.open = !s.model_lang_picker.open;
-                                        drop(s);
-                                        cx.notify();
+                                        super::lang_override_ui::LangPickerWindow::open(
+                                            this.state.clone(),
+                                            super::lang_override_ui::LangTarget::Model {
+                                                model_id: mid.clone(),
+                                                label: lbl_for_modal.clone(),
+                                            },
+                                            cx,
+                                        );
                                     }))
-                                    .child(if model_lang_editor_open {
-                                        "Close picker"
-                                    } else {
-                                        "Customize languages"
-                                    }),
+                                    .child(fluent_icon("sliders", 11.0, t.text_primary))
+                                    .child("Customize languages"),
                             )
                         })
                         .when_some(refresh_source, |row, url| {
@@ -3008,21 +3010,6 @@ fn render_speech_asr(
                                 .child(if refreshing_languages { "Checking…" } else { "Refresh languages" }))
                         }),
                 )
-                .when(model_lang_editor_open && manual_model_id.is_some(), |d| {
-                    let mid = manual_model_id.clone().unwrap_or_default();
-                    let search_inp = app.model_lang_search_input.clone();
-                    let picker = super::lang_override_ui::render_visual_lang_picker(
-                        app,
-                        t,
-                        super::lang_override_ui::LangTarget::Model,
-                        mid,
-                        model_langs.clone(),
-                        is_manual_model_langs,
-                        search_inp,
-                        cx,
-                    );
-                    d.child(picker)
-                })
                 .child(
                     div()
                         .rounded(px(5.0))
@@ -3192,56 +3179,41 @@ fn render_translation(
                         }),
                 ),
         )
-        // Prominent Translator Language List & Manual Override Card (visible at top of EVERY tab!)
+        // Translator Language List & Manual Override Card (synced to active Translation tab!)
         .child({
-            let (
-                tl_entries_ov,
-                target_id,
-                cache_key,
-                eff_langs,
-                is_manual_tl,
-                is_dynamic_tl,
-                picker_open,
-                refreshing_tl,
-            ) = {
+            let (tab_targets, target_id, target_label, cache_key, eff_count, is_manual_tl, is_dynamic_tl, refreshing_tl) = {
                 let mut s = app.state.lock();
-                let entries = s.translator_combobox_entries();
-                if !entries
-                    .iter()
-                    .any(|(id, _)| id == &s.tl_lang_override_target)
-                {
-                    if let Some((first, _)) = entries.first() {
-                        s.tl_lang_override_target = first.clone();
+                let targets = tl_lang_targets_for_tab(&s, tab);
+                if !targets.iter().any(|(id, _, _)| id == &s.tl_lang_override_target) {
+                    if let Some((first_id, _, _)) = targets.first() {
+                        s.tl_lang_override_target = first_id.clone();
                     }
                 }
-                let tid = s.tl_lang_override_target.clone();
-                let (kind, _) = s.resolve_translator_by_id(&tid);
-                let ckey = st_core::translator_cache_key(&kind);
-                let langs = st_core::languages_for_translator(&kind, &s.lang_cache);
+                let (tid, tlbl, ckey) = targets
+                    .iter()
+                    .find(|(id, _, _)| id == &s.tl_lang_override_target)
+                    .cloned()
+                    .or_else(|| targets.first().cloned())
+                    .unwrap_or_else(|| ("web:google".into(), "Google (Web)".into(), "web:google".into()));
                 let manual = s.lang_cache.has_manual_provider(&ckey);
                 let dynamic = st_core::translator_has_dynamic_source(&ckey);
-                (
-                    entries,
-                    tid,
-                    ckey,
-                    langs,
-                    manual,
-                    dynamic,
-                    s.tl_lang_picker.open,
-                    s.language_refresh,
-                )
+                let langs = if let Some(list) = s.lang_cache.manual_providers.get(&ckey)
+                    && !list.is_empty()
+                {
+                    list.clone()
+                } else {
+                    s.lang_cache.for_provider(&ckey).to_vec()
+                };
+                let count = langs.iter().filter(|l| l.code != "auto").count();
+                (targets, tid, tlbl, ckey, count, manual, dynamic, s.language_refresh)
             };
-            let target_lbl = tl_entries_ov
+            let tl_dd_opts: Vec<DropdownOption> = tab_targets
                 .iter()
-                .find(|(id, _)| id == &target_id)
-                .map(|(_, l)| l.clone())
-                .unwrap_or_else(|| target_id.clone());
-            let tl_dd_opts: Vec<DropdownOption> = tl_entries_ov
-                .iter()
-                .map(|(id, lbl)| DropdownOption::simple(id.clone(), lbl.clone(), id == &target_id))
+                .map(|(id, lbl, _)| DropdownOption::simple(id.clone(), lbl.clone(), id == &target_id))
                 .collect();
-            let eff_count = eff_langs.iter().filter(|l| l.code != "auto").count();
-            let search_inp = app.tl_lang_search_input.clone();
+            let has_multiple = tab_targets.len() > 1;
+            let modal_key = cache_key.clone();
+            let modal_lbl = target_label.clone();
 
             group_box(t)
                 .locate(app, t, "translator-language-list")
@@ -3268,7 +3240,7 @@ fn render_translation(
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text_primary)
-                                        .child("Translator Language List & Manual Override"),
+                                        .child(format!("Languages · {target_label}")),
                                 )
                                 .child(badge(
                                     if is_manual_tl {
@@ -3305,43 +3277,46 @@ fn render_translation(
                                 .items_center()
                                 .gap(px(6.0))
                                 .flex_wrap()
-                                .child(
-                                    guarded_btn(
-                                        t,
-                                        "tl-lang-refresh-ov",
-                                        false,
-                                        ActionGuard::check(
-                                            !refreshing_tl,
-                                            "Refresh dynamic translator language lists (Google, Bing, Lingva, SimplyTranslate, DeepL API, LibreTranslate)",
-                                            "Language refresh in progress",
-                                        ),
-                                        cx.listener(|this, _, _, cx| {
-                                            crate::model_languages::refresh(this, None, true);
-                                            cx.notify();
-                                        }),
+                                .when(is_dynamic_tl, |row| {
+                                    row.child(
+                                        guarded_btn(
+                                            t,
+                                            "tl-lang-refresh-ov",
+                                            false,
+                                            ActionGuard::check(
+                                                !refreshing_tl,
+                                                "Refresh dynamic translator language lists",
+                                                "Language refresh in progress",
+                                            ),
+                                            cx.listener(|this, _, _, cx| {
+                                                crate::model_languages::refresh(this, None, true);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .h(px(26.0))
+                                        .px(px(9.0))
+                                        .child(fluent_icon("refresh", 11.0, t.text_primary))
+                                        .child("Refresh"),
                                     )
-                                    .h(px(26.0))
-                                    .px(px(9.0))
-                                    .child(fluent_icon("refresh", 11.0, t.text_primary))
-                                    .child("Refresh"),
-                                )
+                                })
                                 .child(
-                                    fluent_btn(t, picker_open)
+                                    fluent_btn(t, false)
                                         .id("tl-lang-edit-btn")
                                         .debug_selector(|| "tl-lang-edit-btn".into())
                                         .h(px(26.0))
                                         .px(px(10.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.tl_lang_picker.open = !s.tl_lang_picker.open;
-                                            drop(s);
-                                            cx.notify();
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            super::lang_override_ui::LangPickerWindow::open(
+                                                this.state.clone(),
+                                                super::lang_override_ui::LangTarget::Translator {
+                                                    cache_key: modal_key.clone(),
+                                                    label: modal_lbl.clone(),
+                                                },
+                                                cx,
+                                            );
                                         }))
-                                        .child(if picker_open {
-                                            "Close picker"
-                                        } else {
-                                            "Customize languages"
-                                        }),
+                                        .child(fluent_icon("sliders", 11.0, t.text_primary))
+                                        .child("Customize languages"),
                                 ),
                         ),
                 )
@@ -3351,71 +3326,69 @@ fn render_translation(
                         .items_center()
                         .gap(px(8.0))
                         .flex_wrap()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child("Translator:"),
-                        )
-                        .child(
-                            combo_trigger(t, target_lbl, false)
-                                .id("tl-lang-ov-cb")
-                                .debug_selector(|| "tl-lang-ov-cb".into())
-                                .w(px(240.0))
-                                .h(px(28.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        cx.stop_propagation();
-                                        let st = this.state.clone();
-                                        let st_cb = st.clone();
-                                        let opts = tl_dd_opts.clone();
-                                        DropdownPopupWindow::open(
-                                            st,
-                                            DropdownRequest {
-                                                screen_origin: popup_anchor_below_click(
-                                                    win,
-                                                    ev.position,
-                                                    260.0,
-                                                ),
-                                                width: 260.0,
-                                                max_height: 320.0,
-                                                searchable: true,
-                                                options: opts,
-                                                on_select: Arc::new(move |val| {
-                                                    let mut s = st_cb.lock();
-                                                    s.tl_lang_override_target = val;
-                                                    s.tl_lang_picker.page = 0;
-                                                    s.notify_ui();
-                                                }),
-                                            },
-                                            cx,
-                                        );
+                        .when(has_multiple, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(if tab == TranslatorTab::WebTranslators {
+                                        "Web engine:"
+                                    } else {
+                                        "Profile:"
                                     }),
-                                ),
-                        )
+                            )
+                            .child(
+                                combo_trigger(t, target_label.clone(), false)
+                                    .id("tl-lang-ov-cb")
+                                    .debug_selector(|| "tl-lang-ov-cb".into())
+                                    .w(px(240.0))
+                                    .h(px(28.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                            cx.stop_propagation();
+                                            let st = this.state.clone();
+                                            let st_cb = st.clone();
+                                            let opts = tl_dd_opts.clone();
+                                            DropdownPopupWindow::open(
+                                                st,
+                                                DropdownRequest {
+                                                    screen_origin: popup_anchor_below_click(
+                                                        win,
+                                                        ev.position,
+                                                        260.0,
+                                                    ),
+                                                    width: 260.0,
+                                                    max_height: 320.0,
+                                                    searchable: opts.len() > 6,
+                                                    options: opts,
+                                                    on_select: Arc::new(move |val| {
+                                                        let mut s = st_cb.lock();
+                                                        s.tl_lang_override_target = val;
+                                                        s.notify_ui();
+                                                    }),
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(180.0))
                                 .text_size(px(11.0))
                                 .text_color(t.text_muted)
-                                .child("Google, Bing, Lingva, SimplyTranslate, DeepL API & LibreTranslate refresh online. Override any translator visually with checkboxes, presets, or custom keys."),
+                                .child(if is_manual_tl {
+                                    "Custom override saved in languages.json. Click Customize languages to edit or reset."
+                                } else if is_dynamic_tl {
+                                    "Supports online refresh. Click Customize languages to override visually."
+                                } else {
+                                    "Uses built-in defaults. Click Customize languages to override visually."
+                                }),
                         ),
                 )
-                .when(picker_open, |d| {
-                    let picker = super::lang_override_ui::render_visual_lang_picker(
-                        app,
-                        t,
-                        super::lang_override_ui::LangTarget::Translator,
-                        cache_key,
-                        eff_langs,
-                        is_manual_tl,
-                        search_inp,
-                        cx,
-                    );
-                    d.child(picker)
-                })
         })
         // ---- TAB 1: WEB TRANSLATORS (Clean Setting Cards + Real ComboBoxes + Paginated 39-Engine Table) ----
         .when(tab == TranslatorTab::WebTranslators, |d| {
@@ -4499,6 +4472,66 @@ fn tl_tab_btn(
         }))
 }
 
+fn tl_lang_targets_for_tab(
+    s: &crate::state::AppState,
+    tab: TranslatorTab,
+) -> Vec<(String, String, String)> {
+    match tab {
+        TranslatorTab::WebTranslators => FREE_WEB_PROVIDERS
+            .iter()
+            .map(|p| {
+                let id = format!("web:{}", p.id);
+                (id.clone(), format!("{} (Web)", p.display_name), id)
+            })
+            .collect(),
+        TranslatorTab::OfflineOnnxNmt => {
+            vec![("nmt".into(), "Offline ONNX NMT".into(), "nmt".into())]
+        }
+        TranslatorTab::LibreTranslate => {
+            let profs: Vec<_> = s
+                .profiles
+                .translator_profiles
+                .iter()
+                .filter(|p| p.tab == tab)
+                .map(|p| (p.id.clone(), p.dropdown_label(), "libre".into()))
+                .collect();
+            if profs.is_empty() {
+                vec![("libre".into(), "LibreTranslate".into(), "libre".into())]
+            } else {
+                profs
+            }
+        }
+        TranslatorTab::OpenRouter | TranslatorTab::OpenAiCompatible => {
+            let profs: Vec<_> = s
+                .profiles
+                .translator_profiles
+                .iter()
+                .filter(|p| p.tab == tab)
+                .map(|p| (p.id.clone(), p.dropdown_label(), "llm".into()))
+                .collect();
+            if profs.is_empty() {
+                vec![("llm".into(), tab.label().into(), "llm".into())]
+            } else {
+                profs
+            }
+        }
+        TranslatorTab::DeepL => {
+            let profs: Vec<_> = s
+                .profiles
+                .translator_profiles
+                .iter()
+                .filter(|p| p.tab == tab)
+                .map(|p| (p.id.clone(), p.dropdown_label(), "deepl".into()))
+                .collect();
+            if profs.is_empty() {
+                vec![("deepl".into(), "DeepL API".into(), "deepl".into())]
+            } else {
+                profs
+            }
+        }
+    }
+}
+
 pub(super) fn switch_translation_tab(
     this: &mut SpeechTranslateApp,
     target: TranslatorTab,
@@ -4523,6 +4556,15 @@ pub(super) fn switch_translation_tab(
             } else {
                 s.tl_test_engine = "web:google".into();
             }
+        }
+        // Keep the Translator Language List card synced with the active tab.
+        let targets = tl_lang_targets_for_tab(&s, target);
+        if target == TranslatorTab::WebTranslators
+            && s.profiles.active_translator_profile_id.starts_with("web:")
+        {
+            s.tl_lang_override_target = s.profiles.active_translator_profile_id.clone();
+        } else if let Some((first_id, _, _)) = targets.first() {
+            s.tl_lang_override_target = first_id.clone();
         }
         s.config.animations.clone()
     };

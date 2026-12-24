@@ -1246,7 +1246,8 @@ fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppCo
         "expected inline key override dropdown in model language rows"
     );
 
-    // 5. Visual zero-typing language list pickers render cleanly for both ASR models and Translators
+    // 5. Translation's language card tracks the active tab, and the visual zero-typing
+    //    language picker opens as a standalone modal (no duplicate chip strip).
     app_view.update(vcx, |app, cx| {
         app.state.lock().settings_section = SettingsSection::SpeechAsr;
         app.state.lock().settings_asr_tab = AsrBackendTab::WhisperCpp;
@@ -1255,29 +1256,49 @@ fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppCo
     vcx.refresh()
         .expect("render speech asr customize languages button");
     assert!(vcx.debug_bounds("model-lang-edit-btn").is_some());
-    app_view.update(vcx, |app, cx| {
-        app.state.lock().model_lang_picker.open = true;
-        app.state.lock().model_lang_picker.custom_open = true;
-        cx.notify();
-    });
-    vcx.refresh().expect("render visual model language picker");
-    assert!(vcx.debug_bounds("ml-tile-auto").is_some());
-    assert!(vcx.debug_bounds("ml-custom-add").is_some());
 
     app_view.update(vcx, |app, cx| {
         app.state.lock().settings_section = SettingsSection::Translation;
+        app.state.lock().settings_tl_tab = TranslatorTab::WebTranslators;
         cx.notify();
     });
     vcx.refresh()
-        .expect("render prominent translator manual override card");
+        .expect("render translator manual override card (web)");
     assert!(vcx.debug_bounds("tl-lang-override-card").is_some());
     assert!(vcx.debug_bounds("tl-lang-ov-cb").is_some());
     assert!(vcx.debug_bounds("tl-lang-edit-btn").is_some());
+
+    // Switching tab to DeepL syncs the card's target away from web:google
     app_view.update(vcx, |app, cx| {
-        app.state.lock().tl_lang_picker.open = true;
+        app.state.lock().settings_tl_tab = TranslatorTab::DeepL;
         cx.notify();
     });
     vcx.refresh()
-        .expect("render visual translator language picker");
-    assert!(vcx.debug_bounds("tl-tile-auto").is_some());
+        .expect("render translator manual override card (deepl)");
+    assert!(!state.lock().tl_lang_override_target.starts_with("web:"));
+
+    // Open the modal via top-level TestAppContext after releasing `vcx`
+    cx.update(|app| {
+        st_ui::pages::lang_override_ui::LangPickerWindow::open(
+            Arc::clone(&state),
+            st_ui::pages::lang_override_ui::LangTarget::Model {
+                model_id: AsrBackendTab::WhisperCpp.default_model().into(),
+                label: "Whisper Small".into(),
+            },
+            app,
+        );
+    });
+    cx.run_until_parked();
+    let lp_win = state
+        .lock()
+        .lang_picker_win
+        .expect("lang picker modal opened");
+    let mut lp_vcx = gpui::VisualTestContext::from_window(lp_win, cx);
+    lp_vcx.refresh().expect("render lang picker modal");
+    assert!(lp_vcx.debug_bounds("lang-picker-modal").is_some());
+    assert!(lp_vcx.debug_bounds("ml-tile-auto").is_some());
+    assert!(lp_vcx.debug_bounds("ml-chip-rm-0").is_none());
+    lp_vcx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(state.lock().lang_picker_win.is_none());
 }
