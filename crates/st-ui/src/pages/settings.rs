@@ -1106,7 +1106,7 @@ fn render_speech_asr(
                 ),
                 AsrBackendTab::Kyutai => (
                     "Kyutai STT",
-                    "A model for streaming speech-to-text.",
+                    "A model for streaming speech-to-text optimized for real-time usage.",
                     "kyutai-labs/delayed-streams-modeling",
                     "https://github.com/kyutai-labs/delayed-streams-modeling",
                 ),
@@ -1118,7 +1118,7 @@ fn render_speech_asr(
                 ),
                 AsrBackendTab::CloudOpenAi => (
                     "Cloud / OpenAI-Compatible STT/ASR API",
-                    "Transcribe audio using a hosted or OpenAI-compatible speech API.",
+                    "Transcribe audio using a self-hosted or OpenAI-compatible speech API.",
                     "OpenAI speech-to-text guide",
                     "https://platform.openai.com/docs/guides/speech-to-text",
                 ),
