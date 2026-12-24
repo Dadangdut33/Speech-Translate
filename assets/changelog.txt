@@ -1,27 +1,25 @@
 # Changelog
 
-[V2.0.0-alpha.1 Live dictation, media projects and a new subtitle editor]
+[V2.0.0 Native Rust rewrite, live dictation, media hub and subtitle editor]
 - Capture your microphone, system audio or both at once.
 - Dictate transcripts or translations into another app, or copy each result to the clipboard.
 - Rename speakers during live transcription and customize the floating subtitles.
-- Choose local or cloud speech engines and manage model downloads in Settings.
-- Install upstream runtimes, import a trusted archive or build compatible CPU and GPU runtimes locally.
-- Add custom models by speech engine and refresh the cached model catalog.
-- Search Settings and manage live previews in Transcription.
+- Choose local or cloud speech engines (whisper.cpp, Sherpa ONNX, Trit, Kyutai, Qwen3-ASR and OpenAI-compatible APIs) and manage model downloads in Settings.
+- Install upstream runtimes, import a trusted archive or build compatible CPU and GPU runtimes locally, paired directly with the active compute device.
+- Browse curated recommended models by default, or refresh from Hugging Face with local caching, language filtering and a Languages column.
+- Refresh model and translator language lists directly from upstream sources while keeping bundled defaults strictly as cached fallbacks.
+- Add custom models by speech engine and search Settings with live previews in Transcription.
 - Compare CPU and GPU model recommendations against your available memory.
-- Follow runtime source links and choose a compatible release before installing.
-- Choose a system font for the app in Appearance.
-- Collapse the microphone and speaker meters into a single row.
-- See current memory and storage totals before inspecting individual chart values.
-- Check the planned speech runtime and detected hardware before recording.
+- Removed Auto device mode from Trit so profiles explicitly choose CPU or GPU.
+- Unified Text-to-Speech Voice Preview outside the engine tabs so it follows the active tab and selection and stays disabled until ready.
+- Added Backup & Import settings to selectively export and restore JSON backups (with API keys excluded by default) and verify SQLite database integrity.
+- Added search, filtering, sorting and pagination to the Subtitle Editor Hub.
+- Choose a system font for the app in Appearance and collapse microphone and speaker meters into a single row.
 - Inspect storage categories and memory samples by hovering over their charts.
-- Find open windows in the sidebar and resume recent projects from thumbnail previews.
 - Review identical files before importing them, even after a rename or move.
 - Organize media in the Hub and choose languages, tasks and export formats for each file in a batch.
 - Edit multiple subtitle tracks alongside a fullscreen video preview. Keep translations in sync or copy them to an independent track.
 - Review release notes in About and download verified upgrades for installed Windows copies.
 
-[V1.3.10 Python desktop app]
-- Transcribe speech from a microphone, system audio or media files with Whisper.
-- Translate speech and display floating captions.
-- Export transcripts and timed subtitles.
+[V1.3.10 or later]
+Check [releases page](https://github.com/Dadangdut33/Speech-Translate/releases) for the old version changelog.

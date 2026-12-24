@@ -6270,7 +6270,7 @@ dependencies = [
 
 [[package]]
 name = "st-app"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6294,7 +6294,7 @@ dependencies = [
 
 [[package]]
 name = "st-asr"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "hound",
@@ -6316,7 +6316,7 @@ dependencies = [
 
 [[package]]
 name = "st-audio"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "cpal",
  "hound",
@@ -6332,7 +6332,7 @@ dependencies = [
 
 [[package]]
 name = "st-cli"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6345,7 +6345,7 @@ dependencies = [
 
 [[package]]
 name = "st-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "directories",
@@ -6359,7 +6359,7 @@ dependencies = [
 
 [[package]]
 name = "st-hotkeys"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "global-hotkey",
  "st-core",
@@ -6368,7 +6368,7 @@ dependencies = [
 
 [[package]]
 name = "st-ipc"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "interprocess",
  "serde",
@@ -6380,7 +6380,7 @@ dependencies = [
 
 [[package]]
 name = "st-models"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "bzip2",
  "chrono",
@@ -6405,7 +6405,7 @@ dependencies = [
 
 [[package]]
 name = "st-translate"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -6420,7 +6420,7 @@ dependencies = [
 
 [[package]]
 name = "st-tts"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "hound",
@@ -6436,7 +6436,7 @@ dependencies = [
 
 [[package]]
 name = "st-ui"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "gpui",
@@ -6468,7 +6468,7 @@ dependencies = [
 
 [[package]]
 name = "st-worker"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "clap",
  "serde",

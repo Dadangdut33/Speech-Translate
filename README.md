@@ -1,126 +1,234 @@
 <p align="center">
-    <img src="assets/icon.png" width="180px" alt="Speech-Translate v2 Logo">
+    <img src="assets/icon.png" width="220px" alt="Speech Translate Logo">
 </p>
 
-<h1 align="center">Speech-Translate v2 (Rust + GPUI)</h1>
+<h1 align="center">Speech Translate</h1>
 
 <p align="center">
-    Native, GPU-accelerated real-time speech transcription, translation, speaker diarization, Speech-to-Speech, and subtitle realignment built with <strong>Rust</strong>, <strong>GPUI</strong>, and a <strong>Fluent Design</strong> UI inspired by PyQt-Fluent-Widgets.
+    <a href="https://github.com/Dadangdut33/Speech-Translate/issues"><img alt="GitHub issues" src="https://img.shields.io/github/issues/Dadangdut33/Speech-Translate"></a>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/pulls"><img alt="GitHub pull requests" src="https://img.shields.io/github/issues-pr/Dadangdut33/Speech-Translate"></a>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/releases/latest"><img alt="GitHub downloads" src="https://img.shields.io/github/downloads/Dadangdut33/Speech-Translate/total?label=downloads%20(github)"></a>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/releases/latest"><img alt="GitHub release (latest SemVer)" src="https://img.shields.io/github/v/release/Dadangdut33/Speech-Translate"></a>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/commits/v2"><img alt="GitHub commits since latest release (by date)" src="https://img.shields.io/github/commits-since/Dadangdut33/Speech-Translate/latest"></a>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/compare/master...v2"><img alt="GitHub commits difference between master and v2 branch" src="https://img.shields.io/github/commits-difference/dadangdut33/speech-translate?base=master&head=v2&label=commits%20difference%20with%20%40v2%20branch"></a><br>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/stargazers"><img alt="GitHub Repo stars" src="https://img.shields.io/github/stars/Dadangdut33/Speech-Translate?style=social"></a>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/network/members"><img alt="GitHub forks" src="https://img.shields.io/github/forks/Dadangdut33/Speech-Translate?style=social"></a>
 </p>
 
----
+Speech Translate v2 is a native, cross-platform desktop application written in **Rust** and **GPUI** for real-time speech transcription, translation, speaker diarization, live dictation, Speech-to-Speech (TTS), batch media processing, and multi-track subtitle editing. It uses a Windows 11 Fluent Design interface (Dark and Light themes) inspired by PyQt-Fluent-Widgets.
 
-## Highlights (v2 Rewrite)
+Speech Translate brings together local and cloud speech engines (`whisper.cpp`, Sherpa ONNX, Trit, Kyutai STT, Qwen3-ASR, and OpenAI-compatible APIs) with free web, DeepL, LibreTranslate, LLM, and offline translation backends inside one standalone binary suite—with no Python environment required for end users.
 
-- **Fluent Design Desktop UI (120 FPS GPUI)**: WinUI 3 / `PyQt-Fluent-Widgets`-inspired NavigationView, SettingCards, Dark/Light themes, and frameless transparent floating Subtitle Overlays across **Windows, Linux, and macOS**.
-- **100% Transparent Model Hub & Named Profiles**: Inspect, modify, download (resumable + SHA-256 verified), delete, or add custom local/HuggingFace/Cloud models (`user_models.json`), and switch named presets (`profiles.json`) in one click or via IPC.
-- **Multi-Model Local & Cloud ASR (Beyond Whisper)**:
-  - **Local `whisper.cpp` (GGML)**: Tiny → Large-v3-Turbo, Distil-Large-v3, Q4/Q5/Q8 quantized models (CPU / Vulkan / CUDA / Metal) (`#43`, `#97`).
-  - **[Kyutai STT](runtimes/README.md#kyutai-stt)** ships with CPU support in desktop packages. Download an English or English/French model separately. Enable NVIDIA CUDA on Windows or Linux x64, or select Metal on Apple Silicon.
-  - **[Trit](runtimes/README.md)** includes Qwen3-ASR in **Settings → STT / ASR**. Install an upstream binary or import a trusted runtime. Download weights or add a custom model on the corresponding tab.
-  - **Local ONNX speech recognition** uses the [upstream sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases) for Parakeet TDT, Canary Flash, Moonshine, SenseVoice, Zipformer, NeMo CTC and Paraformer. Under **Settings → STT / ASR → ONNX**, install a Sherpa ONNX pack, select its compute device and download a matching model. Shared Microsoft ONNX Runtime libraries alone do not include the speech decoder.
-    - Windows and Linux x64 offer CPU and NVIDIA CUDA 12 or 13. For NVIDIA, install the matching CUDA runtime, cuBLAS, cuFFT and cuDNN 9 separately. macOS uses one pack for CPU and Core ML. DirectML (Windows) and OpenVINO GPU (Windows/Linux x64) require importing a compatible sherpa-onnx build with its provider libraries.
-    - For custom models, choose an offline Sherpa ONNX export matching the template. Include `tokens.txt` and one file per graph. Use **Fetch info** to check a Hugging Face repository or select a local model folder.
-  - **Other ONNX models** include Silero VAD, Wav2Vec2/CTC forced alignment, Pyannote/WeSpeaker diarization, offline NLLB/Opus-MT translation, Kokoro-82M and Piper TTS.
-  - **Cloud & Remote**: Groq, OpenAI, Deepgram, AssemblyAI, and **Custom OpenAI-Compatible URLs** (Google Colab / self-hosted WhisperX, `#79`).
-- **Expanded Translators**: Google, **DeepL (Free/Pro)** (`#74`, `#86`), **Yandex** (`#74`), LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI / Gemini / Claude / Ollama), and Offline ONNX NMT.
-- **Live inputs** include microphone, system audio and **Both**. Choose a microphone and a loopback device on the Transcribe page, then select **Both** to mix them into one transcript. Use headphones to keep speaker audio from reaching the microphone twice. On Linux and macOS, choose a monitor or virtual loopback input.
-- **Settings → General → Confirm before transcription** is on by default for Transcribe, Quick Control and the overlay. Existing preferences are preserved. Stop, hotkeys and IPC remain immediate.
-- **Dictate** sends completed speech to a text field or copies the latest result. On Transcribe, open Dictate, choose Transcript or Translation, select Type at cursor or Copy, then click Arm Dictate. Enable translation first for translated output. Start capture and click the intended field before speaking. Typing checks focus before and after recognition. Changing the destination can disarm Dictate, and pausing or stopping capture always disarms it. Use Copy on Wayland. X11 typing uses xdotool, and macOS typing needs Accessibility and System Events access.
-- **Settings → Filters → Profiles** assigns filter lists to each speech profile for live and batch transcription. Clear a profile’s checkboxes to leave its text unfiltered by those lists.
-- **Hub and Batch Process** let you drop files into either view, edit titles and tags, and choose tasks and output formats per media file. Originals stay in place unless you choose to work from a copy.
-- **Subtitle Editor** supports silent playback, independent subtitle tracks, timing tools and a resizable waveform timeline. Press Space to play or pause and S to stop. Use Left and Right to step 100 ms, or hold Shift to jump between cues. Drag either cue edge or press I and O to set the selected cue’s start and end at the playhead. Hold Ctrl (Cmd on macOS) while scrolling over the timeline to zoom around the pointer, or use the modifier with `+`, `-` or `0` to zoom in, zoom out or fit.
-- **Video preview** opens its settings on right-click or via the gear. Choose Draft, Balanced, High or Original resolution and 5, 10, 20 or Original fps. Original uses the reported average frame rate for variable-rate media. Enable the video opacity slider to dim footage independently of the subtitles. Toggle video, captions, the caption background and statistics separately. Press F11 for fullscreen and Esc to return. These settings only affect the viewer.
-- **Tracks** shows the linked translation beneath its parent. Focus either row to rename it or edit a cue. Copy the translation to an independent track for separate timing and styling.
-- **Media tools** in portable releases include FFmpeg and ffprobe in `media-tools` for video preview, thumbnails and audio stream selection. Development builds also search PATH. To build the bundled tools locally, run `bash scripts/bundle-media-tools.sh target/debug` with a C toolchain, Make, NASM (x86), curl and tar installed. Use MSYS2 UCRT64 on Windows.
-- **Deliver** queues snapshots of the active track in SRT, VTT, ASS, LRC, TXT, CSV, TSV or JSON. ASS keeps font, outline, shadow, colors, emphasis and position. WebVTT carries basic emphasis and placement. SRT, LRC, TXT, CSV and TSV omit styles. Choose JSON or Save to retain all editable tracks.
-- **Cross-Platform Audio & OPUS**: Native Windows WASAPI loopback (`#87`), Linux PipeWire/PulseAudio `.monitor`, macOS CoreAudio, strict 512-sample framed VAD (`#96`), and native/FFmpeg `.opus` & video decoding (`#70`).
-- **Hardware Telemetry (`#81`)**: Live status bar pill and Telemetry page showing active GPU/VRAM/Compute utilization and real-time RTF speed.
-- **Global Hotkeys (`#85`), IPC & `stctl` CLI**: Cross-platform global shortcuts (including Clear Subtitles), Named Pipe / Unix Socket JSON-RPC IPC, `stctl` CLI, and built-in **OBS Browser Source** live caption bridge.
+<p align="center">
+  <img src="preview/1.png" width="700" alt="Speech Translate Transcribe Window">
+</p>
 
----
+<details close>
+  <summary>Preview - Usage</summary>
+  <p align="center">
+    <img src="preview/s2s.png" width="700" alt="Speech-to-Speech and TTS"><br />
+    Speech-to-Speech &amp; TTS routing and voice test<br /><br />
+    <img src="preview/batch.png" width="700" alt="Media Hub and Batch Process"><br />
+    Media Hub &amp; Batch Process<br /><br />
+    <img src="preview/tools.png" width="700" alt="Window Tools and Subtitle Overlays"><br />
+    Window Tools &amp; floating Subtitle Overlays<br /><br />
+    <img src="preview/editor-hub.png" width="700" alt="Subtitle Editor Hub"><br />
+    Subtitle Editor Hub with search, filter, sort, and pagination
+  </p>
+</details>
 
-## Install and update
+<details close>
+  <summary>Preview - Setting</summary>
+  <p align="center">
+    <img src="preview/settings-asr.png" width="700" alt="Settings - STT / ASR Runtime and Compute Device"><br />
+    STT / ASR — unified Runtime &amp; Compute Device chooser with hardware detection<br /><br />
+    <img src="preview/settings-asr-models.png" width="700" alt="Settings - Model Table and Language Inspector"><br />
+    Model table with Languages column and upstream language refresh<br /><br />
+    <img src="preview/settings-tts.png" width="700" alt="Settings - TTS / S2S"><br />
+    TTS / S2S — engine voice settings directly above the unified Voice Preview<br /><br />
+    <img src="preview/settings-backup.png" width="700" alt="Settings - Backup and Import"><br />
+    Backup &amp; Import — selective JSON export/restore and SQLite database integrity
+  </p>
+</details>
 
-Download the [latest published release](https://github.com/Dadangdut33/Speech-Translate/releases). On Windows x64, use the setup executable for in-app upgrades. Portable archives include the desktop app, CLI, worker and media tools. Keep these files together.
+<br />
 
-In **About**, select **Check for Updates** to see the latest release notes. Installed Windows builds offer **Download update** when GitHub provides a matching installer and SHA-256 digest. After verification, choose **Upgrade now** to run setup and restart the app. A subsequent check reuses the verified installer in the configured cache. On Linux, macOS, Windows portable builds or releases without a verifiable installer, choose **Open release page**. Stable builds skip prereleases.
+<h1>Table Of Contents</h1>
 
-### Install with pipx or run with uvx
+- [🚀 Features](#-features)
+- [📜 Requirements](#-requirements)
+- [🔧 Installation](#-installation)
+  - [From Prebuilt Release / Installer](#from-prebuilt-release--installer)
+  - [With pipx or uvx (Release Wheels)](#with-pipx-or-uvx-release-wheels)
+  - [Install from Git with Cargo](#install-from-git-with-cargo)
+  - [From Git (Development)](#from-git-development)
+  - [Preparing a Release](#preparing-a-release)
+- [📚 More Information](#-more-information)
+- [🛠️ Development](#️-development)
+  - [Workspace Structure](#workspace-structure)
+  - [Setup](#setup)
+  - [Running the App](#running-the-app)
+  - [Building](#building)
+  - [Local whisper.cpp Setup](#local-whispercpp-setup)
+  - [Compatibility](#compatibility)
+- [💡 Contributing](#-contributing)
+- [License](#license)
+- [Attribution](#attribution)
+- [Other](#other)
 
-Starting with the next v2 release, the [release notes](https://github.com/Dadangdut33/Speech-Translate/releases) include ready-to-copy commands for each platform. These use the wheel attached to that release. No Rust compiler or separate FFmpeg install is required. Python 3.9+ runs a small launcher for the native app.
+# 🚀 Features
 
-| System | Choose the wheel ending in |
+- **Real-time capture (Mic, Speaker, or Both)** 🎙️ — Capture microphone input, system audio loopback, or mix both into one transcript. Choose devices directly on the Transcribe page (use headphones when capturing both to avoid echo). On Linux and macOS, pick a monitor or virtual loopback device. Optional confirmation before starting live transcription is enabled by default in **Settings → General**.
+- **Multi-engine local & cloud STT / ASR** — Manage named profiles (`profiles.json`), download models with resume and SHA-256 verification, inspect compatible languages, refresh Hugging Face listings with local caching, filter by scope (`Recommended`, `All`, `Installed`, `Custom`) and language, or register custom exports:
+  - **`whisper.cpp` (GGML)**: Tiny → Large-v3-Turbo, Distil-Large-v3, and Q4/Q5/Q8 quantized models (CPU / CUDA / Vulkan / Metal).
+  - **Sherpa ONNX**: Offline [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) packs for Parakeet TDT (v2 & v3), Canary Flash, SenseVoice, Moonshine, Zipformer, NeMo CTC, and Paraformer (CPU, CUDA 12/13 on Windows & Linux x64, Core ML on macOS; DirectML and OpenVINO GPU via importing a compatible build).
+  - **[Trit](runtimes/README.md#trit-and-qwen-asr-cli) & Qwen3-ASR**: Upstream CPU/GPU binaries (explicit `CPU` or `GPU` selection) with Qwen3-ASR 0.6B/1.7B weights and an optional Linux/macOS CPU-only Qwen ASR CLI tab.
+  - **[Kyutai STT](runtimes/README.md#kyutai-stt)**: Bundled CPU workers with optional CUDA 12 download (Windows/Linux x64) or Metal (Apple Silicon) for English and English/French checkpoints.
+  - **Cloud & Self-hosted**: Groq, OpenAI, Deepgram, AssemblyAI, and custom OpenAI-compatible endpoints.
+  - **Helpers**: Silero VAD (512-sample framing), forced alignment, speaker diarization, and per-profile hallucination/repetition filters (**Settings → Filters → Profiles**).
+- **Flexible translation** — Free web providers, DeepL (Free/Pro with quota display), Yandex, LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI, Gemini, Claude, Ollama, OpenRouter), and offline ONNX NMT. Hardcoded language tables act strictly as cached defaults; refresh upstream lists per model and translator in Settings.
+- **Speech-to-Speech & TTS** — Route finalized transcripts or translations to speakers or a virtual microphone, with Pocket TTS (local CPU with INT8 option), system voices, and a unified **Voice Preview** card anchored at the bottom directly beneath each tab's voice settings (stays disabled until the chosen engine is ready).
+- **Live Dictate** — Send completed transcript or translation segments to the focused text field or clipboard (`Arm Dictate` on Transcribe; focus is checked before and after recognition, and pausing or stopping disarms automatically). Use Copy on Wayland; X11 typing uses `xdotool`; macOS requires Accessibility and System Events access.
+- **Floating Subtitle Overlays** — Combined, Separate, Original-only, or Translation-only transparent windows with per-window opacity, tint, pin, lock, click-through, and toolbar controls.
+- **Media Hub & Batch Process** 📂 — Drop audio or video files to manage titles, tags, languages, tasks, and output formats per file. Duplicate detection flags identical files even after a rename or move.
+- **Standalone Subtitle Editor & Hub** — Browse projects in the Editor Hub with search, filter, sort, and pagination before editing multiple synchronized subtitle tracks with a silent video preview (`F11` fullscreen, right-click or gear for quality/fps/opacity), waveform timeline, edge dragging, and cue timing shortcuts (`Space` play/pause, `S` stop, `Left`/`Right` ±100 ms, `Shift`+Arrow jump cue, `I`/`O` set in/out, `Ctrl`/`Cmd`+wheel/`+`/`-`/`0` zoom). Export SRT, VTT, ASS, LRC, TXT, CSV, TSV, or multi-track JSON.
+- **Backup & Import** — Selectively export and restore portable JSON configuration backups across 8 Settings-aligned categories (API keys and credentials excluded by default) and run SQLite database integrity checks in **Settings → Backup & Import**.
+- **Hardware Telemetry, Hotkeys, IPC & `stctl` CLI** — Live GPU/VRAM/compute status pill, global shortcuts, JSON-RPC local socket IPC, `stctl` automation CLI, and an optional OBS Browser Source caption bridge.
+
+# 📜 Requirements
+
+- Supported Operating Systems:
+
+| OS | Prebuilt Release / Archive | `pipx` / `uvx` Wheel | From Git (Cargo) |
+| :-: | :-: | :-: | :-: |
+| Windows 10/11 (x64) | ✔️ | ✔️ | ✔️ |
+| Linux (x64, glibc) | ✔️ | ✔️ | ✔️ |
+| macOS 14+ (Apple Silicon) | ✔️ | ✔️ | ✔️ |
+
+\* Python 3.9+ is only required when launching via the `pipx` / `uvx` wheel wrapper. Prebuilt archives and Cargo installs have no Python requirement.
+
+- **System audio loopback:** Native WASAPI loopback on Windows, PipeWire/PulseAudio `.monitor` sources on Linux, and CoreAudio/virtual loopback (e.g., [BlackHole](https://github.com/ExistentialAudio/BlackHole)) on macOS.
+- **Media tools (video preview, thumbnails, audio streams):** Portable releases bundle `ffmpeg` and `ffprobe` in `media-tools`. Source builds search `PATH` (or run `bash scripts/bundle-media-tools.sh target/debug` with a C toolchain, Make, NASM on x86, `curl`, and `tar`; use MSYS2 UCRT64 on Windows).
+- **UI font:** Uses your OS interface font by default. Change it anytime in **Settings → Appearance → Interface font** (Segoe UI is not bundled).
+- **Internet connection:** Only needed for downloading runtimes/models, refreshing Hugging Face listings or upstream language catalogs, and calling cloud/web engines.
+- **GPU acceleration (optional):** Managed CUDA runtime packs (whisper.cpp, Sherpa ONNX CUDA 12/13, Kyutai CUDA 12) require a compatible NVIDIA driver; Sherpa ONNX CUDA additionally expects separately installed CUDA runtime, cuBLAS, cuFFT, and cuDNN 9 libraries. DirectML (Windows) and OpenVINO GPU (Windows/Linux x64) require importing a compatible `sherpa-onnx` build because upstream `k2-fsa/sherpa-onnx` releases only ship CPU/Core ML and CUDA binaries. Apple Silicon uses Metal / Core ML where supported.
+
+Typical `whisper.cpp` GGML model footprints (quantized Q5/Q8 variants use substantially less VRAM/RAM):
+
+| Size | Parameters | Approx. VRAM (FP16) | Relative speed |
+| :-: | :-: | :-: | :-: |
+| tiny | 39 M | ~1 GB | ~32x |
+| base | 74 M | ~1 GB | ~16x |
+| small | 244 M | ~2 GB | ~6x |
+| medium | 769 M | ~5 GB | ~2x |
+| large | 1550 M | ~10 GB | 1x |
+
+Exact file sizes, estimated memory usage, and recommended hardware fits are shown live inside **Settings → STT / ASR** and **Model recommendations**.
+
+# 🔧 Installation
+
+> [!IMPORTANT]
+> Check the [Requirements](#-requirements) above and [local runtime setup](runtimes/README.md) for engine-specific GPU notes.
+
+## From Prebuilt Release / Installer
+
+1. Download the [latest published release](https://github.com/Dadangdut33/Speech-Translate/releases/latest).
+   - **Windows x64:** Use the setup executable for in-app upgrades, or extract the portable archive.
+   - **Linux x64 / macOS Apple Silicon:** Extract the portable archive and keep `speech-translate`, `stctl`, `st-worker`, and `media-tools` together.
+2. Launch `speech-translate`.
+3. Open **Settings → STT / ASR** to install a runtime pack (e.g., `whisper.cpp`, `Sherpa ONNX`, `Trit`, or `Kyutai`) paired with your CPU or GPU, then download a recommended model.
+4. In **About**, select **Check for Updates** to view release notes. Installed Windows builds can download and verify matching SHA-256 installers directly; other platforms and portable builds link to the release page.
+
+## With pipx or uvx (Release Wheels)
+
+Each v2 release publishes platform wheels that wrap the native binary suite with no Rust compiler or separate FFmpeg install required (Python 3.9+ needed only for the launcher):
+
+| System | Wheel suffix |
 | --- | --- |
 | Windows x64 | `win_amd64.whl` |
-| Linux x64 with glibc | `linux_x86_64.whl` |
-| macOS 14+ on Apple silicon | `macosx_14_0_arm64.whl` |
+| Linux x64 (glibc) | `linux_x86_64.whl` |
+| macOS 14+ (Apple Silicon) | `macosx_14_0_arm64.whl` |
 
-Copy the matching wheel link from the release, or download the wheel and use its local path. Replace `WHEEL_URL_OR_PATH` in one of the examples below.
-
-**Install once** with [pipx](https://pipx.pypa.io/stable/docs/).
+Replace `WHEEL_URL_OR_PATH` with the wheel URL from [GitHub Releases](https://github.com/Dadangdut33/Speech-Translate/releases) or a downloaded local wheel path:
 
 ```sh
+# Install once with pipx
 pipx install "WHEEL_URL_OR_PATH"
 speech-translate
 stctl status
-```
 
-**Run on demand** with [uvx](https://docs.astral.sh/uv/guides/tools/).
-
-```sh
+# Or run on demand with uvx
 uvx --from "WHEEL_URL_OR_PATH" speech-translate
+
+# Persistent uv installation
+uv tool install "WHEEL_URL_OR_PATH"
 ```
 
-For a persistent uv installation, use `uv tool install "WHEEL_URL_OR_PATH"`. To update, close the app and run the install command again with `--force` and the new wheel. For uvx, use the new release URL. The wheels are distributed on GitHub Releases.
+To update, close the app and re-run the install command with `--force` and the new wheel.
 
-### Install from Git with Cargo
+## Install from Git with Cargo
 
-With stable Rust and the [platform build dependencies](.github/workflows/release.yml) installed, [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-install.html) can build all three executables from the `v2` branch. Add Cargo’s bin directory to your PATH. For video preview, thumbnails and audio stream selection, make `ffmpeg` and `ffprobe` available on PATH.
+With stable Rust and the [platform build dependencies](.github/workflows/release.yml) installed:
 
 ```sh
 cargo install --locked --git https://github.com/Dadangdut33/Speech-Translate.git --branch v2 st-app st-cli st-worker
 speech-translate
 ```
 
-For a specific v2 release, replace `--branch v2` with the published tag, for example `--tag v2.1.0`. To uninstall, run `cargo uninstall st-app st-cli st-worker`.
+Replace `--branch v2` with a release tag (e.g., `--tag v2.0.0`) to pin a specific version. Make sure `ffmpeg` and `ffprobe` are on `PATH` for video preview, thumbnails, and audio stream selection. Uninstall with `cargo uninstall st-app st-cli st-worker`.
 
-### Preparing a release
+## From Git (Development)
 
-1. Add a section at the top of [assets/changelog.txt](assets/changelog.txt) with a heading such as `[V2.1.0 Faster playback]` and one dash-prefixed bullet per user-visible change. Keep the workspace version and lockfile in sync for Cargo installs. Match the tag exactly, including prerelease suffixes. The app embeds this file for offline viewing and ships a copy in the assets folder.
-2. Push the corresponding tag, such as `v2.1.0` or `v2.1.0-beta.1`. The [release workflow](.github/workflows/release.yml) builds the Windows installer, portable archives and platform wheels.
-3. Review the **draft** before publishing. The [generator](scripts/generate_release_notes.py) uses the matching changelog section, or recent feature and fix summaries if it is missing. It adds a comparison link, installation commands, download sizes and SHA-256 checksums. The draft also includes the full changelog.
+Clone the repository and follow the [Development](#️-development) steps below if you want to hack on the Rust source or run local builds.
+
+## Preparing a Release
+
+1. Add a section at the top of [assets/changelog.txt](assets/changelog.txt) with a heading such as `[V2.0.0 Summary]` and one dash-prefixed bullet per user-visible change. Keep `Cargo.toml` workspace version and `Cargo.lock` aligned with the tag.
+2. Push the matching tag (e.g., `v2.0.0`). The [release workflow](.github/workflows/release.yml) builds the Windows installer, portable archives, and platform wheels.
+3. Review the generated draft before publishing. [scripts/generate_release_notes.py](scripts/generate_release_notes.py) pulls the matching changelog section, adds a comparison link, install commands, download sizes, and SHA-256 checksums.
+
+# 📚 More Information
+
+- [Local speech runtimes guide](runtimes/README.md) — `whisper.cpp`, Kyutai STT, Trit, Qwen ASR CLI, imports, and source builds.
+- [Changelog](assets/changelog.txt) — release history (also bundled inside **About** for offline viewing).
+- [Project Wiki](https://github.com/Dadangdut33/Speech-Translate/wiki) — additional usage notes and background documentation.
+
+# 🛠️ Development
 
 ## Workspace Structure
 
 ```text
 crates/
-├── st-core       # Canonical Transcript, Transparent ModelSpec, Profiles, Config, Filters, Subtitles I/O
-├── st-models     # Curated + User Model Registry, Resumable SHA-256 Downloader, GPU/VRAM Telemetry
-├── st-audio      # CPAL Mic & Loopback Capture, 512-sample VAD, Symphonia+OPUS Decoder, Playback
-├── st-asr        # whisper.cpp runtime integration, ONNX Multi-Model ASR, Cloud ASR, Online Diarizer
-├── st-translate  # Google, DeepL, Yandex, LibreTranslate, MyMemory, LLM & Offline NMT
-├── st-tts        # Kokoro-82M, Piper, Cloud TTS & Speech-to-Speech Routing
-├── st-ipc        # Local Socket JSON-RPC 2.0 Server/Client + OBS Browser Source SSE Bridge
-├── st-hotkeys    # Cross-Platform Global Keyboard Shortcuts
-├── st-ui         # Fluent Design System (st-fluent), 7 App Pages & Transparent Subtitle Overlays
-├── st-app        # GPUI Desktop Binary (`speech-translate`)
-└── st-cli        # Companion IPC & Model CLI (`stctl`)
+├── st-core       # Domain model, SQLite storage, Backup/Import, profiles, language cache, subtitles I/O
+├── st-models     # Curated + HF model discovery, resumable SHA-256 downloader, runtime packs, telemetry
+├── st-audio      # CPAL mic & loopback capture, 512-sample VAD, Symphonia/OPUS decoding, playback
+├── st-asr        # whisper.cpp, Sherpa ONNX (7 families), Trit/Qwen/Kyutai, Cloud ASR, diarization
+├── st-translate  # Free web translators, DeepL, Yandex, LibreTranslate, LLM, and offline ONNX NMT
+├── st-tts        # Pocket TTS, system voices, TTS routing, and Voice Preview helpers
+├── st-ipc        # Local socket JSON-RPC IPC server/client and OBS Browser Source caption bridge
+├── st-hotkeys    # Cross-platform global shortcuts with IPC fallback
+├── st-ui         # GPUI Fluent Design UI, Settings, overlays, Media Hub, and Subtitle Editor
+├── st-app        # Desktop entry point (`speech-translate`) and system tray integration
+├── st-cli        # Companion IPC CLI (`stctl`)
+└── st-worker     # Isolated inference worker process (`st-worker`)
 ```
 
----
+## Setup
 
-## Quick Start (Development)
+1. Install **Rust** (stable, Edition 2024) and the platform system dependencies listed in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+2. Clone the repository:
+   ```sh
+   git clone https://github.com/Dadangdut33/Speech-Translate.git
+   cd Speech-Translate
+   ```
+3. (Optional) Bundle `ffmpeg`/`ffprobe` into `target/debug/media-tools` with `bash scripts/bundle-media-tools.sh target/debug` if they are not already on `PATH`.
+4. (Optional) Build the [Kyutai workers](runtimes/README.md#building-kyutai-from-source) beside the executable to enable the Kyutai tab in source builds.
 
-```bash
-# Run the Fluent GPUI desktop app (base fast dev build)
+## Running the App
+
+```sh
+# Run the desktop app in dev mode
 cargo run -p st-app
-
-# Build the desktop app, companion CLI and worker together
-cargo build -p st-app -p st-cli -p st-worker
-
-# Run unit tests across the workspace
-cargo test --workspace --lib
 
 # Control a running instance from the terminal via IPC
 cargo run -p st-cli -- status
@@ -129,16 +237,50 @@ cargo run -p st-cli -- profile list
 cargo run -p st-cli -- model list
 ```
 
-For source builds, [build the Kyutai workers](runtimes/README.md#building-kyutai-from-source) next to the app to enable the Kyutai tab. The main Cargo workspace excludes these native dependencies.
+## Building
 
-### Local whisper.cpp setup
+```sh
+# Build the desktop app, companion CLI, and worker binaries together
+cargo build -p st-app -p st-cli -p st-worker
 
-The app uses your OS interface font by default. Choose any installed family in **Settings → Appearance → Interface font**. Segoe UI is not bundled. If the chosen font is unavailable, the app uses the system default. Subtitle styles retain their own font choices.
+# Run workspace checks and tests
+cargo fmt --all -- --check
+cargo check --workspace --all-targets
+cargo test --workspace
+```
 
-The default desktop build uses external whisper.cpp executables. You can change or update the runtime without rebuilding the app.
+## Local whisper.cpp Setup
 
-1. Open **Settings → STT / ASR → whisper.cpp** and install or build a compatible CPU or GPU runtime. See [local runtime setup](runtimes/README.md) for compiler requirements and import options. If you already have a system installation, select the system runtime mode and make sure `whisper-cli` is on your PATH.
-2. Download a compatible GGML model and select it in the transcription settings. Whisper profiles that used Auto now prefer GPU. Explicit CPU profiles keep their selection.
-3. Choose the device in your ASR profile. When available, the app uses `whisper-server` to keep the model loaded between requests. It can fall back to `whisper-cli`.
+The default desktop build uses external `whisper.cpp` executables so you can install, switch, or update runtimes without recompiling the app.
 
-The optional Cargo features `whisper-vulkan`, `whisper-cuda` and `whisper-metal` compile an embedded backend for developers. Leave them off for the managed runtime workflow.
+1. Open **Settings → STT / ASR → whisper.cpp** and install or build a compatible CPU or GPU runtime pack. See [local runtime setup](runtimes/README.md) for compiler requirements and archive imports. If you already have `whisper-cli` on `PATH`, switch runtime resolution mode to **System**.
+2. Download a compatible GGML model and select it in your profile.
+3. Choose **CPU** or **GPU** in **Compute Device & Runtime** (only installed runtimes can be activated). When available, the app uses `whisper-server` to keep weights loaded between requests and falls back to `whisper-cli`.
+
+Optional Cargo features `whisper-vulkan`, `whisper-cuda`, and `whisper-metal` embed a backend for developer builds; leave them disabled for the managed runtime workflow.
+
+## Compatibility
+
+Speech Translate v2 targets **Windows 10/11**, **Linux** (X11 and Wayland), and **macOS 14+** (Apple Silicon and Intel). Primary interactive development and GPU testing in this release were performed on Windows; please open an issue if you hit platform-specific bugs on Linux or macOS.
+
+# 💡 Contributing
+
+Contributions are welcome. Fork the repository, create a branch, and submit a pull request, or open an issue for bug reports and feature requests. Starring the repository also helps others discover the project.
+
+# License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+
+# Attribution
+
+- [GPUI](https://github.com/zed-industries/zed) for the native GPU-accelerated Rust UI framework
+- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) for Fluent Design UI conventions and inspiration
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for local GGML Whisper inference
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [`csukuangfj`](https://huggingface.co/csukuangfj) for offline ONNX speech recognition models and runtimes
+- [Trit](https://github.com/Hi9841/trit) and [QwenASR](https://github.com/huanglizhuo/QwenASR) for Qwen3-ASR and related CLI runtimes
+- [Kyutai STT](https://github.com/kyutai-labs/delayed-streams-modeling) and [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) for streaming speech and local CPU synthesis
+- [uliontse/translators](https://github.com/uliontse/translators) for web translator parameter schemas and language references
+
+# Other
+
+Check out my related project [Screen Translate](https://github.com/Dadangdut33/Screen-Translate/), a Fluent Design screen OCR and translation desktop app.
