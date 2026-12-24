@@ -1,4 +1,3 @@
-use super::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -363,7 +362,10 @@ pub fn render_runtime_directory_card(
         )
 }
 
-/// Renders manageable external runtime packs in a sleek grouped card + copyable terminal console.
+/// Renders manageable external runtime packs as Windows 11 Fluent expandable cards
+/// (`ExpandSettingCard` style): click any card to inspect status, version chooser, location,
+/// prerequisites/unavailability guidance, check updates, repair, build, import, open folder,
+/// or uninstall. Compute device selection lives on each engine profile (not here).
 pub fn render_runtime_packs_section(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -373,9 +375,14 @@ pub fn render_runtime_packs_section(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     if backend_filter == Some("kyutai") {
-        return kyutai_card(app, t, cx);
+        let mut out = div().w_full().flex().flex_col().gap(px(10.0));
+        out = out.child(kyutai_card(app, t, cx));
+        if show_dir_card {
+            out = out.child(render_runtime_directory_card(app, t, id_prefix, cx));
+        }
+        return out;
     }
-    let (packs, installs, rt_dir, logs, console_open, auto_scroll, system_only, gpu_hint) = {
+    let (packs, installs, rt_dir, logs, console_open, auto_scroll, system_only, expanded_set) = {
         let s = app.state.lock();
         let filtered: Vec<_> = s
             .runtime_packs
@@ -387,17 +394,6 @@ pub fn render_runtime_packs_section(
             .filter(|p| p.id != "qwen-asr" || p.has_official_prebuilt || p.installed)
             .cloned()
             .collect();
-        let hint = s.telemetry_snapshot.primary_gpu().map(|g| {
-            if let Some(vram) = g.vram_total_mb {
-                format!(
-                    "Detected GPU: {} ({:.1} GB VRAM)",
-                    g.name,
-                    vram as f64 / 1024.0
-                )
-            } else {
-                format!("Detected GPU: {}", g.name)
-            }
-        });
         (
             filtered,
             s.runtime_installs.clone(),
@@ -406,7 +402,7 @@ pub fn render_runtime_packs_section(
             s.runtime_console_open,
             s.runtime_log_autoscroll,
             s.config.runtime_resolution_mode == RuntimeResolutionMode::System,
-            hint,
+            s.expanded_runtime_packs.clone(),
         )
     };
 
@@ -427,248 +423,127 @@ pub fn render_runtime_packs_section(
         format!("{ready_count}/{total_count} ready")
     };
 
-    // Determine active compute device label for unified Runtime & Compute Device header
-    let active_device_badge: Option<(String, bool)> = {
-        let s = app.state.lock();
-        let sel = s
-            .profiles
-            .asr_profiles
-            .iter()
-            .find(|x| x.id == s.settings_selected_asr_profile_id);
-        match backend_filter {
-            Some("whisper") => {
-                let is_gpu = sel.is_some_and(|x| x.params.device != st_core::ComputeDevice::Cpu);
-                let ready = if is_gpu {
-                    packs.iter().any(|p| p.id != "whisper-cpu" && p.ready)
-                } else {
-                    packs.iter().any(|p| p.id == "whisper-cpu" && p.ready)
-                };
-                if sel.is_none() {
-                    Some(("No profile selected".into(), false))
-                } else if is_gpu {
-                    Some((
-                        if ready {
-                            "Active: GPU"
-                        } else {
-                            "GPU · Not installed"
-                        }
-                        .into(),
-                        ready,
-                    ))
-                } else {
-                    Some((
-                        if ready {
-                            "Active: CPU"
-                        } else {
-                            "CPU · Not installed"
-                        }
-                        .into(),
-                        ready,
-                    ))
-                }
-            }
-            Some("sherpa") => {
-                if let Some(p) = sel.filter(|x| x.backend == st_core::AsrBackendTab::OnnxLocal) {
-                    let prov = st_models::sherpa::Provider::selected(&p.params);
-                    let ready = packs
-                        .iter()
-                        .any(|pk| pk.id == prov.pack().as_str() && pk.ready);
-                    Some((
-                        if ready {
-                            format!("Active: {}", prov.label())
-                        } else {
-                            format!("{} · Not installed", prov.label())
-                        },
-                        ready,
-                    ))
-                } else if ready_count > 0 {
-                    Some(("Click a ready runtime to pair".into(), false))
-                } else {
-                    Some(("No runtime installed".into(), false))
-                }
-            }
-            Some("trit") => {
-                let trit_ok = s.rust_runtimes.contains_key(&st_core::RustEngine::Trit);
-                if let Some(p) = sel.filter(|x| x.backend == st_core::AsrBackendTab::Trit) {
-                    let lbl = if p.params.device == st_core::ComputeDevice::Cpu {
-                        "CPU"
-                    } else {
-                        "GPU"
-                    };
-                    Some((
-                        if trit_ok {
-                            format!("Active: {lbl}")
-                        } else {
-                            "Not installed".into()
-                        },
-                        trit_ok,
-                    ))
-                } else {
-                    Some((
-                        if trit_ok {
-                            "Ready".into()
-                        } else {
-                            "Not installed".into()
-                        },
-                        trit_ok,
-                    ))
-                }
-            }
-            Some("onnx") => {
-                let is_gpu = s.config.tts_studio.compute_device != st_core::ComputeDevice::Cpu;
-                let ready = packs
-                    .iter()
-                    .any(|pk| (pk.id == "onnx-gpu") == is_gpu && pk.ready);
-                Some((
-                    if is_gpu {
-                        if ready {
-                            "Active: GPU"
-                        } else {
-                            "GPU · Not installed"
-                        }
-                    } else if ready {
-                        "Active: CPU"
-                    } else {
-                        "CPU · Not installed"
-                    }
-                    .into(),
-                    ready,
-                ))
-            }
-            _ => None,
-        }
+    let heading = match backend_filter {
+        Some("whisper") => "whisper.cpp Runtimes",
+        Some("sherpa") => "Sherpa ONNX & Shared Runtimes",
+        Some("onnx") => "ONNX Runtime",
+        Some("pocket-tts") => "Pocket TTS Runtime",
+        Some("qwen") => "Qwen3-ASR Runtime",
+        Some("trit") => "Trit Runtime",
+        _ => "Runtime Packs",
     };
 
-    let mut out = div().w_full().flex().flex_col().gap(px(10.0));
+    let mut out = div().w_full().flex().flex_col().gap(px(8.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .flex_wrap()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w(px(0.0))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(heading),
+                    )
+                    .child(badge(
+                        if ready_count > 0 {
+                            t.success_bg
+                        } else {
+                            t.bg_control
+                        },
+                        if ready_count > 0 {
+                            t.success
+                        } else {
+                            t.text_secondary
+                        },
+                        summary_text,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        fluent_btn(t, console_open)
+                            .id(SharedString::from(format!("{id_prefix}-rt-log-toggle")))
+                            .h(px(26.0))
+                            .px(px(9.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.runtime_console_open = !s.runtime_console_open;
+                                cx.notify();
+                            }))
+                            .child(format!("Setup Log ({})", logs.len())),
+                    )
+                    .child(
+                        guarded_btn(
+                            t,
+                            SharedString::from(format!("{id_prefix}-rt-verify-all")),
+                            false,
+                            ActionGuard::ready("Rescan all managed runtime pack markers and files"),
+                            cx.listener(|this, _, _, cx| {
+                                let mut s = this.state.lock();
+                                s.refresh_runtime_packs();
+                                let ready_cnt = s.runtime_packs.iter().filter(|p| p.ready).count();
+                                let total_cnt = s.runtime_packs.len();
+                                s.push_runtime_log(format!(
+                                    "Rescanned runtimes: {ready_cnt}/{total_cnt} pack(s) ready."
+                                ));
+                                s.set_notice(
+                                    InfoSeverity::Info,
+                                    format!(
+                                        "Verified runtime packs: {ready_cnt}/{total_cnt} ready."
+                                    ),
+                                );
+                                cx.notify();
+                            }),
+                        )
+                        .h(px(26.0))
+                        .px(px(9.0))
+                        .child("Rescan"),
+                    ),
+            ),
+    );
 
-    // Unified Runtime & Compute Device Card (header + selectable device rows)
-    let mut list_card = group_box(t)
-        .w_full()
-        .min_w(px(0.0))
-        .p(px(0.0))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(
+    let kv_row =
+        |label: &'static str, value: String, value_col: Rgba, trail: Option<AnyElement>| {
             div()
-                .px(px(14.0))
-                .py(px(10.0))
-                .bg(t.bg_card)
-                .border_b_1()
-                .border_color(t.border_subtle)
                 .flex()
-                .flex_col()
-                .gap(px(6.0))
+                .items_center()
+                .gap(px(10.0))
+                .min_w(px(0.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .min_w(px(0.0))
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .locate(app, t, "compute-device")
-                                        .child(match backend_filter {
-                                            Some("whisper") => "Runtime & Compute Device",
-                                            Some("sherpa") => "Runtime & Compute Device (ONNX)",
-                                            Some("onnx") => "ONNX Runtime & Compute Device",
-                                            Some("pocket-tts") => "Pocket TTS Runtime",
-                                            Some("qwen") => "Qwen3-ASR Runtime",
-                                            Some("trit") => "Trit Runtime & Compute Device",
-                                            _ => "Runtime Packs",
-                                        }),
-                                )
-                                .when_some(active_device_badge, |d, (label, ok)| {
-                                    d.child(badge(
-                                        if ok { t.success_bg } else { t.bg_control },
-                                        if ok { t.success } else { t.text_muted },
-                                        label,
-                                    ))
-                                })
-                                .child(badge(t.bg_control, t.text_secondary, summary_text)),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    fluent_btn(t, console_open)
-                                        .id(SharedString::from(format!("{id_prefix}-rt-log-toggle")))
-                                        .h(px(26.0))
-                                        .px(px(9.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.runtime_console_open = !s.runtime_console_open;
-                                            cx.notify();
-                                        }))
-                                        .child(format!("Setup Log ({})", logs.len())),
-                                )
-                                .child(
-                                    guarded_btn(
-                                        t,
-                                        SharedString::from(format!("{id_prefix}-rt-verify-all")),
-                                        false,
-                                        ActionGuard::ready(
-                                            "Rescan all managed runtime pack markers and files",
-                                        ),
-                                        cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.refresh_runtime_packs();
-                                            let ready_cnt =
-                                                s.runtime_packs.iter().filter(|p| p.ready).count();
-                                            let total_cnt = s.runtime_packs.len();
-                                            s.push_runtime_log(format!(
-                                                "Rescanned runtimes: {ready_cnt}/{total_cnt} pack(s) ready."
-                                            ));
-                                            s.set_notice(
-                                                InfoSeverity::Info,
-                                                format!(
-                                                    "Verified runtime packs: {ready_cnt}/{total_cnt} ready."
-                                                ),
-                                            );
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .h(px(26.0))
-                                    .px(px(9.0))
-                                    .child("Rescan"),
-                                ),
-                        ),
+                        .w(px(116.0))
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(label),
                 )
-                .when(
-                    matches!(backend_filter, Some("whisper") | Some("sherpa") | Some("trit")),
-                    |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .child(fluent_icon("cpu", 11.0, t.text_muted))
-                                .child(gpu_hint.unwrap_or_else(|| {
-                                    "No dedicated GPU detected — CPU is recommended.".into()
-                                })),
-                        )
-                    },
-                ),
-        );
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(value_col)
+                        .truncate()
+                        .child(value),
+                )
+                .when_some(trail, |d, el| d.child(el))
+        };
 
-    let last_idx = packs.len().saturating_sub(1);
-    for (idx, pack) in packs.into_iter().enumerate() {
+    for pack in packs {
         let Some(pack_enum) = RuntimePackId::from_str_id(&pack.id) else {
             continue;
         };
@@ -679,10 +554,18 @@ pub fn render_runtime_packs_section(
         let pid_str = pack.id.clone();
         let active_prog = installs.get(&pack.id).cloned();
         let is_installing = active_prog.is_some();
+        let is_missing_files = matches!(pack.state, RuntimePackState::MissingFiles { .. });
+        let is_expanded = expanded_set.contains(&pid_str) || is_missing_files;
+        let guidance = pack_enum.unavailable_guidance();
+        let prereq = pack_enum.prerequisite_note();
 
-        let (dot_col, status_bg, status_fg, status_lbl): (Rgba, Rgba, Rgba, String) = match &pack
-            .state
-        {
+        let (dot_col, status_bg, status_fg, status_lbl, status_detail): (
+            Rgba,
+            Rgba,
+            Rgba,
+            String,
+            String,
+        ) = match &pack.state {
             RuntimePackState::Installed {
                 version,
                 size_bytes,
@@ -693,84 +576,145 @@ pub fn render_runtime_packs_section(
                 t.success_bg,
                 t.success,
                 if *marker_verified {
-                    format!("Installed · {version} ({})", fmt_size_mb(*size_bytes))
+                    format!("Installed · {version}")
                 } else {
-                    format!("Detected ({})", fmt_size_mb(*size_bytes))
+                    "Detected".into()
+                },
+                if *marker_verified {
+                    format!(
+                        "Installed & verified (st-runtime.json present) · {}",
+                        fmt_size_mb(*size_bytes)
+                    )
+                } else {
+                    format!(
+                        "Binary detected without marker metadata · {}",
+                        fmt_size_mb(*size_bytes)
+                    )
                 },
             ),
-            RuntimePackState::SystemDetected { .. } => {
-                (t.accent, rgba(0x22d3ee1f), t.accent, "System PATH".into())
-            }
-            RuntimePackState::Embedded => (t.success, t.success_bg, t.success, "Built-in".into()),
-            RuntimePackState::MissingFiles { .. } => (
+            RuntimePackState::SystemDetected { path, .. } => (
+                t.accent,
+                rgba(0x22d3ee1f),
+                t.accent,
+                "System PATH".into(),
+                format!("Detected outside the managed folder at {path}"),
+            ),
+            RuntimePackState::Embedded => (
+                t.success,
+                t.success_bg,
+                t.success,
+                "Built-in".into(),
+                "Compiled directly into this Speech Translate binary.".into(),
+            ),
+            RuntimePackState::MissingFiles { reason, .. } => (
                 t.warning,
                 rgba(0xf59e0b24),
                 t.warning,
                 "Missing files".into(),
+                reason.clone(),
             ),
             RuntimePackState::NotInstalled => (
-                t.text_muted,
-                t.bg_control,
-                t.text_muted,
-                if pack.has_official_prebuilt {
-                    if pack.approx_size_mb == 0 {
-                        "Not installed".into()
-                    } else {
-                        format!("Not installed (~{} MB)", pack.approx_size_mb)
-                    }
+                if guidance.is_some() {
+                    t.warning
                 } else {
+                    t.text_muted
+                },
+                if guidance.is_some() {
+                    rgba(0xf59e0b1a)
+                } else {
+                    t.bg_control
+                },
+                if guidance.is_some() {
+                    t.warning
+                } else {
+                    t.text_muted
+                },
+                if guidance.is_some() {
+                    "Manual setup".into()
+                } else if pack.approx_size_mb == 0 {
                     "Not installed".into()
+                } else {
+                    format!("Not installed (~{} MB)", pack.approx_size_mb)
+                },
+                if let Some((why, _)) = guidance {
+                    why.to_string()
+                } else if pack.approx_size_mb > 0 {
+                    format!(
+                        "Not installed yet. Official download is ~{} MB.",
+                        pack.approx_size_mb
+                    )
+                } else {
+                    "Not installed yet.".into()
                 },
             ),
         };
 
         let can_uninstall = pack.state.is_uninstallable() && !is_installing;
+        let installed = matches!(pack.state, RuntimePackState::Installed { .. });
+        let can_install_direct = pack.has_official_prebuilt
+            && !blocked
+            && !is_installing
+            && !matches!(pack.state, RuntimePackState::Embedded);
+        let can_repair = (installed || is_missing_files) && can_install_direct;
+
         let uninstall_guard = ActionGuard::check(
             can_uninstall,
-            "Delete this runtime pack folder and free disk space",
+            "Remove this runtime pack folder and free disk space",
             if is_installing {
                 "Wait for installation to finish or cancel it first"
             } else {
-                "This runtime pack is not installed in the managed Runtimes folder"
+                "Not installed in the managed Runtimes directory"
             },
         );
         let install_guard = ActionGuard::check(
-            pack.has_official_prebuilt
-                && !blocked
-                && !is_installing
-                && !matches!(pack.state, RuntimePackState::Embedded),
+            can_install_direct,
             "Download the selected release for this OS and processor",
             if blocked {
-                "Switch to Auto or App only to install a managed runtime"
-            } else if !pack.has_official_prebuilt {
-                "No managed release archive is currently available for this platform"
+                "Switch Runtime Resolution Mode to Auto or App only first"
+            } else if let Some((why, _)) = guidance {
+                why
             } else if is_installing {
                 "Installation already in progress"
             } else {
-                "Runtime is already compiled into this binary"
+                "Runtime is already built into this binary"
+            },
+        );
+        let repair_guard = ActionGuard::check(
+            can_repair,
+            "Re-download and replace this runtime pack to fix missing or corrupted files",
+            if blocked {
+                "Switch Runtime Resolution Mode to Auto or App only first"
+            } else if !pack.has_official_prebuilt {
+                "Manual setup pack — use Build… or Import… to repair"
+            } else if is_installing {
+                "Wait for the current operation to finish"
+            } else {
+                "Install this runtime pack first before repairing"
             },
         );
         let import_guard = ActionGuard::check(
             !blocked && !is_installing && !matches!(pack.state, RuntimePackState::Embedded),
             if speech {
-                "Import an HTTPS archive, local ZIP or executable"
+                "Import an HTTPS archive, local ZIP, or executable"
             } else {
                 "Import an HTTPS archive or an extracted folder"
             },
             if blocked {
-                "Switch to Auto or App only to import"
+                "Switch Runtime Resolution Mode to Auto or App only to import"
             } else if is_installing {
                 "Installation already in progress"
             } else {
-                "Runtime is already compiled into this binary"
+                "Runtime is already built into this binary"
             },
         );
 
         let rt_dir_install = rt_dir.clone();
-
+        let rt_dir_repair = rt_dir.clone();
         let rt_dir_uninst = rt_dir.clone();
         let rt_dir_verify = rt_dir.clone();
         let pack_folder_open = pack_dir(&rt_dir, pack_enum);
+        let pack_folder_open2 = pack_folder_open.clone();
+        let pack_path_copy = pack.path.clone();
         let rel_url = pack.source_page_url.clone();
         let version = app.state.lock().runtime_versions.get(&pid_str).cloned();
         let pinned = version.is_some();
@@ -790,404 +734,576 @@ pub fn render_runtime_packs_section(
         } else {
             "Releases"
         };
+        let pid_toggle = pid_str.clone();
+        let pid_cancel = pid_str.clone();
+        let pack_name_uninst = pack.name.clone();
+        let pack_name_verify = pack.name.clone();
+        let pack_name_install = pack.name.clone();
+        let pack_name_repair = pack.name.clone();
+        let install_version = version.clone();
+        let repair_version = version.clone().or_else(|| {
+            pack.version
+                .clone()
+                .filter(|v| !matches!(v.as_str(), "untracked" | "system" | "embedded"))
+        });
+        let installed_ver_display = pack.version.clone().unwrap_or_else(|| "—".into());
+        let size_display = if pack.size_bytes > 0 {
+            fmt_size_mb(pack.size_bytes)
+        } else if pack.approx_size_mb > 0 {
+            format!("~{} MB (download)", pack.approx_size_mb)
+        } else {
+            "—".into()
+        };
+        let subtitle_line = guidance
+            .map(|(why, _)| why.to_string())
+            .unwrap_or_else(|| pack.description.clone());
+
         let source_link = |key: &str, label: String, url: String| {
             div()
                 .id(SharedString::from(format!("{id_prefix}-{key}-{pid_str}")))
                 .flex()
                 .gap(px(4.0))
                 .items_center()
-                .text_xs()
+                .text_size(px(11.0))
                 .text_color(t.accent)
                 .cursor_pointer()
                 .hover(move |d| d.text_color(t.accent_hover))
-                .child(fluent_icon("globe", 12.0, t.accent))
+                .child(fluent_icon("globe", 11.0, t.accent))
                 .child(label)
                 .on_click(move |_, _, _| {
                     let _ = open::that(&url);
                 })
         };
-        let pid_cancel = pid_str.clone();
-        let pack_name_uninst = pack.name.clone();
-        let pack_name_verify = pack.name.clone();
-        let pack_name_install = pack.name.clone();
-        let installed = matches!(pack.state, RuntimePackState::Installed { .. });
-        let install_version = version.clone();
-        let install_dir = rt_dir_install.clone();
 
-        // Pair ready runtime packs directly with the active compute device selector.
-        let pairing: Option<(
-            bool,
-            st_core::AsrBackendTab,
-            Option<st_models::sherpa::Provider>,
-            bool,
-        )> = {
-            let s = app.state.lock();
-            match (backend_filter, pack_enum) {
-                (Some("sherpa"), p) if p.backend() == "sherpa" => {
-                    let target = match p {
-                        RuntimePackId::SherpaCpu => st_models::sherpa::Provider::Cpu,
-                        RuntimePackId::SherpaCuda12 => st_models::sherpa::Provider::Cuda12,
-                        RuntimePackId::SherpaCuda13 => st_models::sherpa::Provider::Cuda13,
-                        RuntimePackId::SherpaDirectMl => st_models::sherpa::Provider::DirectMl,
-                        RuntimePackId::SherpaOpenVino => st_models::sherpa::Provider::OpenVino,
-                        _ => st_models::sherpa::Provider::Cpu,
-                    };
-                    let sel = s
-                        .profiles
-                        .asr_profiles
-                        .iter()
-                        .find(|x| x.id == s.settings_selected_asr_profile_id)
-                        .or_else(|| {
-                            s.profiles
-                                .asr_profiles
-                                .iter()
-                                .find(|x| x.backend == st_core::AsrBackendTab::OnnxLocal)
-                        });
-                    let cur = sel.map(|x| st_models::sherpa::Provider::selected(&x.params));
-                    Some((
-                        cur == Some(target),
-                        st_core::AsrBackendTab::OnnxLocal,
-                        Some(target),
-                        false,
-                    ))
-                }
-                (Some("whisper"), p) if p.backend() == "whisper" => {
-                    let sel = s
-                        .profiles
-                        .asr_profiles
-                        .iter()
-                        .find(|x| x.id == s.settings_selected_asr_profile_id)
-                        .or_else(|| {
-                            s.profiles
-                                .asr_profiles
-                                .iter()
-                                .find(|x| x.backend == st_core::AsrBackendTab::WhisperCpp)
-                        });
-                    let is_gpu =
-                        sel.is_some_and(|x| x.params.device != st_core::ComputeDevice::Cpu);
-                    let pack_is_gpu = p != RuntimePackId::WhisperCpu;
-                    Some((
-                        is_gpu == pack_is_gpu,
-                        st_core::AsrBackendTab::WhisperCpp,
-                        None,
-                        pack_is_gpu,
-                    ))
-                }
-                (Some("onnx"), p) if p.backend() == "onnx" => {
-                    let is_gpu = s.config.tts_studio.compute_device != st_core::ComputeDevice::Cpu;
-                    let pack_is_gpu = p == RuntimePackId::OnnxGpu;
-                    Some((
-                        is_gpu == pack_is_gpu,
-                        st_core::AsrBackendTab::OnnxLocal,
-                        None,
-                        pack_is_gpu,
-                    ))
-                }
-                _ => None,
-            }
-        };
-
-        let is_selected_active = pairing.is_some_and(|(active, ..)| active && pack.ready);
-        let radio_selector: Option<String> =
-            pairing.and_then(|(_, tab_target, sherpa_prov, want_gpu)| {
-                if let Some(prov) = sherpa_prov {
-                    Some(format!("asr-onnx-{}", prov.label()))
-                } else if tab_target == st_core::AsrBackendTab::WhisperCpp {
-                    if want_gpu {
-                        Some("asr-dev-gpu".into())
-                    } else {
-                        Some("asr-dev-cpu".into())
-                    }
+        let mut card = group_box(t)
+            .w_full()
+            .min_w(px(0.0))
+            .p(px(0.0))
+            .overflow_hidden()
+            .debug_selector(move || format!("runtime-card-{}", pack_enum.as_str()))
+            .when(pack.ready, |d| {
+                d.border_color(if t.is_dark {
+                    rgba(0x22c55e3a)
                 } else {
-                    None
-                }
-            });
-        let mut row = div()
-            .id(SharedString::from(format!("{id_prefix}-row-{pid_str}")))
-            .when_some(radio_selector, |d, sel_id| d.debug_selector(move || sel_id.clone()))
-            .px(px(14.0))
-            .py(px(11.0))
-            .when(idx < last_idx, |d| {
-                d.border_b_1().border_color(t.border_subtle)
+                    rgba(0x15803d40)
+                })
             })
-            .when(is_selected_active, |d| d.border_l_2().border_color(t.accent))
-            .bg(if is_selected_active {
-                if t.is_dark {
-                    rgba(0x22d3ee12)
-                } else {
-                    rgba(0x0078d410)
-                }
-            } else if pack.ready {
-                if t.is_dark {
-                    rgba(0x22d3ee04)
-                } else {
-                    rgba(0x0078d404)
-                }
-            } else {
-                rgba(0x00000000)
-            })
+            .when(is_missing_files, |d| d.border_color(rgba(0xf59e0b66)))
             .flex()
-            .flex_col()
-            .gap(px(8.0))
+            .flex_col();
+
+        // Collapsed / header bar (click anywhere on left to toggle expand)
+        let header = div()
+            .px(px(13.0))
+            .py(px(10.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .hover(move |d| d.bg(t.bg_control_hover.opacity(0.45)))
             .child(
                 div()
+                    .id(SharedString::from(format!("{id_prefix}-exp-{pid_str}")))
+                    .debug_selector(move || format!("runtime-expand-{}", pack_enum.as_str()))
+                    .flex_1()
+                    .min_w(px(0.0))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        if !s.expanded_runtime_packs.remove(&pid_toggle) {
+                            s.expanded_runtime_packs.insert(pid_toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(fluent_icon(
+                        if is_expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        13.0,
+                        t.text_secondary,
+                    ))
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .flex_shrink_0()
+                            .rounded(px(999.0))
+                            .bg(dot_col),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
                             .flex()
-                            .items_start()
-                            .gap(px(10.0))
-                            .child(if pairing.is_some() {
-                                div()
-                                    .mt(px(2.0))
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(999.0))
-                                    .border_1()
-                                    .border_color(if is_selected_active {
-                                        t.accent
-                                    } else if pack.ready {
-                                        t.border_control
-                                    } else {
-                                        t.border_subtle
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(is_selected_active, |d| {
-                                        d.child(
-                                            div()
-                                                .w(px(8.0))
-                                                .h(px(8.0))
-                                                .rounded(px(999.0))
-                                                .bg(t.accent),
-                                        )
-                                    })
-                            } else {
-                                div()
-                                    .mt(px(5.0))
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(999.0))
-                                    .bg(dot_col)
-                            })
+                            .flex_col()
+                            .gap(px(2.0))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .flex_wrap()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(t.text_primary)
-                                                    .child(pack.name.clone()),
-                                            )
-                                            .child(badge(
-                                                t.bg_control,
-                                                t.text_secondary,
-                                                pack.device_label.clone(),
-                                            ))
-                                            .child(badge(status_bg, status_fg, status_lbl)),
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(pack.name.clone()),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(t.text_secondary)
-                                            .child(pack.description.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(t.text_muted)
-                                            .truncate()
-                                            .child(pack.path.clone()),
-                                    ),
-                            ),
+                                    .child(badge(
+                                        t.bg_control,
+                                        t.text_secondary,
+                                        pack.device_label.clone(),
+                                    ))
+                                    .child(badge(status_bg, status_fg, status_lbl)),
+                            )
+                            .when(!is_expanded, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(if guidance.is_some() {
+                                            t.warning
+                                        } else {
+                                            t.text_muted
+                                        })
+                                        .truncate()
+                                        .child(subtitle_line),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(is_installing, |d| {
+                        d.child(
+                            fluent_btn(t, false)
+                                .id(SharedString::from(format!("{id_prefix}-cncl-{pid_cancel}")))
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let s = this.state.lock();
+                                    if let Some(tok) = s.runtime_cancels.get(&pid_cancel) {
+                                        tok.cancel();
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Cancel"),
+                        )
+                    })
+                    .when(
+                        pack.has_official_prebuilt && !is_installing && !is_expanded,
+                        |d| {
+                            let p_name = pack_name_install.clone();
+                            let p_dir = rt_dir_install.clone();
+                            let p_ver = install_version.clone();
+                            let p_installed_ver = pack.version.clone();
+                            d.child(
+                                guarded_btn(
+                                    t,
+                                    SharedString::from(format!("{id_prefix}-qinst-{pid_str}")),
+                                    !installed,
+                                    install_guard.clone(),
+                                    cx.listener(move |this, _, _, cx| {
+                                        trigger_runtime_install_or_update(
+                                            this.state.clone(),
+                                            pack_enum,
+                                            p_name.clone(),
+                                            p_dir.clone(),
+                                            p_ver.clone(),
+                                            p_installed_ver.clone(),
+                                            installed,
+                                            pinned,
+                                            pack.approx_size_mb,
+                                        );
+                                        cx.notify();
+                                    }),
+                                )
+                                .debug_selector(move || {
+                                    format!("runtime-install-{}", pack_enum.as_str())
+                                })
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .child(if pinned {
+                                    "Install version"
+                                } else if installed {
+                                    "Update check"
+                                } else {
+                                    "Install"
+                                }),
+                            )
+                        },
                     )
+                    .when(
+                        !pack.has_official_prebuilt
+                            && !is_installing
+                            && !is_expanded
+                            && !matches!(pack.state, RuntimePackState::Embedded),
+                        |d| {
+                            d.child(
+                                fluent_btn(t, false)
+                                    .id(SharedString::from(format!("{id_prefix}-qwhy-{pid_str}")))
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .on_click(cx.listener({
+                                        let id_open = pid_str.clone();
+                                        move |this, _, _, cx| {
+                                            this.state
+                                                .lock()
+                                                .expanded_runtime_packs
+                                                .insert(id_open.clone());
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(fluent_icon("info", 12.0, t.warning))
+                                    .child("Details"),
+                            )
+                        },
+                    ),
+            );
+
+        card = card.child(header);
+
+        if let Some(prog) = active_prog {
+            card = card.child(
+                div()
+                    .px(px(13.0))
+                    .pb(px(10.0))
+                    .child(install_progress_card(t, &pack.name, &prog)),
+            );
+        }
+
+        if is_expanded {
+            let body_bg = if t.is_dark {
+                rgba(0x00000028)
+            } else {
+                rgba(0x00000008)
+            };
+            let mut details = div()
+                .px(px(14.0))
+                .py(px(12.0))
+                .bg(body_bg)
+                .border_t_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(10.0));
+
+            if let Some((why, next_step)) = guidance {
+                details = details.child(
+                    div()
+                        .p(px(10.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(0xf59e0b16))
+                        .border_1()
+                        .border_color(rgba(0xf59e0b44))
+                        .flex()
+                        .items_start()
+                        .gap(px(9.0))
+                        .child(fluent_icon("info", 14.0, t.warning))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .text_size(px(11.0))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Why direct download is unavailable"),
+                                )
+                                .child(div().text_color(t.text_secondary).child(why))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .child(format!("What to do: {next_step}")),
+                                ),
+                        ),
+                );
+            } else if let Some(note) = prereq {
+                details = details.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(if t.is_dark {
+                            rgba(0x22d3ee10)
+                        } else {
+                            rgba(0x0078d40f)
+                        })
+                        .border_1()
+                        .border_color(if t.is_dark {
+                            rgba(0x22d3ee38)
+                        } else {
+                            rgba(0x0078d438)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(11.0))
+                        .text_color(t.text_secondary)
+                        .child(fluent_icon("info", 13.0, t.accent))
+                        .child(note),
+                );
+            }
+
+            // Key-value details grid
+            details = details.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(kv_row("Status", status_detail, t.text_primary, None))
+                    .child(kv_row(
+                        "Installed version",
+                        installed_ver_display,
+                        t.text_primary,
+                        None,
+                    ))
+                    .child(kv_row("Size", size_display, t.text_secondary, None))
+                    .child(kv_row(
+                        "Location",
+                        pack.path.clone(),
+                        t.text_secondary,
+                        Some(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    guarded_icon_btn(
+                                        t,
+                                        SharedString::from(format!("{id_prefix}-cpy-{pid_str}")),
+                                        "copy",
+                                        false,
+                                        ActionGuard::ready("Copy install path to clipboard"),
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                pack_path_copy.clone(),
+                                            ));
+                                            this.state.lock().set_notice(
+                                                InfoSeverity::Info,
+                                                "Copied runtime path to clipboard.",
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(22.0)),
+                                )
+                                .child(
+                                    guarded_icon_btn(
+                                        t,
+                                        SharedString::from(format!("{id_prefix}-opn-{pid_str}")),
+                                        "folder",
+                                        false,
+                                        ActionGuard::ready("Open pack directory"),
+                                        move |_, _, _| {
+                                            let _ = std::fs::create_dir_all(&pack_folder_open);
+                                            let _ = open::that(&pack_folder_open);
+                                        },
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(22.0)),
+                                )
+                                .into_any_element(),
+                        ),
+                    ))
                     .child(
                         div()
-                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
-                            .when_some(pairing, |d, (is_active, tab_target, sherpa_prov, want_gpu)| {
-                                if !pack.ready {
-                                    return d;
-                                }
-                                if is_active {
-                                    return d.child(badge(t.success_bg, t.success, "Active"));
-                                }
-                                let is_onnx_shared = backend_filter == Some("onnx");
-                                d.child(
-                                    fluent_btn(t, false)
-                                        .id(SharedString::from(format!("{id_prefix}-use-{pid_str}")))
-                                        .h(px(26.0))
-                                        .px(px(9.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            {
-                                                let mut s = this.state.lock();
-                                                if is_onnx_shared {
-                                                    s.config.tts_studio.compute_device = if want_gpu {
-                                                        st_core::ComputeDevice::Gpu
-                                                    } else {
-                                                        st_core::ComputeDevice::Cpu
-                                                    };
-                                                } else if let Some(prov) = sherpa_prov {
-                                                    let sel = s.settings_selected_asr_profile_id.clone();
-                                                    if let Some(prof) = s.profiles.asr_profiles.iter_mut().find(|p| p.id == sel && p.backend == st_core::AsrBackendTab::OnnxLocal) {
-                                                        prov.select(&mut prof.params);
-                                                    }
-                                                } else {
-                                                    let sel = s.settings_selected_asr_profile_id.clone();
-                                                    if let Some(prof) = s.profiles.asr_profiles.iter_mut().find(|p| p.id == sel && p.backend == tab_target) {
-                                                        prof.params.device = if want_gpu {
-                                                            st_core::ComputeDevice::Gpu
-                                                        } else {
-                                                            st_core::ComputeDevice::Cpu
-                                                        };
-                                                    }
-                                                }
-                                                s.save_all();
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child("Use"),
-                                )
-                            })
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .w(px(116.0))
+                                    .flex_shrink_0()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_muted)
+                                    .child("Source"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(14.0))
+                                    .child(source_link(
+                                        "source",
+                                        pack_enum.upstream_repo().into(),
+                                        rel_url,
+                                    ))
+                                    .child(source_link(
+                                        "release",
+                                        provider.into(),
+                                        artifact.unwrap_or(release_url),
+                                    )),
+                            ),
+                    ),
+            );
+
+            // Version chooser row (for directly downloadable packs)
+            if pack.has_official_prebuilt
+                && !blocked
+                && !matches!(pack.state, RuntimePackState::Embedded)
+            {
+                details = details.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .w(px(116.0))
+                                .flex_shrink_0()
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .child("Download version"),
+                        )
+                        .child(
+                            combo_trigger(
+                                t,
+                                version.unwrap_or_else(|| "Latest compatible release".into()),
+                                false,
+                            )
+                            .id(SharedString::from(format!("{id_prefix}-version-{pid_str}")))
+                            .w(px(230.0))
+                            .h(px(28.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    choose_version(this, pack_enum, ev, win, cx);
+                                }),
+                            ),
+                        )
+                        .when(pinned, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.accent)
+                                    .child("Pinned version selected"),
+                            )
+                        }),
+                );
+            }
+
+            // Action toolbar inside expanded card
+            details = details.child(fluent_divider(t)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_wrap()
                             .when(pack.has_official_prebuilt && !is_installing, |d| {
                                 d.child(
                                     guarded_btn(
                                         t,
                                         SharedString::from(format!("{id_prefix}-inst-{pid_str}")),
-                                        pack.has_official_prebuilt
-                                            && !blocked
-                                            && !is_installing
-                                            && !matches!(pack.state, RuntimePackState::Embedded),
+                                        !installed || pinned,
                                         install_guard,
                                         cx.listener(move |this, _, _, cx| {
-                                            let st = this.state.clone();
-                                            let title = pack_name_install.clone();
-                                            let version = install_version.clone().unwrap_or_else(|| "Latest".into());
-                                            let dir = install_dir.clone();
-                                            let installed_version = pack.version.clone();
-                                            let (rt, proxy) = {
-                                                let s = st.lock();
-                                                (
-                                                    s.tokio_rt.clone(),
-                                                    s.config.proxy.first_proxy_url(&s.config.proxy.asr_downloads),
-                                                )
-                                            };
-                                            rt.spawn(async move {
-                                                // Only the selected managed folder can be replaced. A
-                                                // system install or another device's pack is independent.
-                                                match has_runtime_files(&dir, pack_enum).await {
-                                                    Ok(false) => {
-                                                        let release = if pinned {format!("version {version}")} else {"the latest compatible release".into()};
-                                                        let size = if pack.approx_size_mb > 0 {format!(" Estimated download size is {} MB.",pack.approx_size_mb)} else {String::new()};
-                                                        let state=Arc::downgrade(&st);
-                                                        st.lock().request_confirm(
-                                                            format!("Install {title}?"),
-                                                            format!("Download and install {release} in the managed runtimes folder?{size}"),
-                                                            "Install", false,
-                                                            move |s| {
-                                                                let Some(state)=state.upgrade() else {return};
-                                                                let dir=dir.clone();
-                                                                s.tokio_rt.spawn(async move {spawn_runtime_install(state,pack_enum,dir,None,None);});
-                                                            },
-                                                        );
-                                                        return;
-                                                    }
-                                                    Err(err) => {
-                                                        st.lock().set_notice(InfoSeverity::Error, format!("Cannot inspect the {title} folder. {err}"));
-                                                        return;
-                                                    }
-                                                    Ok(true) => {}
-                                                }
-                                                let releases = if pinned {
-                                                    Vec::new()
-                                                } else {
-                                                    match st_models::runtimes::runtime_versions(pack_enum, proxy).await {
-                                                        Ok(versions) => versions,
-                                                        Err(err) => {
-                                                            st.lock().set_notice(InfoSeverity::Warning, format!("Could not check compatible runtime releases: {err}"));
-                                                            return;
-                                                        }
-                                                    }
-                                                };
-                                                let latest = releases.first().map(|(tag, _)| tag.clone());
-                                                if !pinned && latest.is_none() {
-                                                    st.lock().set_notice(InfoSeverity::Warning, "No compatible release for this platform.");
-                                                    return;
-                                                }
-                                                if !pinned && installed && installed_version == latest {
-                                                    st.lock().set_notice(InfoSeverity::Success, format!("{title} is up to date."));
-                                                    return;
-                                                }
-                                                let update_available = installed
-                                                    && installed_version.as_ref().is_some_and(|current| {
-                                                        releases.iter().position(|(tag, _)| tag == current).is_some_and(|index| index > 0)
-                                                    });
-                                                let action = if pinned {
-                                                    "Install Version"
-                                                } else if update_available {
-                                                    "Update"
-                                                } else {
-                                                    "Install"
-                                                };
-                                                let prompt = if pinned {
-                                                    "Install Runtime Version?"
-                                                } else if update_available {
-                                                    "Update Runtime?"
-                                                } else {
-                                                    "Replace Runtime Files?"
-                                                };
-                                                let body = if pinned {
-                                                    format!("Download {title} version {version} and replace the managed runtime files?")
-                                                } else if update_available {
-                                                    format!("A newer compatible {title} release ({}) is available. Replace the installed runtime?", latest.as_deref().unwrap_or_default())
-                                                } else {
-                                                    format!("Replace the existing files in the {title} folder with the latest compatible release?")
-                                                };
-                                                let state = Arc::downgrade(&st);
-                                                st.lock().request_confirm(
-                                                    prompt,
-                                                    body,
-                                                    action,
-                                                    false,
-                                                    move |s| {
-                                                        let Some(state) = state.upgrade() else {return};
-                                                        let dir = dir.clone();
-                                                        s.tokio_rt.spawn(async move {
-                                                            spawn_runtime_install(state, pack_enum, dir, None, None);
-                                                        });
-                                                    },
-                                                );
-                                            });
+                                            trigger_runtime_install_or_update(
+                                                this.state.clone(),
+                                                pack_enum,
+                                                pack_name_install.clone(),
+                                                rt_dir_install.clone(),
+                                                install_version.clone(),
+                                                pack.version.clone(),
+                                                installed,
+                                                pinned,
+                                                pack.approx_size_mb,
+                                            );
                                             cx.notify();
                                         }),
                                     )
-                                    .h(px(26.0))
-                                    .px(px(10.0))
                                     .debug_selector(move || {
                                         format!("runtime-install-{}", pack_enum.as_str())
                                     })
-                                    .child(if pinned { "Install version" } else if installed { "Check for update" } else { "Install" }),
+                                    .h(px(26.0))
+                                    .px(px(10.0))
+                                    .child(if pinned {
+                                        "Install version"
+                                    } else if installed {
+                                        "Check for update"
+                                    } else {
+                                        "Install"
+                                    }),
+                                )
+                            })
+                            .when(pack.has_official_prebuilt && (installed || is_missing_files), |d| {
+                                d.child(
+                                    guarded_btn(
+                                        t,
+                                        SharedString::from(format!("{id_prefix}-rep-{pid_str}")),
+                                        is_missing_files,
+                                        repair_guard,
+                                        cx.listener(move |this, _, _, cx| {
+                                            let st = this.state.clone();
+                                            let title = pack_name_repair.clone();
+                                            let dir = rt_dir_repair.clone();
+                                            let target_ver = repair_version.clone();
+                                            let ver_lbl = target_ver
+                                                .clone()
+                                                .unwrap_or_else(|| "the latest compatible release".into());
+                                            let weak = Arc::downgrade(&st);
+                                            st.lock().request_confirm(
+                                                format!("Repair {title}?"),
+                                                format!(
+                                                    "Re-download and replace {title} ({ver_lbl}) inside the managed runtimes folder? Models and other runtimes will be kept."
+                                                ),
+                                                "Repair",
+                                                false,
+                                                move |s| {
+                                                    let Some(state) = weak.upgrade() else { return };
+                                                    let dir = dir.clone();
+                                                    let target_ver = target_ver.clone();
+                                                    if let Some(ref v) = target_ver {
+                                                        s.runtime_versions
+                                                            .insert(pack_enum.as_str().into(), v.clone());
+                                                    }
+                                                    s.tokio_rt.spawn(async move {
+                                                        spawn_runtime_install(
+                                                            state,
+                                                            pack_enum,
+                                                            dir,
+                                                            None,
+                                                            None,
+                                                        );
+                                                    });
+                                                },
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(move || {
+                                        format!("runtime-repair-{}", pack_enum.as_str())
+                                    })
+                                    .h(px(26.0))
+                                    .px(px(10.0))
+                                    .child(fluent_icon("refresh", 11.0, t.text_primary))
+                                    .child("Repair"),
                                 )
                             })
                             .when_some(
@@ -1198,15 +1314,15 @@ pub fn render_runtime_packs_section(
                                 }),
                                 |d, device| {
                                     d.child(
-                                        fluent_btn(t, !pack.installed)
+                                        fluent_btn(t, !pack.installed && !pack.has_official_prebuilt)
                                             .id(SharedString::from(format!(
                                                 "{id_prefix}-build-{pid_str}"
                                             )))
                                             .debug_selector(move || {
                                                 format!("runtime-build-{}", pack_enum.as_str())
                                             })
-                                            .h(px(26.))
-                                            .px(px(9.))
+                                            .h(px(26.0))
+                                            .px(px(10.0))
                                             .child(if pack.installed {
                                                 "Rebuild…"
                                             } else {
@@ -1221,24 +1337,6 @@ pub fn render_runtime_packs_section(
                                     )
                                 },
                             )
-                            .when(is_installing, |d| {
-                                d.child(
-                                    fluent_btn(t, false)
-                                        .id(SharedString::from(format!(
-                                            "{id_prefix}-cncl-{pid_cancel}"
-                                        )))
-                                        .h(px(26.0))
-                                        .px(px(10.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let s = this.state.lock();
-                                            if let Some(tok) = s.runtime_cancels.get(&pid_cancel) {
-                                                tok.cancel();
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child("Cancel"),
-                                )
-                            })
                             .child(
                                 guarded_btn(
                                     t,
@@ -1255,14 +1353,13 @@ pub fn render_runtime_packs_section(
                                     }),
                                 )
                                 .h(px(26.0))
-                                .px(px(9.0))
-                                .child("Import..."),
+                                .px(px(10.0))
+                                .child("Import…"),
                             )
                             .child(
-                                guarded_icon_btn(
+                                guarded_btn(
                                     t,
                                     SharedString::from(format!("{id_prefix}-ver-{pid_str}")),
-                                    "check",
                                     false,
                                     ActionGuard::ready(
                                         "Verify marker JSON and executable/library files",
@@ -1294,234 +1391,84 @@ pub fn render_runtime_packs_section(
                                         cx.notify();
                                     }),
                                 )
-                                .w(px(26.0))
-                                .h(px(26.0)),
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .child(fluent_icon("check", 11.0, t.text_primary))
+                                .child("Verify"),
                             )
                             .child(
-                                guarded_icon_btn(
+                                guarded_btn(
                                     t,
-                                    SharedString::from(format!("{id_prefix}-opn-{pid_str}")),
-                                    "folder",
+                                    SharedString::from(format!("{id_prefix}-opn2-{pid_str}")),
                                     false,
                                     ActionGuard::ready("Open pack directory"),
                                     move |_, _, _| {
-                                        let _ = std::fs::create_dir_all(&pack_folder_open);
-                                        let _ = open::that(&pack_folder_open);
+                                        let _ = std::fs::create_dir_all(&pack_folder_open2);
+                                        let _ = open::that(&pack_folder_open2);
                                     },
                                 )
-                                .w(px(26.0))
-                                .h(px(26.0)),
-                            )
-                            .child(
-                                guarded_icon_btn(
-                                    t,
-                                    SharedString::from(format!("{id_prefix}-del-{pid_str}")),
-                                    "trash",
-                                    false,
-                                    uninstall_guard,
-                                    cx.listener(move |this, _, _, cx| {
-                                        let state=Arc::downgrade(&this.state);
-                                        let root=rt_dir_uninst.clone();
-                                        this.state.lock().request_confirm(
-                                            format!("Delete {pack_name_uninst}?"),
-                                            "Remove this runtime from the managed runtimes folder? Downloaded models and other runtimes will be kept.",
-                                            "Delete", true,
-                                            move |s| {
-                                                let Some(state)=state.upgrade() else {return};
-                                                let root=root.clone();
-                                                s.tokio_rt.spawn_blocking(move ||{
-                                                    let result=uninstall_runtime_pack(pack_enum,&root);
-                                                    let mut s=state.lock();
-                                                    match result{
-                                                        Ok(freed)=>{
-                                                            s.refresh_runtime_packs();
-                                                            let msg=format!("Removed {} (freed {}).",pack_enum.display_name(),fmt_size_mb(freed));
-                                                            s.push_runtime_log(msg.clone());
-                                                            s.set_notice(InfoSeverity::Info,msg);
-                                                        }
-                                                        Err(err)=>s.set_notice(InfoSeverity::Error,err),
-                                                    }
-                                                });
-                                            }
-                                        );
-                                        cx.notify();
-                                    }),
-                                )
-                                .w(px(26.0))
-                                .h(px(26.0)),
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .child(fluent_icon("folder", 11.0, t.text_primary))
+                                .child("Open folder"),
                             ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(14.0))
-                    .child(source_link(
-                        "source",
-                        pack_enum.upstream_repo().into(),
-                        rel_url,
-                    ))
-                    .when(pack.has_official_prebuilt, |d| {
-                        d.child(source_link(
-                            "release",
-                            provider.into(),
-                            artifact.unwrap_or(release_url),
-                        ))
-                    })
-                    .when(
-                        pack.has_official_prebuilt
-                            && !blocked
-                            && !is_installing
-                            && !matches!(pack.state, RuntimePackState::Embedded),
-                        |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child(div().flex_shrink_0().whitespace_nowrap().child("Download version"))
-                                    .child(
-                                        combo_trigger(
-                                            t,
-                                            version.unwrap_or_else(|| "Latest".into()),
-                                            false,
-                                        )
-                                        .id(SharedString::from(format!(
-                                            "{id_prefix}-version-{pid_str}"
-                                        )))
-                                        .w(px(190.))
-                                        .flex_shrink_0()
-                                        .h(px(28.))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, ev: &MouseDownEvent, win, cx| {
-                                                    cx.stop_propagation();
-                                                    choose_version(this, pack_enum, ev, win, cx);
-                                                },
-                                            ),
-                                        ),
-                                    ),
-                            )
-                        },
+                    )
+                    .child(
+                        guarded_btn(
+                            t,
+                            SharedString::from(format!("{id_prefix}-del-{pid_str}")),
+                            false,
+                            uninstall_guard,
+                            cx.listener(move |this, _, _, cx| {
+                                let state = Arc::downgrade(&this.state);
+                                let root = rt_dir_uninst.clone();
+                                this.state.lock().request_confirm(
+                                    format!("Uninstall {pack_name_uninst}?"),
+                                    "Remove this runtime from the managed runtimes folder? Downloaded models and other runtimes will be kept.",
+                                    "Uninstall",
+                                    true,
+                                    move |s| {
+                                        let Some(state) = state.upgrade() else { return };
+                                        let root = root.clone();
+                                        s.tokio_rt.spawn_blocking(move || {
+                                            let result = uninstall_runtime_pack(pack_enum, &root);
+                                            let mut s = state.lock();
+                                            match result {
+                                                Ok(freed) => {
+                                                    s.refresh_runtime_packs();
+                                                    let msg = format!(
+                                                        "Removed {} (freed {}).",
+                                                        pack_enum.display_name(),
+                                                        fmt_size_mb(freed)
+                                                    );
+                                                    s.push_runtime_log(msg.clone());
+                                                    s.set_notice(InfoSeverity::Info, msg);
+                                                }
+                                                Err(err) => s.set_notice(InfoSeverity::Error, err),
+                                            }
+                                        });
+                                    },
+                                );
+                                cx.notify();
+                            }),
+                        )
+                        .h(px(26.0))
+                        .px(px(9.0))
+                        .child(fluent_icon("trash", 11.0, if can_uninstall { t.danger } else { t.text_muted }))
+                        .child(
+                            div()
+                                .text_color(if can_uninstall { t.danger } else { t.text_muted })
+                                .child("Uninstall"),
+                        ),
                     ),
             );
 
-        if let Some(prog) = active_prog {
-            row = row.child(install_progress_card(t, &pack.name, &prog));
+            card = card.child(details);
         }
 
-        list_card = list_card.child(row);
+        out = out.child(card);
     }
 
-    // Embedded CPU / GPU execution device chooser directly inside the Trit runtime card
-    if backend_filter == Some("trit") {
-        let (trit_ready, sel_id, is_gpu) = {
-            let s = app.state.lock();
-            let trit_ok = s.rust_runtimes.contains_key(&st_core::RustEngine::Trit);
-            let sel = s.profiles.asr_profiles.iter().find(|p| {
-                p.id == s.settings_selected_asr_profile_id
-                    && p.backend == st_core::AsrBackendTab::Trit
-            });
-            (
-                trit_ok,
-                sel.map(|p| p.id.clone()),
-                sel.is_some_and(|p| p.params.device != st_core::ComputeDevice::Cpu),
-            )
-        };
-        let can_pick = trit_ready && sel_id.is_some();
-        let reason = if !trit_ready {
-            "Install Trit above first"
-        } else {
-            "Add a Trit profile below to bind a device"
-        };
-        let choices = [
-            (
-                "asr-dev-cpu",
-                "CPU",
-                "Runs strictly on CPU.",
-                st_core::ComputeDevice::Cpu,
-                !is_gpu && sel_id.is_some(),
-            ),
-            (
-                "asr-dev-gpu",
-                "GPU",
-                "Uses a compatible GPU adapter. Short clips may fall back to CPU.",
-                st_core::ComputeDevice::Gpu,
-                is_gpu && sel_id.is_some(),
-            ),
-        ];
-        list_card = list_card.child(
-            div()
-                .px(px(14.0))
-                .py(px(10.0))
-                .border_t_1()
-                .border_color(t.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child("Execution Device"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .flex_wrap()
-                        .children(choices.into_iter().map(|(id, label, desc, dev, active)| {
-                            let prof_id = sel_id.clone();
-                            guarded_btn(
-                                t,
-                                id,
-                                active,
-                                ActionGuard::check(can_pick, desc, reason),
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(ref pid) = prof_id {
-                                        let mut s = this.state.lock();
-                                        if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == *pid) {
-                                            p.params.device = dev.clone();
-                                            s.save_all();
-                                        }
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .debug_selector(move || id.into())
-                            .flex_1()
-                            .min_w(px(180.0))
-                            .h(px(34.0))
-                            .justify_center()
-                            .child(fluent_icon(
-                                if label == "GPU" { "zap" } else { "cpu" },
-                                13.0,
-                                if active { t.accent_text } else { t.text_secondary },
-                            ))
-                            .child(label)
-                        })),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child(if trit_ready {
-                            "Trit ships CPU and GPU support in one binary. Select the preferred execution device for the active profile."
-                        } else {
-                            "Install Trit above to choose CPU or GPU execution."
-                        }),
-                ),
-        );
-    }
-
-    out = out.child(list_card);
     if show_dir_card {
         out = out.child(render_runtime_directory_card(app, t, id_prefix, cx));
     }
@@ -1562,7 +1509,6 @@ pub fn render_runtime_packs_section(
                     .child("No runtime setup activity yet."),
             );
         } else {
-            // Chronological order (oldest -> newest) like a real terminal
             for (li, line) in logs.iter().enumerate() {
                 let (ts_opt, body) = split_log_timestamp(line);
                 let body_col = log_body_color(t, body);
@@ -1729,6 +1675,142 @@ pub fn render_runtime_packs_section(
     }
 
     out
+}
+
+fn trigger_runtime_install_or_update(
+    st: Arc<parking_lot::Mutex<crate::state::AppState>>,
+    pack_enum: RuntimePackId,
+    title: String,
+    dir: PathBuf,
+    install_version: Option<String>,
+    installed_version: Option<String>,
+    installed: bool,
+    pinned: bool,
+    approx_size_mb: u32,
+) {
+    let version = install_version.unwrap_or_else(|| "Latest".into());
+    let (rt, proxy) = {
+        let s = st.lock();
+        (
+            s.tokio_rt.clone(),
+            s.config
+                .proxy
+                .first_proxy_url(&s.config.proxy.asr_downloads),
+        )
+    };
+    rt.spawn(async move {
+        match has_runtime_files(&dir, pack_enum).await {
+            Ok(false) => {
+                let release = if pinned {
+                    format!("version {version}")
+                } else {
+                    "the latest compatible release".into()
+                };
+                let size = if approx_size_mb > 0 {
+                    format!(" Estimated download size is {approx_size_mb} MB.")
+                } else {
+                    String::new()
+                };
+                let state = Arc::downgrade(&st);
+                st.lock().request_confirm(
+                    format!("Install {title}?"),
+                    format!(
+                        "Download and install {release} in the managed runtimes folder?{size}"
+                    ),
+                    "Install",
+                    false,
+                    move |s| {
+                        let Some(state) = state.upgrade() else {
+                            return;
+                        };
+                        let dir = dir.clone();
+                        s.tokio_rt.spawn(async move {
+                            spawn_runtime_install(state, pack_enum, dir, None, None);
+                        });
+                    },
+                );
+                return;
+            }
+            Err(err) => {
+                st.lock().set_notice(
+                    InfoSeverity::Error,
+                    format!("Cannot inspect the {title} folder. {err}"),
+                );
+                return;
+            }
+            Ok(true) => {}
+        }
+        let releases = if pinned {
+            Vec::new()
+        } else {
+            match st_models::runtimes::runtime_versions(pack_enum, proxy).await {
+                Ok(versions) => versions,
+                Err(err) => {
+                    st.lock().set_notice(
+                        InfoSeverity::Warning,
+                        format!("Could not check compatible runtime releases: {err}"),
+                    );
+                    return;
+                }
+            }
+        };
+        let latest = releases.first().map(|(tag, _)| tag.clone());
+        if !pinned && latest.is_none() {
+            st.lock()
+                .set_notice(InfoSeverity::Warning, "No compatible release for this platform.");
+            return;
+        }
+        if !pinned && installed && installed_version == latest {
+            st.lock()
+                .set_notice(InfoSeverity::Success, format!("{title} is up to date."));
+            return;
+        }
+        let update_available = installed
+            && installed_version.as_ref().is_some_and(|current| {
+                releases
+                    .iter()
+                    .position(|(tag, _)| tag == current)
+                    .is_some_and(|index| index > 0)
+            });
+        let action = if pinned {
+            "Install Version"
+        } else if update_available {
+            "Update"
+        } else {
+            "Install"
+        };
+        let prompt = if pinned {
+            "Install Runtime Version?"
+        } else if update_available {
+            "Update Runtime?"
+        } else {
+            "Replace Runtime Files?"
+        };
+        let body = if pinned {
+            format!(
+                "Download {title} version {version} and replace the managed runtime files?"
+            )
+        } else if update_available {
+            format!(
+                "A newer compatible {title} release ({}) is available. Replace the installed runtime?",
+                latest.as_deref().unwrap_or_default()
+            )
+        } else {
+            format!(
+                "Replace the existing files in the {title} folder with the latest compatible release?"
+            )
+        };
+        let state = Arc::downgrade(&st);
+        st.lock().request_confirm(prompt, body, action, false, move |s| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let dir = dir.clone();
+            s.tokio_rt.spawn(async move {
+                spawn_runtime_install(state, pack_enum, dir, None, None);
+            });
+        });
+    });
 }
 
 fn import_from_disk(app: &SpeechTranslateApp, pack_enum: RuntimePackId) {
@@ -2170,309 +2252,368 @@ fn kyutai_card(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     use st_models::kyutai::{CUDA_PLATFORM, DOWNLOAD_BYTES, INSTALL_ID, METAL_PLATFORM};
-    let (cpu, availability, progress, busy, sel_id, is_gpu) = {
+    let (cpu, availability, progress, busy, root_dir, expanded_set) = {
         let s = app.state.lock();
-        let sel = s.profiles.asr_profiles.iter().find(|p| {
-            p.id == s.settings_selected_asr_profile_id
-                && p.backend == st_core::AsrBackendTab::Kyutai
-        });
         (
             s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
             s.kyutai,
             s.runtime_installs.get(INSTALL_ID).cloned(),
             s.runtime_cancels.contains_key(INSTALL_ID),
-            sel.map(|p| p.id.clone()),
-            sel.is_some_and(|p| p.params.device != st_core::ComputeDevice::Cpu),
+            s.paths.runtimes_dir.clone(),
+            s.expanded_runtime_packs.clone(),
         )
-    };
-    let message = if !cpu {
-        "The Kyutai worker is missing. Reinstall Speech Translate or build the worker from source."
-            .to_owned()
-    } else if METAL_PLATFORM {
-        "CPU and Apple Metal are bundled. Choose a device below.".to_owned()
-    } else if availability.gpu_ready {
-        "CPU is bundled and NVIDIA CUDA is installed.".to_owned()
-    } else if availability.cuda_worker {
-        format!(
-            "CPU is bundled. CUDA requires an NVIDIA GPU with compute capability 8.0 or newer. Download size is {} MB.",
-            DOWNLOAD_BYTES.div_ceil(1_000_000)
-        )
-    } else {
-        "This build includes CPU support only.".to_owned()
     };
     let installing = progress.is_some();
-    let action = div().flex().items_center().gap_2()
-    .when(CUDA_PLATFORM && availability.cuda_installed, |d| {
-        d.child(guarded_icon_btn(t,"kyutai-delete","trash",false,
-            ActionGuard::check(!busy,"Delete Kyutai CUDA","Wait for the current operation to finish."),
-            cx.listener(|this,_,_,cx|{
-                let state=Arc::downgrade(&this.state);
-                this.state.lock().request_confirm(
-                    "Delete Kyutai CUDA?",
-                    "Remove the downloaded NVIDIA libraries and switch Kyutai profiles to CPU? Your models, NVIDIA driver and other runtimes will be kept.",
-                    "Delete",true, move |s|{
-                        let Some(state)=state.upgrade() else {return};
-                        if s.runtime_cancels.contains_key(INSTALL_ID){return;}
-                        s.runtime_cancels.insert(INSTALL_ID.into(),CancellationToken::new());
-                        let root=s.paths.runtimes_dir.clone();
-                        s.tokio_rt.spawn(async move {
-                            let result=st_asr::remove_kyutai_cuda(&root).await;
-                            let availability=st_models::kyutai::Availability::inspect(&root);
-                            let mut s=state.lock();
-                            s.runtime_cancels.remove(INSTALL_ID);
-                            if s.paths.runtimes_dir==root {
-                                s.kyutai=availability;
-                                if !availability.gpu_ready {
-                                    for p in &mut s.profiles.asr_profiles {
-                                        if p.backend==st_core::AsrBackendTab::Kyutai {p.params.device=st_core::ComputeDevice::Cpu;}
-                                    }
-                                    s.save_all();
-                                }
-                            }
-                            match result{
-                                Ok(())=>s.set_notice(InfoSeverity::Info,"Removed Kyutai CUDA."),
-                                Err(err)=>s.set_notice(InfoSeverity::Error,format!("Could not remove Kyutai CUDA. {err}")),
-                            }
-                        });
-                    });
-                cx.notify();
-            })).debug_selector(||"kyutai-delete".into()))
-    }).when(CUDA_PLATFORM && !availability.gpu_ready && (!busy || installing), |d| {
-        d.child(
-            guarded_btn(
-                t,
-                "kyutai-install",
-                !installing,
-                ActionGuard::check(
-                    installing || (cpu && availability.cuda_worker),
-                    "Manage NVIDIA libraries for Kyutai",
-                    "The bundled Kyutai worker is missing.",
-                ),
-                cx.listener(move |this, _, _, cx| {
-                    if installing {
-                        if let Some(token) = this.state.lock().runtime_cancels.get(INSTALL_ID) {
-                            token.cancel();
-                        }
-                    } else {
-                        let state=Arc::downgrade(&this.state);
-                        this.state.lock().request_confirm(
-                            "Install Kyutai CUDA?",
-                            format!("Download {} MB of NVIDIA libraries, test the GPU and use it for this Kyutai profile?",DOWNLOAD_BYTES.div_ceil(1_000_000)),
-                            "Install", false,
-                            move |s| {
-                                if let Some(state)=state.upgrade(){
-                                    s.tokio_rt.spawn(async move { install_kyutai_cuda(state); });
-                                }
-                            },
-                        );
-                    }
-                    cx.notify();
-                }),
-            )
-            .child(if installing {
-                "Cancel"
-            } else {
-                "Install CUDA and use GPU"
-            }),
-        )
-    });
-    let gpu_ready = if METAL_PLATFORM {
-        cpu
-    } else {
-        availability.gpu_ready
-    };
-    let active_label = if sel_id.is_none() {
-        "No profile selected"
-    } else if is_gpu {
-        if gpu_ready {
-            "Active: GPU"
-        } else {
-            "GPU · Not installed"
-        }
-    } else if cpu {
-        "Active: CPU"
-    } else {
-        "CPU · Missing"
-    };
-    let active_ok = sel_id.is_some() && if is_gpu { gpu_ready } else { cpu };
-    let radio_dot = |active: bool, ready: bool| {
-        div()
-            .w(px(16.0))
-            .h(px(16.0))
-            .flex_shrink_0()
-            .rounded(px(999.0))
-            .border_1()
-            .border_color(if active {
-                t.accent
-            } else if ready {
-                t.border_control
-            } else {
-                t.border_subtle
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(active, |d| {
-                d.child(div().w(px(8.0)).h(px(8.0)).rounded(px(999.0)).bg(t.accent))
-            })
-    };
-    let cpu_active = sel_id.is_some() && !is_gpu && cpu;
-    let gpu_active = sel_id.is_some() && is_gpu && gpu_ready;
-    let cpu_pid = sel_id.clone();
-    let gpu_pid = sel_id.clone();
-    let gpu_title = if METAL_PLATFORM {
-        "GPU · Apple Metal"
-    } else {
-        "GPU · NVIDIA CUDA 12"
-    };
-    let can_pick_cpu = cpu && sel_id.is_some();
-    let can_pick_gpu = gpu_ready && sel_id.is_some();
+    let cpu_exp = expanded_set.contains("kyutai-cpu");
+    let gpu_exp = expanded_set.contains(INSTALL_ID);
+    let cpu_dir = pack_dir(
+        &root_dir,
+        RuntimePackId::Speech(st_core::RustEngine::Kyutai),
+    );
+    let cpu_dir_open = cpu_dir.clone();
+    let cuda_dir = root_dir.join("rust-asr").join("kyutai-cuda");
+    let cuda_dir_open = cuda_dir.clone();
+    let cuda_path_copy = cuda_dir.display().to_string();
+    let cpu_path_copy = cpu_dir.display().to_string();
 
-    div().child(
-        group_box(t)
-            .id("kyutai-runtime")
-            .debug_selector(|| "kyutai-runtime".into())
-            .p(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
+    let (gpu_status_lbl, gpu_status_bg, gpu_status_fg, gpu_dot, gpu_why, gpu_next): (
+        String,
+        Rgba,
+        Rgba,
+        Rgba,
+        Option<String>,
+        Option<&'static str>,
+    ) = if METAL_PLATFORM {
+        (
+            if cpu { "Built-in" } else { "Missing worker" }.into(),
+            if cpu { t.success_bg } else { rgba(0xf59e0b24) },
+            if cpu { t.success } else { t.warning },
+            if cpu { t.success } else { t.warning },
+            None,
+            None,
+        )
+    } else if availability.gpu_ready {
+        (
+            "Installed".into(),
+            t.success_bg,
+            t.success,
+            t.success,
+            None,
+            None,
+        )
+    } else if CUDA_PLATFORM && availability.cuda_worker {
+        (
+            format!("Not installed (~{} MB)", DOWNLOAD_BYTES.div_ceil(1_000_000)),
+            t.bg_control,
+            t.text_muted,
+            t.text_muted,
+            None,
+            None,
+        )
+    } else if !cpu {
+        (
+            "Unavailable".into(),
+            rgba(0xf59e0b24),
+            t.warning,
+            t.warning,
+            Some("The bundled Kyutai worker binary is missing from this installation.".into()),
+            Some("Reinstall Speech Translate or rebuild st-kyutai from source."),
+        )
+    } else {
+        (
+            "CPU build only".into(),
+            rgba(0xf59e0b1a),
+            t.warning,
+            t.warning,
+            Some("This build of Speech Translate does not include the CUDA GPU worker.".into()),
+            Some("Use CPU mode in your Kyutai profile, or rebuild with CUDA support enabled."),
+        )
+    };
+
+    let kv_row =
+        |label: &'static str, value: String, value_col: Rgba, trail: Option<AnyElement>| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .w(px(116.0))
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(value_col)
+                        .truncate()
+                        .child(value),
+                )
+                .when_some(trail, |d, el| d.child(el))
+        };
+
+    let body_bg = if t.is_dark {
+        rgba(0x00000028)
+    } else {
+        rgba(0x00000008)
+    };
+
+    // Card 1: Bundled Kyutai CPU Worker
+    let mut cpu_card = group_box(t)
+        .w_full()
+        .p(px(0.0))
+        .overflow_hidden()
+        .when(cpu, |d| {
+            d.border_color(if t.is_dark {
+                rgba(0x22c55e3a)
+            } else {
+                rgba(0x15803d40)
+            })
+        })
+        .flex()
+        .flex_col()
         .child(
             div()
-                .px(px(14.0))
+                .id("kyutai-cpu-exp")
+                .px(px(13.0))
                 .py(px(10.0))
-                .bg(t.bg_card)
-                .border_b_1()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .cursor_pointer()
+                .hover(move |d| d.bg(t.bg_control_hover.opacity(0.45)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    if !s.expanded_runtime_packs.remove("kyutai-cpu") {
+                        s.expanded_runtime_packs.insert("kyutai-cpu".into());
+                    }
+                    cx.notify();
+                }))
+                .child(fluent_icon(
+                    if cpu_exp {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    13.0,
+                    t.text_secondary,
+                ))
+                .child(
+                    div()
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .flex_shrink_0()
+                        .rounded(px(999.0))
+                        .bg(if cpu { t.success } else { t.warning }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Kyutai Worker (Bundled)"),
+                                )
+                                .child(badge(t.bg_control, t.text_secondary, "CPU"))
+                                .child(badge(
+                                    if cpu { t.success_bg } else { rgba(0xf59e0b24) },
+                                    if cpu { t.success } else { t.warning },
+                                    if cpu { "Built-in · Ready" } else { "Missing" },
+                                )),
+                        )
+                        .when(!cpu_exp, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_muted)
+                                    .truncate()
+                                    .child(if cpu {
+                                        "Bundled local streaming worker. No separate download required."
+                                    } else {
+                                        "The bundled Kyutai worker is missing. Reinstall Speech Translate or rebuild st-kyutai."
+                                    }),
+                            )
+                        }),
+                ),
+        );
+
+    if cpu_exp {
+        cpu_card = cpu_card.child(
+            div()
+                .px(px(14.0))
+                .py(px(12.0))
+                .bg(body_bg)
+                .border_t_1()
                 .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(kv_row(
+                    "Status",
+                    if cpu {
+                        "Bundled worker detected and ready.".into()
+                    } else {
+                        "Worker binary missing from installation.".into()
+                    },
+                    if cpu { t.text_primary } else { t.warning },
+                    None,
+                ))
+                .child(kv_row(
+                    "Location",
+                    cpu_dir.display().to_string(),
+                    t.text_secondary,
+                    Some(
+                        guarded_icon_btn(
+                            t,
+                            "kyutai-cpu-cpy",
+                            "copy",
+                            false,
+                            ActionGuard::ready("Copy path"),
+                            cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    cpu_path_copy.clone(),
+                                ));
+                                this.state
+                                    .lock()
+                                    .set_notice(InfoSeverity::Info, "Copied runtime path.");
+                                cx.notify();
+                            }),
+                        )
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .into_any_element(),
+                    ),
+                ))
+                .child(fluent_divider(t))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            fluent_btn(t, false)
+                                .id("kyutai-cpu-verify")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.refresh_runtime_packs();
+                                    let ok =
+                                        s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai);
+                                    s.set_notice(
+                                        if ok {
+                                            InfoSeverity::Success
+                                        } else {
+                                            InfoSeverity::Warning
+                                        },
+                                        if ok {
+                                            "Kyutai worker verified ready."
+                                        } else {
+                                            "Kyutai worker is missing."
+                                        },
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(fluent_icon("check", 11.0, t.text_primary))
+                                .child("Verify"),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("kyutai-cpu-open")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .on_click(move |_, _, _| {
+                                    let _ = std::fs::create_dir_all(&cpu_dir_open);
+                                    let _ = open::that(&cpu_dir_open);
+                                })
+                                .child(fluent_icon("folder", 11.0, t.text_primary))
+                                .child("Open folder"),
+                        ),
+                ),
+        );
+    }
+
+    // Card 2: Kyutai GPU Addon (CUDA 12 / Apple Metal)
+    let gpu_title = if METAL_PLATFORM {
+        "Kyutai GPU (Apple Metal)"
+    } else {
+        "Kyutai GPU Addon (NVIDIA CUDA 12)"
+    };
+    let can_install_cuda = CUDA_PLATFORM && cpu && availability.cuda_worker && !busy;
+    let can_delete_cuda = CUDA_PLATFORM && availability.cuda_installed && !busy;
+
+    let mut gpu_card = group_box(t)
+        .w_full()
+        .p(px(0.0))
+        .overflow_hidden()
+        .when(availability.gpu_ready || (METAL_PLATFORM && cpu), |d| {
+            d.border_color(if t.is_dark {
+                rgba(0x22c55e3a)
+            } else {
+                rgba(0x15803d40)
+            })
+        })
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px(px(13.0))
+                .py(px(10.0))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
+                .hover(move |d| d.bg(t.bg_control_hover.opacity(0.45)))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Kyutai Runtime & Compute Device"),
-                        )
-                        .child(badge(
-                            if active_ok { t.success_bg } else { t.bg_control },
-                            if active_ok { t.success } else { t.text_muted },
-                            active_label,
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .id("kyutai-dev-cpu")
-                .debug_selector(|| "asr-dev-cpu".into())
-                .px(px(14.0))
-                .py(px(10.0))
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .when(cpu_active, |d| d.border_l_2().border_color(t.accent))
-                .bg(if cpu_active {
-                    if t.is_dark { rgba(0x22d3ee12) } else { rgba(0x0078d410) }
-                } else {
-                    rgba(0x00000000)
-                })
-                .when(can_pick_cpu, |d| {
-                    d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(ref pid) = cpu_pid {
-                            let mut s = this.state.lock();
-                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == *pid) {
-                                p.params.device = st_core::ComputeDevice::Cpu;
-                                s.save_all();
-                            }
-                        }
-                        cx.notify();
-                    }))
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(radio_dot(cpu_active, cpu))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(t.text_primary)
-                                                .child("CPU · Bundled Worker"),
-                                        )
-                                        .child(badge(
-                                            if cpu { t.success_bg } else { t.bg_control },
-                                            if cpu { t.success } else { t.text_muted },
-                                            if cpu { "Ready" } else { "Missing" },
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(t.text_secondary)
-                                        .child("Bundled local streaming worker. No extra downloads required."),
-                                ),
-                        ),
-                )
-                .when(cpu_active, |d| {
-                    d.child(badge(t.success_bg, t.success, "Active"))
-                }),
-        )
-        .child(
-            div()
-                .id("kyutai-dev-gpu")
-                .debug_selector(|| "asr-dev-gpu".into())
-                .px(px(14.0))
-                .py(px(10.0))
-                .when(gpu_active, |d| d.border_l_2().border_color(t.accent))
-                .bg(if gpu_active {
-                    if t.is_dark { rgba(0x22d3ee12) } else { rgba(0x0078d410) }
-                } else {
-                    rgba(0x00000000)
-                })
-                .when(can_pick_gpu, |d| {
-                    d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(ref pid) = gpu_pid {
-                            let mut s = this.state.lock();
-                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == *pid) {
-                                p.params.device = st_core::ComputeDevice::Gpu;
-                                s.save_all();
-                            }
-                        }
-                        cx.notify();
-                    }))
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
+                        .id("kyutai-gpu-exp")
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(radio_dot(gpu_active, gpu_ready))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            if !s.expanded_runtime_packs.remove(INSTALL_ID) {
+                                s.expanded_runtime_packs.insert(INSTALL_ID.into());
+                            }
+                            cx.notify();
+                        }))
+                        .child(fluent_icon(
+                            if gpu_exp {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            13.0,
+                            t.text_secondary,
+                        ))
+                        .child(
+                            div()
+                                .w(px(8.0))
+                                .h(px(8.0))
+                                .flex_shrink_0()
+                                .rounded(px(999.0))
+                                .bg(gpu_dot),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -2485,6 +2626,7 @@ fn kyutai_card(
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
+                                        .flex_wrap()
                                         .child(
                                             div()
                                                 .text_xs()
@@ -2493,39 +2635,405 @@ fn kyutai_card(
                                                 .child(gpu_title),
                                         )
                                         .child(badge(
-                                            if gpu_ready { t.success_bg } else { t.bg_control },
-                                            if gpu_ready { t.success } else { t.text_muted },
-                                            if gpu_ready { "Ready" } else { "Not installed" },
-                                        )),
+                                            t.bg_control,
+                                            t.text_secondary,
+                                            if METAL_PLATFORM { "Metal" } else { "CUDA 12" },
+                                        ))
+                                        .child(badge(gpu_status_bg, gpu_status_fg, gpu_status_lbl)),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(t.text_secondary)
-                                        .child(message),
-                                ),
+                                .when(!gpu_exp, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(if gpu_why.is_some() {
+                                                t.warning
+                                            } else {
+                                                t.text_muted
+                                            })
+                                            .truncate()
+                                            .child(gpu_why.clone().unwrap_or_else(|| {
+                                                if METAL_PLATFORM {
+                                                    "Apple Metal GPU support is bundled on Apple Silicon.".into()
+                                                } else {
+                                                    format!(
+                                                        "Requires an NVIDIA GPU (compute capability 8.0+). Download is {} MB.",
+                                                        DOWNLOAD_BYTES.div_ceil(1_000_000)
+                                                    )
+                                                }
+                                            })),
+                                    )
+                                }),
                         ),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .when(gpu_active, |d| {
-                            d.child(badge(t.success_bg, t.success, "Active"))
+                        .when(CUDA_PLATFORM && !availability.gpu_ready && (!busy || installing), |d| {
+                            d.child(
+                                guarded_btn(
+                                    t,
+                                    "kyutai-install",
+                                    !installing,
+                                    ActionGuard::check(
+                                        installing || can_install_cuda,
+                                        "Download and verify NVIDIA CUDA libraries for Kyutai",
+                                        "The bundled Kyutai CUDA worker is missing.",
+                                    ),
+                                    cx.listener(move |this, _, _, cx| {
+                                        if installing {
+                                            if let Some(token) =
+                                                this.state.lock().runtime_cancels.get(INSTALL_ID)
+                                            {
+                                                token.cancel();
+                                            }
+                                        } else {
+                                            let state = Arc::downgrade(&this.state);
+                                            this.state.lock().request_confirm(
+                                                "Install Kyutai CUDA?",
+                                                format!(
+                                                    "Download {} MB of NVIDIA CUDA libraries and verify GPU support?",
+                                                    DOWNLOAD_BYTES.div_ceil(1_000_000)
+                                                ),
+                                                "Install",
+                                                false,
+                                                move |s| {
+                                                    if let Some(state) = state.upgrade() {
+                                                        s.tokio_rt.spawn(async move {
+                                                            install_kyutai_cuda(state);
+                                                        });
+                                                    }
+                                                },
+                                            );
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .child(if installing { "Cancel" } else { "Install CUDA" }),
+                            )
                         })
-                        .child(action),
+                        .when(CUDA_PLATFORM && availability.cuda_installed, |d| {
+                            d.child(
+                                guarded_icon_btn(
+                                    t,
+                                    "kyutai-delete",
+                                    "trash",
+                                    false,
+                                    ActionGuard::check(
+                                        can_delete_cuda,
+                                        "Uninstall Kyutai CUDA libraries",
+                                        "Wait for the current operation to finish.",
+                                    ),
+                                    cx.listener(|this, _, _, cx| {
+                                        request_kyutai_cuda_delete(this.state.clone());
+                                        cx.notify();
+                                    }),
+                                )
+                                .debug_selector(|| "kyutai-delete".into())
+                                .w(px(26.0))
+                                .h(px(26.0)),
+                            )
+                        }),
                 ),
         )
         .when_some(progress, |d, p| {
             d.child(
                 div()
-                    .px(px(14.0))
+                    .px(px(13.0))
                     .pb(px(10.0))
                     .child(install_progress_card(t, "Kyutai CUDA", &p)),
             )
-        }),
-    )
+        });
+
+    if gpu_exp {
+        let mut details = div()
+            .px(px(14.0))
+            .py(px(12.0))
+            .bg(body_bg)
+            .border_t_1()
+            .border_color(t.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(px(9.0));
+
+        if let (Some(why), Some(next_step)) = (gpu_why, gpu_next) {
+            details = details.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0xf59e0b16))
+                    .border_1()
+                    .border_color(rgba(0xf59e0b44))
+                    .flex()
+                    .items_start()
+                    .gap(px(9.0))
+                    .child(fluent_icon("info", 14.0, t.warning))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .text_size(px(11.0))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Why GPU acceleration is unavailable"),
+                            )
+                            .child(div().text_color(t.text_secondary).child(why))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(format!("What to do: {next_step}")),
+                            ),
+                    ),
+            );
+        }
+
+        details = details
+            .child(kv_row(
+                "Status",
+                if METAL_PLATFORM {
+                    if cpu {
+                        "Apple Metal bundled with worker.".into()
+                    } else {
+                        "Worker missing.".into()
+                    }
+                } else if availability.gpu_ready {
+                    "NVIDIA CUDA 12 libraries installed and verified.".into()
+                } else if availability.cuda_worker {
+                    format!(
+                        "Ready to download (~{} MB). Requires NVIDIA GPU (compute capability 8.0+).",
+                        DOWNLOAD_BYTES.div_ceil(1_000_000)
+                    )
+                } else {
+                    "CUDA worker not included in this build.".into()
+                },
+                t.text_primary,
+                None,
+            ))
+            .child(kv_row(
+                "Location",
+                if METAL_PLATFORM {
+                    cpu_dir.display().to_string()
+                } else {
+                    cuda_dir.display().to_string()
+                },
+                t.text_secondary,
+                Some(
+                    guarded_icon_btn(
+                        t,
+                        "kyutai-gpu-cpy",
+                        "copy",
+                        false,
+                        ActionGuard::ready("Copy path"),
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cuda_path_copy.clone()));
+                            this.state
+                                .lock()
+                                .set_notice(InfoSeverity::Info, "Copied runtime path.");
+                            cx.notify();
+                        }),
+                    )
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .into_any_element(),
+                ),
+            ))
+            .child(fluent_divider(t))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(CUDA_PLATFORM && availability.cuda_installed && !installing, |d| {
+                                d.child(
+                                    guarded_btn(
+                                        t,
+                                        "kyutai-repair",
+                                        false,
+                                        ActionGuard::check(
+                                            can_install_cuda,
+                                            "Re-download and verify Kyutai CUDA libraries",
+                                            "Wait for the current operation to finish.",
+                                        ),
+                                        cx.listener(|this, _, _, cx| {
+                                            let state = Arc::downgrade(&this.state);
+                                            this.state.lock().request_confirm(
+                                                "Repair Kyutai CUDA?",
+                                                format!(
+                                                    "Re-download {} MB of NVIDIA CUDA libraries and verify GPU support?",
+                                                    DOWNLOAD_BYTES.div_ceil(1_000_000)
+                                                ),
+                                                "Repair",
+                                                false,
+                                                move |s| {
+                                                    if let Some(state) = state.upgrade() {
+                                                        s.tokio_rt.spawn(async move {
+                                                            install_kyutai_cuda(state);
+                                                        });
+                                                    }
+                                                },
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .child(fluent_icon("refresh", 11.0, t.text_primary))
+                                    .child("Repair"),
+                                )
+                            })
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("kyutai-gpu-verify")
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.refresh_runtime_packs();
+                                        let ok = s.kyutai.gpu_ready || (METAL_PLATFORM && s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai));
+                                        s.set_notice(
+                                            if ok { InfoSeverity::Success } else { InfoSeverity::Warning },
+                                            if ok { "Kyutai GPU ready." } else { "Kyutai GPU not ready." },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_icon("check", 11.0, t.text_primary))
+                                    .child("Verify"),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("kyutai-gpu-open")
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .on_click(move |_, _, _| {
+                                        let _ = std::fs::create_dir_all(&cuda_dir_open);
+                                        let _ = open::that(&cuda_dir_open);
+                                    })
+                                    .child(fluent_icon("folder", 11.0, t.text_primary))
+                                    .child("Open folder"),
+                            ),
+                    )
+                    .when(CUDA_PLATFORM && availability.cuda_installed, |d| {
+                        d.child(
+                            guarded_btn(
+                                t,
+                                "kyutai-delete-exp",
+                                false,
+                                ActionGuard::check(
+                                    can_delete_cuda,
+                                    "Uninstall Kyutai CUDA libraries",
+                                    "Wait for the current operation to finish.",
+                                ),
+                                cx.listener(|this, _, _, cx| {
+                                    request_kyutai_cuda_delete(this.state.clone());
+                                    cx.notify();
+                                }),
+                            )
+                            .h(px(26.0))
+                            .px(px(9.0))
+                            .child(fluent_icon("trash", 11.0, if can_delete_cuda { t.danger } else { t.text_muted }))
+                            .child(
+                                div()
+                                    .text_color(if can_delete_cuda { t.danger } else { t.text_muted })
+                                    .child("Uninstall"),
+                            ),
+                        )
+                    }),
+            );
+        gpu_card = gpu_card.child(details);
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id("kyutai-runtime")
+                .debug_selector(|| "kyutai-runtime".into())
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Kyutai Runtime"),
+                )
+                .child(badge(
+                    if cpu { t.success_bg } else { t.bg_control },
+                    if cpu { t.success } else { t.text_muted },
+                    if availability.gpu_ready || (METAL_PLATFORM && cpu) {
+                        "CPU + GPU ready"
+                    } else if cpu {
+                        "CPU ready"
+                    } else {
+                        "Missing worker"
+                    },
+                )),
+        )
+        .child(cpu_card)
+        .child(gpu_card)
+}
+
+fn request_kyutai_cuda_delete(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
+    let weak = Arc::downgrade(&state);
+    state.lock().request_confirm(
+        "Uninstall Kyutai CUDA?",
+        "Remove the downloaded NVIDIA libraries and switch Kyutai profiles to CPU? Your models, NVIDIA driver and other runtimes will be kept.",
+        "Uninstall",
+        true,
+        move |s| {
+            let Some(state) = weak.upgrade() else { return };
+            if s.runtime_cancels.contains_key(st_models::kyutai::INSTALL_ID) {
+                return;
+            }
+            s.runtime_cancels
+                .insert(st_models::kyutai::INSTALL_ID.into(), CancellationToken::new());
+            let root = s.paths.runtimes_dir.clone();
+            s.tokio_rt.spawn(async move {
+                let result = st_asr::remove_kyutai_cuda(&root).await;
+                let availability = st_models::kyutai::Availability::inspect(&root);
+                let mut s = state.lock();
+                s.runtime_cancels.remove(st_models::kyutai::INSTALL_ID);
+                if s.paths.runtimes_dir == root {
+                    s.kyutai = availability;
+                    if !availability.gpu_ready {
+                        for p in &mut s.profiles.asr_profiles {
+                            if p.backend == st_core::AsrBackendTab::Kyutai {
+                                p.params.device = st_core::ComputeDevice::Cpu;
+                            }
+                        }
+                        s.save_all();
+                    }
+                }
+                match result {
+                    Ok(()) => s.set_notice(InfoSeverity::Info, "Removed Kyutai CUDA."),
+                    Err(err) => s.set_notice(
+                        InfoSeverity::Error,
+                        format!("Could not remove Kyutai CUDA. {err}"),
+                    ),
+                }
+            });
+        },
+    );
 }
 
 fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {

@@ -292,6 +292,85 @@ impl RuntimePackId {
             }
         }
     }
+
+    /// Explains why a runtime pack cannot be downloaded directly on the current OS/CPU,
+    /// along with actionable next steps for the user.
+    pub fn unavailable_guidance(self) -> Option<(&'static str, &'static str)> {
+        if self.has_official_prebuilt() {
+            return None;
+        }
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        Some(match (self, os, arch) {
+            (Self::Speech(RustEngine::Kyutai), _, _) => (
+                "Kyutai is bundled with Speech Translate rather than downloaded from an external release.",
+                "If the worker is missing, reinstall Speech Translate or rebuild st-kyutai from source.",
+            ),
+            (Self::Speech(RustEngine::Qwen), "windows", _) => (
+                "Upstream huanglizhuo/QwenASR only publishes prebuilt archives for Linux x64 and Apple Silicon.",
+                "Build locally with Build…, import a Windows archive, or use whisper.cpp / ONNX / Trit instead.",
+            ),
+            (Self::WhisperVulkan, _, _) => (
+                "Upstream ggml-org/whisper.cpp does not publish a matched prebuilt Vulkan archive for this platform here.",
+                "Click Build… with the Vulkan SDK installed, import a Vulkan build, or use CPU / CUDA.",
+            ),
+            (Self::WhisperMetal, _, _) => (
+                "Metal acceleration for whisper.cpp is compiled locally on macOS.",
+                "Click Build… with Xcode and the Metal toolchain installed, or import a prebuilt Metal archive.",
+            ),
+            (Self::WhisperCuda, _, _) => (
+                "No matched prebuilt CUDA archive from ggml-org/whisper.cpp is available for this OS/architecture.",
+                "Click Build… with the CUDA Toolkit installed, import a CUDA build, or use CPU.",
+            ),
+            (Self::SherpaDirectMl, _, _) => (
+                "Upstream k2-fsa/sherpa-onnx does not publish prebuilt DirectML binaries (only CPU/Core ML and CUDA).",
+                "Import a DirectML-enabled sherpa-onnx build via Import…, or use Sherpa ONNX CPU / CUDA.",
+            ),
+            (Self::SherpaOpenVino, _, _) => (
+                "Upstream k2-fsa/sherpa-onnx does not publish prebuilt OpenVINO binaries (only CPU/Core ML and CUDA).",
+                "Import an OpenVINO-enabled sherpa-onnx build via Import…, or use Sherpa ONNX CPU / CUDA.",
+            ),
+            (Self::SherpaCuda12 | Self::SherpaCuda13, _, _) => (
+                "Upstream k2-fsa/sherpa-onnx CUDA archives are only published for x86-64 Windows and Linux.",
+                "Use Sherpa ONNX (CPU / Core ML) on this device, or import a custom build.",
+            ),
+            (Self::PocketTts, "windows", "x86_64") | (Self::PocketTts, "linux" | "macos", _) => (
+                "This CPU is missing AVX2/FMA/BMI1/BMI2/F16C/LZCNT instructions required by official x86-64 Pocket TTS builds.",
+                "Use System OS Voice or Cloud TTS instead, or import a custom build compiled for your CPU.",
+            ),
+            (Self::PocketTts, _, _) => (
+                "No official prebuilt Pocket TTS binary is published for this OS/architecture.",
+                "Import a compatible build from kyutai-labs/pocket-tts, or use System OS Voice / Cloud TTS.",
+            ),
+            (Self::OnnxGpu, _, _) => (
+                "No matched prebuilt GPU archive from microsoft/onnxruntime is available for this OS/architecture.",
+                "Use ONNX Runtime (CPU), or import a compatible GPU build via Import….",
+            ),
+            _ => (
+                "No official prebuilt release is available for this OS and CPU architecture.",
+                "Use Build… (if supported) or Import… to supply a compatible build, or open Releases to check upstream.",
+            ),
+        })
+    }
+
+    /// Optional prerequisite note shown even when direct download is supported.
+    pub fn prerequisite_note(self) -> Option<&'static str> {
+        match self {
+            Self::SherpaCuda12 => Some(
+                "Requires NVIDIA CUDA 12.x, cuBLAS, cuFFT, and cuDNN 9 installed on your system.",
+            ),
+            Self::SherpaCuda13 => Some(
+                "Requires NVIDIA CUDA 13.x, cuBLAS, cuFFT, and cuDNN 9 installed on your system.",
+            ),
+            Self::WhisperCuda => Some(
+                "Requires an NVIDIA GPU and up-to-date graphics driver (CUDA 12 runtime libraries are included or loaded from driver).",
+            ),
+            Self::PocketTts => Some(
+                "Official x86-64 builds require AVX2/FMA CPU support. Weights download on first voice preview.",
+            ),
+            _ => None,
+        }
+    }
 }
 
 /// Persisted metadata marker (`st-runtime.json`) inside an installed runtime pack directory.

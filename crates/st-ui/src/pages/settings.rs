@@ -1663,6 +1663,201 @@ fn render_speech_asr(
                 )
                 // Profile Editable Fields
                 .child(form_row(t, "Profile name:", app.asr_prof_name_input.clone()))
+                .when(tab != AsrBackendTab::CloudOpenAi, |d| {
+                    let sel_pid = selected_prof.id.clone();
+                    let is_gpu = selected_prof.params.device != ComputeDevice::Cpu;
+                    let (gpu_hint, trit_ready, kyutai_cpu, kyutai_gpu, whisper_cpu_ok, whisper_gpu_ok, sherpa_ready_map) = {
+                        let s = app.state.lock();
+                        let hint = s.telemetry_snapshot.primary_gpu().map(|g| {
+                            if let Some(vram) = g.vram_total_mb {
+                                format!("{} ({:.1} GB VRAM)", g.name, vram as f64 / 1024.0)
+                            } else {
+                                g.name.clone()
+                            }
+                        });
+                        let w_cpu = st_asr::WHISPER_CPP_ENABLED
+                            || s.runtime_packs.iter().any(|p| p.id == "whisper-cpu" && p.ready);
+                        let w_gpu = st_asr::WHISPER_CPP_ENABLED
+                            || s.runtime_packs.iter().any(|p| {
+                                matches!(
+                                    p.id.as_str(),
+                                    "whisper-cuda" | "whisper-vulkan" | "whisper-metal"
+                                ) && p.ready
+                            });
+                        let mut smap = Vec::new();
+                        for &prov in st_models::sherpa::Provider::available() {
+                            let ok = s
+                                .runtime_packs
+                                .iter()
+                                .any(|pk| pk.id == prov.pack().as_str() && pk.ready);
+                            smap.push((prov, ok));
+                        }
+                        (
+                            hint,
+                            s.rust_runtimes.contains_key(&st_core::RustEngine::Trit),
+                            s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
+                            s.kyutai.gpu_ready || (st_models::kyutai::METAL_PLATFORM && s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai)),
+                            w_cpu,
+                            w_gpu,
+                            smap,
+                        )
+                    };
+                    let dev_control: AnyElement = match tab {
+                        AsrBackendTab::OnnxLocal => {
+                            let cur_prov = st_models::sherpa::Provider::selected(&selected_prof.params);
+                            let mut row = div().flex().items_center().gap(px(6.0)).flex_wrap();
+                            for (prov, ok) in sherpa_ready_map {
+                                let pid = sel_pid.clone();
+                                let active = cur_prov == prov;
+                                let label = prov.label();
+                                let sel_tag = format!("asr-onnx-{label}");
+                                row = row.child(
+                                    guarded_btn(
+                                        t,
+                                        SharedString::from(format!("asr-prof-onnx-{label}")),
+                                        active,
+                                        ActionGuard::check(
+                                            ok,
+                                            format!("Use {label} for this profile"),
+                                            format!("Install Sherpa ONNX ({label}) in the runtime card above first"),
+                                        ),
+                                        cx.listener(move |this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid) {
+                                                prov.select(&mut p.params);
+                                                s.save_all();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(move || sel_tag.clone())
+                                    .h(px(28.0))
+                                    .px(px(10.0))
+                                    .child(label),
+                                );
+                            }
+                            row.into_any_element()
+                        }
+                        AsrBackendTab::Qwen => badge(
+                            t.bg_control,
+                            t.text_secondary,
+                            "CPU only (fixed by Qwen3-ASR runtime)",
+                        )
+                        .into_any_element(),
+                        _ => {
+                            let (cpu_ok, gpu_ok, gpu_reason) = match tab {
+                                AsrBackendTab::WhisperCpp => (
+                                    whisper_cpu_ok,
+                                    whisper_gpu_ok,
+                                    "Install a whisper.cpp GPU runtime (CUDA / Vulkan / Metal) above first",
+                                ),
+                                AsrBackendTab::Trit => (
+                                    trit_ready,
+                                    trit_ready,
+                                    "Install Trit above first",
+                                ),
+                                AsrBackendTab::Kyutai => (
+                                    kyutai_cpu,
+                                    kyutai_gpu,
+                                    "Install Kyutai CUDA above (or use Apple Silicon Metal) first",
+                                ),
+                                _ => (true, false, "Unavailable"),
+                            };
+                            let pid_cpu = sel_pid.clone();
+                            let pid_gpu = sel_pid.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .flex_wrap()
+                                .child(
+                                    guarded_btn(
+                                        t,
+                                        "asr-prof-dev-cpu",
+                                        !is_gpu,
+                                        ActionGuard::check(
+                                            cpu_ok,
+                                            "Run this profile on CPU",
+                                            "Install the CPU runtime above first",
+                                        ),
+                                        cx.listener(move |this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid_cpu) {
+                                                p.params.device = ComputeDevice::Cpu;
+                                                s.save_all();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(|| "asr-dev-cpu".into())
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .child(fluent_icon(
+                                        "cpu",
+                                        12.0,
+                                        if !is_gpu { t.accent_text } else { t.text_secondary },
+                                    ))
+                                    .child("CPU"),
+                                )
+                                .child(
+                                    guarded_btn(
+                                        t,
+                                        "asr-prof-dev-gpu",
+                                        is_gpu,
+                                        ActionGuard::check(
+                                            gpu_ok,
+                                            "Run this profile on GPU",
+                                            gpu_reason,
+                                        ),
+                                        cx.listener(move |this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid_gpu) {
+                                                p.params.device = ComputeDevice::Gpu;
+                                                s.save_all();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(|| "asr-dev-gpu".into())
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .child(fluent_icon(
+                                        "zap",
+                                        12.0,
+                                        if is_gpu { t.accent_text } else { t.text_secondary },
+                                    ))
+                                    .child("GPU"),
+                                )
+                                .when_some(gpu_hint, |r, hint| {
+                                    r.child(
+                                        div()
+                                            .pl(px(4.0))
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_muted)
+                                            .child(format!("Detected: {hint}")),
+                                    )
+                                })
+                                .into_any_element()
+                        }
+                    };
+                    d.child(
+                        div()
+                            .locate(app, t, "compute-device")
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .w(px(120.0))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child("Compute device:"),
+                            )
+                            .child(dev_control),
+                    )
+                })
                 .when(tab == AsrBackendTab::CloudOpenAi, |d| {
                     d.child(form_row(t, "Base URL:", app.asr_prof_url_input.clone()).locate(app,t,"cloud-endpoint"))
                         .child(form_row(t, "API Key:", app.asr_prof_key_input.clone()))
