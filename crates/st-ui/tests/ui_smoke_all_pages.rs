@@ -311,19 +311,22 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 asr_tab != AsrBackendTab::CloudOpenAi
             );
             if asr_tab == AsrBackendTab::OnnxLocal {
-                // Also verify expanding runtime cards works cleanly (both downloadable and manual-setup)
-                let exp_cpu = vcx
-                    .debug_bounds("runtime-expand-sherpa-cpu")
-                    .unwrap()
-                    .center();
-                vcx.simulate_click(exp_cpu, Default::default());
-                vcx.refresh()
-                    .expect("render expanded sherpa-cpu runtime card");
-                assert!(vcx.debug_bounds("runtime-install-sherpa-cpu").is_some());
-                if let Some(dml) = vcx.debug_bounds("runtime-expand-sherpa-directml") {
-                    vcx.simulate_click(dml.center(), Default::default());
-                    vcx.refresh()
-                        .expect("render expanded sherpa-directml guidance card");
+                // Verify runtime card dropdown selector renders and selected card is expanded by default
+                assert!(vcx.debug_bounds("runtime-card-selector-asr-rt").is_some());
+                if theme == ThemeMode::Dark {
+                    assert!(vcx.debug_bounds("runtime-install-sherpa-cpu").is_some());
+                } else {
+                    // Light pass remembers the card selected earlier; switch back to sherpa-cpu explicitly
+                    app_view.update(vcx, |app, cx| {
+                        let mut s = app.state.lock();
+                        s.selected_runtime_cards
+                            .insert("asr-rt:sherpa".into(), "sherpa-cpu".into());
+                        s.expanded_runtime_packs.insert("sherpa-cpu".into());
+                        drop(s);
+                        cx.notify();
+                    });
+                    vcx.refresh().expect("render sherpa-cpu card");
+                    assert!(vcx.debug_bounds("runtime-install-sherpa-cpu").is_some());
                 }
                 let install = vcx
                     .debug_bounds("runtime-install-sherpa-cpu")
@@ -353,30 +356,26 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 assert_eq!(state.lock().registry.templates(asr_tab).count(), 8);
                 assert!(vcx.debug_bounds("asr-scope-filter").is_some());
                 assert!(vcx.debug_bounds("asr-lang-filter").is_some());
-                // Uninstalled Sherpa GPU providers cannot be selected until installed
-                let prev_dev = state
-                    .lock()
-                    .profiles
-                    .asr_profiles
-                    .iter()
-                    .find(|p| p.backend == AsrBackendTab::OnnxLocal)
-                    .map(|p| p.params.device.clone());
-                let cuda_btn = vcx.debug_bounds("asr-onnx-CUDA 12");
-                if let Some(cuda_btn) = cuda_btn {
-                    vcx.simulate_click(cuda_btn.center(), Default::default());
-                    vcx.refresh().unwrap();
-                    let cur_dev = state
-                        .lock()
-                        .profiles
-                        .asr_profiles
-                        .iter()
-                        .find(|p| p.backend == AsrBackendTab::OnnxLocal)
-                        .map(|p| p.params.device.clone());
-                    assert_eq!(cur_dev, prev_dev);
-                }
+                // Switching selected runtime card to sherpa-directml shows manual setup guidance
+                app_view.update(vcx, |app, cx| {
+                    let mut s = app.state.lock();
+                    s.selected_runtime_cards
+                        .insert("asr-rt:sherpa".into(), "sherpa-directml".into());
+                    s.expanded_runtime_packs.insert("sherpa-directml".into());
+                    drop(s);
+                    cx.notify();
+                });
+                vcx.refresh().expect("render sherpa-directml guidance card");
+                assert!(vcx.debug_bounds("runtime-card-sherpa-directml").is_some());
+                assert!(vcx.debug_bounds("runtime-card-sherpa-cpu").is_none());
+                // Switch to onnx-gpu for extraction progress check
                 let id = st_models::RuntimePackId::OnnxGpu.as_str();
                 app_view.update(vcx, |app, cx| {
-                    app.state.lock().runtime_installs.insert(
+                    let mut s = app.state.lock();
+                    s.selected_runtime_cards
+                        .insert("asr-rt:sherpa".into(), id.into());
+                    s.expanded_runtime_packs.insert(id.into());
+                    s.runtime_installs.insert(
                         id.into(),
                         st_models::RuntimeInstallProgress {
                             pack_id: id.into(),
@@ -399,7 +398,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 let install = match engine {
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
                     st_core::RustEngine::Trit => {
-                        // Compute device buttons live inside the profile card when a Trit profile exists
+                        // Runtime dropdown lives inside the profile card when a Trit profile exists
                         if state
                             .lock()
                             .profiles
@@ -407,14 +406,14 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                             .iter()
                             .any(|p| p.backend == AsrBackendTab::Trit)
                         {
-                            assert!(vcx.debug_bounds("asr-dev-cpu").is_some());
-                            assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
+                            assert!(vcx.debug_bounds("asr-prof-runtime-cb").is_some());
                         }
                         assert!(vcx.debug_bounds("asr-dev-auto").is_none());
                         "runtime-install-trit"
                     }
                     st_core::RustEngine::Kyutai => {
                         assert!(vcx.debug_bounds("kyutai-runtime").is_some());
+                        assert!(vcx.debug_bounds("runtime-card-selector-kyutai").is_some());
                         if state
                             .lock()
                             .profiles
@@ -422,8 +421,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                             .iter()
                             .any(|p| p.backend == AsrBackendTab::Kyutai)
                         {
-                            assert!(vcx.debug_bounds("asr-dev-cpu").is_some());
-                            assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
+                            assert!(vcx.debug_bounds("asr-prof-runtime-cb").is_some());
                         }
                         assert!(vcx.debug_bounds("asr-dev-auto").is_none());
                         assert!(vcx.debug_bounds("runtime-install-st-kyutai").is_none());
@@ -433,6 +431,10 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                                 let mut s = app.state.lock();
                                 s.kyutai.cuda_installed = true;
                                 s.kyutai.gpu_ready = true;
+                                s.selected_runtime_cards
+                                    .insert("kyutai".into(), st_models::kyutai::INSTALL_ID.into());
+                                s.expanded_runtime_packs
+                                    .insert(st_models::kyutai::INSTALL_ID.into());
                                 drop(s);
                                 cx.notify();
                             });
@@ -890,6 +892,7 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
             preprocessing: st_core::VoicePreprocessingConfig::default(),
             hallucination_pack_ids: vec!["base-filter".into()],
             verified: false,
+            runtime_pack_id: "whisper-cpu".into(),
         });
         let saved_vad = s.profiles.active_asr().unwrap().enable_vad;
         s.runtime_asr_overrides.enable_vad = Some(!saved_vad);
@@ -1114,4 +1117,132 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         assert!(!s.any_toolbar_open());
         assert!(s.overlay_ctx_win.is_none());
     }
+}
+
+#[gpui::test]
+fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppContext) {
+    let tmp = TempTestDir::new("presets-runtime-warm");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    state.lock().config.animations.enabled = false;
+    let state_for_app = Arc::clone(&state);
+    let (app_view, vcx) =
+        cx.add_window_view(|_win, cx| SpeechTranslateApp::new_headless(state_for_app, cx));
+
+    // 1. Default model warming enabled + warm-up banner renders cleanly when warming
+    assert!(state.lock().config.enable_model_warming);
+    {
+        let mut s = state.lock();
+        s.is_recording = true;
+        s.is_warming_model = true;
+        s.live_stage = Some("Warming up Whisper model…".into());
+    }
+    app_view.update(vcx, |app, cx| {
+        app.active_page = NavPage::Transcribe;
+        cx.notify();
+    });
+    vcx.refresh().expect("render warming banner");
+    assert!(vcx.debug_bounds("live-model-warming-banner").is_some());
+    {
+        let mut s = state.lock();
+        s.is_recording = false;
+        s.is_warming_model = false;
+        s.live_stage = None;
+    }
+
+    // 2. Empty runtime_pack_id blocks readiness
+    {
+        let mut s = state.lock();
+        s.profiles.add_asr_profile(st_core::AsrEngineProfile {
+            id: "no-rt".into(),
+            name: "No Runtime".into(),
+            backend: AsrBackendTab::WhisperCpp,
+            model_id: AsrBackendTab::WhisperCpp.default_model().into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            remote_model: String::new(),
+            params: st_core::ModelInferenceParams::default(),
+            enable_vad: true,
+            enable_forced_alignment: false,
+            enable_diarization: false,
+            preprocessing: st_core::VoicePreprocessingConfig::default(),
+            hallucination_pack_ids: vec!["base-filter".into()],
+            verified: false,
+            runtime_pack_id: String::new(),
+        });
+        assert!(s.ready_asr_profiles().is_empty());
+        let reason = s.asr_readiness_reason().expect("must reject empty runtime");
+        assert!(reason.contains("Select a runtime"), "unexpected: {reason}");
+    }
+
+    // 3. Transcription page: model warming toggle + Unlimited preset selection does NOT panic
+    app_view.update(vcx, |app, cx| {
+        app.active_page = NavPage::Settings;
+        app.state.lock().settings_section = SettingsSection::Transcription;
+        cx.notify();
+    });
+    vcx.refresh().expect("render transcription settings");
+    assert!(vcx.debug_bounds("gen-model-warming").is_some());
+    let warm_pt = vcx.debug_bounds("gen-model-warming").unwrap().center();
+    vcx.simulate_click(warm_pt, Default::default());
+    vcx.refresh().unwrap();
+    assert!(!state.lock().config.enable_model_warming);
+
+    // Test Max utterances -> Unlimited via real DropdownPopupWindow
+    let rows_btn = vcx.debug_bounds("gen-main-max-rows-cb").unwrap().center();
+    vcx.simulate_mouse_down(rows_btn, gpui::MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    let dd_win = state.lock().dropdown_popup_win.expect("rows popup opened");
+    let mut dd_vcx = gpui::VisualTestContext::from_window(dd_win, vcx);
+    dd_vcx.refresh().expect("render rows dropdown");
+    let unlim_rows = dd_vcx
+        .debug_bounds("ddwin-opt-6")
+        .expect("Unlimited rows opt")
+        .center();
+    dd_vcx.simulate_click(unlim_rows, Default::default());
+    vcx.run_until_parked();
+    app_view.update(vcx, |_, cx| cx.notify());
+    vcx.refresh()
+        .expect("refresh after selecting unlimited rows");
+    assert_eq!(state.lock().config.main_max_visible_segments, 0);
+    app_view.update(vcx, |app, cx| {
+        assert_eq!(app.main_max_rows_input.read(cx).value(), "0");
+    });
+
+    // Test Max words -> Unlimited via real DropdownPopupWindow
+    let words_btn = vcx.debug_bounds("gen-main-max-words-cb").unwrap().center();
+    vcx.simulate_mouse_down(words_btn, gpui::MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    let dd_win = state.lock().dropdown_popup_win.expect("words popup opened");
+    let mut dd_vcx = gpui::VisualTestContext::from_window(dd_win, vcx);
+    dd_vcx.refresh().expect("render words dropdown");
+    let unlim_words = dd_vcx
+        .debug_bounds("ddwin-opt-7")
+        .expect("Unlimited words opt")
+        .center();
+    dd_vcx.simulate_click(unlim_words, Default::default());
+    vcx.run_until_parked();
+    app_view.update(vcx, |_, cx| cx.notify());
+    vcx.refresh()
+        .expect("refresh after selecting unlimited words");
+    assert_eq!(state.lock().config.main_max_words_per_line, 0);
+    app_view.update(vcx, |app, cx| {
+        assert_eq!(app.main_max_words_input.read(cx).value(), "0");
+    });
+
+    // 4. Key Overrides renders inline model->translator dropdowns cleanly
+    app_view.update(vcx, |app, cx| {
+        app.state.lock().settings_section = SettingsSection::KeyOverrides;
+        cx.notify();
+    });
+    vcx.refresh().expect("render key overrides");
+    assert!(
+        vcx.debug_bounds("ko-ov-en").is_some()
+            || vcx.debug_bounds("ko-ov-auto").is_some()
+            || vcx.debug_bounds("ko-ov-af").is_some(),
+        "expected inline key override dropdown in model language rows"
+    );
 }
