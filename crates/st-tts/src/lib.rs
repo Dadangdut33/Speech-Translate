@@ -81,9 +81,9 @@ pub async fn synthesize_with_spec(
             )
             .await
         }
-        // Kokoro/Piper/Edge-TTS gracefully use local OS neural/SAPI/espeak fallback until
-        // full ONNX phoneme graph or Edge token handshake is active, so S2S always speaks live!
-        ModelRuntime::OnnxKokoroTts | ModelRuntime::OnnxPiperTts | ModelRuntime::CloudEdgeTts => {
+        // Kokoro/Piper gracefully use local OS neural/SAPI/espeak fallback until
+        // full ONNX phoneme graph synthesis is active, so S2S always speaks live.
+        ModelRuntime::OnnxKokoroTts | ModelRuntime::OnnxPiperTts => {
             synthesize_os_native_fallback(trimmed, speed).await
         }
         other => Err(TtsError::Synthesis(format!(
@@ -381,7 +381,7 @@ fn unavailable_previews_fail_before_playback() {
         .enable_all()
         .build()
         .unwrap();
-    for engine in ["piper", "kokoro", "edge", "openai", "elevenlabs"] {
+    for engine in ["piper", "kokoro", "openai", "elevenlabs"] {
         let result = rt.block_on(preview_voice(
             engine, "", "test", "voice", "model", 1.0, None,
         ));

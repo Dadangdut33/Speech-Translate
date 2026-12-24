@@ -55,7 +55,6 @@ pub enum ModelRuntime {
     CloudDeepgram,
     CloudAssemblyAi,
     CloudCustomOpenAi,
-    CloudEdgeTts,
     CloudElevenLabs,
 }
 
@@ -114,7 +113,6 @@ impl ModelRuntime {
                 | Self::CloudDeepgram
                 | Self::CloudAssemblyAi
                 | Self::CloudCustomOpenAi
-                | Self::CloudEdgeTts
                 | Self::CloudElevenLabs
         )
     }
@@ -142,7 +140,6 @@ impl ModelRuntime {
             Self::CloudDeepgram => "Cloud • Deepgram",
             Self::CloudAssemblyAi => "Cloud • AssemblyAI",
             Self::CloudCustomOpenAi => "Remote • Custom OpenAI-Compatible",
-            Self::CloudEdgeTts => "Cloud • Edge TTS",
             Self::CloudElevenLabs => "Cloud • ElevenLabs",
         }
     }

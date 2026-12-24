@@ -417,31 +417,6 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             is_modified: false,
             tags: vec!["tts".into(), "cpu-friendly".into()],
         },
-        ModelSpec {
-            id: "cloud-edge-tts".into(),
-            display_name: "Microsoft Edge Neural TTS (Cloud)".into(),
-            description: "Free multilingual cloud voices across 100+ languages for Speech-to-Speech.".into(),
-            kind: ModelKind::Tts,
-            runtime: ModelRuntime::CloudEdgeTts,
-            quantization: Quantization::Cloud,
-            source: ModelSource::CloudApi {
-                base_url: "wss://speech.platform.bing.com".into(),
-                remote_model_name: "en-US-AriaNeural".into(),
-                api_key_setting: "".into(),
-            },
-            sha256: None,
-            original_url: None,
-            size_mb: 0,
-            vram_mb: 0,
-            languages: vec!["multilingual".into()],
-            supports_translate_to_en: false,
-            supports_word_timestamps: false,
-            supports_streaming: true,
-            params: ModelInferenceParams::default(),
-            is_user_defined: false,
-            is_modified: false,
-            tags: vec!["tts".into(), "cloud".into(), "free".into()],
-        },
     ];
     catalog.extend(crate::sherpa::models());
     for &(name, size_mb) in crate::checkpoints::GGML {

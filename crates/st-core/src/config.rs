@@ -390,13 +390,6 @@ pub struct TtsStudioSettings {
     pub piper_length_scale: f32,
     #[serde(default = "default_piper_noise")]
     pub piper_noise_scale: f32,
-    // Edge TTS (Free Online Neural)
-    #[serde(default = "default_edge_voice")]
-    pub edge_voice: String,
-    #[serde(default)]
-    pub edge_rate_pct: i32,
-    #[serde(default)]
-    pub edge_pitch_hz: i32,
     // Cloud TTS (ElevenLabs / OpenAI-compatible)
     #[serde(default = "default_cloud_tts_provider")]
     pub cloud_provider: String,
@@ -445,9 +438,6 @@ fn default_piper_voice() -> String {
 fn default_piper_noise() -> f32 {
     0.667
 }
-fn default_edge_voice() -> String {
-    "en-US-AriaNeural".into()
-}
 fn default_cloud_tts_provider() -> String {
     "elevenlabs".into()
 }
@@ -474,7 +464,7 @@ impl Default for TtsStudioSettings {
             pocket_model: default_pocket_model(),
             pocket_voice: default_pocket_voice(),
             pocket_quantize: false,
-            compute_device: ComputeDevice::Auto,
+            compute_device: ComputeDevice::Cpu,
             kokoro_variant: default_kokoro_variant(),
             default_voice: default_kokoro_voice(),
             phonemizer_lang: default_phonemizer(),
@@ -486,9 +476,6 @@ impl Default for TtsStudioSettings {
             piper_voice_model: default_piper_voice(),
             piper_length_scale: 1.0,
             piper_noise_scale: default_piper_noise(),
-            edge_voice: default_edge_voice(),
-            edge_rate_pct: 0,
-            edge_pitch_hz: 0,
             cloud_provider: default_cloud_tts_provider(),
             cloud_base_url: default_cloud_tts_url(),
             cloud_model: default_cloud_tts_model(),
