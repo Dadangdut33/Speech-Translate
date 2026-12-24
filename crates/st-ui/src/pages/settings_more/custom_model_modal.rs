@@ -1,0 +1,221 @@
+use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
+use crate::fluent::*;
+use crate::state::InfoSeverity;
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use std::sync::Arc;
+use super::proxy::prx_row;
+use st_core::{AsrBackendTab, ModelRuntime};
+
+// ---------------------------------------------------------------------------
+// 5. ADD CUSTOM MODEL MODAL WITH HUGGINGFACE / GITHUB FETCH INFO (Image #6)
+// ---------------------------------------------------------------------------
+pub fn render_custom_model_modal(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let (tab, base, options) = {
+        let s = app.state.lock();
+        let tab = s.settings_asr_tab;
+        let mut templates = s.registry.templates(tab);
+        let base = templates
+            .find(|spec| spec.id == s.model_template)
+            .or_else(|| s.registry.templates(tab).next())
+            .cloned();
+        let opts = s
+            .registry
+            .templates(tab)
+            .map(|spec| {
+                DropdownOption::simple(
+                    spec.id.clone(),
+                    spec.display_name.clone(),
+                    spec.id == s.model_template,
+                )
+            })
+            .collect::<Vec<_>>();
+        (tab, base, opts)
+    };
+    let Some(base) = base else {
+        return div().child("Choose a local speech method first.");
+    };
+    let folder = matches!(base.runtime, ModelRuntime::RustAsr(_)) || base.runtime.is_onnx_asr();
+    let state = app.state.clone();
+    let (fetch_status, editing_id) = {
+        let s = app.state.lock();
+        (
+            s.custom_model_fetch_status.clone(),
+            s.editing_custom_model_id.clone(),
+        )
+    };
+    let is_editing = editing_id.is_some();
+    let url_empty = app
+        .custom_model_url_input
+        .read(cx)
+        .value()
+        .trim()
+        .is_empty();
+    let name_empty = app
+        .custom_model_name_input
+        .read(cx)
+        .value()
+        .trim()
+        .is_empty();
+
+    div().flex().flex_col().gap_3().text_color(t.text_primary)
+        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(format!("{} model · {}",if is_editing{"Edit"}else{"Add"},tab.label())))
+        .child(div().text_xs().text_color(t.text_secondary).child("Choose the architecture your weights use. A repository inherits its template’s filenames unless you specify them below."))
+        .child(combo_trigger(t,base.display_name.clone(),false).id("model-template").w_full().on_mouse_down(MouseButton::Left,
+            cx.listener(move|this,ev:&MouseDownEvent,win,cx|{
+                cx.stop_propagation();
+                let out=state.clone();
+                DropdownPopupWindow::open(this.state.clone(),DropdownRequest{
+                    screen_origin:popup_anchor_below_click(win,ev.position,410.),width:410.,max_height:360.,searchable:true,
+                    options:options.clone(),on_select:Arc::new(move|v|{let mut s=out.lock();s.model_template=v;s.notify_ui();})
+                },cx)
+            })))
+        .child(div().text_xs().child("Hugging Face repository, file URL or local path"))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().flex_1().child(app.custom_model_url_input.clone()))
+                .child(
+                    guarded_btn(
+                        t,
+                        "cm-fetch-info",
+                        false,
+                        ActionGuard::check(
+                            !url_empty,
+                            "Fetch model metadata and exact filename from HuggingFace or GitHub",
+                            "Paste a HuggingFace repo/file URL or GitHub URL first",
+                        ),
+                        cx.listener(|this, _, _, cx| {
+                            this.fetch_custom_model_metadata(cx);
+                        }),
+                    )
+                    .child(fluent_icon("download", 12.0, t.text_primary))
+                    .child("Fetch info"),
+                ),
+        )
+        .child(fluent_btn(t,false).id("model-browse-local").child(fluent_icon("folder",14.,t.text_primary))
+            .child(if folder{"Choose model folder…"}else{"Choose local weights…"})
+            .on_click(cx.listener(move|_,_,_,cx|{
+                let (send,receive)=tokio::sync::oneshot::channel();
+                std::thread::spawn(move||{
+                    let dialog=rfd::FileDialog::new();
+                    let path=if folder {dialog.pick_folder()}else if tab==AsrBackendTab::WhisperCpp{dialog.add_filter("GGML",&["bin"]).pick_file()}else{dialog.add_filter("ONNX",&["onnx"]).pick_file()};
+                    let _=send.send(path);
+                });
+                cx.spawn(async move|weak,cx|{
+                    if let Ok(Some(path))=receive.await {
+                        let _=weak.update(cx,|this,cx|{
+                            if !this.state.lock().custom_model_modal_open {return;}
+                            this.custom_model_url_input.update(cx,|i,cx|i.set_value(path.display().to_string(),cx));
+                            let name=path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                            this.custom_model_name_input.update(cx,|i,cx|i.set_value(name,cx));
+                            this.custom_model_file_input.update(cx,|i,cx|i.set_value("",cx));
+                            this.custom_model_docs_input.update(cx,|i,cx|i.set_value("",cx));
+                        });
+                    }
+                }).detach();
+            })))
+        .child(prx_row(t, "Display name:", app.custom_model_name_input.clone()))
+        .child(prx_row(t, "Weight file(s):", app.custom_model_file_input.clone()))
+        .when(base.runtime.is_onnx_asr(),|d|d.child(div().text_xs().text_color(t.text_secondary)
+            .child("Use a Sherpa ONNX export matching the template. Include tokens.txt and one file per graph. Leave blank for the template filenames.")))
+        .child(prx_row(t, "Original / Docs URL:", app.custom_model_docs_input.clone()))
+        .child(prx_row(t, "Notes:", app.custom_model_notes_input.clone()))
+        .when(!fetch_status.is_empty(), |d| {
+            d.child(div().text_size(px(11.0)).text_color(t.accent).child(fetch_status))
+        })
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    fluent_btn(t, false)
+                        .id("cm-cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            s.custom_model_modal_open = false;
+                            s.editing_custom_model_id = None;
+                            drop(s);
+                            cx.notify();
+                        }))
+                        .child("Cancel"),
+                )
+                .child(
+                    guarded_btn(
+                        t,
+                        "cm-save",
+                        true,
+                        ActionGuard::check(
+                            !name_empty && !url_empty,
+                            if is_editing {
+                                "Update this custom model in user_models.json"
+                            } else {
+                                "Save this custom model into user_models.json"
+                            },
+                            "Fill in both URL/Model ID and Display name",
+                        ),
+                        cx.listener(move |this, _, _, cx| {
+                            let raw_url = this.custom_model_url_input.read(cx).value().trim().to_string();
+                            let name = this.custom_model_name_input.read(cx).value().trim().to_string();
+                            let file_in = this.custom_model_file_input.read(cx).value().trim().to_string();
+                            let docs_in = this.custom_model_docs_input.read(cx).value().trim().to_string();
+                            let notes = this.custom_model_notes_input.read(cx).value().trim().to_string();
+
+                            let (rt,editing,template)={
+                                let s=this.state.lock();
+                                (s.tokio_rt.clone(),s.editing_custom_model_id.clone(),s.model_template.clone())
+                            };
+                            let base=base.clone();
+                            let model_name=name.clone();
+                            let task=rt.spawn_blocking(move|| st_models::custom::custom_model(
+                                &base, &model_name, &raw_url, &file_in, &docs_in, &notes,
+                            ));
+                            cx.spawn(async move|weak,cx|{
+                            let model=task.await.unwrap_or_else(|_|Err("Could not validate the model files.".into()));
+                            let _=weak.update(cx,|this,cx|{
+                            let mut s = this.state.lock();
+                            if !s.custom_model_modal_open || s.editing_custom_model_id!=editing || s.model_template!=template || s.settings_asr_tab!=tab {return;}
+                            let result = model.and_then(|mut spec| {
+                                if let Some(id) = s.editing_custom_model_id.clone() {
+                                    spec.id = id;
+                                    s.registry.update_model(spec)
+                                } else {
+                                    s.registry.add_custom_model(spec)
+                                }.map_err(|e| e.to_string())
+                            });
+                            let saved = result.is_ok();
+                            match result {
+                                Ok(()) => {
+                                    s.custom_model_modal_open = false;
+                                    s.editing_custom_model_id = None;
+                                    s.models_table_page = 0;
+                                    s.set_notice(InfoSeverity::Success, format!("Saved {name} in {}.", tab.label()));
+                                }
+                                Err(error) => s.custom_model_fetch_status = error,
+                            }
+                            drop(s);
+                            if saved {
+                                this.model_search_input.update(cx, |i, cx| i.set_value(name, cx));
+                            }
+                            cx.notify();
+                            });
+                            }).detach();
+                        }),
+                    )
+                    .child(if is_editing { "Save Changes" } else { "Save" }),
+                ),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// 6. INTERACTIVE TRANSLATOR TESTER CARD (Point #23)
