@@ -1,13 +1,13 @@
-use crate::pages::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
+use crate::pages::settings_search::Locate;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::sync::Arc;
 use st_core::{AsrBackendTab, resolve_language_key};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // 2. ASR <-> TRANSLATOR LANGUAGE KEY OVERRIDE PAGE (Screen Translate Image #3)

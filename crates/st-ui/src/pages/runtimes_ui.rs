@@ -5,8 +5,8 @@ mod packs;
 #[cfg(test)]
 mod tests;
 
-pub use actions::{dismiss, settings_dialog};
 pub(crate) use actions::spawn_runtime_install;
+pub use actions::{dismiss, settings_dialog};
 pub use directory::render_runtime_directory_card;
 pub use packs::render_runtime_packs_section;
 
@@ -53,7 +53,11 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub(super) fn install_progress_card(t: FluentTheme, name: &str, progress: &RuntimeInstallProgress) -> Div {
+pub(super) fn install_progress_card(
+    t: FluentTheme,
+    name: &str,
+    progress: &RuntimeInstallProgress,
+) -> Div {
     let phase = match progress.phase {
         RuntimeInstallPhase::Preparing => "Preparing",
         RuntimeInstallPhase::Downloading => "Downloading",

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 impl AppState {
-
     pub fn defer_quit_for_editor(&mut self) -> bool {
         if !self.editor.dirty() && !self.editor.saving {
             return false;
@@ -79,7 +78,6 @@ impl AppState {
         self.active_editor_project_id = None;
         true
     }
-
 
     pub fn save_media_project(&mut self, project: MediaProject) {
         if let Some(db) = &self.db {

@@ -2,7 +2,11 @@ use super::*;
 use crate::state::EditorState;
 
 impl SubtitleEditorWindow {
-    pub(in crate::editor_window) fn home_page(&mut self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+    pub(in crate::editor_window) fn home_page(
+        &mut self,
+        t: FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         use crate::state::{MediaHubFilter, MediaHubSort};
         use st_core::MediaProjectStatus;
 
@@ -518,5 +522,4 @@ impl SubtitleEditorWindow {
             }
         });
     }
-
 }

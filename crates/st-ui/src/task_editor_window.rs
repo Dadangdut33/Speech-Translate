@@ -68,7 +68,6 @@ pub fn format_recorded_keystroke(ev: &KeyDownEvent) -> Option<String> {
     Some(parts.join("+"))
 }
 
-
 pub(super) fn editor_row(t: FluentTheme, label: &str, control: impl IntoElement) -> Div {
     div()
         .w_full()

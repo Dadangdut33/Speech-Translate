@@ -1,14 +1,14 @@
-use crate::pages::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
+use crate::pages::settings_search::Locate;
 use crate::state::InfoSeverity;
 use gpui::*;
-use std::sync::Arc;
 use st_audio::{BUILTIN_SOUNDS, play_sound_cue, sound_label};
 use st_core::default_sound_actions;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // 1. SOUND FEEDBACK PAGE (Screen Translate Image #10)

@@ -1,3 +1,4 @@
+use super::tts_studio::selected_tts_profile_snapshot;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -6,9 +7,8 @@ use crate::fluent::*;
 use crate::state::InfoSeverity;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::sync::Arc;
-use super::tts_studio::selected_tts_profile_snapshot;
 use st_translate::translate_texts;
+use std::sync::Arc;
 use std::time::Instant;
 
 fn translator_test_sample(code: &str) -> &'static str {

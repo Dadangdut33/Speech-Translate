@@ -74,7 +74,6 @@ impl SpeechTranslateApp {
         cx.notify();
     }
 
-
     pub(super) fn render_nav_item(
         &self,
         t: FluentTheme,

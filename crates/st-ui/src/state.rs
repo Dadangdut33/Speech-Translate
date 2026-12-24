@@ -537,5 +537,4 @@ impl AppState {
     pub fn notify_ui(&self) {
         let _ = self.ui_tx.send(UiEvent::Refresh);
     }
-
 }

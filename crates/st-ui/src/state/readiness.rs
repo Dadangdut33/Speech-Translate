@@ -3,7 +3,6 @@ use st_core::{AsrBackendTab, TranslatorTab};
 use st_translate::FREE_WEB_PROVIDERS;
 
 impl AppState {
-
     pub fn cpu_only_pack(&self, engine: st_core::RustEngine) -> bool {
         engine == st_core::RustEngine::Qwen
             || (engine == st_core::RustEngine::Kyutai && !self.kyutai.gpu_ready)
@@ -303,7 +302,6 @@ impl AppState {
         (p.kind.clone(), p)
     }
 
-
     pub fn whisper_runtime_ready(&self) -> bool {
         self.runtime_packs
             .iter()
@@ -344,7 +342,6 @@ impl AppState {
                     .is_some_and(|a| a.enable_diarization)
             })
     }
-
 
     pub fn asr_readiness_reason(&self) -> Option<String> {
         let Some(active) = self.profiles.active_asr() else {

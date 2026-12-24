@@ -1,6 +1,6 @@
-use crate::pages::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::fluent::*;
+use crate::pages::settings_search::Locate;
 use crate::state::InfoSeverity;
 use gpui::prelude::FluentBuilder;
 use gpui::*;

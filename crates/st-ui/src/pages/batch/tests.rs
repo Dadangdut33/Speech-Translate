@@ -1,181 +1,181 @@
-    use super::hub::export_saved;
-    use super::queue::profiles;
-    use super::review::add_tags;
-    use super::{AppState, BatchOptions, ExportFormat, import_file};
+use super::hub::export_saved;
+use super::queue::profiles;
+use super::review::add_tags;
+use super::{AppState, BatchOptions, ExportFormat, import_file};
 
-    #[test]
-    fn tags_preserve_phrases_and_ignore_duplicates() {
-        let mut tags = vec!["News".to_string()];
-        add_tags(&mut tags, "news, #Morning  show; interview，INTERVIEW, ,");
-        assert_eq!(tags, ["News", "Morning show", "interview"]);
-    }
+#[test]
+fn tags_preserve_phrases_and_ignore_duplicates() {
+    let mut tags = vec!["News".to_string()];
+    add_tags(&mut tags, "news, #Morning  show; interview，INTERVIEW, ,");
+    assert_eq!(tags, ["News", "Morning show", "interview"]);
+}
 
-    #[test]
-    fn queued_import_stays_out_of_hub_and_keeps_its_options() {
-        let dir = std::env::temp_dir().join(format!("st-review-{}", uuid::Uuid::new_v4()));
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let st = AppState::init_in_dir(rt.handle().clone(), Some(dir.clone()));
-        let path = dir.join("sample.mkv");
-        std::fs::write(&path, b"reference only").unwrap();
-        let options = BatchOptions {
-            asr_profile: "model-a".into(),
-            translator_profile: "web:google".into(),
-            max_words_per_line: 2,
-            language: "id".into(),
-            target: "ja".into(),
-            output: Some(dir.join("captions")),
-            translate: true,
-            formats: vec![ExportFormat::Vtt],
-            ..Default::default()
-        };
-        import_file(
-            &st,
-            path.clone(),
-            None,
-            "Custom title".into(),
-            vec!["demo".into()],
-            true,
-            true,
-            options,
-        )
+#[test]
+fn queued_import_stays_out_of_hub_and_keeps_its_options() {
+    let dir = std::env::temp_dir().join(format!("st-review-{}", uuid::Uuid::new_v4()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap();
-        {
-            let s = st.lock();
-            let item = &s.batch_queue[0];
-            assert!(s.media_projects.is_empty());
-            assert!(item.project_id.is_none());
-            assert_eq!(item.options.formats, vec![ExportFormat::Vtt]);
-            assert!(item.options.translate);
-            assert_eq!(item.options.asr_profile, "model-a");
-            assert_eq!(item.options.translator_profile, "web:google");
-            assert_eq!(item.options.max_words_per_line, 2);
-            assert_eq!(s.media_hub_tab, super::MediaHubTab::BatchProcess);
-            assert_eq!(item.options.target, "ja");
-            assert_eq!(item.options.output, Some(dir.join("captions")));
-            assert_eq!(item.tags, ["demo"]);
-            assert_eq!(item.title, "Custom title");
-            assert!(item.copy);
-            assert_eq!(std::path::Path::new(&item.path), path);
-            assert!(
-                s.db.as_ref()
-                    .unwrap()
-                    .list_media_projects()
-                    .unwrap()
-                    .is_empty()
-            );
-        }
-        // Resolve each job against its own profile, even when the Live selection differs.
-        {
-            let s = st.lock();
-            let base =
-                s.profiles
-                    .active_asr()
-                    .cloned()
-                    .unwrap_or_else(|| st_core::AsrEngineProfile {
-                        id: "model-base".into(),
-                        name: "Test Model".into(),
-                        backend: st_core::AsrBackendTab::WhisperCpp,
-                        model_id: st_core::AsrBackendTab::WhisperCpp.default_model().into(),
-                        base_url: String::new(),
-                        api_key: String::new(),
-                        remote_model: String::new(),
-                        params: st_core::ModelInferenceParams::default(),
-                        enable_vad: true,
-                        enable_forced_alignment: false,
-                        enable_diarization: false,
-                        preprocessing: st_core::VoicePreprocessingConfig::default(),
-                        hallucination_pack_ids: vec!["base-filter".into()],
-                        verified: false,
-                        runtime_pack_id: "whisper-cpu".into(),
-                    });
-            let mut other = base.clone();
-            other.id = "model-a".into();
-            let ready = [base, other];
-            let mut opts = s.batch_queue[0].options.clone();
-            let (model, translator) = profiles(&s, &ready, &opts).unwrap();
-            assert_eq!(model.id, "model-a");
-            assert_eq!(translator.id, "web:google");
-            opts.translator_profile = "deleted".into();
-            assert!(profiles(&s, &ready, &opts).is_err());
-            opts.translate = false;
-            assert!(profiles(&s, &ready, &opts).is_ok());
-            opts.asr_profile = "deleted".into();
-            assert!(profiles(&s, &ready, &opts).is_err());
-        }
-        // A completed job is persisted with its settings. Re-export only needs the saved cues.
-        let mut transcript = st_core::Transcript::new("Custom title", "id");
-        transcript.target_language = Some("en".into());
-        let mut cue = st_core::Segment::new(0, 960, "satu dua tiga");
-        cue.translated_text = Some("one two three".into());
-        transcript.segments.push(cue);
-        transcript.record_batch_run(st_core::BatchRun {
-            accelerator: "CUDA".into(),
-            align: true,
-            asr_profile: "model-a".into(),
-            translator_profile: Some("web:google".into()),
-            max_words_per_line: 2,
-            formats: vec![ExportFormat::Vtt],
-            ..Default::default()
-        });
-        let project = {
-            let mut s = st.lock();
-            s.save_batch_result(
-                None,
-                None,
-                None,
-                vec!["demo".into()],
-                "Custom title".into(),
-                Some(path.display().to_string()),
-                vec![],
-                &transcript,
-                960,
-                false,
-                "Model A".into(),
-                Some("Google".into()),
-            )
-            .unwrap();
+    let st = AppState::init_in_dir(rt.handle().clone(), Some(dir.clone()));
+    let path = dir.join("sample.mkv");
+    std::fs::write(&path, b"reference only").unwrap();
+    let options = BatchOptions {
+        asr_profile: "model-a".into(),
+        translator_profile: "web:google".into(),
+        max_words_per_line: 2,
+        language: "id".into(),
+        target: "ja".into(),
+        output: Some(dir.join("captions")),
+        translate: true,
+        formats: vec![ExportFormat::Vtt],
+        ..Default::default()
+    };
+    import_file(
+        &st,
+        path.clone(),
+        None,
+        "Custom title".into(),
+        vec!["demo".into()],
+        true,
+        true,
+        options,
+    )
+    .unwrap();
+    {
+        let s = st.lock();
+        let item = &s.batch_queue[0];
+        assert!(s.media_projects.is_empty());
+        assert!(item.project_id.is_none());
+        assert_eq!(item.options.formats, vec![ExportFormat::Vtt]);
+        assert!(item.options.translate);
+        assert_eq!(item.options.asr_profile, "model-a");
+        assert_eq!(item.options.translator_profile, "web:google");
+        assert_eq!(item.options.max_words_per_line, 2);
+        assert_eq!(s.media_hub_tab, super::MediaHubTab::BatchProcess);
+        assert_eq!(item.options.target, "ja");
+        assert_eq!(item.options.output, Some(dir.join("captions")));
+        assert_eq!(item.tags, ["demo"]);
+        assert_eq!(item.title, "Custom title");
+        assert!(item.copy);
+        assert_eq!(std::path::Path::new(&item.path), path);
+        assert!(
             s.db.as_ref()
                 .unwrap()
                 .list_media_projects()
                 .unwrap()
-                .pop()
-                .unwrap()
-        };
-        assert_eq!(project.tags, ["demo"]);
-        let facts = super::project_facts(&project);
-        for expected in [
-            "ASR · Model A",
-            "ID → EN · Google",
-            "Word timing",
-            "2 words/line",
-            "CUDA",
-        ] {
-            assert!(facts.iter().any(|(_, v)| v.contains(expected)), "{facts:?}");
-        }
-        let run = project.batch_run.as_ref().unwrap();
-        assert_eq!(run.asr_profile, "model-a");
-        assert!(!run.finished_at.is_empty());
-        std::fs::remove_file(&path).unwrap();
-        let options = BatchOptions {
-            formats: vec![ExportFormat::Srt],
-            max_words_per_line: 2,
-            ..Default::default()
-        };
-        let out = dir.join("new output");
-        let files = export_saved(&project, &options, &out).unwrap();
-        let text = std::fs::read_to_string(&files[0])
-            .unwrap()
-            .replace("\r\n", "\n");
-        assert!(text.contains("satu dua\ntiga"));
-        assert!(text.contains("one two\nthree"));
-        let next = export_saved(&project, &options, &out).unwrap();
-        assert_ne!(next, files);
-        let raw = std::fs::read_to_string(project.subtitle_json_path.unwrap()).unwrap();
-        assert!(raw.contains("satu dua tiga"));
-        assert_eq!(st.lock().media_projects.len(), 1);
-        drop(st);
-        let _ = std::fs::remove_dir_all(dir);
+                .is_empty()
+        );
     }
+    // Resolve each job against its own profile, even when the Live selection differs.
+    {
+        let s = st.lock();
+        let base = s
+            .profiles
+            .active_asr()
+            .cloned()
+            .unwrap_or_else(|| st_core::AsrEngineProfile {
+                id: "model-base".into(),
+                name: "Test Model".into(),
+                backend: st_core::AsrBackendTab::WhisperCpp,
+                model_id: st_core::AsrBackendTab::WhisperCpp.default_model().into(),
+                base_url: String::new(),
+                api_key: String::new(),
+                remote_model: String::new(),
+                params: st_core::ModelInferenceParams::default(),
+                enable_vad: true,
+                enable_forced_alignment: false,
+                enable_diarization: false,
+                preprocessing: st_core::VoicePreprocessingConfig::default(),
+                hallucination_pack_ids: vec!["base-filter".into()],
+                verified: false,
+                runtime_pack_id: "whisper-cpu".into(),
+            });
+        let mut other = base.clone();
+        other.id = "model-a".into();
+        let ready = [base, other];
+        let mut opts = s.batch_queue[0].options.clone();
+        let (model, translator) = profiles(&s, &ready, &opts).unwrap();
+        assert_eq!(model.id, "model-a");
+        assert_eq!(translator.id, "web:google");
+        opts.translator_profile = "deleted".into();
+        assert!(profiles(&s, &ready, &opts).is_err());
+        opts.translate = false;
+        assert!(profiles(&s, &ready, &opts).is_ok());
+        opts.asr_profile = "deleted".into();
+        assert!(profiles(&s, &ready, &opts).is_err());
+    }
+    // A completed job is persisted with its settings. Re-export only needs the saved cues.
+    let mut transcript = st_core::Transcript::new("Custom title", "id");
+    transcript.target_language = Some("en".into());
+    let mut cue = st_core::Segment::new(0, 960, "satu dua tiga");
+    cue.translated_text = Some("one two three".into());
+    transcript.segments.push(cue);
+    transcript.record_batch_run(st_core::BatchRun {
+        accelerator: "CUDA".into(),
+        align: true,
+        asr_profile: "model-a".into(),
+        translator_profile: Some("web:google".into()),
+        max_words_per_line: 2,
+        formats: vec![ExportFormat::Vtt],
+        ..Default::default()
+    });
+    let project = {
+        let mut s = st.lock();
+        s.save_batch_result(
+            None,
+            None,
+            None,
+            vec!["demo".into()],
+            "Custom title".into(),
+            Some(path.display().to_string()),
+            vec![],
+            &transcript,
+            960,
+            false,
+            "Model A".into(),
+            Some("Google".into()),
+        )
+        .unwrap();
+        s.db.as_ref()
+            .unwrap()
+            .list_media_projects()
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    assert_eq!(project.tags, ["demo"]);
+    let facts = super::project_facts(&project);
+    for expected in [
+        "ASR · Model A",
+        "ID → EN · Google",
+        "Word timing",
+        "2 words/line",
+        "CUDA",
+    ] {
+        assert!(facts.iter().any(|(_, v)| v.contains(expected)), "{facts:?}");
+    }
+    let run = project.batch_run.as_ref().unwrap();
+    assert_eq!(run.asr_profile, "model-a");
+    assert!(!run.finished_at.is_empty());
+    std::fs::remove_file(&path).unwrap();
+    let options = BatchOptions {
+        formats: vec![ExportFormat::Srt],
+        max_words_per_line: 2,
+        ..Default::default()
+    };
+    let out = dir.join("new output");
+    let files = export_saved(&project, &options, &out).unwrap();
+    let text = std::fs::read_to_string(&files[0])
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(text.contains("satu dua\ntiga"));
+    assert!(text.contains("one two\nthree"));
+    let next = export_saved(&project, &options, &out).unwrap();
+    assert_ne!(next, files);
+    let raw = std::fs::read_to_string(project.subtitle_json_path.unwrap()).unwrap();
+    assert!(raw.contains("satu dua tiga"));
+    assert_eq!(st.lock().media_projects.len(), 1);
+    drop(st);
+    let _ = std::fs::remove_dir_all(dir);
+}

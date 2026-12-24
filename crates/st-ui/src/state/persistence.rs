@@ -25,7 +25,6 @@ impl AppState {
             || self.translated_toolbar_win.is_some()
     }
 
-
     /// Only pass operational metadata here. Notices can contain private user content.
     pub(crate) fn log_event(&mut self, level: &str, component: &str, message: &str) {
         match level {

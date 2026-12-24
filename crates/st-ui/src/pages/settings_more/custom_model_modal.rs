@@ -1,3 +1,4 @@
+use super::proxy::prx_row;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -6,9 +7,8 @@ use crate::fluent::*;
 use crate::state::InfoSeverity;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::sync::Arc;
-use super::proxy::prx_row;
 use st_core::{AsrBackendTab, ModelRuntime};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // 5. ADD CUSTOM MODEL MODAL WITH HUGGINGFACE / GITHUB FETCH INFO (Image #6)

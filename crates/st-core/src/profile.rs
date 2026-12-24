@@ -26,7 +26,6 @@ pub enum ProfileError {
     Json(#[from] serde_json::Error),
 }
 
-
 /// Backward-compatible legacy alias kept for `st-core` exports while exposing full per-engine profiles.
 pub type Profile = AsrEngineProfile;
 

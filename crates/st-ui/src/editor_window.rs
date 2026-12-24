@@ -13,11 +13,10 @@ use confirm::Confirm;
 mod studio;
 mod style;
 mod timecode;
-mod tracks;
-mod video;
 mod timeline;
+mod tracks;
 mod transport;
-use timeline::{hit_test, nudge_selected, ruler_step, timeline_labels};
+mod video;
 use st_core::{
     ExportFormat, ExportOptions, Segment, Transcript, export_transcript_to_file, import_srt,
     import_vtt, subtitle::fmt_srt_ts,
@@ -25,6 +24,7 @@ use st_core::{
 use std::sync::Arc;
 use std::time::Duration;
 use studio::{Delivery, Panel};
+use timeline::{hit_test, nudge_selected, ruler_step, timeline_labels};
 use tracks::Lane;
 
 #[derive(Debug, Clone, Copy)]

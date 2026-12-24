@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 
 impl AppState {
-
     pub fn record_history_entry(
         &mut self,
         from_lang: &str,
@@ -202,7 +201,6 @@ impl AppState {
         }
     }
 
-
     pub fn rename_live_speaker(&mut self, speaker_id: &str, new_name: &str) {
         let trimmed = new_name.trim();
         if !trimmed.is_empty() {
@@ -281,5 +279,4 @@ impl AppState {
         self.push_log("INFO", "st_ui::overlay", "Cleared live subtitles");
         self.notify_ui();
     }
-
 }

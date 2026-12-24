@@ -136,7 +136,12 @@ impl SubtitleEditorWindow {
             )
     }
 
-    pub(super) fn trim_controls(&self, t: FluentTheme, seg: Option<&Segment>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn trim_controls(
+        &self,
+        t: FluentTheme,
+        seg: Option<&Segment>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .flex()
             .items_center()

@@ -351,11 +351,16 @@ impl SubtitleEditorWindow {
             px(0.),
         ));
     }
-
 }
 
 impl SubtitleEditorWindow {
-    pub(super) fn timeline_bar(&self, t: FluentTheme, zoom: f32, pos: u64, cx: &mut Context<Self>) -> Div {
+    pub(super) fn timeline_bar(
+        &self,
+        t: FluentTheme,
+        zoom: f32,
+        pos: u64,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .h(px(38.))
             .flex_shrink_0()

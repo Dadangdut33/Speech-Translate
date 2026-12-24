@@ -6,10 +6,10 @@ mod profiles;
 mod shell;
 mod startup;
 
-pub(crate) use live_pipeline::{enqueue_speech, pending_speech};
-pub use profiles::build_translator_config_from_profile;
 use ipc_handler::handle_ipc_command;
+pub(crate) use live_pipeline::{enqueue_speech, pending_speech};
 use live_pipeline::{process_live_partial, process_live_segment};
+pub use profiles::build_translator_config_from_profile;
 
 use crate::anim::UiAnimator;
 use crate::editor_window::SubtitleEditorWindow;
@@ -159,5 +159,4 @@ impl SpeechTranslateApp {
     pub fn new_headless(state: Arc<Mutex<AppState>>, cx: &mut Context<Self>) -> Self {
         Self::new_with_services(state, false, cx)
     }
-
 }

@@ -10,7 +10,6 @@ pub enum ThemeMode {
     System,
 }
 
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayMode {

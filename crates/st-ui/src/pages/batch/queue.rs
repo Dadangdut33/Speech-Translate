@@ -1,6 +1,5 @@
 use super::*;
 
-
 pub(super) fn profiles(
     s: &AppState,
     ready: &[st_core::AsrEngineProfile],
@@ -346,7 +345,6 @@ fn start_batch(app: &SpeechTranslateApp) {
         s.notify_ui();
     });
 }
-
 
 pub(super) fn render_batch_queue_tab(
     app: &mut SpeechTranslateApp,

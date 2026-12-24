@@ -1,15 +1,15 @@
-use crate::pages::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
+use crate::pages::settings_search::Locate;
 use crate::state::InfoSeverity;
+use crate::task_editor_window::ToolbarItemEditorWindow;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::sync::Arc;
-use crate::task_editor_window::ToolbarItemEditorWindow;
 use st_core::{OverlayToolbarAction, OverlayToolbarItem};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // OVERLAY TOOLBAR CUSTOMIZER (Images #5 & #6: Live Preview + Item Table + Modal)

@@ -319,7 +319,6 @@ pub enum AudioCaptureMode {
     Both,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VadConfig {
     pub enabled: bool,

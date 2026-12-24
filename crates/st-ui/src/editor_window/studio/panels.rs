@@ -323,7 +323,11 @@ impl SubtitleEditorWindow {
             })
     }
 
-    pub(in crate::editor_window) fn workspace_switch(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+    pub(in crate::editor_window) fn workspace_switch(
+        &self,
+        t: FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let jobs = self.delivery.queue.lock().jobs.len();
         div()
             .flex()
@@ -384,7 +388,11 @@ impl SubtitleEditorWindow {
             )
     }
 
-    pub(in crate::editor_window) fn workspace_tabs(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+    pub(in crate::editor_window) fn workspace_tabs(
+        &self,
+        t: FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .flex()
             .p(px(6.0))

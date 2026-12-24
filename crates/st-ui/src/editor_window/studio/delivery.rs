@@ -90,9 +90,12 @@ impl Delivery {
     }
 }
 
-
 impl SubtitleEditorWindow {
-    pub(in crate::editor_window) fn delivery_page(&mut self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+    pub(in crate::editor_window) fn delivery_page(
+        &mut self,
+        t: FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (tracks, base, active) = {
             let s = self.state.lock();
             let tr = &s.editor.transcript;

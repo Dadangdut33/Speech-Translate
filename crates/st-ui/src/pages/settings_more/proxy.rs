@@ -1,12 +1,12 @@
-use crate::pages::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
+use crate::pages::settings_search::Locate;
 use gpui::*;
-use std::sync::Arc;
 use st_core::ProxyCollection;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // 3. FULL-BLOWN PROXY SETTINGS PAGE (Screen Translate Image #4)

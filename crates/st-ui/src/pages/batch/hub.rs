@@ -1,6 +1,5 @@
 use super::*;
 
-
 pub(super) fn render_library_hub(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,

@@ -1,6 +1,5 @@
 use super::*;
 
-
 use crate::text_input::FluentTextInput;
 
 pub(crate) struct Review {
@@ -960,7 +959,10 @@ pub(super) fn import_file(
     Ok(())
 }
 
-pub(super) fn copy_media(state: &Arc<Mutex<AppState>>, path: &std::path::Path) -> Result<PathBuf, String> {
+pub(super) fn copy_media(
+    state: &Arc<Mutex<AppState>>,
+    path: &std::path::Path,
+) -> Result<PathBuf, String> {
     let dir = state
         .lock()
         .paths

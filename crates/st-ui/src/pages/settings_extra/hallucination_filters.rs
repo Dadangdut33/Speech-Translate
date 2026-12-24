@@ -1,13 +1,13 @@
-use crate::pages::settings_search::Locate;
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
+use crate::pages::settings_search::Locate;
 use crate::state::InfoSeverity;
 use gpui::*;
-use std::sync::Arc;
 use st_core::{HallucinationFilterPack, HallucinationMatchMode, HallucinationRule};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // HALLUCINATION FILTERS MANAGER (Real base_hallucination_filter.json + Custom Tags)

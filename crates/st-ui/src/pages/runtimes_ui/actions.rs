@@ -442,7 +442,10 @@ pub(super) fn choose_version(
     );
 }
 
-pub(super) async fn has_runtime_files(root: &std::path::Path, pack: RuntimePackId) -> std::io::Result<bool> {
+pub(super) async fn has_runtime_files(
+    root: &std::path::Path,
+    pack: RuntimePackId,
+) -> std::io::Result<bool> {
     match tokio::fs::read_dir(pack_dir(root, pack)).await {
         Ok(mut entries) => Ok(entries.next_entry().await?.is_some()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),

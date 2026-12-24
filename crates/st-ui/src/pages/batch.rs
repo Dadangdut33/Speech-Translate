@@ -13,7 +13,9 @@ pub(crate) use thumbnails::{Thumbnails, media_preview};
 
 use hub::{open_project, reexport, render_library_hub, run_summary};
 use queue::{language_picker, pick_output, profile_picker, render_batch_queue_tab};
-use review::{copy_media, file_title, import_file, import_project_dialog, make_review, queue_linked};
+use review::{
+    copy_media, file_title, import_file, import_project_dialog, make_review, queue_linked,
+};
 
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
@@ -37,7 +39,11 @@ use tokio_util::sync::CancellationToken;
 // GPUI 0.3 converts OS file drops to pointer events after choosing the
 // input modality. After a keypress, hover and drop hit tests stay
 // disabled until a pointer move is dispatched in its own event cycle.
-pub(super) fn restore_drag_hover(drag: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &mut App) {
+pub(super) fn restore_drag_hover(
+    drag: &DragMoveEvent<ExternalPaths>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if window.last_input_was_keyboard() {
         let movement = drag.event.clone();
         window.defer(cx, move |win, cx| {
