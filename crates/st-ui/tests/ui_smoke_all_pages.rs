@@ -307,6 +307,32 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 asr_tab != AsrBackendTab::CloudOpenAi
             );
             if asr_tab == AsrBackendTab::OnnxLocal {
+                let install = vcx
+                    .debug_bounds("runtime-install-sherpa-cpu")
+                    .unwrap()
+                    .center();
+                vcx.simulate_click(install, Default::default());
+                rt.block_on(async {
+                    for _ in 0..100 {
+                        if state.lock().pending_confirm.is_some() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                });
+                vcx.refresh().unwrap();
+                assert!(
+                    state
+                        .lock()
+                        .pending_confirm
+                        .as_ref()
+                        .is_some_and(|p| !p.danger && p.confirm_label == "Install"),
+                    "Missing confirmation at {install:?}"
+                );
+                vcx.simulate_keystrokes("escape");
+                assert!(state.lock().pending_confirm.is_none());
+                assert!(state.lock().runtime_installs.is_empty());
+                assert_eq!(state.lock().registry.templates(asr_tab).count(), 7);
                 let id = st_models::RuntimePackId::OnnxGpu.as_str();
                 app_view.update(vcx, |app, cx| {
                     app.state.lock().runtime_installs.insert(
@@ -341,6 +367,30 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                         assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
                         assert!(vcx.debug_bounds("asr-dev-auto").is_none());
                         assert!(vcx.debug_bounds("runtime-install-st-kyutai").is_none());
+                        if st_models::kyutai::CUDA_PLATFORM {
+                            let before = state.lock().kyutai;
+                            app_view.update(vcx, |app, cx| {
+                                let mut s = app.state.lock();
+                                s.kyutai.cuda_installed = true;
+                                s.kyutai.gpu_ready = true;
+                                drop(s);
+                                cx.notify();
+                            });
+                            vcx.refresh().unwrap();
+                            let delete = vcx.debug_bounds("kyutai-delete").unwrap().center();
+                            vcx.simulate_click(delete, Default::default());
+                            vcx.refresh().unwrap();
+                            assert!(
+                                state
+                                    .lock()
+                                    .pending_confirm
+                                    .as_ref()
+                                    .is_some_and(|p| p.danger && p.title.contains("CUDA"))
+                            );
+                            vcx.simulate_keystrokes("escape");
+                            assert!(state.lock().pending_confirm.is_none());
+                            state.lock().kyutai = before;
+                        }
                         continue;
                     }
                 };
