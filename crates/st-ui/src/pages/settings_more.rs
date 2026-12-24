@@ -1375,7 +1375,7 @@ fn pocket_controls(
     t: FluentTheme,
     tts: &st_core::TtsStudioSettings,
     cx: &mut Context<SpeechTranslateApp>,
-) -> Div {
+) -> (Div, Div) {
     use st_tts::pocket::{MODELS, VOICES, default_voice};
 
     let models: Vec<_> = MODELS
@@ -1493,23 +1493,18 @@ fn pocket_controls(
                 let _ = open::that(url);
             })
     };
-    div()
+    let rt_div = super::runtimes_ui::render_runtime_packs_section(
+        app,
+        t,
+        Some("pocket-tts"),
+        "pocket",
+        false,
+        cx,
+    );
+    let voice_div = group_box(t)
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .child(super::runtimes_ui::render_runtime_packs_section(
-            app,
-            t,
-            Some("pocket-tts"),
-            "pocket",
-            false,
-            cx,
-        ))
-        .child(
-            group_box(t)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
+        .gap(px(8.0))
                 .child(
                     div()
                         .flex()
@@ -1577,8 +1572,8 @@ fn pocket_controls(
                         )
                         .child(link("Model details", "https://huggingface.co/kyutai/pocket-tts"))
                         .child(link("Voice licenses", "https://huggingface.co/kyutai/tts-voices")),
-                ),
-        )
+                );
+    (rt_div, voice_div)
 }
 
 fn mutate_selected_tts(
@@ -1916,8 +1911,11 @@ pub fn render_tts_studio_settings(
         .when_some(preview_note, |d, note| {
             d.child(div().text_xs().text_color(t.text_muted).child(note))
         });
-    let engine_body: Div = match engine {
-        "pocket" => pocket_controls(app, t, &tts, cx),
+    let (runtime_body, voice_body): (Option<Div>, Div) = match engine {
+        "pocket" => {
+            let (rt, vc) = pocket_controls(app, t, &tts, cx);
+            (Some(rt), vc)
+        }
         "system" => {
             const SYS_VOICES: &[&str] = &[
                 "OS Default Speech Voice",
@@ -1936,7 +1934,7 @@ pub fn render_tts_studio_settings(
                 .iter()
                 .map(|v| DropdownOption::simple(*v, *v, tts.system_voice == *v))
                 .collect();
-            div()
+            let voice_sec = div()
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -2035,7 +2033,8 @@ pub fn render_tts_studio_settings(
                                 ))
                                 .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}x", tts.system_pitch))),
                         ),
-                )
+                );
+            (None, voice_sec)
         }
         "piper" => {
             const PIPER_VOICES: &[&str] = &[
@@ -2052,7 +2051,7 @@ pub fn render_tts_studio_settings(
                 .iter()
                 .map(|v| DropdownOption::simple(*v, *v, tts.piper_voice_model == *v))
                 .collect();
-            div()
+            let rt_sec = div()
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -2062,20 +2061,46 @@ pub fn render_tts_studio_settings(
                         SetupFlowStep {
                             number: 1,
                             title: "ONNX Runtime".into(),
-                            subtitle: if onnx_ready { "Runtime ready".into() } else { "Install below".into() },
-                            status: if onnx_ready { SetupStepStatus::Done } else { SetupStepStatus::Active },
+                            subtitle: if onnx_ready {
+                                "Runtime ready".into()
+                            } else {
+                                "Install below".into()
+                            },
+                            status: if onnx_ready {
+                                SetupStepStatus::Done
+                            } else {
+                                SetupStepStatus::Active
+                            },
                         },
                         SetupFlowStep {
                             number: 2,
                             title: "Voice Model".into(),
-                            subtitle: if piper_ready { "Piper weights ready".into() } else { "Not downloaded".into() },
-                            status: if piper_ready { SetupStepStatus::Done } else if onnx_ready { SetupStepStatus::Active } else { SetupStepStatus::Pending },
+                            subtitle: if piper_ready {
+                                "Piper weights ready".into()
+                            } else {
+                                "Not downloaded".into()
+                            },
+                            status: if piper_ready {
+                                SetupStepStatus::Done
+                            } else if onnx_ready {
+                                SetupStepStatus::Active
+                            } else {
+                                SetupStepStatus::Pending
+                            },
                         },
                         SetupFlowStep {
                             number: 3,
                             title: "Model setup".into(),
-                            subtitle: if onnx_ready && piper_ready { "Installed. Preview unavailable in this build.".into() } else { "Complete steps 1 & 2".into() },
-                            status: if onnx_ready && piper_ready { SetupStepStatus::Done } else { SetupStepStatus::Pending },
+                            subtitle: if onnx_ready && piper_ready {
+                                "Installed. Preview unavailable in this build.".into()
+                            } else {
+                                "Complete steps 1 & 2".into()
+                            },
+                            status: if onnx_ready && piper_ready {
+                                SetupStepStatus::Done
+                            } else {
+                                SetupStepStatus::Pending
+                            },
                         },
                     ],
                 ))
@@ -2086,7 +2111,11 @@ pub fn render_tts_studio_settings(
                     "tts-piper-rt",
                     true,
                     cx,
-                ))
+                ));
+            let voice_sec = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
                 .child(setting_card(
                     t,
                     "cpu",
@@ -2202,7 +2231,8 @@ pub fn render_tts_studio_settings(
                                 ))
                                 .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}", tts.piper_noise_scale))),
                         ),
-                )
+                );
+            (Some(rt_sec), voice_sec)
         }
         "cloud" => {
             let is_el = tts.cloud_provider == "elevenlabs";
@@ -2534,7 +2564,7 @@ pub fn render_tts_studio_settings(
             }
 
             let key_ok = if is_el { has_el_key } else { has_oai_key };
-            div()
+            let voice_sec = div()
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -2553,7 +2583,8 @@ pub fn render_tts_studio_settings(
                         if key_ok { "API Key Set" } else { "API Key Required" },
                     ),
                 ))
-                .child(card)
+                .child(card);
+            (None, voice_sec)
         }
         // Default: Kokoro-ONNX (Local)
         _ => {
@@ -2574,7 +2605,7 @@ pub fn render_tts_studio_settings(
                 .map(|v| DropdownOption::simple(*v, *v, tts.default_voice == *v))
                 .collect();
 
-            div()
+            let rt_sec = div()
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -2634,7 +2665,11 @@ pub fn render_tts_studio_settings(
                     "tts-kokoro-rt",
                     true,
                     cx,
-                ))
+                ));
+            let voice_sec = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
                 .child(
                     group_box(t)
                         .flex()
@@ -2953,7 +2988,8 @@ pub fn render_tts_studio_settings(
                                         .child(format!("{:.2}x", tts.speaking_speed)),
                                 ),
                         ),
-                )
+                );
+            (Some(rt_sec), voice_sec)
         }
     };
 
@@ -3110,7 +3146,9 @@ pub fn render_tts_studio_settings(
                 .child(tts_tab(st_core::TtsBackendTab::Piper, cx))
                 .child(tts_tab(st_core::TtsBackendTab::Cloud, cx)),
         )
-        // Per-Engine TTS / S2S Profile Chooser Card (with Compute Device moved onto the profile!)
+        // Selected engine's runtime setup (before profile card)
+        .when_some(runtime_body, |d, rt| d.child(rt))
+        // Per-Engine TTS / S2S Profile Chooser Card (located after runtime settings)
         .child({
             let sel_id_dup = selected_prof_opt
                 .as_ref()
@@ -3476,8 +3514,8 @@ pub fn render_tts_studio_settings(
                     )
                 })
         })
-        // Selected engine's runtime + voice settings (directly above Voice Preview)
-        .child(engine_body)
+        // Selected engine's model & voice settings (directly above Voice Preview)
+        .child(voice_body)
         // Consistent Voice Preview anchored at the very bottom beneath the active tab's voice settings
         .child(shared_preview_card)
 }
