@@ -2,6 +2,7 @@ pub mod about;
 pub mod backup_ui;
 pub mod batch;
 pub mod history;
+pub mod lang_override_ui;
 pub mod live;
 pub mod log;
 pub mod recommendations;

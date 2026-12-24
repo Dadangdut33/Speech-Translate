@@ -1246,57 +1246,38 @@ fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppCo
         "expected inline key override dropdown in model language rows"
     );
 
-    // 5. Manual language list overrides render and save cleanly for both ASR models and Translators
+    // 5. Visual zero-typing language list pickers render cleanly for both ASR models and Translators
     app_view.update(vcx, |app, cx| {
         app.state.lock().settings_section = SettingsSection::SpeechAsr;
         app.state.lock().settings_asr_tab = AsrBackendTab::WhisperCpp;
         cx.notify();
     });
     vcx.refresh()
-        .expect("render speech asr manual override button");
+        .expect("render speech asr customize languages button");
     assert!(vcx.debug_bounds("model-lang-edit-btn").is_some());
     app_view.update(vcx, |app, cx| {
-        app.state.lock().model_lang_editor_open = true;
-        app.model_lang_override_input.update(cx, |i, cx| {
-            i.set_value("en, ja, zh-CN=Chinese (Simplified)", cx)
-        });
+        app.state.lock().model_lang_picker.open = true;
+        app.state.lock().model_lang_picker.custom_open = true;
         cx.notify();
     });
-    vcx.refresh().expect("render model manual override editor");
-    assert!(vcx.debug_bounds("model-lang-save-ov").is_some());
-    // Persist directly using the exact handler logic (button may sit below viewport scroll height in headless window)
-    {
-        let raw = app_view.update(vcx, |app, cx| {
-            app.model_lang_override_input.read(cx).value().to_string()
-        });
-        let mut s = state.lock();
-        let parsed = st_core::parse_manual_language_list(&raw, &s.lang_cache);
-        let default_whisper_id = AsrBackendTab::WhisperCpp.default_model().to_string();
-        s.lang_cache
-            .set_manual_model_languages(default_whisper_id.clone(), parsed);
-        s.save_lang_cache();
-        s.model_lang_editor_open = false;
-        assert!(s.lang_cache.has_manual_model_languages(&default_whisper_id));
-    }
+    vcx.refresh().expect("render visual model language picker");
+    assert!(vcx.debug_bounds("ml-tile-auto").is_some());
+    assert!(vcx.debug_bounds("ml-custom-add").is_some());
 
     app_view.update(vcx, |app, cx| {
         app.state.lock().settings_section = SettingsSection::Translation;
-        app.tl_lang_override_input
-            .update(cx, |i, cx| i.set_value("auto, en, jp=Japanese", cx));
         cx.notify();
     });
     vcx.refresh()
-        .expect("render translator manual override card");
+        .expect("render prominent translator manual override card");
+    assert!(vcx.debug_bounds("tl-lang-override-card").is_some());
     assert!(vcx.debug_bounds("tl-lang-ov-cb").is_some());
-    assert!(vcx.debug_bounds("tl-lang-save-ov").is_some());
-    {
-        let raw = app_view.update(vcx, |app, cx| {
-            app.tl_lang_override_input.read(cx).value().to_string()
-        });
-        let mut s = state.lock();
-        let parsed = st_core::parse_manual_language_list(&raw, &s.lang_cache);
-        s.lang_cache.set_manual_provider("web:google", parsed);
-        s.save_lang_cache();
-        assert!(s.lang_cache.has_manual_provider("web:google"));
-    }
+    assert!(vcx.debug_bounds("tl-lang-edit-btn").is_some());
+    app_view.update(vcx, |app, cx| {
+        app.state.lock().tl_lang_picker.open = true;
+        cx.notify();
+    });
+    vcx.refresh()
+        .expect("render visual translator language picker");
+    assert!(vcx.debug_bounds("tl-tile-auto").is_some());
 }

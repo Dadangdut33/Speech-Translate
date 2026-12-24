@@ -671,6 +671,12 @@ const ITEMS: &[Item] = &[
         "Refresh provider cookies/tokens after N requests or TTL minutes.",
     ),
     Item(
+        Translation,
+        "translator-language-list",
+        "Translator Language List & Manual Override",
+        "Visually customize supported languages for any translator using checkboxes, chips, presets, or custom codes.",
+    ),
+    Item(
         TtsS2s,
         "live-speech-to-speech-dubbing",
         "Live Speech-to-Speech Dubbing",

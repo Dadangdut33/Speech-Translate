@@ -103,8 +103,9 @@ pub struct SpeechTranslateApp {
     pub recommendations_open: bool,
     pub recommendations_scroll: ScrollHandle,
     pub model_lang_search_input: Entity<FluentTextInput>,
-    pub model_lang_override_input: Entity<FluentTextInput>,
-    pub tl_lang_override_input: Entity<FluentTextInput>,
+    pub tl_lang_search_input: Entity<FluentTextInput>,
+    pub lang_custom_code_input: Entity<FluentTextInput>,
+    pub lang_custom_name_input: Entity<FluentTextInput>,
     pub(crate) thumbnails: pages::batch::Thumbnails,
     pub(crate) review: Option<pages::batch::Review>,
     pub(crate) import_queue: pages::batch::ImportQueue,
@@ -523,17 +524,12 @@ impl SpeechTranslateApp {
         .detach();
         let model_lang_search_input =
             cx.new(|cx| FluentTextInput::new("", "Filter languages...", false, cx));
-        let model_lang_override_input = cx.new(|cx| {
-            FluentTextInput::new("", "e.g. en, ja, zh-CN=Chinese (Simplified), fr", false, cx)
-        });
-        let tl_lang_override_input = cx.new(|cx| {
-            FluentTextInput::new(
-                "",
-                "e.g. auto, en, ja, zh-CN=Chinese (Simplified)",
-                false,
-                cx,
-            )
-        });
+        let tl_lang_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Filter languages...", false, cx));
+        let lang_custom_code_input =
+            cx.new(|cx| FluentTextInput::new("", "e.g. jp, zh-HANS", false, cx));
+        let lang_custom_name_input =
+            cx.new(|cx| FluentTextInput::new("", "Display name (optional)", false, cx));
         let hub_search_input = cx
             .new(|cx| FluentTextInput::new("", "Search title, file, tags, language...", false, cx));
         let history_search_input = cx.new(|cx| {
@@ -979,8 +975,9 @@ impl SpeechTranslateApp {
             recommendations_open: false,
             recommendations_scroll: ScrollHandle::new(),
             model_lang_search_input,
-            model_lang_override_input,
-            tl_lang_override_input,
+            tl_lang_search_input,
+            lang_custom_code_input,
+            lang_custom_name_input,
             thumbnails: Default::default(),
             review: None,
             import_queue: Default::default(),
@@ -2752,8 +2749,9 @@ impl Render for SpeechTranslateApp {
             &self.settings_search_input,
             &self.model_search_input,
             &self.model_lang_search_input,
-            &self.model_lang_override_input,
-            &self.tl_lang_override_input,
+            &self.tl_lang_search_input,
+            &self.lang_custom_code_input,
+            &self.lang_custom_name_input,
             &self.hub_search_input,
             &self.history_search_input,
             &self.speaker_rename_input,
