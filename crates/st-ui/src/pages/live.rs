@@ -152,7 +152,7 @@ pub fn render_transcribe_page(
             s.live_queue_depth,
             s.live_last_inference_ms,
             s.config.capture_mode,
-            s.profiles.active_asr().clone(),
+            s.profiles.active_asr().cloned(),
             s.ready_asr_profiles(),
             s.profiles.active_translator_profile_id.clone(),
             s.active_translator_display(),
@@ -208,7 +208,10 @@ pub fn render_transcribe_page(
     if !meter_active && meter_mode == AudioCaptureMode::Both {
         metrics.input_db = Some([-90.; 2]);
     }
-    let pp_cfg = active_asr.preprocessing.clone();
+    let pp_cfg = active_asr
+        .as_ref()
+        .map(|a| a.preprocessing.clone())
+        .unwrap_or_default();
     let (meter_status_lbl, meter_status_col) = audio_signal_status(
         metrics.rms_db,
         metrics.noise_floor_db,
@@ -219,9 +222,11 @@ pub fn render_transcribe_page(
     );
 
     let asr_trigger_label = if ready_asr_profiles.is_empty() {
-        "No ASR model downloaded — open Settings".to_string()
-    } else if ready_asr_profiles.iter().any(|p| p.id == active_asr.id) {
-        active_asr.dropdown_label()
+        "No ASR profile — open Settings".to_string()
+    } else if let Some(ref active) = active_asr
+        && ready_asr_profiles.iter().any(|p| p.id == active.id)
+    {
+        active.dropdown_label()
     } else {
         ready_asr_profiles[0].dropdown_label()
     };
@@ -230,15 +235,14 @@ pub fn render_transcribe_page(
     let asr_opts: Vec<DropdownOption> = if ready_asr_profiles.is_empty() {
         vec![DropdownOption::simple(
             "__open_asr_settings__",
-            "Open Settings -> STT / ASR to download a model",
+            "Open Settings -> STT / ASR to add a profile",
             false,
         )]
     } else {
+        let active_id = active_asr.as_ref().map(|a| a.id.as_str()).unwrap_or("");
         ready_asr_profiles
             .iter()
-            .map(|p| {
-                DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == active_asr.id)
-            })
+            .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == active_id))
             .collect()
     };
     let tl_opts: Vec<DropdownOption> = tl_entries
@@ -929,7 +933,7 @@ pub fn render_transcribe_page(
                     Box::new(cx.listener(|this, _, _, cx| {
                         let mut s = this.state.lock();
                         let next = !s.effective_vad();
-                        let prof_def = s.profiles.active_asr().enable_vad;
+                        let prof_def = s.profiles.active_asr().is_none_or(|a| a.enable_vad);
                         s.runtime_asr_overrides.enable_vad =
                             if next == prof_def { None } else { Some(next) };
                         s.sync_live_audio_preprocessing();
@@ -950,7 +954,10 @@ pub fn render_transcribe_page(
                     Box::new(cx.listener(|this, _, _, cx| {
                         let mut s = this.state.lock();
                         let next = !s.effective_word_alignment();
-                        let prof_def = s.profiles.active_asr().enable_forced_alignment;
+                        let prof_def = s
+                            .profiles
+                            .active_asr()
+                            .is_some_and(|a| a.enable_forced_alignment);
                         s.runtime_asr_overrides.enable_forced_alignment =
                             if next == prof_def { None } else { Some(next) };
                         cx.notify();
@@ -970,7 +977,10 @@ pub fn render_transcribe_page(
                     Box::new(cx.listener(|this, _, _, cx| {
                         let mut s = this.state.lock();
                         let next = !s.effective_diarization();
-                        let prof_def = s.profiles.active_asr().enable_diarization;
+                        let prof_def = s
+                            .profiles
+                            .active_asr()
+                            .is_some_and(|a| a.enable_diarization);
                         s.runtime_asr_overrides.enable_diarization =
                             if next == prof_def { None } else { Some(next) };
                         cx.notify();

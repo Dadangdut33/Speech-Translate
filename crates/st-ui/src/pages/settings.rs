@@ -194,6 +194,12 @@ pub fn render_settings_page(
         ),
         (
             "DATA & DIAGNOSTICS",
+            SettingsSection::BackupImport,
+            "save",
+            "Backup & Import",
+        ),
+        (
+            "DATA & DIAGNOSTICS",
             SettingsSection::Logging,
             "terminal",
             "Logging",
@@ -262,6 +268,9 @@ pub fn render_settings_page(
             SettingsSection::IpcBridge => render_ipc(app, t, cx),
             SettingsSection::Performance => settings_extra::render_performance_settings(app, t, cx),
             SettingsSection::Storage => render_storage(app, t, cx),
+            SettingsSection::BackupImport => {
+                super::backup_ui::render_backup_import_settings(app, t, cx)
+            }
             SettingsSection::HardwareDebug => render_hardware_debug(app, t, cx),
         }
     };
@@ -370,74 +379,59 @@ fn settings_nav_item(
 // SPEECH & ASR (Images #11, #12, #13): Provider Tabs + 3-Step Stepper +
 // Compute Toggle + Per-Engine Profiles + Models Table + Inference Params
 // ---------------------------------------------------------------------------
-fn onnx_devices(
-    app: &SpeechTranslateApp,
-    t: FluentTheme,
-    profile: &AsrEngineProfile,
-    cx: &mut Context<SpeechTranslateApp>,
-) -> Div {
-    use st_models::sherpa::Provider;
-    let selected = Provider::selected(&profile.params);
-    let options =
-        Provider::available()
+fn model_language_summary(
+    spec: &st_core::ModelSpec,
+    cache: &st_core::LanguageCache,
+) -> (String, String) {
+    let source_langs = if spec.runtime == ModelRuntime::WhisperCpp
+        && spec.languages.iter().any(|l| l == "multilingual")
+    {
+        return (
+            "Multilingual".into(),
+            "Multilingual Whisper checkpoint (99–100 languages)".into(),
+        );
+    } else if let Some(saved) = cache.cached_model_languages(spec) {
+        saved
+            .languages
             .iter()
-            .map(|&provider| {
-                let id = SharedString::from(format!("asr-onnx-{}", provider.label()));
-                let profile_id = profile.id.clone();
-                guarded_btn(
-                    t,
-                    id,
-                    provider == selected,
-                    ActionGuard::ready(provider.pack().description()),
-                    cx.listener(move |this, _, _, cx| {
-                        {
-                            let mut s = this.state.lock();
-                            if let Some(profile) = s.profiles.asr_profiles.iter_mut().find(|p| {
-                                p.id == profile_id && p.backend == AsrBackendTab::OnnxLocal
-                            }) {
-                                provider.select(&mut profile.params);
-                                s.save_all();
-                            }
-                        }
-                        cx.notify();
-                    }),
-                )
-                .child(provider.label())
-            })
-            .collect::<Vec<_>>();
-    let pack = selected.pack();
-    let ready = app.state.lock().onnx_asr_ready(&profile.params);
-    let instruction = if ready && selected == Provider::Cpu {
-        "Speech recognition will use the CPU.".into()
-    } else if ready {
-        format!(
-            "{} selected. Some operations may run on CPU.",
-            selected.label()
-        )
-    } else if pack.has_official_prebuilt() {
-        format!("Install {} above.", pack.display_name())
+            .filter(|l| l.code != "auto")
+            .map(|l| l.code.clone())
+            .collect::<Vec<_>>()
     } else {
-        pack.description().into()
+        spec.languages.clone()
     };
-    group_box(t)
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text_primary)
-                .child("Compute Device")
-                .locate(app, t, "compute-device"),
-        )
-        .child(div().flex().flex_wrap().gap_1().children(options))
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.text_secondary)
-                .child(instruction),
-        )
+    if source_langs.iter().any(|l| l == "multilingual") {
+        return ("Multilingual".into(), "Multilingual speech model".into());
+    }
+    if source_langs.iter().any(|l| l == "universal") {
+        return ("All".into(), "Language-independent model".into());
+    }
+    let mut codes = source_langs
+        .iter()
+        .filter_map(|tag| st_core::lang_cache::normalized_language_code(tag))
+        .collect::<Vec<_>>();
+    codes.sort();
+    codes.dedup();
+    if codes.is_empty() {
+        return (
+            "—".into(),
+            "Language list not specified by source metadata".into(),
+        );
+    }
+    let names = codes.iter().map(|c| cache.name_for(c)).collect::<Vec<_>>();
+    let full = names.join(", ");
+    let compact = if codes.len() == 1 {
+        names[0].clone()
+    } else if codes.len() <= 3 {
+        codes
+            .iter()
+            .map(|c| c.to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        format!("{} langs", codes.len())
+    };
+    (compact, full)
 }
 
 fn model_search_url(tab: AsrBackendTab) -> Option<&'static str> {
@@ -461,16 +455,23 @@ fn render_speech_asr(
         active_asr_label,
         tab_profiles,
         selected_prof,
+        has_tab_profile,
         models,
         downloads,
         models_dir,
         lang_cache,
         models_page,
+        model_scope,
+        model_lang_filter,
         lang_page,
         cloud_testing,
         cloud_status,
         whisper_rt_installed,
+        whisper_gpu_installed,
         onnx_rt_installed,
+        trit_rt_installed,
+        kyutai_cpu_installed,
+        kyutai_gpu_installed,
     ) = {
         let s = app.state.lock();
         let tab = s.settings_asr_tab;
@@ -481,12 +482,35 @@ fn render_speech_asr(
             .filter(|p| p.backend == tab)
             .cloned()
             .collect();
-        let sel = matching
+        let sel_opt = matching
             .iter()
             .find(|p| p.id == s.settings_selected_asr_profile_id)
             .cloned()
-            .or_else(|| matching.first().cloned())
-            .unwrap_or_else(|| s.profiles.active_asr().clone());
+            .or_else(|| matching.first().cloned());
+        let has_tab_profile = sel_opt.is_some();
+        let sel = sel_opt.unwrap_or_else(|| AsrEngineProfile {
+            id: String::new(),
+            name: String::new(),
+            backend: tab,
+            model_id: tab.default_model().into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            remote_model: String::new(),
+            params: ModelInferenceParams {
+                device: if tab == AsrBackendTab::WhisperCpp {
+                    ComputeDevice::Gpu
+                } else {
+                    ComputeDevice::Cpu
+                },
+                ..Default::default()
+            },
+            enable_vad: true,
+            enable_forced_alignment: false,
+            enable_diarization: false,
+            preprocessing: VoicePreprocessingConfig::default(),
+            hallucination_pack_ids: vec!["base-filter".into()],
+            verified: false,
+        });
 
         let filtered = s.registry.list_matching(|spec| match tab {
             AsrBackendTab::WhisperCpp => {
@@ -514,12 +538,25 @@ fn render_speech_asr(
         });
 
         let whisper_installed = s.whisper_runtime_ready();
+        let whisper_gpu = s.runtime_packs.iter().any(|p| {
+            matches!(
+                p.id.as_str(),
+                "whisper-cuda" | "whisper-vulkan" | "whisper-metal"
+            ) && p.ready
+        });
         let onnx_installed = s.onnx_asr_ready(&sel.params);
+        let trit_installed = s.rust_runtimes.contains_key(&st_core::RustEngine::Trit);
+        let kyutai_cpu = s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai);
+        let kyutai_gpu = s.kyutai.gpu_ready;
         let active_ready = s.asr_readiness_reason().is_none();
-        let active_lbl = if active_ready {
-            s.profiles.active_asr().dropdown_label()
+        let active_lbl = if let Some(active) = s.profiles.active_asr() {
+            if active_ready {
+                active.dropdown_label()
+            } else {
+                format!("{} (Not ready)", active.name)
+            }
         } else {
-            "Not configured yet".into()
+            "No ASR profile yet".into()
         };
 
         (
@@ -527,16 +564,23 @@ fn render_speech_asr(
             active_lbl,
             matching,
             sel,
+            has_tab_profile,
             filtered,
             s.active_downloads.clone(),
             s.paths.models_dir.clone(),
             s.lang_cache.clone(),
             s.models_table_page,
+            s.model_list_scope,
+            s.model_lang_filter.clone(),
             s.model_lang_page,
             s.cloud_asr_testing,
             s.cloud_asr_test_status.clone(),
             whisper_installed,
+            whisper_gpu,
             onnx_installed,
+            trit_installed,
+            kyutai_cpu,
+            kyutai_gpu,
         )
     };
 
@@ -551,28 +595,134 @@ fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
-    let auto_supported = tab == AsrBackendTab::Trit;
-    let gpu_available = tab != AsrBackendTab::Kyutai || app.state.lock().kyutai.gpu_ready;
-    let is_auto = auto_supported && selected_prof.params.device == ComputeDevice::Auto;
-    let is_gpu = !is_auto && selected_prof.params.device != ComputeDevice::Cpu;
-
+    let _ = (
+        whisper_gpu_installed,
+        onnx_rt_installed,
+        trit_rt_installed,
+        kyutai_cpu_installed,
+        kyutai_gpu_installed,
+    );
     let asr_prof_opts: Vec<DropdownOption> = tab_profiles
         .iter()
         .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == selected_prof.id))
+        .collect();
+
+    // Build searchable Language filter options from all models on the active tab
+    let mut available_lang_codes = std::collections::BTreeSet::<String>::new();
+    let mut has_multilingual = false;
+    for item in &models {
+        let spec = &item.spec;
+        let cached = lang_cache.cached_model_languages(spec).map(|r| {
+            r.languages
+                .iter()
+                .map(|l| l.code.clone())
+                .collect::<Vec<_>>()
+        });
+        let tags = cached.as_deref().unwrap_or(&spec.languages);
+        for tag in tags {
+            if tag == "multilingual" {
+                has_multilingual = true;
+            } else if let Some(code) = st_core::lang_cache::normalized_language_code(tag)
+                && code != "auto"
+            {
+                available_lang_codes.insert(code);
+            }
+        }
+    }
+    let mut lang_filter_entries: Vec<(String, String)> = available_lang_codes
+        .into_iter()
+        .map(|code| {
+            let name = lang_cache.name_for(&code);
+            (code, name)
+        })
+        .collect();
+    lang_filter_entries.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut model_lang_filter_opts = vec![DropdownOption::simple(
+        "all",
+        "All languages",
+        model_lang_filter == "all",
+    )];
+    if has_multilingual {
+        model_lang_filter_opts.push(DropdownOption::simple(
+            "multilingual",
+            "Multilingual",
+            model_lang_filter == "multilingual",
+        ));
+    }
+    for (code, name) in &lang_filter_entries {
+        model_lang_filter_opts.push(DropdownOption::simple(
+            code.clone(),
+            format!("{name} ({})", code.to_uppercase()),
+            model_lang_filter.eq_ignore_ascii_case(code),
+        ));
+    }
+    let model_lang_filter_label = if model_lang_filter == "all" {
+        "All languages".to_string()
+    } else if model_lang_filter == "multilingual" {
+        "Multilingual".to_string()
+    } else {
+        lang_cache.name_for(&model_lang_filter)
+    };
+    let model_scope_opts: Vec<DropdownOption> = crate::state::ModelListScope::ALL
+        .into_iter()
+        .map(|sc| DropdownOption::simple(sc.id(), sc.label(), sc == model_scope))
         .collect();
 
     // Paginated Models Table (10 per page)
     let models_per_page = 10usize;
     let search = app.model_search_query.clone();
     let query = search.as_str();
-    let matches: Vec<_> = models.iter().filter(|item| {
-        let spec = &item.spec;
-        if let Some(name) = query.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            return spec.display_name.to_lowercase() == name;
-        }
-        query.is_empty() || spec.id.contains(query) || spec.display_name.to_lowercase().contains(query)
-            || matches!(&spec.source, ModelSource::HuggingFace { repo_id, .. } if repo_id.to_lowercase().contains(query))
-    }).collect();
+    let matches: Vec<_> = models
+        .iter()
+        .filter(|item| {
+            let spec = &item.spec;
+            let scope_ok = match model_scope {
+                crate::state::ModelListScope::All => true,
+                crate::state::ModelListScope::Recommended => {
+                    spec.tags.iter().any(|t| t == "recommended")
+                        || spec.id == selected_prof.model_id
+                        || item.state.is_ready()
+                        || spec.is_user_defined
+                }
+                crate::state::ModelListScope::Installed => item.state.is_ready(),
+                crate::state::ModelListScope::Custom => spec.is_user_defined,
+            };
+            if !scope_ok {
+                return false;
+            }
+            if model_lang_filter != "all" {
+                let cached = lang_cache
+                    .cached_model_languages(spec)
+                    .map(|r| r.languages.iter().map(|l| l.code.clone()).collect::<Vec<_>>());
+                let tags = cached.as_deref().unwrap_or(&spec.languages);
+                let is_multi = tags.iter().any(|t| t == "multilingual" || t == "universal");
+                let lang_ok = if model_lang_filter == "multilingual" {
+                    is_multi
+                } else {
+                    is_multi
+                        || tags.iter().any(|t| {
+                            st_core::lang_cache::normalized_language_code(t)
+                                .is_some_and(|c| c.eq_ignore_ascii_case(&model_lang_filter))
+                        })
+                };
+                if !lang_ok {
+                    return false;
+                }
+            }
+            if let Some(name) = query.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                return spec.display_name.to_lowercase() == name;
+            }
+            if query.is_empty() {
+                return true;
+            }
+            let (lang_short, lang_full) = model_language_summary(spec, &lang_cache);
+            spec.id.contains(query)
+                || spec.display_name.to_lowercase().contains(query)
+                || lang_short.to_lowercase().contains(query)
+                || lang_full.to_lowercase().contains(query)
+                || matches!(&spec.source, ModelSource::HuggingFace { repo_id, .. } if repo_id.to_lowercase().contains(query))
+        })
+        .collect();
     let total_models = matches.len();
     let total_model_pages = total_models.div_ceil(models_per_page).max(1);
     let safe_models_page = models_page.min(total_model_pages - 1);
@@ -583,13 +733,14 @@ fn render_speech_asr(
         "models",
         1,
         [
-            (62., 48.),
-            (0., 148.),
-            (70., 48.),
-            (76., 56.),
-            (80., 60.),
-            (105., 68.),
-            (140., 122.),
+            (58., 44.),
+            (0., 156.),
+            (108., 74.),
+            (64., 48.),
+            (72., 54.),
+            (72., 56.),
+            (100., 68.),
+            (128., 112.),
         ],
     );
     let mut model_rows = div().flex().flex_col();
@@ -631,6 +782,7 @@ fn render_speech_asr(
                 remote_model_name, ..
             } => format!("API · {remote_model_name}"),
         };
+        let (lang_short, lang_full) = model_language_summary(spec, &lang_cache);
         let spec_for_edit = spec.clone();
 
         model_rows = model_rows.child(
@@ -653,16 +805,21 @@ fn render_speech_asr(
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
                             let sel_id = s.settings_selected_asr_profile_id.clone();
-                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel_id) {
+                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel_id && x.backend == tab) {
                                 p.model_id = mid_use.clone();
                                 if fixed_cpu {p.params.device=ComputeDevice::Cpu;}
+                                s.model_lang_page = 0;
+                                s.ensure_source_language();
+                                s.save_all();
+                            } else {
+                                s.set_notice(
+                                    InfoSeverity::Info,
+                                    format!("Click Add under {} profiles first to select a model.", tab.label()),
+                                );
                             }
-                            s.model_lang_page = 0;
-                            s.ensure_source_language();
-                            s.save_all();
                             cx.notify();
                         }))
-                        .child(fluent_checkbox(t, is_bound, "Use"))),
+                        .child(fluent_checkbox(t, has_tab_profile && is_bound, "Use"))),
                 )
                 .child(
                     models_cols.cell(1)
@@ -716,12 +873,32 @@ fn render_speech_asr(
                                 .into_any_element(),
                         }),
                 )
-                .child(div().w(models_cols.width(2)).flex_shrink_0().text_color(t.text_secondary).child(spec.quantization.label()))
-                .child(div().w(models_cols.width(3)).flex_shrink_0().text_color(t.text_secondary).child(if spec.size_mb==0{"—".to_owned()}else{format!("{} MB",spec.size_mb)}))
-                .child(div().w(models_cols.width(4)).flex_shrink_0().text_color(t.text_secondary).child(vram_note))
+                .child(
+                    with_fluent_tooltip(
+                        div()
+                            .id(SharedString::from(format!("m-lang-{mid}")))
+                            .w(models_cols.width(2))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(if lang_short == "—" {
+                                t.text_muted
+                            } else {
+                                t.text_secondary
+                            })
+                            .child(lang_short),
+                        t,
+                        lang_full,
+                        false,
+                    ),
+                )
+                .child(div().w(models_cols.width(3)).flex_shrink_0().text_color(t.text_secondary).child(spec.quantization.label()))
+                .child(div().w(models_cols.width(4)).flex_shrink_0().text_color(t.text_secondary).child(if spec.size_mb==0{"—".to_owned()}else{format!("{} MB",spec.size_mb)}))
+                .child(div().w(models_cols.width(5)).flex_shrink_0().text_color(t.text_secondary).child(vram_note))
                 .child(
                     div()
-                        .w(models_cols.width(5)).flex_shrink_0()
+                        .w(models_cols.width(6)).flex_shrink_0()
                         .text_color(if item.state.is_ready() { t.success } else { t.text_muted })
                         .child(if let Some(p) = &dl {
                             format!("{:.0}%", p.fraction() * 100.0)
@@ -731,7 +908,7 @@ fn render_speech_asr(
                 )
                 .child(
                     div()
-                        .w(models_cols.width(6)).flex_shrink_0()
+                        .w(models_cols.width(7)).flex_shrink_0()
                         .flex()
                         .justify_end()
                         .items_center()
@@ -1172,7 +1349,7 @@ fn render_speech_asr(
                         .child(description),
                 )
         })
-        // 3-Step Setup Flow Banner + Managed Runtime Packs (mirrors Screen Translate)
+        // Unified 3-Step Setup Flow + Runtime & Compute Device + Managed Directory card
         .when(tab != AsrBackendTab::CloudOpenAi, |d| {
             let (backend, rt_ready) = match tab {
                 AsrBackendTab::WhisperCpp => ("whisper", whisper_rt_installed),
@@ -1252,35 +1429,6 @@ fn render_speech_asr(
                 cx,
             ).locate(app,t,"runtime"))
         })
-        .when(!matches!(tab, AsrBackendTab::CloudOpenAi | AsrBackendTab::Qwen), |d| {
-            if tab == AsrBackendTab::OnnxLocal {
-                return d.child(onnx_devices(app,t,&selected_prof,cx));
-            }
-            let mut choices = vec![("asr-dev-cpu", "CPU", ComputeDevice::Cpu, !is_gpu && !is_auto),
-                                ("asr-dev-gpu", "GPU", ComputeDevice::Gpu, is_gpu)];
-            if auto_supported {
-                choices.push(("asr-dev-auto", "Auto", ComputeDevice::Auto, is_auto));
-            }
-            d.child(group_box(t).flex().flex_col().gap_2()
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child("Compute Device").locate(app,t,"compute-device"))
-                .child(div().flex().gap_1().children(choices.into_iter().map(|(id,label,device,active)| {
-                    let guard = ActionGuard::check(device != ComputeDevice::Gpu || gpu_available, label, "Set up GPU support above or use CPU.");
-                    guarded_btn(t, id, active, guard, cx.listener(move |this,_,_,cx| {
-                            {
-                                let mut s = this.state.lock();
-                                let sel = s.settings_selected_asr_profile_id.clone();
-                                if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                    p.params.device = device.clone();
-                                }
-                                s.save_all();
-                            }
-                            cx.notify();
-                        })).debug_selector(move || id.into()).flex_1().justify_center().child(label)
-                })))
-                .when(tab == AsrBackendTab::Trit, |d| d.child(div().text_xs().text_color(t.text_secondary).child(
-                    "Auto lets Trit choose by model and hardware. GPU requires a compatible adapter. Some operations and short clips can still run on CPU."
-                ))))
-        })
         // PER-ENGINE PROFILES BOX (EXACTLY like Images #9 & #10!)
         .child(
             group_box(t)
@@ -1294,7 +1442,77 @@ fn render_speech_asr(
                         .text_color(t.text_primary)
                         .child(format!("{} profiles", tab.label())),
                 )
-                .child(
+                .when(!has_tab_profile, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.0))
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(format!(
+                                        "No {} profiles yet. Add one to choose a model and use it in Live Transcribe and Batch.",
+                                        tab.label()
+                                    )),
+                            )
+                            .child(
+                                fluent_btn(t, true)
+                                    .id("s-asr-prof-add-empty")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        {
+                                            let mut s = this.state.lock();
+                                            let n = s.profiles.asr_profiles.len() + 1;
+                                            let default_model = tab.default_model();
+                                            let id = format!("asr-profile-{n}");
+                                            s.profiles.add_asr_profile(AsrEngineProfile {
+                                                id: id.clone(),
+                                                name: format!("{} {n}", tab.short_tag()),
+                                                backend: tab,
+                                                model_id: default_model.into(),
+                                                base_url: if tab == AsrBackendTab::CloudOpenAi {
+                                                    "http://127.0.0.1:8000/v1".into()
+                                                } else {
+                                                    String::new()
+                                                },
+                                                api_key: String::new(),
+                                                remote_model: if tab == AsrBackendTab::CloudOpenAi {
+                                                    "whisper-1".into()
+                                                } else {
+                                                    String::new()
+                                                },
+                                                params: if tab.engine().is_some() || tab == AsrBackendTab::OnnxLocal {
+                                                    ModelInferenceParams { device: ComputeDevice::Cpu, ..Default::default() }
+                                                } else if tab == AsrBackendTab::WhisperCpp {
+                                                    ModelInferenceParams { device: ComputeDevice::Gpu, ..Default::default() }
+                                                } else {
+                                                    ModelInferenceParams::default()
+                                                },
+                                                enable_vad: true,
+                                                enable_forced_alignment: false,
+                                                enable_diarization: false,
+                                                preprocessing: VoicePreprocessingConfig::default(),
+                                                hallucination_pack_ids: vec!["base-filter".into()],
+                                                verified: false,
+                                            });
+                                            s.settings_selected_asr_profile_id = id;
+                                            s.save_all();
+                                        }
+                                        this.load_selected_settings_profiles_into_inputs(cx);
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_icon("plus", 12.0, t.accent_text))
+                                    .child(format!("Add {} profile", tab.short_tag())),
+                            ),
+                    )
+                })
+                .when(has_tab_profile, |d| {
+                    d.child(
                     div()
                         .flex()
                         .items_center()
@@ -1412,11 +1630,7 @@ fn render_speech_asr(
                                 "s-asr-prof-del",
                                 "trash",
                                 false,
-                                ActionGuard::check(
-                                    tab_profiles.len() > 1,
-                                    "Delete selected ASR profile",
-                                    "Keep at least one profile in this engine category",
-                                ),
+                                ActionGuard::ready("Delete selected ASR profile"),
                                 cx.listener(move |this, _, _, cx| {
                                     let sel_id_del = sel_id_del.clone();
                                     this.state.lock().request_confirm(
@@ -1426,9 +1640,13 @@ fn render_speech_asr(
                                             if let Err(e) = s.profiles.delete_asr_profile(&sel_id_del) {
                                                 s.set_notice(InfoSeverity::Warning, e.to_string());
                                             } else {
-                                                if let Some(next) = s.profiles.asr_profiles.iter().find(|p| p.backend == tab) {
-                                                    s.settings_selected_asr_profile_id = next.id.clone();
-                                                }
+                                                s.settings_selected_asr_profile_id = s
+                                                    .profiles
+                                                    .asr_profiles
+                                                    .iter()
+                                                    .find(|p| p.backend == tab)
+                                                    .map(|p| p.id.clone())
+                                                    .unwrap_or_default();
                                                 s.save_all();
                                             }
                                         });
@@ -1670,10 +1888,11 @@ fn render_speech_asr(
                             .text_color(if selected_prof.verified { t.success } else { t.warning })
                             .child(cloud_status),
                     )
+                })
                 }),
         )
         // Per-ASR Profile Voice Preprocessing Card (applies live & in batch!)
-        .child({
+        .when(has_tab_profile, |outer| outer.child({
             let pp = selected_prof.preprocessing.clone();
             let sel_pp_id = selected_prof.id.clone();
             let sel_pp_name = selected_prof.name.clone();
@@ -2218,7 +2437,7 @@ fn render_speech_asr(
                                 )),
                         ),
                 )
-        })
+        }))
         // LOCAL MODELS & WEIGHTS TABLE (hidden on Cloud / OpenAI-Compatible tab)
         .when(tab != AsrBackendTab::CloudOpenAi, |outer| {
             outer.child(
@@ -2310,16 +2529,98 @@ fn render_speech_asr(
                         .text_color(t.text_muted)
                         .child(format!("Location: {}", models_dir.display())),
                 )
-                .child(div().locate(app,t,"model-list").flex().items_center().gap(px(8.0))
+                .child(div().locate(app,t,"model-list").flex().flex_col().gap(px(6.0))
                     .id("asr-search-row").anchor_scroll(Some(app.model_list_anchor.clone()))
-                    .child(div().flex_1().min_w(px(0.)).child(app.model_search_input.clone()))
-                    .child(div().text_xs().text_color(t.text_muted).child(if refreshing {"Checking catalog…".into()}else{catalog_label}))
-                    .child(guarded_btn(t,"refresh-default-models",false,ActionGuard::check(!refreshing,"Check the default catalog for updates","Already refreshing"),
-                        cx.listener(move|this,_,_,cx|{refresh_listing(this,tab,true);cx.notify();})).child("Refresh"))
-                    .child(div().text_xs().text_color(t.text_secondary).child(format!("{total_models} of {}",models.len())))
-                    .when(!query.is_empty(),|d|d.child(fluent_btn(t,false).id("asr-clear-filter").child("Clear")
-                        .on_click(cx.listener(|this,_,_,cx|this.model_search_input.update(cx,|input,cx|input.set_value("",cx)))))))
-                .child(div().text_xs().text_color(t.text_muted).child("VRAM estimates are model references. A dash means no reliable figure is available. Download size is disk space."))
+                    .child(div().flex().items_center().gap(px(8.0)).flex_wrap()
+                        .child(div().flex_1().min_w(px(180.)).child(app.model_search_input.clone()))
+                        .child(
+                            combo_trigger(t, model_scope.label(), false)
+                                .id("asr-scope-filter")
+                                .debug_selector(|| "asr-scope-filter".into())
+                                .w(px(138.0))
+                                .h(px(28.0))
+                                .flex_shrink_0()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    170.0,
+                                                ),
+                                                width: 170.0,
+                                                max_height: 200.0,
+                                                searchable: false,
+                                                options: model_scope_opts.clone(),
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.model_list_scope = crate::state::ModelListScope::from_id(&val);
+                                                    s.models_table_page = 0;
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .child(
+                            combo_trigger(t, model_lang_filter_label.clone(), false)
+                                .id("asr-lang-filter")
+                                .debug_selector(|| "asr-lang-filter".into())
+                                .w(px(150.0))
+                                .h(px(28.0))
+                                .flex_shrink_0()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    230.0,
+                                                ),
+                                                width: 230.0,
+                                                max_height: 300.0,
+                                                searchable: true,
+                                                options: model_lang_filter_opts.clone(),
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.model_lang_filter = val;
+                                                    s.models_table_page = 0;
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .child(guarded_btn(t,"refresh-default-models",false,ActionGuard::check(!refreshing,"Refresh model list, sizes, and language metadata from Hugging Face and cache it locally","Already refreshing"),
+                            cx.listener(move|this,_,_,cx|{refresh_listing(this,tab,true);cx.notify();})).child("Refresh"))
+                        .when(!query.is_empty() || model_lang_filter != "all",|d|d.child(fluent_btn(t,false).id("asr-clear-filter").child("Clear")
+                            .on_click(cx.listener(|this,_,_,cx|{
+                                this.model_search_input.update(cx,|input,cx|input.set_value("",cx));
+                                let mut s = this.state.lock();
+                                s.model_lang_filter = "all".into();
+                                s.models_table_page = 0;
+                                drop(s);
+                                cx.notify();
+                            }))))
+                    )
+                    .child(div().flex().items_center().justify_between().gap(px(8.0))
+                        .child(div().text_xs().text_color(t.text_muted).child(if refreshing {"Checking catalog & Hugging Face…".into()}else{catalog_label}))
+                        .child(div().text_xs().text_color(t.text_secondary).child(format!("{total_models} of {}",models.len())))))
+                .child(div().text_xs().text_color(t.text_muted).child("Recommended models are shown by default. Switch to All models after Refresh to browse additional Hugging Face models. VRAM estimates are model references."))
                 .when(!downloads.is_empty(), |d| d.child(dl_cards))
                 .child(
                     div()
@@ -2339,9 +2640,9 @@ fn render_speech_asr(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .children(models_cols.header(t,cx,["Active".into(), "Model".into(), "Quant".into(), "Download".into(), "VRAM est.".into(), "Status".into(), "Action".into()])),
+                                .children(models_cols.header(t,cx,["Active".into(), "Model".into(), "Languages".into(), "Quant".into(), "Download".into(), "VRAM est.".into(), "Status".into(), "Action".into()])),
                         )
-                        .when(total_models == 0, |d| d.child(div().p_3().text_xs().text_color(t.text_secondary).child("No models match your search.")))
+                        .when(total_models == 0, |d| d.child(div().p_3().text_xs().text_color(t.text_secondary).child("No models match your filters.")))
                         .child(model_rows)
                         .child(fluent_pagination_bar(
                             t,
@@ -3054,6 +3355,13 @@ fn render_translation(
         // ---- TAB 2: OFFLINE ONNX NMT (100% LOCAL — NO BASE URL, NO API KEY!) ----
         .when(tab == TranslatorTab::OfflineOnnxNmt, |d| {
             let is_gpu = !matches!(nmt_cfg.compute_device, ComputeDevice::Cpu);
+            let (onnx_cpu_ready, onnx_gpu_ready) = {
+                let s = app.state.lock();
+                let cpu = st_asr::ONNX_ENABLED
+                    || s.runtime_packs.iter().any(|p| p.backend == "onnx" && p.ready);
+                let gpu = s.runtime_packs.iter().any(|p| p.id == "onnx-gpu" && p.ready);
+                (cpu, gpu)
+            };
             let nmt_dir = models_dir.clone();
             let nmt_models = [
                 ("onnx-nllb-200-distilled-600m", "NLLB-200 Distilled 600M (200 langs, INT8)"),
@@ -3083,60 +3391,48 @@ fn render_translation(
                     .child(
                         div()
                             .flex()
-                            .rounded(px(5.0))
-                            .bg(t.bg_input)
-                            .border_1()
-                            .border_color(t.border_subtle)
-                            .p(px(2.0))
+                            .gap(px(6.0))
                             .child(
-                                div()
-                                    .id("nmt-dev-cpu")
-                                    .flex_1()
-                                    .h(px(28.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .when(!is_gpu, |x| {
-                                        x.bg(t.bg_control)
-                                            .text_color(t.text_primary)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                    })
-                                    .when(is_gpu, |x| x.text_color(t.text_muted))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                guarded_btn(
+                                    t,
+                                    "nmt-dev-cpu",
+                                    !is_gpu,
+                                    ActionGuard::check(
+                                        onnx_cpu_ready,
+                                        "Run local NMT on CPU",
+                                        "Install ONNX Runtime (CPU) first",
+                                    ),
+                                    cx.listener(|this, _, _, cx| {
                                         let mut s = this.state.lock();
                                         s.config.nmt_offline.compute_device = ComputeDevice::Cpu;
                                         s.save_all();
                                         cx.notify();
-                                    }))
-                                    .child("CPU"),
+                                    }),
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .child("CPU"),
                             )
                             .child(
-                                div()
-                                    .id("nmt-dev-gpu")
-                                    .flex_1()
-                                    .h(px(28.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .when(is_gpu, |x| {
-                                        x.bg(t.bg_control)
-                                            .text_color(t.text_primary)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                    })
-                                    .when(!is_gpu, |x| x.text_color(t.text_muted))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                guarded_btn(
+                                    t,
+                                    "nmt-dev-gpu",
+                                    is_gpu,
+                                    ActionGuard::check(
+                                        onnx_gpu_ready,
+                                        "Run local NMT on GPU",
+                                        "Install ONNX Runtime (GPU) first",
+                                    ),
+                                    cx.listener(|this, _, _, cx| {
                                         let mut s = this.state.lock();
-                                        s.config.nmt_offline.compute_device = ComputeDevice::Auto;
+                                        s.config.nmt_offline.compute_device = ComputeDevice::Gpu;
                                         s.save_all();
                                         cx.notify();
-                                    }))
-                                    .child("GPU (ONNX DirectML / CUDA)"),
+                                    }),
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .child("GPU (ONNX)"),
                             ),
                     ),
             )
@@ -4711,113 +5007,125 @@ fn render_transcription(
             t,
             "list",
             "Max utterances shown in main window",
-            "Limit how many recent transcript rows remain displayed in the main Transcribe view (History still keeps everything).",
-            combo_trigger(
-                t,
-                if cfg.main_max_visible_segments == 0 {
-                    "Unlimited".into()
-                } else {
-                    format!("{} rows", cfg.main_max_visible_segments)
-                },
-                false,
-            )
-            .id("gen-main-max-rows-cb")
-            .w(px(124.0))
-            .h(px(28.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                    cx.stop_propagation();
-                    let cur = this.state.lock().config.main_max_visible_segments;
-                    let opts = [10usize, 20, 30, 50, 100, 200, 0]
-                        .into_iter()
-                        .map(|n| {
-                            DropdownOption::simple(
-                                n.to_string(),
-                                if n == 0 {
-                                    "Unlimited".into()
-                                } else {
-                                    format!("{n} rows")
-                                },
-                                cur == n,
-                            )
-                        })
-                        .collect();
-                    let st = this.state.clone();
-                    let st_cb = st.clone();
-                    DropdownPopupWindow::open(
-                        st,
-                        DropdownRequest {
-                            screen_origin: popup_anchor_below_click(win, ev.position, 140.0),
-                            width: 140.0,
-                            max_height: 240.0,
-                            searchable: false,
-                            options: opts,
-                            on_select: Arc::new(move |val| {
-                                if let Ok(n) = val.parse::<usize>() {
-                                    let mut s = st_cb.lock();
-                                    s.config.main_max_visible_segments = n;
-                                    s.save_all();
-                                }
+            "Limit how many recent transcript rows remain displayed in the main Transcribe view (0 = Unlimited; History still keeps everything).",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().w(px(74.0)).child(app.main_max_rows_input.clone()))
+                .child(div().text_xs().text_color(t.text_muted).child("rows"))
+                .child(
+                    combo_trigger(t, "Presets", false)
+                        .id("gen-main-max-rows-cb")
+                        .w(px(86.0))
+                        .h(px(28.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let cur = this.state.lock().config.main_max_visible_segments;
+                                let opts = [10usize, 20, 30, 50, 100, 200, 0]
+                                    .into_iter()
+                                    .map(|n| {
+                                        DropdownOption::simple(
+                                            n.to_string(),
+                                            if n == 0 {
+                                                "Unlimited".into()
+                                            } else {
+                                                format!("{n} rows")
+                                            },
+                                            cur == n,
+                                        )
+                                    })
+                                    .collect();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                let inp = this.main_max_rows_input.clone();
+                                let cx_handle = cx.to_async();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 130.0),
+                                        width: 130.0,
+                                        max_height: 240.0,
+                                        searchable: false,
+                                        options: opts,
+                                        on_select: Arc::new(move |val| {
+                                            if let Ok(n) = val.parse::<usize>() {
+                                                let mut s = st_cb.lock();
+                                                s.config.main_max_visible_segments = n;
+                                                s.save_all();
+                                                drop(s);
+                                                let _ = inp.update(&mut cx_handle.clone(), |i, cx| {
+                                                    i.set_value(n.to_string(), cx);
+                                                });
+                                            }
+                                        }),
+                                    },
+                                    cx,
+                                );
                             }),
-                        },
-                        cx,
-                    );
-                }),
-            ),
+                        ),
+                ),
         ).locate(app,t,"max-utterances-shown-in-main-window"))
         .child(setting_card(
             t,
-            "text",
+            "word-align",
             "Max words per line in main window",
-            "Wrap transcript and translation rows after this many words. Set to Unlimited to keep the original line wrapping.",
-            combo_trigger(
-                t,
-                if cfg.main_max_words_per_line == 0 {
-                    "Unlimited".into()
-                } else {
-                    format!("{} words", cfg.main_max_words_per_line)
-                },
-                false,
-            )
-            .id("gen-main-max-words-cb")
-            .w(px(124.0))
-            .h(px(28.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                    cx.stop_propagation();
-                    let cur = this.state.lock().config.main_max_words_per_line;
-                    let opts = [5usize, 8, 10, 12, 15, 20, 30, 0]
-                        .into_iter()
-                        .map(|n| DropdownOption::simple(
-                            n.to_string(),
-                            if n == 0 { "Unlimited".into() } else { format!("{n} words") },
-                            cur == n,
-                        ))
-                        .collect();
-                    let st = this.state.clone();
-                    let st_cb = st.clone();
-                    DropdownPopupWindow::open(
-                        st,
-                        DropdownRequest {
-                            screen_origin: popup_anchor_below_click(win, ev.position, 140.0),
-                            width: 140.0,
-                            max_height: 260.0,
-                            searchable: false,
-                            options: opts,
-                            on_select: Arc::new(move |val| {
-                                if let Ok(n) = val.parse::<usize>() {
-                                    let mut s = st_cb.lock();
-                                    s.config.main_max_words_per_line = n;
-                                    s.save_all();
-                                }
+            "Wrap transcript and translation rows after this many words (0 = Unlimited to keep the original wrapping).",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().w(px(74.0)).child(app.main_max_words_input.clone()))
+                .child(div().text_xs().text_color(t.text_muted).child("words"))
+                .child(
+                    combo_trigger(t, "Presets", false)
+                        .id("gen-main-max-words-cb")
+                        .w(px(86.0))
+                        .h(px(28.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let cur = this.state.lock().config.main_max_words_per_line;
+                                let opts = [5usize, 8, 10, 12, 15, 20, 30, 0]
+                                    .into_iter()
+                                    .map(|n| DropdownOption::simple(
+                                        n.to_string(),
+                                        if n == 0 { "Unlimited".into() } else { format!("{n} words") },
+                                        cur == n,
+                                    ))
+                                    .collect();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                let inp = this.main_max_words_input.clone();
+                                let cx_handle = cx.to_async();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(win, ev.position, 130.0),
+                                        width: 130.0,
+                                        max_height: 260.0,
+                                        searchable: false,
+                                        options: opts,
+                                        on_select: Arc::new(move |val| {
+                                            if let Ok(n) = val.parse::<usize>() {
+                                                let mut s = st_cb.lock();
+                                                s.config.main_max_words_per_line = n;
+                                                s.save_all();
+                                                drop(s);
+                                                let _ = inp.update(&mut cx_handle.clone(), |i, cx| {
+                                                    i.set_value(n.to_string(), cx);
+                                                });
+                                            }
+                                        }),
+                                    },
+                                    cx,
+                                );
                             }),
-                        },
-                        cx,
-                    );
-                }),
-            ),
+                        ),
+                ),
         ).locate(app,t,"max-words-per-line-in-main-window"))
         .child(setting_card(
             t,
@@ -7978,7 +8286,9 @@ pub(crate) fn refresh_listing(app: &SpeechTranslateApp, tab: AsrBackendTab, forc
                     let saved = if let Ok(bytes) = serde_json::to_vec(&data) {
                         tokio::fs::create_dir_all(&dir).await.is_ok()
                             && tokio::fs::write(&tmp, bytes).await.is_ok()
-                            && tokio::fs::rename(&tmp, &path).await.is_ok()
+                            && crate::model_languages::replace_cache_file(tmp, path)
+                                .await
+                                .is_ok()
                     } else {
                         false
                     };
@@ -8026,6 +8336,7 @@ pub(super) fn switch_asr_tab(
         let mut s = app.state.lock();
         s.settings_asr_tab = tab;
         s.models_table_page = 0;
+        s.model_lang_filter = "all".into();
         s.open_dropdown = None;
         if let Some(first) = s
             .profiles

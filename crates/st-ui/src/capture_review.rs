@@ -43,11 +43,11 @@ fn planned_runtime(
                 return "Choose a speech model in Settings".into();
             };
             let device = if matches!(engine, st_core::RustEngine::Qwen)
-                || matches!(p.params.device, st_core::ComputeDevice::Cpu)
-            {
+                || matches!(
+                    p.params.device,
+                    st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto
+                ) {
                 "CPU"
-            } else if p.params.device == st_core::ComputeDevice::Auto {
-                "Automatic"
             } else {
                 "GPU requested"
             };
@@ -88,7 +88,12 @@ fn planned_runtime(
 
 fn details(s: &AppState, t: FluentTheme, mode: Mode, plan: &str) -> Div {
     let cfg = &s.config;
-    let p = s.profiles.active_asr();
+    let Some(p) = s.profiles.active_asr() else {
+        return div()
+            .text_xs()
+            .text_color(t.text_muted)
+            .child("No ASR profile configured. Add one in Settings → STT / ASR.");
+    };
     let vad = s.live_vad_config();
     let device = |kind, preferred: &Option<String>, fallback: &str| {
         preferred
@@ -340,33 +345,42 @@ impl CaptureReviewWindow {
                             }
                         })
                         .detach();
-                        let (profile, rust, dir, resolution) = {
+                        let plan_inputs = {
                             let s = st.lock();
-                            (
-                                s.profiles.active_asr().clone(),
-                                s.registry
-                                    .get(&s.profiles.active_asr().model_id)
-                                    .and_then(|m| match m.spec.runtime {
-                                        st_core::ModelRuntime::RustAsr(engine) => Some(engine),
-                                        _ => None,
+                            s.profiles.active_asr().map(|p| {
+                                (
+                                    p.clone(),
+                                    s.registry.get(&p.model_id).and_then(|m| {
+                                        match m.spec.runtime {
+                                            st_core::ModelRuntime::RustAsr(engine) => Some(engine),
+                                            _ => None,
+                                        }
                                     }),
-                                s.paths.runtimes_dir.clone(),
-                                s.config.runtime_resolution_mode,
-                            )
+                                    s.paths.runtimes_dir.clone(),
+                                    s.config.runtime_resolution_mode,
+                                )
+                            })
                         };
-                        cx.spawn(async move |weak, cx| {
-                            let plan =
-                                cx.background_executor()
+                        let initial_plan = if plan_inputs.is_some() {
+                            "Checking installed runtimes…".into()
+                        } else {
+                            "No ASR profile configured yet".into()
+                        };
+                        if let Some((profile, rust, dir, resolution)) = plan_inputs {
+                            cx.spawn(async move |weak, cx| {
+                                let plan = cx
+                                    .background_executor()
                                     .spawn(async move {
                                         planned_runtime(&profile, rust, &dir, resolution)
                                     })
                                     .await;
-                            let _ = weak.update(cx, |this, cx| {
-                                this.plan = plan;
-                                cx.notify();
-                            });
-                        })
-                        .detach();
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.plan = plan;
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }
                         let capture_focus = cx.focus_handle();
                         win.focus(&capture_focus, cx);
                         Self {
@@ -374,7 +388,7 @@ impl CaptureReviewWindow {
                             mode,
                             capture_focus,
                             capture_scroll: ScrollHandle::new(),
-                            plan: "Checking installed runtimes…".into(),
+                            plan: initial_plan,
                             skip_capture_review: false,
                         }
                     })

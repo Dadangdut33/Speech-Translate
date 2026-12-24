@@ -73,6 +73,7 @@ pub enum SettingsSection {
     IpcBridge,
     Performance,
     Storage,
+    BackupImport,
     HardwareDebug,
 }
 
@@ -143,6 +144,46 @@ impl RuntimeAsrOverrides {
         self.enable_vad = None;
         self.enable_forced_alignment = None;
         self.enable_diarization = None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelListScope {
+    #[default]
+    Recommended,
+    All,
+    Installed,
+    Custom,
+}
+
+impl ModelListScope {
+    pub const ALL: [Self; 4] = [Self::Recommended, Self::All, Self::Installed, Self::Custom];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Recommended => "recommended",
+            Self::All => "all",
+            Self::Installed => "installed",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recommended => "Recommended",
+            Self::All => "All models",
+            Self::Installed => "Installed",
+            Self::Custom => "Custom",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "all" => Self::All,
+            "installed" => Self::Installed,
+            "custom" => Self::Custom,
+            _ => Self::Recommended,
+        }
     }
 }
 
@@ -549,6 +590,7 @@ pub struct AppState {
     pub runtime_logs: VecDeque<String>,
     pub runtime_console_open: bool,
     pub runtime_log_autoscroll: bool,
+    pub backup_ui: crate::pages::backup_ui::BackupUiState,
     pub worker_manager: WorkerManager,
     pub perf_snapshot: PerformanceSnapshot,
     pub telemetry: HardwareTelemetry,
@@ -648,6 +690,8 @@ pub struct AppState {
     pub key_override_page: usize,
     pub model_lang_page: usize,
     pub models_table_page: usize,
+    pub model_list_scope: ModelListScope,
+    pub model_lang_filter: String,
     pub web_tl_page: usize,
     pub history_page: usize,
     pub audio_dev_page: usize,
@@ -848,6 +892,7 @@ impl AppState {
             runtime_logs: VecDeque::with_capacity(120),
             runtime_console_open: false,
             runtime_log_autoscroll: true,
+            backup_ui: Default::default(),
             worker_manager,
             perf_snapshot,
             telemetry,
@@ -945,6 +990,8 @@ impl AppState {
             key_override_page: 0,
             model_lang_page: 0,
             models_table_page: 0,
+            model_list_scope: ModelListScope::Recommended,
+            model_lang_filter: "all".into(),
             web_tl_page: 0,
             history_page: 0,
             audio_dev_page: 0,
@@ -1001,8 +1048,9 @@ impl AppState {
 
     /// Returns the real source languages supported by the currently active ASR engine/model.
     pub fn source_languages_for_active_asr(&self) -> Vec<st_core::LanguageEntry> {
-        let asr = self.profiles.active_asr();
-        if let Some(spec) = self.registry.spec(&asr.model_id) {
+        if let Some(asr) = self.profiles.active_asr()
+            && let Some(spec) = self.registry.spec(&asr.model_id)
+        {
             st_core::languages_for_asr_model(spec, &self.lang_cache)
         } else {
             vec![st_core::LanguageEntry {
@@ -1013,11 +1061,10 @@ impl AppState {
     }
 
     pub(crate) fn ensure_source_language(&mut self) {
-        if self
-            .registry
-            .spec(&self.profiles.active_asr().model_id)
-            .is_none()
-        {
+        let Some(model_id) = self.profiles.active_asr().map(|a| a.model_id.as_str()) else {
+            return;
+        };
+        if self.registry.spec(model_id).is_none() {
             return;
         }
         let valid = self.source_languages_for_active_asr();
@@ -1404,8 +1451,13 @@ impl AppState {
     }
 
     pub fn live_vad_config(&self) -> st_core::VadConfig {
-        let asr = self.profiles.active_asr();
-        let mut vad_cfg = asr.preprocessing.to_live_vad_config(self.effective_vad());
+        let prep = self
+            .profiles
+            .active_asr()
+            .map(|a| &a.preprocessing)
+            .cloned()
+            .unwrap_or_default();
+        let mut vad_cfg = prep.to_live_vad_config(self.effective_vad());
         vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.clamp(2, 6);
         vad_cfg.min_silence_ms = vad_cfg.min_silence_ms.clamp(180, 1500);
         vad_cfg
@@ -1414,7 +1466,9 @@ impl AppState {
     /// Pushes updated per-profile preprocessing/VAD parameters straight into any live
     /// capture or monitor stream so threshold & noise removal changes apply instantly.
     pub fn sync_live_audio_preprocessing(&self) {
-        let asr = self.profiles.active_asr();
+        let Some(asr) = self.profiles.active_asr() else {
+            return;
+        };
         let vad_cfg = self.live_vad_config();
         if let Some(h) = &self.capture_handle {
             h.update_preprocessing(asr.preprocessing.clone(), vad_cfg.clone());
@@ -1518,7 +1572,11 @@ impl AppState {
             } else {
                 String::new()
             },
-            asr_engine: self.profiles.active_asr().dropdown_label(),
+            asr_engine: self
+                .profiles
+                .active_asr()
+                .map(|a| a.dropdown_label())
+                .unwrap_or_else(|| "None".into()),
             translator: if self.config.enable_translate {
                 self.active_translator_display()
             } else {
@@ -2275,21 +2333,29 @@ impl AppState {
     pub fn effective_vad(&self) -> bool {
         self.runtime_asr_overrides
             .enable_vad
-            .unwrap_or_else(|| self.profiles.active_asr().enable_vad)
+            .unwrap_or_else(|| self.profiles.active_asr().is_none_or(|a| a.enable_vad))
     }
 
     /// Effective Word Alignment setting (runtime override wins over saved profile default).
     pub fn effective_word_alignment(&self) -> bool {
         self.runtime_asr_overrides
             .enable_forced_alignment
-            .unwrap_or_else(|| self.profiles.active_asr().enable_forced_alignment)
+            .unwrap_or_else(|| {
+                self.profiles
+                    .active_asr()
+                    .is_some_and(|a| a.enable_forced_alignment)
+            })
     }
 
     /// Effective Speaker Diarization setting (runtime override wins over saved profile default).
     pub fn effective_diarization(&self) -> bool {
         self.runtime_asr_overrides
             .enable_diarization
-            .unwrap_or_else(|| self.profiles.active_asr().enable_diarization)
+            .unwrap_or_else(|| {
+                self.profiles
+                    .active_asr()
+                    .is_some_and(|a| a.enable_diarization)
+            })
     }
 
     pub(crate) fn partial(
@@ -2395,7 +2461,11 @@ impl AppState {
     }
 
     pub fn asr_readiness_reason(&self) -> Option<String> {
-        let active = self.profiles.active_asr();
+        let Some(active) = self.profiles.active_asr() else {
+            return Some(
+                "No ASR profile configured yet. Add a profile and download a model in Settings → STT / ASR.".into(),
+            );
+        };
         if active.backend == AsrBackendTab::OnnxLocal {
             if !self
                 .registry
@@ -2432,7 +2502,7 @@ impl AppState {
                 "No ASR engine ready yet. Download a local model or test a Cloud API endpoint in Settings -> STT / ASR.".into(),
             );
         }
-        let asr = self.profiles.active_asr();
+        let asr = active;
         if asr.backend == AsrBackendTab::CloudOpenAi {
             if !asr.verified {
                 return Some(format!(
@@ -2509,7 +2579,10 @@ impl AppState {
         if let Some(asr_reason) = self.asr_readiness_reason() {
             return Some(asr_reason);
         }
-        if self.profiles.active_asr().backend.engine().is_some()
+        if self
+            .profiles
+            .active_asr()
+            .is_some_and(|a| a.backend.engine().is_some())
             && self.config.enable_translate
             && self
                 .resolve_translator_by_id(&self.profiles.active_translator_profile_id)

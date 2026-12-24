@@ -318,9 +318,8 @@ impl AsrEngineProfile {
     pub fn dropdown_label(&self) -> String {
         let dev = match self.params.device {
             ComputeDevice::Cpu => "CPU",
-            ComputeDevice::Auto if self.backend == AsrBackendTab::OnnxLocal => "CPU",
             ComputeDevice::Auto if self.backend == AsrBackendTab::WhisperCpp => "GPU",
-            ComputeDevice::Auto if self.backend != AsrBackendTab::CloudOpenAi => "Auto",
+            ComputeDevice::Auto if self.backend != AsrBackendTab::CloudOpenAi => "CPU",
             ComputeDevice::Gpu
             | ComputeDevice::Auto
             | ComputeDevice::Vulkan
@@ -469,119 +468,7 @@ fn default_true() -> bool {
 
 impl Default for ProfileStore {
     fn default() -> Self {
-        let asr_profiles = vec![
-            AsrEngineProfile {
-                id: "whisper-small-gpu".into(),
-                name: "Whisper Small (Q5_1)".into(),
-                backend: AsrBackendTab::WhisperCpp,
-                model_id: "whisper-small-q5_1".into(),
-                base_url: String::new(),
-                api_key: String::new(),
-                remote_model: String::new(),
-                params: ModelInferenceParams {
-                    device: ComputeDevice::Gpu,
-                    ..Default::default()
-                },
-                enable_vad: true,
-                enable_forced_alignment: false,
-                enable_diarization: false,
-                preprocessing: VoicePreprocessingConfig::default(),
-                hallucination_pack_ids: default_hallucination_pack_ids(),
-                verified: false,
-            },
-            AsrEngineProfile {
-                id: "whisper-turbo-gpu".into(),
-                name: "Whisper Large-v3-Turbo (Q5_0)".into(),
-                backend: AsrBackendTab::WhisperCpp,
-                model_id: "whisper-large-v3-turbo-q5_0".into(),
-                base_url: String::new(),
-                api_key: String::new(),
-                remote_model: String::new(),
-                params: ModelInferenceParams {
-                    device: ComputeDevice::Gpu,
-                    ..Default::default()
-                },
-                enable_vad: true,
-                enable_forced_alignment: true,
-                enable_diarization: false,
-                preprocessing: VoicePreprocessingConfig::default(),
-                hallucination_pack_ids: default_hallucination_pack_ids(),
-                verified: false,
-            },
-            AsrEngineProfile {
-                id: "whisper-distil-en".into(),
-                name: "Distil-Whisper Large-v3 (Q5_0)".into(),
-                backend: AsrBackendTab::WhisperCpp,
-                model_id: "whisper-distil-large-v3-q5_0".into(),
-                base_url: String::new(),
-                api_key: String::new(),
-                remote_model: String::new(),
-                params: ModelInferenceParams {
-                    device: ComputeDevice::Gpu,
-                    ..Default::default()
-                },
-                enable_vad: true,
-                enable_forced_alignment: false,
-                enable_diarization: false,
-                preprocessing: VoicePreprocessingConfig::default(),
-                hallucination_pack_ids: default_hallucination_pack_ids(),
-                verified: false,
-            },
-            AsrEngineProfile {
-                id: "onnx-parakeet-v2".into(),
-                name: "NVIDIA Parakeet TDT 0.6B".into(),
-                backend: AsrBackendTab::OnnxLocal,
-                model_id: "onnx-parakeet-tdt-0.6b-v2-int8".into(),
-                base_url: String::new(),
-                api_key: String::new(),
-                remote_model: String::new(),
-                params: ModelInferenceParams {
-                    device: ComputeDevice::Cpu,
-                    ..Default::default()
-                },
-                enable_vad: true,
-                enable_forced_alignment: false,
-                enable_diarization: false,
-                preprocessing: VoicePreprocessingConfig::default(),
-                hallucination_pack_ids: vec!["base-filter".into()],
-                verified: false,
-            },
-            AsrEngineProfile {
-                id: "onnx-sensevoice".into(),
-                name: "SenseVoice Small (CJK+EN)".into(),
-                backend: AsrBackendTab::OnnxLocal,
-                model_id: "onnx-sensevoice-small-int8".into(),
-                base_url: String::new(),
-                api_key: String::new(),
-                remote_model: String::new(),
-                params: ModelInferenceParams {
-                    device: ComputeDevice::Cpu,
-                    ..Default::default()
-                },
-                enable_vad: true,
-                enable_forced_alignment: false,
-                enable_diarization: false,
-                preprocessing: VoicePreprocessingConfig::default(),
-                hallucination_pack_ids: vec!["base-filter".into()],
-                verified: false,
-            },
-            AsrEngineProfile {
-                id: "cloud-openai-compat".into(),
-                name: "OpenAI-Compatible Server (Local / Custom)".into(),
-                backend: AsrBackendTab::CloudOpenAi,
-                model_id: "cloud-custom-openai-whisper".into(),
-                base_url: "http://127.0.0.1:8000/v1".into(),
-                api_key: String::new(),
-                remote_model: "whisper-1".into(),
-                params: ModelInferenceParams::default(),
-                enable_vad: true,
-                enable_forced_alignment: false,
-                enable_diarization: false,
-                preprocessing: VoicePreprocessingConfig::default(),
-                hallucination_pack_ids: default_hallucination_pack_ids(),
-                verified: false,
-            },
-        ];
+        let asr_profiles = Vec::new();
 
         let default_sys = "You are a precise subtitle translation engine.\nTranslate from {{source_language}} to {{target_language}}.\nReturn only the translated text.";
         let translator_profiles = vec![
@@ -780,18 +667,8 @@ impl Default for ProfileStore {
             },
         ];
 
-        let mut asr_profiles = asr_profiles;
-        for tab in AsrBackendTab::SPEECH_ENGINES {
-            let mut profile = asr_profiles[0].clone();
-            profile.id = format!("local-{}", tab.short_tag().to_ascii_lowercase());
-            profile.name = tab.label().into();
-            profile.model_id = tab.default_model().into();
-            profile.params.device = ComputeDevice::Cpu;
-            profile.backend = tab;
-            asr_profiles.push(profile);
-        }
         Self {
-            active_asr_profile_id: asr_profiles[0].id.clone(),
+            active_asr_profile_id: String::new(),
             active_translator_profile_id: translator_profiles[0].id.clone(),
             active_tts_profile_id: tts_profiles[0].id.clone(),
             asr_profiles,
@@ -808,10 +685,14 @@ impl ProfileStore {
         if path.exists() {
             if let Ok(raw) = std::fs::read_to_string(path) {
                 if let Ok(mut store) = serde_json::from_str::<ProfileStore>(&raw) {
-                    if store.asr_profiles.is_empty() || store.translator_profiles.is_empty() {
-                        store = Self::default();
+                    if store.translator_profiles.is_empty() {
+                        let def = Self::default();
+                        store.translator_profiles = def.translator_profiles;
+                        store.active_translator_profile_id = def.active_translator_profile_id;
                     }
-                    if !store
+                    if store.asr_profiles.is_empty() {
+                        store.active_asr_profile_id.clear();
+                    } else if !store
                         .asr_profiles
                         .iter()
                         .any(|p| p.id == store.active_asr_profile_id)
@@ -837,20 +718,12 @@ impl ProfileStore {
                         {
                             p.params.device = ComputeDevice::Gpu;
                         }
-                        if matches!(p.backend, AsrBackendTab::Qwen | AsrBackendTab::Kyutai)
-                            && matches!(p.params.device, ComputeDevice::Auto)
+                        if matches!(
+                            p.backend,
+                            AsrBackendTab::Qwen | AsrBackendTab::Kyutai | AsrBackendTab::Trit
+                        ) && matches!(p.params.device, ComputeDevice::Auto)
                         {
                             p.params.device = ComputeDevice::Cpu;
-                        }
-                    }
-                    for profile in Self::default().asr_profiles {
-                        if profile.backend.engine().is_some()
-                            && !store
-                                .asr_profiles
-                                .iter()
-                                .any(|p| p.backend == profile.backend || p.id == profile.id)
-                        {
-                            store.asr_profiles.push(profile);
                         }
                     }
                     return store;
@@ -871,20 +744,23 @@ impl ProfileStore {
         Ok(())
     }
 
-    pub fn active_asr(&self) -> &AsrEngineProfile {
+    pub fn active_asr(&self) -> Option<&AsrEngineProfile> {
         self.asr_profiles
             .iter()
             .find(|p| p.id == self.active_asr_profile_id)
-            .unwrap_or(&self.asr_profiles[0])
+            .or_else(|| self.asr_profiles.first())
     }
 
-    pub fn active_asr_mut(&mut self) -> &mut AsrEngineProfile {
+    pub fn active_asr_mut(&mut self) -> Option<&mut AsrEngineProfile> {
+        if self.asr_profiles.is_empty() {
+            return None;
+        }
         let idx = self
             .asr_profiles
             .iter()
             .position(|p| p.id == self.active_asr_profile_id)
             .unwrap_or(0);
-        &mut self.asr_profiles[idx]
+        self.asr_profiles.get_mut(idx)
     }
 
     pub fn set_active_asr(&mut self, id: &str) -> Result<&AsrEngineProfile, ProfileError> {
@@ -892,7 +768,8 @@ impl ProfileStore {
             return Err(ProfileError::NotFound(id.to_string()));
         }
         self.active_asr_profile_id = id.to_string();
-        Ok(self.active_asr())
+        self.active_asr()
+            .ok_or_else(|| ProfileError::NotFound(id.to_string()))
     }
 
     pub fn active_translator(&self) -> &TranslatorProfile {
@@ -949,9 +826,6 @@ impl ProfileStore {
     }
 
     pub fn delete_asr_profile(&mut self, id: &str) -> Result<(), ProfileError> {
-        if self.asr_profiles.len() <= 1 {
-            return Err(ProfileError::CannotDeleteLast);
-        }
         let pos = self
             .asr_profiles
             .iter()
@@ -959,7 +833,11 @@ impl ProfileStore {
             .ok_or_else(|| ProfileError::NotFound(id.to_string()))?;
         self.asr_profiles.remove(pos);
         if self.active_asr_profile_id == id {
-            self.active_asr_profile_id = self.asr_profiles[0].id.clone();
+            self.active_asr_profile_id = self
+                .asr_profiles
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
         }
         Ok(())
     }
@@ -1007,17 +885,56 @@ impl ProfileStore {
 mod tests {
     use super::*;
 
+    fn sample_profile(id: &str, backend: AsrBackendTab, device: ComputeDevice) -> AsrEngineProfile {
+        AsrEngineProfile {
+            id: id.into(),
+            name: id.into(),
+            backend,
+            model_id: backend.default_model().into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            remote_model: String::new(),
+            params: ModelInferenceParams {
+                device,
+                ..Default::default()
+            },
+            enable_vad: true,
+            enable_forced_alignment: false,
+            enable_diarization: false,
+            preprocessing: VoicePreprocessingConfig::default(),
+            hallucination_pack_ids: default_hallucination_pack_ids(),
+            verified: false,
+        }
+    }
+
+    #[test]
+    fn default_store_has_no_asr_profiles() {
+        let store = ProfileStore::default();
+        assert!(store.asr_profiles.is_empty());
+        assert!(store.active_asr_profile_id.is_empty());
+        assert!(store.active_asr().is_none());
+    }
+
     #[test]
     fn legacy_whisper_auto_prefers_gpu_and_explicit_cpu_survives_reload() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let path = root.join("profiles.json");
         let mut store = ProfileStore::default();
-        let mut whisper = store
-            .asr_profiles
-            .iter_mut()
-            .filter(|p| p.backend == AsrBackendTab::WhisperCpp);
-        whisper.next().unwrap().params.device = ComputeDevice::Auto;
-        whisper.next().unwrap().params.device = ComputeDevice::Cpu;
+        store.add_asr_profile(sample_profile(
+            "whisper-auto",
+            AsrBackendTab::WhisperCpp,
+            ComputeDevice::Auto,
+        ));
+        store.add_asr_profile(sample_profile(
+            "whisper-cpu",
+            AsrBackendTab::WhisperCpp,
+            ComputeDevice::Cpu,
+        ));
+        store.add_asr_profile(sample_profile(
+            "trit-auto",
+            AsrBackendTab::Trit,
+            ComputeDevice::Auto,
+        ));
         std::fs::create_dir_all(&root).unwrap();
         store.save(&path).unwrap();
         let loaded = ProfileStore::load_or_create(&path);
@@ -1032,16 +949,31 @@ mod tests {
             whisper.next().unwrap().params.device,
             ComputeDevice::Cpu
         ));
+        let trit = loaded
+            .asr_profiles
+            .iter()
+            .find(|p| p.backend == AsrBackendTab::Trit)
+            .unwrap();
+        assert!(matches!(trit.params.device, ComputeDevice::Cpu));
+        assert!(trit.dropdown_label().contains("· CPU]"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn per_engine_profiles_populate_dropdowns() {
         let mut store = ProfileStore::default();
+        store.add_asr_profile(sample_profile(
+            "whisper-small-gpu",
+            AsrBackendTab::WhisperCpp,
+            ComputeDevice::Gpu,
+        ));
         let dup = store.duplicate_asr_profile("whisper-small-gpu").unwrap();
         assert!(dup.dropdown_label().contains("[whisper.cpp"));
         store.set_active_asr(&dup.id).unwrap();
-        assert_eq!(store.active_asr().id, dup.id);
+        assert_eq!(store.active_asr().unwrap().id, dup.id);
+        store.delete_asr_profile(&dup.id).unwrap();
+        store.delete_asr_profile("whisper-small-gpu").unwrap();
+        assert!(store.asr_profiles.is_empty());
 
         let tdup = store
             .duplicate_translator_profile("openrouter-free")

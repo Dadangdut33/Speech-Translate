@@ -313,6 +313,11 @@ pub fn modal(
                         .child("View model")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.recommendations_open = false;
+                            {
+                                let mut s = this.state.lock();
+                                s.model_list_scope = crate::state::ModelListScope::All;
+                                s.model_lang_filter = "all".into();
+                            }
                             super::settings::switch_asr_tab(this, p.tab, cx);
                             this.model_search_input
                                 .update(cx, |input, cx| input.set_value(exact_name.clone(), cx));

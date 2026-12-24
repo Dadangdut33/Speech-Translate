@@ -39,8 +39,7 @@ fn trit_device(device: &ComputeDevice) -> (&'static str, Device) {
     // The text CLI reports no per-operation backend. A GPU request may still
     // use CPU kernels, particularly on short clips.
     match device {
-        ComputeDevice::Cpu => ("cpu", Device::Cpu),
-        ComputeDevice::Auto => ("auto", Device::Auto),
+        ComputeDevice::Cpu | ComputeDevice::Auto => ("cpu", Device::Cpu),
         _ => ("gpu", Device::GpuRequested),
     }
 }
@@ -232,7 +231,7 @@ mod tests {
     #[test]
     fn trit_modes_and_segment_offsets() {
         for (device, mode, expected) in [
-            (ComputeDevice::Auto, "auto", Device::Auto),
+            (ComputeDevice::Auto, "cpu", Device::Cpu),
             (ComputeDevice::Gpu, "gpu", Device::GpuRequested),
             (ComputeDevice::Cpu, "cpu", Device::Cpu),
         ] {

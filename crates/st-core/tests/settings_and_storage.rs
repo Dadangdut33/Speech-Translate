@@ -234,6 +234,23 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
     assert!(!saved.confirm_transcription);
 
     let mut profiles = st_core::ProfileStore::default();
+    assert!(profiles.asr_profiles.is_empty());
+    profiles.add_asr_profile(st_core::AsrEngineProfile {
+        id: "test-whisper".into(),
+        name: "Test Whisper".into(),
+        backend: st_core::AsrBackendTab::WhisperCpp,
+        model_id: st_core::AsrBackendTab::WhisperCpp.default_model().into(),
+        base_url: String::new(),
+        api_key: String::new(),
+        remote_model: String::new(),
+        params: st_core::ModelInferenceParams::default(),
+        enable_vad: true,
+        enable_forced_alignment: false,
+        enable_diarization: false,
+        preprocessing: st_core::VoicePreprocessingConfig::default(),
+        hallucination_pack_ids: vec!["base-filter".into()],
+        verified: false,
+    });
     profiles.asr_profiles[0].hallucination_pack_ids.clear();
     let saved: st_core::ProfileStore =
         serde_json::from_value(serde_json::to_value(profiles).unwrap()).unwrap();
@@ -241,8 +258,31 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
 }
 
 #[test]
-fn speech_profiles_match_available_tabs() {
-    let store = st_core::ProfileStore::default();
+fn speech_profiles_default_empty_and_allow_adding_per_tab() {
+    let mut store = st_core::ProfileStore::default();
+    assert!(store.asr_profiles.is_empty());
+    assert!(store.active_asr().is_none());
+    for tab in st_core::AsrBackendTab::SPEECH_ENGINES {
+        store.add_asr_profile(st_core::AsrEngineProfile {
+            id: format!("local-{}", tab.short_tag().to_ascii_lowercase()),
+            name: tab.label().into(),
+            backend: tab,
+            model_id: tab.default_model().into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            remote_model: String::new(),
+            params: st_core::ModelInferenceParams {
+                device: st_core::ComputeDevice::Cpu,
+                ..Default::default()
+            },
+            enable_vad: true,
+            enable_forced_alignment: false,
+            enable_diarization: false,
+            preprocessing: st_core::VoicePreprocessingConfig::default(),
+            hallucination_pack_ids: vec!["base-filter".into()],
+            verified: false,
+        });
+    }
     for tab in st_core::AsrBackendTab::SPEECH_ENGINES {
         let profiles: Vec<_> = store
             .asr_profiles
@@ -255,16 +295,9 @@ fn speech_profiles_match_available_tabs() {
 }
 
 #[test]
-fn kyutai_profile_starts_on_cpu_and_respects_asr_unloading() {
-    let profiles = st_core::ProfileStore::default();
-    let tab = st_core::AsrBackendTab::Kyutai;
-    let profile = profiles
-        .asr_profiles
-        .iter()
-        .find(|p| p.backend == tab)
-        .unwrap();
-    assert_eq!(profile.model_id, tab.default_model());
-    assert_eq!(profile.params.device, st_core::ComputeDevice::Cpu);
+fn performance_defaults_to_30_minutes_and_respects_asr_unloading() {
+    let default_policy = st_core::PerformancePolicy::default();
+    assert_eq!(default_policy.idle_timeout_mins, 30);
 
     let mut policy = st_core::PerformancePolicy {
         idle_timeout_mins: 3,

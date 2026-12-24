@@ -113,6 +113,9 @@ pub struct SpeechTranslateApp {
     pub history_search_input: Entity<FluentTextInput>,
     pub speaker_rename_input: Entity<FluentTextInput>,
     pub tp_newline_repl_input: Entity<FluentTextInput>,
+    pub main_max_rows_input: Entity<FluentTextInput>,
+    pub main_max_words_input: Entity<FluentTextInput>,
+    pub perf_idle_timeout_input: Entity<FluentTextInput>,
     pub settings_scroll_handle: ScrollHandle,
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
@@ -146,10 +149,22 @@ impl SpeechTranslateApp {
         start_services: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (ipc_cfg, rt, sub_rx, ui_rx, init_asr, init_tl, init_prx, check_upd_on_start) = {
+        let (
+            ipc_cfg,
+            rt,
+            sub_rx,
+            ui_rx,
+            init_asr,
+            init_tl,
+            init_prx,
+            check_upd_on_start,
+            init_max_rows,
+            init_max_words,
+            init_idle_mins,
+        ) = {
             let mut s = state.lock();
             let c = s.config.clone();
-            let asr = s.profiles.active_asr().clone();
+            let asr = s.profiles.active_asr().cloned();
             let tl = s.profiles.active_translator().clone();
             let prx = c
                 .proxy
@@ -167,6 +182,9 @@ impl SpeechTranslateApp {
                 tl,
                 prx,
                 c.check_updates_on_start,
+                c.main_max_visible_segments,
+                c.main_max_words_per_line,
+                c.performance.idle_timeout_mins,
             )
         };
 
@@ -177,12 +195,102 @@ impl SpeechTranslateApp {
             |_: &mut Self, _, _: &crate::text_input::TextInputEvent, cx| cx.notify(),
         )
         .detach();
+        let main_max_rows_input = cx
+            .new(|cx| FluentTextInput::new(init_max_rows.to_string(), "0 = Unlimited", false, cx));
+        {
+            let st = state.clone();
+            cx.subscribe(
+                &main_max_rows_input,
+                move |_: &mut Self, inp, ev: &crate::text_input::TextInputEvent, cx| {
+                    if matches!(ev, crate::text_input::TextInputEvent::Changed(_)) {
+                        let raw = inp.read(cx).value();
+                        let trimmed = raw.trim();
+                        let parsed = if trimmed.is_empty() {
+                            Some(0usize)
+                        } else {
+                            trimmed.parse::<usize>().ok().map(|n| n.min(5000))
+                        };
+                        if let Some(val) = parsed {
+                            let mut s = st.lock();
+                            if s.config.main_max_visible_segments != val {
+                                s.config.main_max_visible_segments = val;
+                                s.mark_save_dirty();
+                            }
+                        }
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+        }
+        let main_max_words_input = cx
+            .new(|cx| FluentTextInput::new(init_max_words.to_string(), "0 = Unlimited", false, cx));
+        {
+            let st = state.clone();
+            cx.subscribe(
+                &main_max_words_input,
+                move |_: &mut Self, inp, ev: &crate::text_input::TextInputEvent, cx| {
+                    if matches!(ev, crate::text_input::TextInputEvent::Changed(_)) {
+                        let raw = inp.read(cx).value();
+                        let trimmed = raw.trim();
+                        let parsed = if trimmed.is_empty() {
+                            Some(0usize)
+                        } else {
+                            trimmed.parse::<usize>().ok().map(|n| n.min(500))
+                        };
+                        if let Some(val) = parsed {
+                            let mut s = st.lock();
+                            if s.config.main_max_words_per_line != val {
+                                s.config.main_max_words_per_line = val;
+                                s.mark_save_dirty();
+                            }
+                        }
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+        }
+        let perf_idle_timeout_input =
+            cx.new(|cx| FluentTextInput::new(init_idle_mins.to_string(), "30", false, cx));
+        {
+            let st = state.clone();
+            cx.subscribe(
+                &perf_idle_timeout_input,
+                move |_: &mut Self, inp, ev: &crate::text_input::TextInputEvent, cx| {
+                    if matches!(ev, crate::text_input::TextInputEvent::Changed(_)) {
+                        let raw = inp.read(cx).value();
+                        if let Ok(val) = raw.trim().parse::<u32>() {
+                            let clamped = val.min(1440);
+                            let mut s = st.lock();
+                            if s.config.performance.idle_timeout_mins != clamped {
+                                s.config.performance.idle_timeout_mins = clamped;
+                                s.mark_save_dirty();
+                            }
+                        }
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+        }
         let asr_prof_name_input = cx.new(|cx| {
-            FluentTextInput::new(init_asr.name.clone(), "Profile display name...", false, cx)
+            FluentTextInput::new(
+                init_asr
+                    .as_ref()
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default(),
+                "Profile display name...",
+                false,
+                cx,
+            )
         });
         let asr_prof_url_input = cx.new(|cx| {
             FluentTextInput::new(
-                init_asr.base_url.clone(),
+                init_asr
+                    .as_ref()
+                    .map(|a| a.base_url.clone())
+                    .unwrap_or_default(),
                 "https://api.groq.com/openai/v1 or self-hosted ASR URL",
                 false,
                 cx,
@@ -190,7 +298,10 @@ impl SpeechTranslateApp {
         });
         let asr_prof_key_input = cx.new(|cx| {
             FluentTextInput::new(
-                init_asr.api_key.clone(),
+                init_asr
+                    .as_ref()
+                    .map(|a| a.api_key.clone())
+                    .unwrap_or_default(),
                 "API key (leave blank to use global key)",
                 true,
                 cx,
@@ -198,7 +309,10 @@ impl SpeechTranslateApp {
         });
         let asr_prof_remote_model_input = cx.new(|cx| {
             FluentTextInput::new(
-                init_asr.remote_model.clone(),
+                init_asr
+                    .as_ref()
+                    .map(|a| a.remote_model.clone())
+                    .unwrap_or_default(),
                 "whisper-large-v3-turbo / gpt-4o-transcribe",
                 false,
                 cx,
@@ -760,6 +874,9 @@ impl SpeechTranslateApp {
             hotkeys,
             s2s_test_input,
             s2s_default_preview: "",
+            main_max_rows_input,
+            main_max_words_input,
+            perf_idle_timeout_input,
             asr_prof_name_input,
             asr_prof_url_input,
             asr_prof_key_input,
@@ -967,8 +1084,13 @@ impl SpeechTranslateApp {
     }
 
     pub fn refresh_dynamic_languages_cache(&self) {
-        let model = self.state.lock().profiles.active_asr().model_id.clone();
-        crate::model_languages::refresh(self, Some(model), true);
+        let model = self
+            .state
+            .lock()
+            .profiles
+            .active_asr()
+            .map(|a| a.model_id.clone());
+        crate::model_languages::refresh(self, model, true);
     }
 
     /// Queries HuggingFace or GitHub API to auto-fill Display Name, exact weight filename(s), Docs/Original URL, and Notes.
@@ -1794,14 +1916,18 @@ impl SpeechTranslateApp {
                 };
                 (m, d)
             };
-            let asr = s.profiles.active_asr();
-            let vad_cfg = asr.preprocessing.to_live_vad_config(s.effective_vad());
+            let prep = s
+                .profiles
+                .active_asr()
+                .map(|a| a.preprocessing.clone())
+                .unwrap_or_default();
+            let vad_cfg = prep.to_live_vad_config(s.effective_vad());
             (
                 mode,
                 dev,
                 s.config.audio.preferred_loopback_device.clone(),
                 vad_cfg,
-                asr.preprocessing.clone(),
+                prep,
             )
         };
 
@@ -1919,7 +2045,15 @@ impl SpeechTranslateApp {
                     s.config.audio.preferred_loopback_device.clone()
                 }
             };
-            let asr = s.profiles.active_asr();
+            let Some(asr) = s.profiles.active_asr() else {
+                drop(s);
+                self.state.lock().set_notice(
+                    InfoSeverity::Warning,
+                    "No ASR profile configured yet. Add one in Settings → STT / ASR.",
+                );
+                cx.notify();
+                return;
+            };
             let vad_cfg = s.live_vad_config();
             let pp_cfg = asr.preprocessing.clone();
             let model_path = s
@@ -2091,9 +2225,7 @@ impl SpeechTranslateApp {
                                     .lock()
                                     .profiles
                                     .active_asr()
-                                    .backend
-                                    .engine()
-                                    .is_some();
+                                    .is_some_and(|a| a.backend.engine().is_some());
                                 let prediction = process_live_partial(&state_worker, captured, &cancel);
                                 tokio::pin!(prediction);
                                 loop {
@@ -2248,7 +2380,10 @@ impl Render for SpeechTranslateApp {
                 s.tl_test_output.clone(),
                 s.telemetry_snapshot.status_pill_text(),
                 s.is_recording,
-                s.profiles.active_asr().dropdown_label(),
+                s.profiles
+                    .active_asr()
+                    .map(|a| a.dropdown_label())
+                    .unwrap_or_else(|| "No ASR profile".into()),
                 s.deepl_quota_status.clone(),
                 s.config.animations.clone(),
             )
@@ -2377,6 +2512,9 @@ impl Render for SpeechTranslateApp {
             &self.history_search_input,
             &self.speaker_rename_input,
             &self.tp_newline_repl_input,
+            &self.main_max_rows_input,
+            &self.main_max_words_input,
+            &self.perf_idle_timeout_input,
         ] {
             input.update(cx, |inp, _| inp.set_theme_mode(theme_mode));
         }
@@ -3184,7 +3322,9 @@ async fn process_live_partial(
         {
             return;
         }
-        let mut asr_prof = s.profiles.active_asr().clone();
+        let Some(mut asr_prof) = s.profiles.active_asr().cloned() else {
+            return;
+        };
         asr_prof.params.word_timestamps = false;
         let active_tl_id = s.profiles.active_translator_profile_id.clone();
         let (tl_kind_resolved, _) = s.resolve_translator_by_id(&active_tl_id);
@@ -3289,7 +3429,9 @@ async fn process_live_partial(
             || !s.is_recording
             || s.is_paused
             || !s.config.true_live_streaming
-            || s.profiles.active_asr().model_id != spec.id
+            || s.profiles
+                .active_asr()
+                .is_none_or(|a| a.model_id != spec.id)
         {
             return;
         }
@@ -3340,7 +3482,9 @@ async fn process_live_segment(
         s.live_queue_depth += 1;
         s.live_stage = Some("Transcribing speech...".into());
         s.notify_ui();
-        let mut asr_prof = s.profiles.active_asr().clone();
+        let Some(mut asr_prof) = s.profiles.active_asr().cloned() else {
+            return;
+        };
         // Apply session-only runtime overrides (never modifies saved profile!)
         asr_prof.enable_vad = s.effective_vad();
         asr_prof.enable_forced_alignment = s.effective_word_alignment();
@@ -3688,9 +3832,9 @@ fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) -> IpcRespo
             let tl_disp = s.active_translator_display();
             let data = serde_json::json!({
                 "is_recording": s.is_recording,
-                "active_asr_profile": asr.id,
-                "asr_label": asr.dropdown_label(),
-                "asr_model": asr.model_id,
+                "active_asr_profile": asr.map(|a| a.id.as_str()).unwrap_or(""),
+                "asr_label": asr.map(|a| a.dropdown_label()).unwrap_or_else(|| "No ASR profile".into()),
+                "asr_model": asr.map(|a| a.model_id.as_str()).unwrap_or(""),
                 "active_translator_profile": tl_id,
                 "translator_label": tl_disp,
                 "source_language": s.config.source_language,

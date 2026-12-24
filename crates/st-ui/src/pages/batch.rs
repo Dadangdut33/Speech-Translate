@@ -2945,9 +2945,29 @@ mod tests {
         // Resolve each job against its own profile, even when the Live selection differs.
         {
             let s = st.lock();
-            let mut other = s.profiles.active_asr().clone();
+            let base =
+                s.profiles
+                    .active_asr()
+                    .cloned()
+                    .unwrap_or_else(|| st_core::AsrEngineProfile {
+                        id: "model-base".into(),
+                        name: "Test Model".into(),
+                        backend: st_core::AsrBackendTab::WhisperCpp,
+                        model_id: st_core::AsrBackendTab::WhisperCpp.default_model().into(),
+                        base_url: String::new(),
+                        api_key: String::new(),
+                        remote_model: String::new(),
+                        params: st_core::ModelInferenceParams::default(),
+                        enable_vad: true,
+                        enable_forced_alignment: false,
+                        enable_diarization: false,
+                        preprocessing: st_core::VoicePreprocessingConfig::default(),
+                        hallucination_pack_ids: vec!["base-filter".into()],
+                        verified: false,
+                    });
+            let mut other = base.clone();
             other.id = "model-a".into();
-            let ready = [s.profiles.active_asr().clone(), other];
+            let ready = [base, other];
             let mut opts = s.batch_queue[0].options.clone();
             let (model, translator) = super::profiles(&s, &ready, &opts).unwrap();
             assert_eq!(model.id, "model-a");

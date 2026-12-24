@@ -99,6 +99,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         SettingsSection::IpcBridge,
         SettingsSection::Performance,
         SettingsSection::Storage,
+        SettingsSection::BackupImport,
         SettingsSection::HardwareDebug,
     ];
 
@@ -332,7 +333,30 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 vcx.simulate_keystrokes("escape");
                 assert!(state.lock().pending_confirm.is_none());
                 assert!(state.lock().runtime_installs.is_empty());
-                assert_eq!(state.lock().registry.templates(asr_tab).count(), 7);
+                assert_eq!(state.lock().registry.templates(asr_tab).count(), 8);
+                assert!(vcx.debug_bounds("asr-scope-filter").is_some());
+                assert!(vcx.debug_bounds("asr-lang-filter").is_some());
+                // Uninstalled Sherpa GPU providers cannot be selected until installed
+                let prev_dev = state
+                    .lock()
+                    .profiles
+                    .asr_profiles
+                    .iter()
+                    .find(|p| p.backend == AsrBackendTab::OnnxLocal)
+                    .map(|p| p.params.device.clone());
+                let cuda_btn = vcx.debug_bounds("asr-onnx-CUDA 12");
+                if let Some(cuda_btn) = cuda_btn {
+                    vcx.simulate_click(cuda_btn.center(), Default::default());
+                    vcx.refresh().unwrap();
+                    let cur_dev = state
+                        .lock()
+                        .profiles
+                        .asr_profiles
+                        .iter()
+                        .find(|p| p.backend == AsrBackendTab::OnnxLocal)
+                        .map(|p| p.params.device.clone());
+                    assert_eq!(cur_dev, prev_dev);
+                }
                 let id = st_models::RuntimePackId::OnnxGpu.as_str();
                 app_view.update(vcx, |app, cx| {
                     app.state.lock().runtime_installs.insert(
@@ -358,7 +382,9 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 let install = match engine {
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
                     st_core::RustEngine::Trit => {
-                        assert!(vcx.debug_bounds("asr-dev-auto").is_some());
+                        assert!(vcx.debug_bounds("asr-dev-cpu").is_some());
+                        assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
+                        assert!(vcx.debug_bounds("asr-dev-auto").is_none());
                         "runtime-install-trit"
                     }
                     st_core::RustEngine::Kyutai => {
@@ -770,15 +796,34 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
         assert_eq!(s.editor.duration_ms, 0);
     }
 
-    // Verify runtime ASR overrides do NOT alter saved profile preferences
+    // Verify default fresh install has no ASR profiles and overrides do NOT alter saved profile preferences
     {
         let mut s = state.lock();
-        let saved_vad = s.profiles.active_asr().enable_vad;
+        assert!(s.profiles.asr_profiles.is_empty());
+        assert!(s.profiles.active_asr().is_none());
+        s.profiles.add_asr_profile(st_core::AsrEngineProfile {
+            id: "test-vad-profile".into(),
+            name: "Test VAD".into(),
+            backend: AsrBackendTab::WhisperCpp,
+            model_id: AsrBackendTab::WhisperCpp.default_model().into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            remote_model: String::new(),
+            params: st_core::ModelInferenceParams::default(),
+            enable_vad: true,
+            enable_forced_alignment: false,
+            enable_diarization: false,
+            preprocessing: st_core::VoicePreprocessingConfig::default(),
+            hallucination_pack_ids: vec!["base-filter".into()],
+            verified: false,
+        });
+        let saved_vad = s.profiles.active_asr().unwrap().enable_vad;
         s.runtime_asr_overrides.enable_vad = Some(!saved_vad);
         assert_eq!(s.effective_vad(), !saved_vad);
-        assert_eq!(s.profiles.active_asr().enable_vad, saved_vad);
+        assert_eq!(s.profiles.active_asr().unwrap().enable_vad, saved_vad);
         s.runtime_asr_overrides.clear();
         assert_eq!(s.effective_vad(), saved_vad);
+        let _ = s.profiles.delete_asr_profile("test-vad-profile");
     }
 
     // Verify auto-compact toolbar width hysteresis

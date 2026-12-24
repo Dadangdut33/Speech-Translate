@@ -179,7 +179,10 @@ impl Render for QuickControlWindow {
                 s.config.capture_mode,
                 s.config.enable_translate,
                 ov_open,
-                s.profiles.active_asr().preprocessing.voice_threshold_db,
+                s.profiles
+                    .active_asr()
+                    .map(|a| a.preprocessing.voice_threshold_db)
+                    .unwrap_or(-42.0),
                 m,
                 s.live_stage.clone(),
                 src,
