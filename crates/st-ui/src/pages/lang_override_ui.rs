@@ -255,12 +255,35 @@ impl LangPickerWindow {
         });
     }
 
+    pub fn toggle(state: Arc<Mutex<AppState>>, target: LangTarget, cx: &mut App) {
+        cx.defer(move |cx| {
+            let close_existing = {
+                let s = state.lock();
+                s.lang_picker_win.is_some() && s.lang_picker_target.as_ref() == Some(&target)
+            };
+            if close_existing {
+                let win_opt = {
+                    let mut s = state.lock();
+                    s.lang_picker_target = None;
+                    s.lang_picker_win.take()
+                };
+                if let Some(existing) = win_opt {
+                    let _ = existing.update(cx, |_, win, _| win.remove_window());
+                }
+                state.lock().notify_ui();
+                return;
+            }
+            Self::open_now(state, target, cx);
+        });
+    }
+
     fn open_now(state: Arc<Mutex<AppState>>, target: LangTarget, cx: &mut App) {
         if let Some(existing) = state.lock().lang_picker_win.take() {
             let _ = existing.update(cx, |_, win, _| win.remove_window());
         }
         let bounds = Bounds::centered(None, size(px(760.0), px(580.0)), cx);
         let st = Arc::clone(&state);
+        let target_for_state = target.clone();
         let title = format!("Customize languages — {}", target.label());
         cx.open_window(
             WindowOptions {
@@ -274,7 +297,12 @@ impl LangPickerWindow {
                 ..Default::default()
             },
             move |window, cx| {
-                st.lock().lang_picker_win = Some(window.window_handle());
+                {
+                    let mut s = st.lock();
+                    s.lang_picker_win = Some(window.window_handle());
+                    s.lang_picker_target = Some(target_for_state);
+                    s.notify_ui();
+                }
                 let (is_dark, mica) = {
                     let s = st.lock();
                     (
@@ -287,7 +315,10 @@ impl LangPickerWindow {
                     crate::platform::guard_window_input(window, cx);
                     let st_drop = Arc::clone(&st);
                     cx.on_release(move |_, _| {
-                        st_drop.lock().lang_picker_win = None;
+                        let mut s = st_drop.lock();
+                        s.lang_picker_win = None;
+                        s.lang_picker_target = None;
+                        s.notify_ui();
                     })
                     .detach();
                     let search_input = cx

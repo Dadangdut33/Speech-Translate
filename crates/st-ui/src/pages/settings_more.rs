@@ -3730,6 +3730,88 @@ pub fn render_custom_model_modal(
 // ---------------------------------------------------------------------------
 // 6. INTERACTIVE TRANSLATOR TESTER CARD (Point #23)
 // ---------------------------------------------------------------------------
+fn translator_test_sample(code: &str) -> &'static str {
+    let norm = code
+        .split(['-', '_', ' '])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match norm.as_str() {
+        "nl" => "Hallo, hoe gaat het vandaag?",
+        "fr" | "fra" => "Bonjour, comment allez-vous aujourd'hui ?",
+        "de" => "Hallo, wie geht es Ihnen heute?",
+        "it" => "Ciao, come stai oggi?",
+        "pt" => "Olá, como você está hoje?",
+        "es" | "spa" => "Hola, ¿cómo estás hoy?",
+        "ja" | "jp" => "こんにちは、今日はお元気ですか？",
+        "zh" | "cht" => "你好，你今天过得怎么样？",
+        "yue" => "你好，你今日過得點呀？",
+        "ko" | "kor" => "안녕하세요, 오늘 기분이 어떠세요?",
+        "id" => "Halo, apa kabar hari ini?",
+        "ms" => "Hai, apa khabar hari ini?",
+        "ru" => "Привет, как у тебя сегодня дела?",
+        "uk" => "Привіт, як у тебе сьогодні справи?",
+        "ar" | "ara" => "مرحبًا، كيف حالك اليوم؟",
+        "hi" => "नमस्ते, आज आप कैसे हैं?",
+        "tr" => "Merhaba, bugün nasılsınız?",
+        "vi" => "Xin chào, hôm nay bạn thế nào?",
+        "th" => "สวัสดี วันนี้คุณเป็นอย่างไรบ้าง",
+        "pl" => "Cześć, jak się dzisiaj masz?",
+        "sv" => "Hej, hur mår du idag?",
+        "nb" | "no" | "nn" => "Hei, hvordan har du det i dag?",
+        "da" | "dan" => "Hej, hvordan har du det i dag?",
+        "fi" => "Hei, mitä sinulle kuuluu tänään?",
+        "el" => "Γεια σας, πώς είστε σήμερα;",
+        "cs" => "Ahoj, jak se dnes máš?",
+        "ro" => "Bună, ce mai faci astăzi?",
+        "hu" => "Szia, hogy vagy ma?",
+        "fil" | "tl" => "Kumusta, kumusta ka ngayon?",
+        "he" => "שלום, מה שלומך היום?",
+        "fa" => "سلام، امروز حالتان چطور است؟",
+        _ => "Hello, how are you today?",
+    }
+}
+
+fn is_default_tl_sample(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "Hello, how are you today?"
+                | "Hallo, hoe gaat het vandaag?"
+                | "Bonjour, comment allez-vous aujourd'hui ?"
+                | "Hallo, wie geht es Ihnen heute?"
+                | "Ciao, come stai oggi?"
+                | "Olá, como você está hoje?"
+                | "Hola, ¿cómo estás hoy?"
+                | "こんにちは、今日はお元気ですか？"
+                | "你好，你今天过得怎么样？"
+                | "你好，你今日過得點呀？"
+                | "안녕하세요, 오늘 기분이 어떠세요?"
+                | "Halo, apa kabar hari ini?"
+                | "Hai, apa khabar hari ini?"
+                | "Привет, как у тебя сегодня дела?"
+                | "Привіт, як у тебе сьогодні справи?"
+                | "مرحبًا، كيف حالك اليوم؟"
+                | "नमस्ते, आज आप कैसे हैं?"
+                | "Merhaba, bugün nasılsınız?"
+                | "Xin chào, hôm nay bạn thế nào?"
+                | "สวัสดี วันนี้คุณเป็นอย่างไรบ้าง"
+                | "Cześć, jak się dzisiaj masz?"
+                | "Hej, hur mår du idag?"
+                | "Hei, hvordan har du det i dag?"
+                | "Hej, hvordan har du det i dag?"
+                | "Hei, mitä sinulle kuuluu tänään?"
+                | "Γεια σας, πώς είστε σήμερα;"
+                | "Ahoj, jak se dnes máš?"
+                | "Bună, ce mai faci astăzi?"
+                | "Szia, hogy vagy ma?"
+                | "Kumusta, kumusta ka ngayon?"
+                | "שלום, מה שלומך היום?"
+                | "سلام، امروز حالتان چطور است؟"
+        )
+}
+
 pub fn render_translator_tester_card(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -3783,6 +3865,14 @@ pub fn render_translator_tester_card(
         })
         .collect();
 
+    let pending_sample = app.state.lock().pending_tl_test_sample_sync.take();
+    if let Some(sample) = pending_sample {
+        let cur = app.tl_test_input.read(cx).value().to_string();
+        if is_default_tl_sample(&cur) {
+            app.tl_test_input
+                .update(cx, |i, cx| i.set_value(sample, cx));
+        }
+    }
     let text_empty = app.tl_test_input.read(cx).value().trim().is_empty();
     let eng_for_send = eng_id.clone();
 
@@ -3879,7 +3969,11 @@ pub fn render_translator_tester_card(
                                         searchable: true,
                                         options: from_opts.clone(),
                                         on_select: Arc::new(move |code| {
-                                            st_cb.lock().tl_test_from = code;
+                                            let mut s = st_cb.lock();
+                                            s.tl_test_from = code.clone();
+                                            s.pending_tl_test_sample_sync =
+                                                Some(translator_test_sample(&code).to_string());
+                                            s.notify_ui();
                                         }),
                                     },
                                     cx,

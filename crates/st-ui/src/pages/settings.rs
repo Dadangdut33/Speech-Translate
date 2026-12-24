@@ -2968,23 +2968,33 @@ fn render_speech_asr(
                         .child(div().flex_1().min_w(px(160.0)).text_xs().text_color(t.text_secondary).child(language_info))
                         .when_some(manual_model_id.clone(), |row, mid| {
                             let lbl_for_modal = bound_label.clone();
+                            let target_obj = super::lang_override_ui::LangTarget::Model {
+                                model_id: mid,
+                                label: lbl_for_modal,
+                            };
+                            let is_open = {
+                                let s = app.state.lock();
+                                s.lang_picker_win.is_some()
+                                    && s.lang_picker_target.as_ref() == Some(&target_obj)
+                            };
                             row.child(
-                                fluent_btn(t, false)
+                                fluent_btn(t, is_open)
                                     .id("model-lang-edit-btn")
                                     .debug_selector(|| "model-lang-edit-btn".into())
                                     .h(px(26.0))
                                     .px(px(9.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        super::lang_override_ui::LangPickerWindow::open(
+                                        super::lang_override_ui::LangPickerWindow::toggle(
                                             this.state.clone(),
-                                            super::lang_override_ui::LangTarget::Model {
-                                                model_id: mid.clone(),
-                                                label: lbl_for_modal.clone(),
-                                            },
+                                            target_obj.clone(),
                                             cx,
                                         );
                                     }))
-                                    .child(fluent_icon("sliders", 11.0, t.text_primary))
+                                    .child(fluent_icon(
+                                        "sliders",
+                                        11.0,
+                                        if is_open { t.accent_text } else { t.text_primary },
+                                    ))
                                     .child("Customize languages"),
                             )
                         })
@@ -3245,24 +3255,18 @@ fn render_translation(
                                 .child(badge(
                                     if is_manual_tl {
                                         rgba(0xf59e0b22)
-                                    } else if is_dynamic_tl {
-                                        rgba(0x22d3ee1f)
                                     } else {
                                         t.bg_control
                                     },
                                     if is_manual_tl {
                                         t.warning
-                                    } else if is_dynamic_tl {
-                                        t.accent
                                     } else {
                                         t.text_secondary
                                     },
                                     if is_manual_tl {
                                         "Manual override"
-                                    } else if is_dynamic_tl {
-                                        "Dynamic (live refresh)"
                                     } else {
-                                        "Hardcoded default"
+                                        "Default list"
                                     },
                                 ))
                                 .child(badge(
@@ -3285,7 +3289,7 @@ fn render_translation(
                                             false,
                                             ActionGuard::check(
                                                 !refreshing_tl,
-                                                "Refresh dynamic translator language lists",
+                                                "Fetch the latest language list for this translator",
                                                 "Language refresh in progress",
                                             ),
                                             cx.listener(|this, _, _, cx| {
@@ -3299,25 +3303,40 @@ fn render_translation(
                                         .child("Refresh"),
                                     )
                                 })
-                                .child(
-                                    fluent_btn(t, false)
+                                .child({
+                                    let target_obj =
+                                        super::lang_override_ui::LangTarget::Translator {
+                                            cache_key: modal_key,
+                                            label: modal_lbl,
+                                        };
+                                    let is_open = {
+                                        let s = app.state.lock();
+                                        s.lang_picker_win.is_some()
+                                            && s.lang_picker_target.as_ref() == Some(&target_obj)
+                                    };
+                                    fluent_btn(t, is_open)
                                         .id("tl-lang-edit-btn")
                                         .debug_selector(|| "tl-lang-edit-btn".into())
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            super::lang_override_ui::LangPickerWindow::open(
+                                            super::lang_override_ui::LangPickerWindow::toggle(
                                                 this.state.clone(),
-                                                super::lang_override_ui::LangTarget::Translator {
-                                                    cache_key: modal_key.clone(),
-                                                    label: modal_lbl.clone(),
-                                                },
+                                                target_obj.clone(),
                                                 cx,
                                             );
                                         }))
-                                        .child(fluent_icon("sliders", 11.0, t.text_primary))
-                                        .child("Customize languages"),
-                                ),
+                                        .child(fluent_icon(
+                                            "sliders",
+                                            11.0,
+                                            if is_open {
+                                                t.accent_text
+                                            } else {
+                                                t.text_primary
+                                            },
+                                        ))
+                                        .child("Customize languages")
+                                }),
                         ),
                 )
                 .child(
@@ -3382,10 +3401,8 @@ fn render_translation(
                                 .text_color(t.text_muted)
                                 .child(if is_manual_tl {
                                     "Custom override saved in languages.json. Click Customize languages to edit or reset."
-                                } else if is_dynamic_tl {
-                                    "Supports online refresh. Click Customize languages to override visually."
                                 } else {
-                                    "Uses built-in defaults. Click Customize languages to override visually."
+                                    "Click Customize languages to change which languages appear for this translator."
                                 }),
                         ),
                 )
