@@ -55,6 +55,31 @@ pub fn catalog() -> Vec<ModelSpec> {
                    files: &str,
                    size_mb: u32,
                    langs: &str| {
+        let recommended = matches!(
+            id,
+            "qwen-06"
+                | "qwen-17"
+                | "kyutai-1b"
+                | "kyutai-26b"
+                | "trit-parakeet"
+                | "trit-parakeet-tdt-0.6b-v3"
+                | "trit-parakeet-tdt-0.6b-v3-q8_0"
+                | "trit-parakeet-tdt-0.6b-v2-q8_0"
+                | "trit-canary"
+                | "trit-canary-180m-flash-q8_0"
+                | "trit-moonshine"
+                | "trit-moonshine-base"
+                | "trit-whisper"
+                | "trit-whisper-large-v3-turbo-q8_0"
+                | "trit-qwen-06"
+                | "trit-qwen3-asr-0.6b-q8_0"
+                | "trit-sensevoice-small-q8_0"
+                | "trit-cohere-transcribe-2.0-q8_0"
+        );
+        let mut tags = vec!["rust".into(), engine.binary().into()];
+        if recommended {
+            tags.push("recommended".into());
+        }
         let params = st_core::ModelInferenceParams {
             device: ComputeDevice::Cpu,
             ..Default::default()
@@ -104,7 +129,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             params,
             is_user_defined: false,
             is_modified: false,
-            tags: vec!["rust".into(), engine.binary().into()],
+            tags,
         });
     };
     let qwen = "config.json tokenizer_config.json merges.txt vocab.json preprocessor_config.json generation_config.json";

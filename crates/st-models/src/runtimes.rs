@@ -278,9 +278,11 @@ impl RuntimePackId {
             Self::SherpaCuda13 => {
                 "Requires NVIDIA CUDA 13.x, cuBLAS, cuFFT and cuDNN 9 installed separately."
             }
-            Self::SherpaDirectMl => "Import a DirectML-enabled sherpa-onnx build for Windows GPUs.",
+            Self::SherpaDirectMl => {
+                "Upstream sherpa-onnx does not publish prebuilt DirectML binaries. Import a DirectML-enabled build for Windows GPUs."
+            }
             Self::SherpaOpenVino => {
-                "Import sherpa-onnx with the OpenVINO execution provider for Intel GPUs."
+                "Upstream sherpa-onnx does not publish prebuilt OpenVINO binaries. Import a build with the OpenVINO provider for Intel GPUs."
             }
             Self::OnnxCpu => {
                 "Shared ONNX Runtime library for other features. Speech recognition uses Sherpa ONNX."

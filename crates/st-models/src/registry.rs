@@ -143,7 +143,16 @@ impl ModelRegistry {
         let builtin = std::sync::Arc::make_mut(&mut self.builtins);
         if let Some(original) = builtin.iter_mut().find(|m| m.id == spec.id) {
             if original.runtime == spec.runtime {
-                original.size_mb = spec.size_mb;
+                if spec.size_mb > 0 {
+                    original.size_mb = spec.size_mb;
+                }
+                let needs_langs =
+                    original.languages.is_empty() || original.languages.iter().all(|l| l == "auto");
+                let has_langs =
+                    !spec.languages.is_empty() && spec.languages.iter().any(|l| l != "auto");
+                if needs_langs && has_langs {
+                    original.languages = spec.languages;
+                }
             }
         } else {
             builtin.push(spec);
@@ -153,6 +162,7 @@ impl ModelRegistry {
     pub fn templates(&self, tab: st_core::AsrBackendTab) -> impl Iterator<Item = &ModelSpec> {
         self.builtins.iter().filter(move |spec| {
             spec.kind == ModelKind::Asr
+                && !spec.tags.iter().any(|t| t == "hf-discovered")
                 && match &spec.runtime {
                     st_core::ModelRuntime::RustAsr(e) => tab
                         .engine()

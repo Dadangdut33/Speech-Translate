@@ -19,6 +19,15 @@ pub(crate) fn models() -> impl Iterator<Item = ModelSpec> {
             "encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx",
         ),
         (
+            OnnxParakeet,
+            "parakeet-tdt-0.6b-v3-int8",
+            "Parakeet TDT 0.6B v3",
+            "nemo-parakeet-tdt-0.6b-v3-int8",
+            672,
+            "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk",
+            "encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx",
+        ),
+        (
             OnnxCanary,
             "canary-180m-flash-int8",
             "Canary 180M Flash",
@@ -104,7 +113,7 @@ pub(crate) fn models() -> impl Iterator<Item = ModelSpec> {
             runtime,
             is_user_defined: false,
             is_modified: false,
-            tags: vec!["sherpa-onnx".into()],
+            tags: vec!["sherpa-onnx".into(), "recommended".into()],
         },
     )
 }
@@ -273,12 +282,95 @@ impl Provider {
     }
 }
 
+/// Pick a compatible Sherpa ONNX offline ASR architecture and one graph file per role
+/// from a Hugging Face repository listing (preferring INT8 when multiple precisions exist).
+pub fn infer_template_and_files(
+    repo_id: &str,
+    available: &[String],
+) -> Option<(ModelRuntime, Vec<String>)> {
+    use ModelRuntime::*;
+    let lower = repo_id.to_ascii_lowercase();
+    if [
+        "streaming",
+        "kws",
+        "tts",
+        "punct",
+        "vad",
+        "diar",
+        "apk",
+        "libs",
+        "wheels",
+        "cmake",
+        "speaker",
+        "audio-tag",
+        "funasr-nano",
+        "source-models",
+    ]
+    .iter()
+    .any(|skip| lower.contains(skip))
+    {
+        return None;
+    }
+    let runtime = if lower.contains("parakeet") && !lower.contains("ctc") {
+        OnnxParakeet
+    } else if lower.contains("canary") {
+        OnnxCanary
+    } else if lower.contains("sense-voice") {
+        OnnxSenseVoice
+    } else if lower.contains("moonshine") {
+        OnnxMoonshine
+    } else if lower.contains("zipformer") && !lower.contains("-ctc-") {
+        OnnxZipformer
+    } else if lower.contains("nemo-ctc") {
+        OnnxNemoCtc
+    } else if lower.contains("paraformer") {
+        OnnxParaformer
+    } else {
+        return None;
+    };
+    let roles: &[&str] = match runtime {
+        OnnxParakeet | OnnxZipformer => &["encoder", "decoder", "joiner"],
+        OnnxCanary => &["encoder", "decoder"],
+        OnnxMoonshine => &["preprocess", "encode", "uncached_decode", "cached_decode"],
+        OnnxSenseVoice | OnnxNemoCtc | OnnxParaformer => &["model"],
+        _ => return None,
+    };
+    let tokens = available
+        .iter()
+        .find(|f| !f.contains('/') && f.as_str() == "tokens.txt")?;
+    let mut chosen = Vec::with_capacity(roles.len() + 1);
+    for prefix in roles {
+        let mut candidates: Vec<&String> = available
+            .iter()
+            .filter(|f| !f.contains('/') && f.starts_with(prefix) && f.ends_with(".onnx"))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        candidates.sort_by_key(|name| {
+            let n = name.to_ascii_lowercase();
+            let tier = if n.contains(".int8.") {
+                0
+            } else if n.contains(".fp16.") {
+                2
+            } else {
+                1
+            };
+            (tier, n)
+        });
+        chosen.push(candidates[0].clone());
+    }
+    chosen.push(tokens.clone());
+    graphs(&runtime, &chosen).ok()?;
+    Some((runtime, chosen))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn templates_match_decoder_inputs() {
-        assert_eq!(models().count(), 7);
+        assert_eq!(models().count(), 8);
         for spec in models() {
             let ModelSource::HuggingFace { mut files, .. } = spec.source else {
                 panic!()

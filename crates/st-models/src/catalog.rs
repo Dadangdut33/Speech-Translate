@@ -30,7 +30,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             params: ModelInferenceParams::default(),
             is_user_defined: false,
             is_modified: false,
-            tags: vec!["fast".into(), "cpu-friendly".into(), "low-vram".into()],
+            tags: vec!["recommended".into(), "fast".into(), "cpu-friendly".into(), "low-vram".into()],
         },
         ModelSpec {
             id: "whisper-base-q5_1".into(),
@@ -55,7 +55,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             params: ModelInferenceParams::default(),
             is_user_defined: false,
             is_modified: false,
-            tags: vec!["fast".into(), "low-vram".into()],
+            tags: vec!["recommended".into(), "fast".into(), "low-vram".into()],
         },
         ModelSpec {
             id: "whisper-small-q5_1".into(),
@@ -105,7 +105,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             params: ModelInferenceParams::default(),
             is_user_defined: false,
             is_modified: false,
-            tags: vec!["accurate".into(), "4gb-vram".into()],
+            tags: vec!["recommended".into(), "accurate".into(), "4gb-vram".into()],
         },
         ModelSpec {
             id: "whisper-distil-large-v3-q5_0".into(),
@@ -130,7 +130,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             params: ModelInferenceParams::default(),
             is_user_defined: false,
             is_modified: false,
-            tags: vec!["distil".into(), "english".into(), "4gb-vram".into()],
+            tags: vec!["recommended".into(), "distil".into(), "english".into(), "4gb-vram".into()],
         },
         ModelSpec {
             id: "whisper-large-v3-turbo-q5_0".into(),
@@ -180,7 +180,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             params: ModelInferenceParams::default(),
             is_user_defined: false,
             is_modified: false,
-            tags: vec!["flagship".into(), "high-quality".into()],
+            tags: vec!["recommended".into(), "flagship".into(), "high-quality".into()],
         },
         // ---------------- Cloud / Remote ASR (#79) ----------------
         ModelSpec {
