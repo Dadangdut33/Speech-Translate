@@ -71,6 +71,7 @@ fn worker(cuda: bool) -> io::Result<PathBuf> {
 #[derive(Debug, Clone, Copy)]
 pub struct Availability {
     pub cuda_worker: bool,
+    pub cuda_installed: bool,
     pub gpu_ready: bool,
 }
 
@@ -84,8 +85,50 @@ impl Availability {
         };
         Self {
             cuda_worker,
+            cuda_installed: CUDA_PLATFORM
+                && managed_files().any(|name| cuda_dir(root).join(name).is_file()),
             gpu_ready,
         }
+    }
+}
+
+fn managed_files() -> impl Iterator<Item = &'static str> {
+    std::iter::once("verified").chain(PACKAGES.iter().flat_map(|p| p.libraries.iter().copied()))
+}
+
+/// Only remove private libraries owned by this version. Keep other files and CUDA installations.
+pub async fn uninstall(root: &Path) -> io::Result<()> {
+    let dir = cuda_dir(root);
+    for path in [root.join("kyutai"), dir.clone()] {
+        let meta = match fs::symlink_metadata(&path).await {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other(
+                    "Refusing to remove CUDA through a reparse point.",
+                ));
+            }
+        }
+        if !meta.is_dir() {
+            return Err(io::Error::other(
+                "Expected a regular Kyutai runtime directory.",
+            ));
+        }
+    }
+    for name in managed_files() {
+        match fs::remove_file(dir.join(name)).await {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    match fs::remove_dir(dir).await {
+        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        result => result,
     }
 }
 
@@ -361,6 +404,25 @@ mod tests {
         assert!(!root.join("arbitrary.exe").exists());
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn removal_preserves_unrelated_files_and_handles_partial_installs() -> io::Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = cuda_dir(&root);
+        fs::create_dir_all(&dir).await?;
+        for file in managed_files() {
+            fs::write(dir.join(file), b"test").await?;
+        }
+        fs::write(dir.join("keep"), b"user").await?;
+        uninstall(&root).await?;
+        assert!(managed_files().all(|name| !dir.join(name).exists()));
+        assert_eq!(fs::read(dir.join("keep")).await?, b"user");
+        fs::remove_file(dir.join("keep")).await?;
+        fs::write(dir.join(PACKAGES[0].libraries[0]), b"test").await?;
+        uninstall(&root).await?;
+        assert!(!dir.exists());
+        fs::remove_dir_all(root).await
     }
 
     #[test]

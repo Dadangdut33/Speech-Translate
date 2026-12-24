@@ -1749,12 +1749,13 @@ fn kyutai_card(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     use st_models::kyutai::{CUDA_PLATFORM, DOWNLOAD_BYTES, INSTALL_ID, METAL_PLATFORM};
-    let (cpu, availability, progress) = {
+    let (cpu, availability, progress, busy) = {
         let s = app.state.lock();
         (
             s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
             s.kyutai,
             s.runtime_installs.get(INSTALL_ID).cloned(),
+            s.runtime_cancels.contains_key(INSTALL_ID),
         )
     };
     let message = if !cpu {
@@ -1773,7 +1774,43 @@ fn kyutai_card(
         "This build includes CPU support only.".to_owned()
     };
     let installing = progress.is_some();
-    let action = div().when(CUDA_PLATFORM && !availability.gpu_ready, |d| {
+    let action = div().flex().items_center().gap_2()
+    .when(CUDA_PLATFORM && availability.cuda_installed, |d| {
+        d.child(guarded_icon_btn(t,"kyutai-delete","trash",false,
+            ActionGuard::check(!busy,"Delete Kyutai CUDA","Wait for the current operation to finish."),
+            cx.listener(|this,_,_,cx|{
+                let state=Arc::downgrade(&this.state);
+                this.state.lock().request_confirm(
+                    "Delete Kyutai CUDA?",
+                    "Remove the downloaded NVIDIA libraries and switch Kyutai profiles to CPU? Your models, NVIDIA driver and other runtimes will be kept.",
+                    "Delete",true, move |s|{
+                        let Some(state)=state.upgrade() else {return};
+                        if s.runtime_cancels.contains_key(INSTALL_ID){return;}
+                        s.runtime_cancels.insert(INSTALL_ID.into(),CancellationToken::new());
+                        let root=s.paths.runtimes_dir.clone();
+                        s.tokio_rt.spawn(async move {
+                            let result=st_asr::remove_kyutai_cuda(&root).await;
+                            let availability=st_models::kyutai::Availability::inspect(&root);
+                            let mut s=state.lock();
+                            s.runtime_cancels.remove(INSTALL_ID);
+                            if s.paths.runtimes_dir==root {
+                                s.kyutai=availability;
+                                if !availability.gpu_ready {
+                                    for p in &mut s.profiles.asr_profiles {
+                                        if p.backend==st_core::AsrBackendTab::Kyutai {p.params.device=st_core::ComputeDevice::Cpu;}
+                                    }
+                                    s.save_all();
+                                }
+                            }
+                            match result{
+                                Ok(())=>s.set_notice(InfoSeverity::Info,"Removed Kyutai CUDA."),
+                                Err(err)=>s.set_notice(InfoSeverity::Error,format!("Could not remove Kyutai CUDA. {err}")),
+                            }
+                        });
+                    });
+                cx.notify();
+            })).debug_selector(||"kyutai-delete".into()))
+    }).when(CUDA_PLATFORM && !availability.gpu_ready && (!busy || installing), |d| {
         d.child(
             guarded_btn(
                 t,
@@ -1831,7 +1868,7 @@ fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
     let token = CancellationToken::new();
     let (rt, root, proxy, profile) = {
         let mut s = state.lock();
-        if s.runtime_installs.contains_key(INSTALL_ID) {
+        if s.runtime_cancels.contains_key(INSTALL_ID) {
             return;
         }
         s.runtime_cancels.insert(INSTALL_ID.into(), token.clone());

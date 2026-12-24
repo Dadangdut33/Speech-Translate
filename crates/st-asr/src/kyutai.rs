@@ -49,6 +49,24 @@ pub fn unload_idle_kyutai() -> bool {
     false
 }
 
+/// Serialize removal with recognition and release Windows DLL handles first.
+pub async fn remove_kyutai_cuda(root: &Path) -> io::Result<()> {
+    let mut slot = SESSION
+        .try_lock()
+        .map_err(|_| io::Error::other("Kyutai is transcribing. Try again when it finishes."))?;
+    if slot
+        .as_ref()
+        .is_some_and(|s| s.root == root && s.device == Device::Cuda)
+        && let Some(mut session) = slot.take()
+    {
+        if let Some(idle) = session.idle.take() {
+            idle.abort();
+        }
+        session.child.kill().await?;
+    }
+    kyutai::uninstall(root).await
+}
+
 impl Session {
     fn start(dir: &Path, root: &Path, device: Device) -> io::Result<Self> {
         let mut child = kyutai::command(&device, &kyutai::cuda_dir(root))?

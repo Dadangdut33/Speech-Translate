@@ -9,7 +9,7 @@ pub mod whisper_cpp;
 pub use batch::{
     BatchFileResult, BatchProgress, config_with_translator_profile, process_media_file,
 };
-pub use kyutai::{kyutai_is_idle, unload_idle_kyutai};
+pub use kyutai::{kyutai_is_idle, remove_kyutai_cuda, unload_idle_kyutai};
 pub use whisper_cpp::{stop_whisper_server, warm_whisper_server};
 
 pub const WHISPER_CPP_ENABLED: bool = cfg!(feature = "whisper-cpp");
