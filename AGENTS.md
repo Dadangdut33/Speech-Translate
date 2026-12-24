@@ -19,18 +19,19 @@ This file is the shared source of project guidance for **Codex, Claude Code, Gem
 
 ## 2. Workspace Architecture Map
 
-- `crates/st-core/`: Pure domain & storage layer (zero UI dependencies) — `AppConfig`, `AppPaths`, `AppDatabase` (SQLite), `ProfileStore` (per-engine ASR/Translator/TTS profiles), `ModelSpec`, `HallucinationFilterPack` (`base_hallucination_filter.json`), `HotkeyTaskEntry`, `CustomTask` pipelines, `OverlayToolbarItem`, `LanguageCache` & per-method language catalogs, `Transcript` / `Subtitle` import & export (SRT/VTT/ASS/LRC/JSON).
-- `crates/st-models/`: Curated + custom user `ModelRegistry`, HuggingFace/GitHub model downloader with resume/cancel/progress, GPU/CPU/VRAM hardware telemetry, managed runtime packs, `WorkerManager` memory & idle auto-unload policy.
+- `crates/st-core/`: Pure domain & storage layer (zero UI dependencies) — `AppConfig` (`config.rs` + `config/{appearance,media,network,system}.rs`), `AppPaths`, `AppDatabase` (SQLite), `ProfileStore` (`profile.rs` + `profile/{asr,translator,tts}.rs`), `ModelSpec`, `HallucinationFilterPack` (`base_hallucination_filter.json`), `HotkeyTaskEntry`, `CustomTask` pipelines, `OverlayToolbarItem`, `LanguageCache` (`lang_cache.rs` + `lang_cache/asr.rs`), `Transcript` / `Subtitle` import & export (SRT/VTT/ASS/LRC/JSON).
+- `crates/st-models/`: Curated + custom user `ModelRegistry`, HuggingFace/GitHub model downloader with resume/cancel/progress, GPU/CPU/VRAM hardware telemetry, managed runtime packs (`runtimes.rs` + `runtimes/{types,inspect,assets,install,tests}.rs`), `WorkerManager` memory & idle auto-unload policy.
 - `crates/st-audio/`: Cross-platform `cpal` microphone & system loopback audio capture, energy/Silero VAD, Symphonia audio/video decoding (WAV/MP3/FLAC/OGG/OPUS/MP4/MKV), sound cue playback.
 - `crates/st-asr/`: Whisper.cpp (`whisper-rs`), WhisperX alignment, ONNX Runtime (`ort` — Parakeet, Canary, Moonshine, SenseVoice, Zipformer), Cloud OpenAI-compatible ASR (Groq, OpenAI, Deepgram, AssemblyAI, custom), online speaker diarization.
-- `crates/st-translate/`: 39 free web translators (porting parameter schemas & dynamic language discovery from `uliontse/translators`), DeepL (official Free/Pro + quota), OpenRouter & OpenAI-compatible LLMs, LibreTranslate, Offline ONNX NMT, full proxy collection routing.
+- `crates/st-translate/`: 39 free web translators (`web_free.rs` + `web_free/{providers,backends,languages}.rs`, porting parameter schemas & dynamic language discovery from `uliontse/translators`), DeepL (official Free/Pro + quota), OpenRouter & OpenAI-compatible LLMs, LibreTranslate, Offline ONNX NMT, full proxy collection routing.
 - `crates/st-tts/`: Local ONNX TTS (Kokoro, Piper) & Cloud TTS (Edge TTS, ElevenLabs) + Speech-to-Speech synthesis.
 - `crates/st-ipc/`: Cross-platform local socket IPC server (`interprocess`) and optional OBS caption HTTP bridge.
 - `crates/st-hotkeys/`: Cross-platform global hotkey registration (`global-hotkey`) with graceful fallback to IPC triggers (`stctl --action <name>`) on Wayland or macOS without Accessibility permissions.
-- `crates/st-ui/`: GPUI Fluent application shell (`app_view.rs`), theme & reusable Fluent controls (`fluent.rs`), `ShapedLine` text input (`text_input.rs`), multi-monitor OS popup dropdowns (`dropdown_window.rs`), floating bilingual/split Subtitle Overlays (`overlay.rs`), standalone NLE-style Subtitle Editor (`editor_window.rs`), Hotkeys/Custom Tasks/Toolbar modals (`task_editor_window.rs`), Contributors & Commits GitHub modal (`repo_activity_window.rs`), OS window helpers (`platform.rs`), embedded monochrome SVGs (`icons.rs`), pages (`pages/*`).
+- `crates/st-ui/`: GPUI Fluent application shell (`app_view.rs` + `app_view/{startup,navigation,profiles,capture,live_pipeline,ipc_handler,shell}.rs`), `AppState` (`state.rs` + `state/{types,editor,languages,audio,readiness,persistence,history,projects}.rs`), theme & reusable Fluent controls (`fluent.rs` + `fluent/{theme,tooltip,controls,scrollbar,flags,slider,meters,setup_flow}.rs`), `ShapedLine` text input (`text_input.rs`), multi-monitor OS popup dropdowns (`dropdown_window.rs`), floating bilingual/split Subtitle Overlays (`overlay.rs` + `overlay/{subtitle,toolbar,context_menu}.rs`), standalone NLE-style Subtitle Editor (`editor_window.rs` + `editor_window/{confirm,style,timecode,tracks,video,timeline,transport}.rs` + `studio/{home,panels,delivery,edits,tests}.rs`), Hotkeys/Custom Tasks/Toolbar modals (`task_editor_window.rs` + `task_editor_window/*`), Onboarding/Changelog modals (`general_modals.rs` + `general_modals/*`), Contributors & Commits GitHub modal (`repo_activity_window.rs`), OS window helpers (`platform.rs` + `platform/*`), embedded monochrome SVGs (`icons.rs`), pages (`pages/*`, with `settings/`, `settings_more/`, `settings_extra/`, `batch/`, `runtimes_ui/`, and `live/` decomposed into submodules).
 - `crates/st-app/`: Single-instance desktop entry point, system tray integration (`tray-icon`), CLI argument forwarding.
 - `crates/st-cli/`: `stctl` CLI client for IPC automation (`stctl status`, `stctl --action <ipc-name>`, `stctl record toggle`).
 - `crates/st-worker/`: Isolated inference worker binary managed by `WorkerManager`.
+- `docs/ARCHITECTURE.md`: Full crate layering DAG, React-to-GPUI guide, module map, and decomposition conventions.
 - `assets/` & `.github/`: Embedded sound cues, `.github/FUNDING.yml`, CI & cross-platform release workflows (`.github/workflows/`).
 
 ---
@@ -64,6 +65,15 @@ cargo run -p st-app
 ---
 
 ## 4. Rust & GPUI 0.3 Engineering Best Practices (Strict Invariants)
+
+### Modularity, File Size & Module Facades (Strict Conventions)
+See `docs/ARCHITECTURE.md` for the full module map and React-to-GPUI mental model.
+- **Target module size:** Aim for **200–800 lines** per `.rs` file. Do not grow any single file past **~1,000–1,200 lines** or any single render/logic function past **~400–500 lines** — split by semantic feature (tab, card, step, or domain action), never by syntax kind (`structs.rs` / `impls.rs`).
+- **Modern Rust 2024 facades (`foo.rs` + `foo/`, no `mod.rs`):** When decomposing a module, keep `foo.rs` as a thin facade declaring child modules and re-exporting public items (`pub use` / `pub(crate) use`) so external import paths remain flat and stable. Do not introduce new `mod.rs` files.
+- **Borrowed `*Ctx<'a>` structs over giant tuples or wide parameter lists:** When extracting a sub-component renderer (e.g., `render_web_tab`, `render_live_drawer`, `render_step_engine`), pass a cohesive private `struct FooCtx<'a>` rather than 10+ positional arguments or 30-element destructured tuples.
+- **Separate layout from side effects:** Put async tasks, network/download logic, and modal orchestration into focused `actions.rs` submodules or domain `impl AppState` / `impl SpeechTranslateApp` files (`state/*`, `app_view/*`) rather than embedding them inline inside long `render_*` trees.
+- **Minimal visibility:** Prefer `pub(super)` and `pub(in crate::...)` between sibling submodules instead of widening internal helpers to `pub`.
+- **Update relative `include_str!` / `include_bytes!` paths when nesting files:** Moving code into a child folder shifts relative asset paths up one directory level (`../../../assets/...` → `../../../../assets/...`).
 
 ### Concurrency, Locking & Main-Thread Safety
 - **Never block the GPUI main thread:** All network requests (`reqwest`), model downloads, ASR/translation/TTS inference, audio decoding, and filesystem scans MUST run on `tokio_rt`, `std::thread::spawn`, or `st-worker`, signaling completion via `state.lock().notify_ui()` (or `cx.spawn` + oneshot).

@@ -199,6 +199,7 @@ Clone the repository and follow the [Development](#️-development) steps below 
 
 # 📚 More Information
 
+- [Architecture & code structure](docs/ARCHITECTURE.md) — workspace layering, React-to-GPUI guide, and module map.
 - [Local speech runtimes guide](runtimes/README.md) — `whisper.cpp`, Kyutai STT, Trit, Qwen ASR CLI, imports, and source builds.
 - [Changelog](assets/changelog.txt) — release history (also bundled inside **About** for offline viewing).
 - [Project Wiki](https://github.com/Dadangdut33/Speech-Translate/wiki) — additional usage notes and background documentation.
