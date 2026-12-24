@@ -1299,7 +1299,6 @@ fn pocket_controls(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     tts: &st_core::TtsStudioSettings,
-    preview: Div,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     use st_tts::pocket::{MODELS, VOICES, default_voice};
@@ -1416,46 +1415,91 @@ fn pocket_controls(
                 let _ = open::that(url);
             })
     };
-    div().flex().flex_col().gap_3()
-        .child(group_box(t).flex().flex_col().gap_2()
-            .child(div().flex().items_center().gap_2().flex_wrap()
-                .child(field("Spoken language and model").child(model))
-                .child(field("Voice").child(voice))
-                .when(st_tts::pocket::supports_int8(&tts.pocket_model), |row| row.child(field("Reduce memory use").child(
-                    div().id("pocket-quantize").cursor_pointer().flex().items_center().gap_2().h(px(30.))
-                        .child(fluent_switch(t, tts.pocket_quantize)).child("INT8")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            let tts = &mut s.config.tts_studio;
-                            tts.pocket_quantize = !tts.pocket_quantize;
-                            s.save_all();
-                            drop(s);
-                            cx.notify();
-                        }))
-                ))))
-            .child(preview)
-            .child(div().text_xs().text_color(t.text_secondary)
-                .child("Choose the language of the text to read aloud. The first preview downloads weights and voice data from Hugging Face. Speech runs locally on CPU."))
-            .child(div().flex().gap_2().flex_wrap()
-                .child(fluent_btn(t, false).id("pocket-open-models")
-                    .child(fluent_icon("folder", 12.0, t.text_primary))
-                    .child("Model folder")
-                    .on_click(cx.listener(move |this, _, _, _| {
-                        let path = model_dir.clone();
-                        let state = this.state.clone();
-                        std::thread::spawn(move || {
-                            if let Err(err) = std::fs::create_dir_all(&path).and_then(|_| open::that(&path)) {
-                                let mut s = state.lock();
-                                s.set_notice(InfoSeverity::Error, format!("Cannot open Pocket TTS models. {err}"));
-                                s.notify_ui();
-                            }
-                        });
-                    })))
-                .child(link("Model details", "https://huggingface.co/kyutai/pocket-tts"))
-                .child(link("Voice licenses", "https://huggingface.co/kyutai/tts-voices"))))
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
         .child(super::runtimes_ui::render_runtime_packs_section(
-            app, t, Some("pocket-tts"), "pocket", false, cx,
+            app,
+            t,
+            Some("pocket-tts"),
+            "pocket",
+            false,
+            cx,
         ))
+        .child(
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(field("Spoken language and model").child(model))
+                        .child(field("Voice").child(voice))
+                        .when(st_tts::pocket::supports_int8(&tts.pocket_model), |row| {
+                            row.child(
+                                field("Reduce memory use").child(
+                                    div()
+                                        .id("pocket-quantize")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .h(px(30.0))
+                                        .child(fluent_switch(t, tts.pocket_quantize))
+                                        .child("INT8")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            let tts = &mut s.config.tts_studio;
+                                            tts.pocket_quantize = !tts.pocket_quantize;
+                                            s.save_all();
+                                            drop(s);
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                        }),
+                )
+                .child(
+                    div().text_xs().text_color(t.text_secondary).child(
+                        "Choose the language of the text to read aloud. The first preview downloads weights and voice data from Hugging Face. Speech runs locally on CPU.",
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(
+                            fluent_btn(t, false)
+                                .id("pocket-open-models")
+                                .child(fluent_icon("folder", 12.0, t.text_primary))
+                                .child("Model folder")
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    let path = model_dir.clone();
+                                    let state = this.state.clone();
+                                    std::thread::spawn(move || {
+                                        if let Err(err) =
+                                            std::fs::create_dir_all(&path).and_then(|_| open::that(&path))
+                                        {
+                                            let mut s = state.lock();
+                                            s.set_notice(
+                                                InfoSeverity::Error,
+                                                format!("Cannot open Pocket TTS models. {err}"),
+                                            );
+                                            s.notify_ui();
+                                        }
+                                    });
+                                })),
+                        )
+                        .child(link("Model details", "https://huggingface.co/kyutai/pocket-tts"))
+                        .child(link("Voice licenses", "https://huggingface.co/kyutai/tts-voices")),
+                ),
+        )
 }
 
 pub fn render_tts_studio_settings(
@@ -1549,31 +1593,138 @@ pub fn render_tts_studio_settings(
 
     // Engine-specific body card(s)
     sync_preview_text(app, &tts, cx);
-    let preview = div()
+    let (preview_btn, preview_ready) = preview_button(app, t, true, cx);
+    let active_target_label = match engine {
+        "pocket" => format!("Pocket TTS · {} · {}", tts.pocket_model, tts.pocket_voice),
+        "system" => format!("System · {}", tts.system_voice),
+        "piper" => format!("Piper-TTS · {}", tts.piper_voice_model),
+        "edge" => format!("Edge TTS · {}", tts.edge_voice),
+        "cloud" => format!(
+            "Cloud · {} · {}",
+            if tts.cloud_provider == "elevenlabs" {
+                "ElevenLabs"
+            } else {
+                "OpenAI"
+            },
+            tts.cloud_voice
+        ),
+        _ => format!("Kokoro-ONNX · {}", tts.default_voice),
+    };
+    let preview_note: Option<&'static str> = match engine {
+        "pocket" => {
+            if st_models::inspect_runtime_packs_with_mode(
+                &paths.runtimes_dir,
+                app.state.lock().config.runtime_resolution_mode,
+            )
+            .iter()
+            .any(|p| p.id == "pocket-tts" && p.ready)
+            {
+                None
+            } else {
+                Some("Install Pocket TTS above before testing voice output.")
+            }
+        }
+        "cloud" if !has_el_key && tts.cloud_provider == "elevenlabs" => {
+            Some("Add your ElevenLabs API key before testing voice output.")
+        }
+        "cloud"
+            if tts.cloud_provider != "elevenlabs"
+                && app
+                    .state
+                    .lock()
+                    .config
+                    .translator
+                    .cloud_api_keys
+                    .get("openai_api_key")
+                    .is_none_or(|k| k.trim().is_empty()) =>
+        {
+            Some("Add your OpenAI API key before testing voice output.")
+        }
+        "kokoro" | "piper" | "edge" => {
+            Some("Synthesis backend for this engine is not yet enabled in this build.")
+        }
+        _ => None,
+    };
+    let shared_preview_card = group_box(t)
         .debug_selector(|| "tts-voice-preview".into())
         .flex()
-        .items_center()
-        .gap_2()
-        .w_full()
+        .flex_col()
+        .gap(px(8.0))
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.))
-                .child(app.s2s_test_input.clone()),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("Voice Preview"),
+                        )
+                        .child(badge(t.bg_control, t.text_secondary, active_target_label)),
+                )
+                .child(badge(
+                    if preview_ready {
+                        t.success_bg
+                    } else {
+                        t.bg_control
+                    },
+                    if preview_ready {
+                        t.success
+                    } else {
+                        t.text_muted
+                    },
+                    if preview_ready {
+                        "Ready to test"
+                    } else {
+                        "Unavailable"
+                    },
+                )),
         )
         .child(
-            preview_button(app, t, false, cx)
-                .0
-                .flex_shrink_0()
-                .child(fluent_icon("play", 12., t.text_primary))
-                .child(if app.state.lock().voice_preview_running {
-                    "Previewing…"
-                } else {
-                    "Test voice"
-                }),
-        );
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .w_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(app.s2s_test_input.clone()),
+                )
+                .child(
+                    preview_btn
+                        .flex_shrink_0()
+                        .child(fluent_icon(
+                            "play",
+                            12.,
+                            if preview_ready {
+                                t.accent_text
+                            } else {
+                                t.text_muted
+                            },
+                        ))
+                        .child(if app.state.lock().voice_preview_running {
+                            "Previewing…"
+                        } else {
+                            "Test voice"
+                        }),
+                ),
+        )
+        .when_some(preview_note, |d, note| {
+            d.child(div().text_xs().text_color(t.text_muted).child(note))
+        });
     let engine_body: Div = match engine {
-        "pocket" => pocket_controls(app, t, &tts, preview, cx),
+        "pocket" => pocket_controls(app, t, &tts, cx),
         "system" => {
             const SYS_VOICES: &[&str] = &[
                 "OS Default Speech Voice",
@@ -1644,7 +1795,6 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
-                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -1807,7 +1957,6 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
-                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -1934,7 +2083,6 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
-                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -2215,8 +2363,7 @@ pub fn render_tts_studio_settings(
                                     }),
                                 ),
                         ),
-                )
-                .child(preview);
+                );
 
             if is_el {
                 card = card
@@ -2360,6 +2507,19 @@ pub fn render_tts_studio_settings(
                 .map(|v| DropdownOption::simple(*v, *v, tts.default_voice == *v))
                 .collect();
 
+            let (tts_cpu_ready, tts_gpu_ready) = {
+                let s = app.state.lock();
+                let cpu = st_asr::ONNX_ENABLED
+                    || s.runtime_packs
+                        .iter()
+                        .any(|p| p.backend == "onnx" && p.ready);
+                let gpu = s
+                    .runtime_packs
+                    .iter()
+                    .any(|p| p.id == "onnx-gpu" && p.ready);
+                (cpu, gpu)
+            };
+
             div()
                 .flex()
                 .flex_col()
@@ -2381,29 +2541,46 @@ pub fn render_tts_studio_settings(
                                 .flex()
                                 .gap(px(6.0))
                                 .child(
-                                    fluent_btn(t, !is_gpu)
-                                        .id("tts-dev-cpu")
-                                        .flex_1()
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    guarded_btn(
+                                        t,
+                                        "tts-dev-cpu",
+                                        !is_gpu,
+                                        ActionGuard::check(
+                                            tts_cpu_ready,
+                                            "Run Kokoro-ONNX on CPU",
+                                            "Install ONNX Runtime (CPU) first",
+                                        ),
+                                        cx.listener(|this, _, _, cx| {
                                             let mut s = this.state.lock();
                                             s.config.tts_studio.compute_device = ComputeDevice::Cpu;
                                             s.save_all();
                                             cx.notify();
-                                        }))
-                                        .child("CPU"),
+                                        }),
+                                    )
+                                    .flex_1()
+                                    .justify_center()
+                                    .child("CPU"),
                                 )
                                 .child(
-                                    fluent_btn(t, is_gpu)
-                                        .id("tts-dev-gpu")
-                                        .flex_1()
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    guarded_btn(
+                                        t,
+                                        "tts-dev-gpu",
+                                        is_gpu,
+                                        ActionGuard::check(
+                                            tts_gpu_ready,
+                                            "Run Kokoro-ONNX on GPU",
+                                            "Install ONNX Runtime (GPU) first",
+                                        ),
+                                        cx.listener(|this, _, _, cx| {
                                             let mut s = this.state.lock();
-                                            s.config.tts_studio.compute_device =
-                                                ComputeDevice::Auto;
+                                            s.config.tts_studio.compute_device = ComputeDevice::Gpu;
                                             s.save_all();
                                             cx.notify();
-                                        }))
-                                        .child("GPU (CUDA / DirectML / CoreML)"),
+                                        }),
+                                    )
+                                    .flex_1()
+                                    .justify_center()
+                                    .child("GPU (ONNX)"),
                                 ),
                         ),
                 )
@@ -2737,7 +2914,6 @@ pub fn render_tts_studio_settings(
                                         ),
                                 ),
                         )
-                        .child(preview)
                         .child(
                             div()
                                 .flex()
@@ -2803,23 +2979,7 @@ pub fn render_tts_studio_settings(
                 }))
                 .child("Reset Defaults"),
         ))
-        // Horizontal Engine Tabs (distinct settings per engine!)
-        .child(
-            div().locate(app,t,"voice-engine")
-                .flex()
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .flex_wrap()
-                .child(tts_tab("system", "System", cx))
-                .child(tts_tab("pocket", "Pocket TTS", cx))
-                .child(tts_tab("kokoro", "Kokoro-ONNX", cx))
-                .child(tts_tab("piper", "Piper-TTS", cx))
-                .child(tts_tab("edge", "Edge TTS (Free)", cx))
-                .child(tts_tab("cloud", "Cloud TTS", cx)),
-        )
-        // Engine-specific model and voice selection
-        .child(engine_body)
-        // Shared output settings
+        // Shared output settings (apply across all TTS engines)
         .child(
             group_box(t)
                 .flex()
@@ -2922,6 +3082,24 @@ pub fn render_tts_studio_settings(
                         .child(fluent_icon("folder", 12.0, t.text_primary)),
                 ),
         ).locate(app,t,"saved-speech-audio-cache"))
+        // Horizontal Engine Tabs (distinct voice settings per engine!)
+        .child(
+            div().locate(app,t,"voice-engine")
+                .flex()
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .flex_wrap()
+                .child(tts_tab("system", "System", cx))
+                .child(tts_tab("pocket", "Pocket TTS", cx))
+                .child(tts_tab("kokoro", "Kokoro-ONNX", cx))
+                .child(tts_tab("piper", "Piper-TTS", cx))
+                .child(tts_tab("edge", "Edge TTS (Free)", cx))
+                .child(tts_tab("cloud", "Cloud TTS", cx)),
+        )
+        // Selected engine's runtime + voice settings (directly above Voice Preview)
+        .child(engine_body)
+        // Consistent Voice Preview anchored at the very bottom beneath the active tab's voice settings
+        .child(shared_preview_card)
 }
 
 // ---------------------------------------------------------------------------
