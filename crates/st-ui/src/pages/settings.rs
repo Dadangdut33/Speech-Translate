@@ -5102,10 +5102,23 @@ fn render_transcription(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (cfg, _paths) = {
-        let s = app.state.lock();
-        (s.config.clone(), s.paths.clone())
+    let (cfg, _paths, sync_rows, sync_words) = {
+        let mut s = app.state.lock();
+        (
+            s.config.clone(),
+            s.paths.clone(),
+            s.pending_max_rows_input_sync.take(),
+            s.pending_max_words_input_sync.take(),
+        )
     };
+    if let Some(n) = sync_rows {
+        app.main_max_rows_input
+            .update(cx, |i, cx| i.set_value(n.to_string(), cx));
+    }
+    if let Some(n) = sync_words {
+        app.main_max_words_input
+            .update(cx, |i, cx| i.set_value(n.to_string(), cx));
+    }
     div()
         .flex()
         .flex_col()
@@ -5212,6 +5225,7 @@ fn render_transcription(
                 .child(
                     combo_trigger(t, "Presets", false)
                         .id("gen-main-max-rows-cb")
+                        .debug_selector(|| "gen-main-max-rows-cb".into())
                         .w(px(86.0))
                         .h(px(28.0))
                         .on_mouse_down(
@@ -5235,8 +5249,6 @@ fn render_transcription(
                                     .collect();
                                 let st = this.state.clone();
                                 let st_cb = st.clone();
-                                let inp = this.main_max_rows_input.clone();
-                                let cx_handle = cx.to_async();
                                 DropdownPopupWindow::open(
                                     st,
                                     DropdownRequest {
@@ -5249,11 +5261,9 @@ fn render_transcription(
                                             if let Ok(n) = val.parse::<usize>() {
                                                 let mut s = st_cb.lock();
                                                 s.config.main_max_visible_segments = n;
+                                                s.pending_max_rows_input_sync = Some(n);
                                                 s.save_all();
-                                                drop(s);
-                                                let _ = inp.update(&mut cx_handle.clone(), |i, cx| {
-                                                    i.set_value(n.to_string(), cx);
-                                                });
+                                                s.notify_ui();
                                             }
                                         }),
                                     },
@@ -5277,6 +5287,7 @@ fn render_transcription(
                 .child(
                     combo_trigger(t, "Presets", false)
                         .id("gen-main-max-words-cb")
+                        .debug_selector(|| "gen-main-max-words-cb".into())
                         .w(px(86.0))
                         .h(px(28.0))
                         .on_mouse_down(
@@ -5294,8 +5305,6 @@ fn render_transcription(
                                     .collect();
                                 let st = this.state.clone();
                                 let st_cb = st.clone();
-                                let inp = this.main_max_words_input.clone();
-                                let cx_handle = cx.to_async();
                                 DropdownPopupWindow::open(
                                     st,
                                     DropdownRequest {
@@ -5308,11 +5317,9 @@ fn render_transcription(
                                             if let Ok(n) = val.parse::<usize>() {
                                                 let mut s = st_cb.lock();
                                                 s.config.main_max_words_per_line = n;
+                                                s.pending_max_words_input_sync = Some(n);
                                                 s.save_all();
-                                                drop(s);
-                                                let _ = inp.update(&mut cx_handle.clone(), |i, cx| {
-                                                    i.set_value(n.to_string(), cx);
-                                                });
+                                                s.notify_ui();
                                             }
                                         }),
                                     },

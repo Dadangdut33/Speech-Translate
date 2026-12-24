@@ -729,6 +729,7 @@ impl Render for DropdownPopupWindow {
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("ddwin-opt-{idx}")))
+                        .debug_selector(move || format!("ddwin-opt-{idx}"))
                         .relative()
                         .px(px(10.0))
                         .py(px(6.0))
