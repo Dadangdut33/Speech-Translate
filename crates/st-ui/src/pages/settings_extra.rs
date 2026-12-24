@@ -415,7 +415,14 @@ pub fn render_performance_settings(
                         ActionGuard::ready("Launch an isolated st-worker ASR process to inspect live memory & unload behavior"),
                         cx.listener(|this, _, _, cx| {
                             let mut s = this.state.lock();
-                            let asr = s.profiles.active_asr().clone();
+                            let Some(asr) = s.profiles.active_asr().cloned() else {
+                                s.set_notice(
+                                    InfoSeverity::Warning,
+                                    "No ASR profile configured. Add one in Settings → STT / ASR first.",
+                                );
+                                cx.notify();
+                                return;
+                            };
                             let rt_dir = s.paths.runtimes_dir.clone();
                             match s.worker_manager.ensure_worker(
                                 WorkerRole::Asr,
@@ -541,8 +548,8 @@ pub fn render_performance_settings(
         }
     }
 
-    let mut timeout_pills = div().flex().items_center().gap(px(4.0));
-    for mins in [2u32, 5, 10, 30] {
+    let mut timeout_pills = div().flex().items_center().gap(px(4.0)).flex_wrap();
+    for mins in [5u32, 15, 30, 60] {
         let active = policy.idle_timeout_mins == mins;
         timeout_pills = timeout_pills.child(
             fluent_btn(t, active)
@@ -550,54 +557,21 @@ pub fn render_performance_settings(
                 .h(px(26.0))
                 .px(px(9.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut s = this.state.lock();
-                    s.config.performance.idle_timeout_mins = mins;
-                    s.save_all();
+                    {
+                        let mut s = this.state.lock();
+                        s.config.performance.idle_timeout_mins = mins;
+                        s.save_all();
+                    }
+                    this.perf_idle_timeout_input
+                        .update(cx, |inp, cx| inp.set_value(mins.to_string(), cx));
                     cx.notify();
                 }))
                 .child(format!("{mins}m")),
         );
     }
-    let cur_timeout = policy.idle_timeout_mins;
-    timeout_pills = timeout_pills.child(
-        combo_trigger(t, format!("{cur_timeout} min"), false)
-            .id("perf-to-cb")
-            .w(px(96.0))
-            .h(px(26.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                    cx.stop_propagation();
-                    let cur = this.state.lock().config.performance.idle_timeout_mins;
-                    let opts = [1u32, 2, 5, 10, 15, 30, 60]
-                        .into_iter()
-                        .map(|m| {
-                            DropdownOption::simple(m.to_string(), format!("{m} min"), m == cur)
-                        })
-                        .collect();
-                    let st = this.state.clone();
-                    let st_cb = st.clone();
-                    DropdownPopupWindow::open(
-                        st,
-                        DropdownRequest {
-                            screen_origin: popup_anchor_below_click(win, ev.position, 130.0),
-                            width: 130.0,
-                            max_height: 230.0,
-                            searchable: false,
-                            options: opts,
-                            on_select: Arc::new(move |val| {
-                                if let Ok(m) = val.parse::<u32>() {
-                                    let mut s = st_cb.lock();
-                                    s.config.performance.idle_timeout_mins = m;
-                                    s.save_all();
-                                }
-                            }),
-                        },
-                        cx,
-                    );
-                }),
-            ),
-    );
+    timeout_pills = timeout_pills
+        .child(div().w(px(68.0)).child(app.perf_idle_timeout_input.clone()))
+        .child(div().text_xs().text_color(t.text_muted).child("min"));
 
     div()
         .flex()
@@ -892,23 +866,6 @@ pub fn render_performance_settings(
                 }))
                 .child(fluent_switch(t, policy.trim_memory_after_unload)),
         ).locate(app,t,"trim-app-memory-after-unloading"))
-        // Managed External Model Runtimes Section (all 5 packs + dir picker + resolution mode + console)
-        .child(
-            div().locate(app,t,"filter-profiles")
-                .pt(px(8.0))
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(t.text_primary)
-                .child("Managed Model Runtimes"),
-        )
-        .child(crate::pages::runtimes_ui::render_runtime_packs_section(
-            app,
-            t,
-            None,
-            "perf-rt",
-            true,
-            cx,
-        ))
 }
 
 // ---------------------------------------------------------------------------

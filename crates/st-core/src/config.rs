@@ -673,7 +673,7 @@ impl RuntimeResolutionMode {
 }
 
 fn default_idle_mins() -> u32 {
-    10
+    30
 }
 
 impl PerformancePolicy {
@@ -687,7 +687,7 @@ impl Default for PerformancePolicy {
     fn default() -> Self {
         Self {
             auto_unload_idle: true,
-            idle_timeout_mins: 10,
+            idle_timeout_mins: 30,
             auto_unload_asr: true,
             auto_unload_translation: true,
             auto_unload_tts: true,
