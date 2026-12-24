@@ -48,6 +48,12 @@ pub struct SubtitleEditorWindow {
     state: Arc<Mutex<AppState>>,
     text_input: Entity<FluentTextInput>,
     tl_input: Entity<FluentTextInput>,
+    hub_search: Entity<FluentTextInput>,
+    hub_filter: crate::state::MediaHubFilter,
+    hub_sort: crate::state::MediaHubSort,
+    hub_page: usize,
+    hub_filter_req: Arc<Mutex<Option<crate::state::MediaHubFilter>>>,
+    hub_sort_req: Arc<Mutex<Option<crate::state::MediaHubSort>>>,
     recent_scroll: ScrollHandle,
     recent_images: crate::pages::batch::Thumbnails,
     recent_ready: usize,
@@ -185,7 +191,24 @@ impl SubtitleEditorWindow {
 
                     let duration_input =
                         cx.new(|cx| FluentTextInput::new("", "00:00:00.000", false, cx));
+                    let hub_search = cx.new(|cx| {
+                        FluentTextInput::new(
+                            "",
+                            "Search projects by title, tag, language, or engine...",
+                            false,
+                            cx,
+                        )
+                    });
                     let mut subs = Vec::new();
+                    subs.push(cx.subscribe(
+                        &hub_search,
+                        |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                            if matches!(ev, TextInputEvent::Changed(_)) {
+                                a.hub_page = 0;
+                                cx.notify();
+                            }
+                        },
+                    ));
                     subs.push(cx.subscribe_in(
                         &duration_input,
                         window,
@@ -255,6 +278,17 @@ impl SubtitleEditorWindow {
                                     if let Some((lane, action)) = request {
                                         this.track_action(lane, &action, cx);
                                     }
+                                    let mut hub_changed = false;
+                                    if let Some(next_filter) = this.hub_filter_req.lock().take() {
+                                        this.hub_filter = next_filter;
+                                        this.hub_page = 0;
+                                        hub_changed = true;
+                                    }
+                                    if let Some(next_sort) = this.hub_sort_req.lock().take() {
+                                        this.hub_sort = next_sort;
+                                        this.hub_page = 0;
+                                        hub_changed = true;
+                                    }
                                     let (running, changed, repaint) = {
                                         let mut s = this.state.lock();
                                         let ed = &mut s.editor;
@@ -289,6 +323,7 @@ impl SubtitleEditorWindow {
                                     let previews_changed = this.recent_ready != loaded;
                                     this.recent_ready = loaded;
                                     if running
+                                        || hub_changed
                                         || previews_changed
                                         || changed
                                         || repaint
@@ -310,6 +345,12 @@ impl SubtitleEditorWindow {
                         state: state_clone,
                         text_input,
                         tl_input,
+                        hub_search,
+                        hub_filter: crate::state::MediaHubFilter::All,
+                        hub_sort: crate::state::MediaHubSort::LastOpened,
+                        hub_page: 0,
+                        hub_filter_req: Default::default(),
+                        hub_sort_req: Default::default(),
                         recent_scroll: ScrollHandle::new(),
                         recent_images: Default::default(),
                         recent_ready: 0,
@@ -561,7 +602,12 @@ impl Render for SubtitleEditorWindow {
         self.tl_input
             .update(cx, |i, _| i.set_theme_mode(theme_mode));
 
-        for input in [&self.duration_input, &self.track_input, &self.shift_input] {
+        for input in [
+            &self.duration_input,
+            &self.track_input,
+            &self.shift_input,
+            &self.hub_search,
+        ] {
             input.update(cx, |i, _| i.set_theme_mode(theme_mode));
         }
         let (home, opening, preview, busy, animated) = {
