@@ -2292,7 +2292,7 @@ async fn has_runtime_files(root: &std::path::Path, pack: RuntimePackId) -> std::
     }
 }
 
-fn spawn_runtime_install(
+pub(crate) fn spawn_runtime_install(
     state: Arc<parking_lot::Mutex<crate::state::AppState>>,
     pack_id: RuntimePackId,
     runtimes_dir: PathBuf,

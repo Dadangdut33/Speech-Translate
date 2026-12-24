@@ -8702,7 +8702,7 @@ fn confirm_model_action(app: &SpeechTranslateApp, model_id: &str, action: ModelA
     });
 }
 
-async fn download_model(
+pub(crate) async fn download_model(
     state: Arc<parking_lot::Mutex<crate::state::AppState>>,
     spec: st_core::ModelSpec,
     dest_dir: std::path::PathBuf,
