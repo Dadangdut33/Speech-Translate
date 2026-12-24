@@ -293,6 +293,9 @@ pub struct BatchQueueItem {
     pub segments_count: usize,
     pub transcript: Option<Transcript>,
     pub project_id: Option<String>,
+    /// When true, batch completion merges into the existing Hub project (preserving locked cues)
+    /// and syncs live into the open Subtitle Editor instead of creating a duplicate project.
+    pub update_in_place: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -442,6 +445,10 @@ pub struct EditorState {
     pub audio_loaded: bool,
     pub muted: bool,
     pub timeline_zoom: f32,
+    /// `updated_at` timestamp of the Hub `MediaProject` last loaded/saved into this EditorState.
+    pub synced_updated_at: Option<String>,
+    /// Set when a background batch reprocess updated the project on disk while unsaved edits existed.
+    pub external_update_notice: Option<String>,
 }
 
 impl Default for EditorState {
@@ -474,6 +481,8 @@ impl Default for EditorState {
             audio_loaded: false,
             muted: false,
             timeline_zoom: 1.0,
+            synced_updated_at: None,
+            external_update_notice: None,
         }
     }
 }
@@ -709,8 +718,11 @@ pub struct AppState {
     pub settings_overlay_tab: OverlayStyleKey,
     pub settings_asr_tab: AsrBackendTab,
     pub settings_tl_tab: TranslatorTab,
+    pub settings_tts_tab: st_core::TtsBackendTab,
     pub settings_selected_asr_profile_id: String,
     pub settings_selected_tl_profile_id: String,
+    pub settings_selected_tts_profile_id: String,
+    pub expanded_runtime_packs: std::collections::BTreeSet<String>,
     pub settings_web_provider: String,
     pub web_probe_status: String,
     pub tl_test_engine: String,
@@ -781,7 +793,7 @@ impl AppState {
         let _ = initial_paths.ensure_dirs();
         let db = AppDatabase::open(&initial_paths.db_file()).ok();
 
-        let config = db
+        let mut config = db
             .as_ref()
             .and_then(|d| d.load_config().ok().flatten())
             .unwrap_or_else(|| AppConfig::load_or_create(&initial_paths.config_file()));
@@ -847,6 +859,13 @@ impl AppState {
 
         let sel_asr = profiles.active_asr_profile_id.clone();
         let sel_tl = profiles.active_translator_profile_id.clone();
+        let sel_tts = profiles.active_tts_profile_id.clone();
+        let init_tts_tab = profiles.active_tts().map(|p| p.engine).unwrap_or_else(|| {
+            st_core::TtsBackendTab::from_engine_id(&config.tts_studio.active_engine)
+        });
+        if config.tts_studio.active_engine == "edge" {
+            config.tts_studio.active_engine = "system".into();
+        }
         let sel_pack = hallucination_packs
             .first()
             .map(|p| p.id.clone())
@@ -1006,8 +1025,11 @@ impl AppState {
             settings_overlay_tab: OverlayStyleKey::Combined,
             settings_asr_tab: AsrBackendTab::WhisperCpp,
             settings_tl_tab: TranslatorTab::WebTranslators,
+            settings_tts_tab: init_tts_tab,
             settings_selected_asr_profile_id: sel_asr,
             settings_selected_tl_profile_id: sel_tl,
+            settings_selected_tts_profile_id: sel_tts,
+            expanded_runtime_packs: std::collections::BTreeSet::new(),
             settings_web_provider: "google".into(),
             web_probe_status: String::new(),
             tl_test_engine: "web:google".into(),
@@ -1897,6 +1919,7 @@ impl AppState {
         self.media_projects.retain(|p| p.id != id);
         if self.active_editor_project_id.as_deref() == Some(id) {
             self.active_editor_project_id = None;
+            self.editor.synced_updated_at = None;
         }
     }
 
@@ -2012,8 +2035,124 @@ impl AppState {
             proj.status = MediaProjectStatus::InProgress;
         }
         proj.updated_at = now;
+        self.editor.synced_updated_at = Some(proj.updated_at.clone());
         self.save_media_project(proj);
         true
+    }
+
+    /// Returns the effective TTS settings from the active TTS profile (synced fallback to `config.tts_studio`).
+    pub fn active_tts_settings(&self) -> st_core::TtsStudioSettings {
+        self.profiles
+            .active_tts()
+            .map(|p| p.to_studio_settings())
+            .unwrap_or_else(|| self.config.tts_studio.clone())
+    }
+
+    /// Mirrors the currently active TTS profile into `config.tts_studio` so legacy readers & backups stay aligned.
+    pub fn sync_active_tts_to_config(&mut self) {
+        if let Some(active) = self.profiles.active_tts() {
+            self.config.tts_studio = active.to_studio_settings();
+        }
+    }
+
+    /// Keeps an open/cached Editor synced when Hub project metadata changes (rename, source lang, tags).
+    pub fn sync_editor_metadata_from_hub(&mut self, project_id: &str) {
+        if self.active_editor_project_id.as_deref() != Some(project_id) {
+            return;
+        }
+        let Some(proj) = self.media_projects.iter().find(|p| p.id == project_id) else {
+            return;
+        };
+        if self.editor.transcript.title != proj.title
+            || self.editor.transcript.source_language != proj.source_lang
+        {
+            self.editor.transcript.title = proj.title.clone();
+            self.editor.transcript.source_language = proj.source_lang.clone();
+            self.editor.synced_updated_at = Some(proj.updated_at.clone());
+            self.editor.changed();
+            self.notify_ui();
+        }
+    }
+
+    /// Applies a completed in-place batch reprocess into `editor` (whether open or closed) so the
+    /// Subtitle Editor never shows stale data.
+    pub fn sync_editor_from_reprocess(
+        &mut self,
+        project_id: &str,
+        updated_at: &str,
+        merged: Transcript,
+    ) {
+        if self.active_editor_project_id.as_deref() != Some(project_id) {
+            return;
+        }
+        let max_end = merged.timeline_end();
+        self.editor.push_undo();
+        self.editor.transcript = merged.clone();
+        self.editor.checkpoint = Some(merged);
+        self.editor.synced_updated_at = Some(updated_at.to_string());
+        self.editor.duration_ms = self.editor.duration_ms.max(max_end + 1000).max(1000);
+        self.editor.external_update_notice = None;
+        self.editor.message = "Updated from batch reprocess (locked cues preserved).".into();
+        self.editor.changed();
+        self.notify_ui();
+    }
+
+    /// Reloads the active editor project from disk if Hub holds a newer `updated_at` timestamp
+    /// (for example after a batch reprocess finished while the Editor window was closed).
+    pub fn check_editor_freshness(state: &Arc<Mutex<Self>>) {
+        let (pid, path, hub_updated, dirty) = {
+            let mut s = state.lock();
+            let Some(pid) = s.active_editor_project_id.clone() else {
+                return;
+            };
+            let Some(proj) = s.media_projects.iter().find(|p| p.id == pid).cloned() else {
+                // Project was deleted from Hub while editor was closed
+                s.active_editor_project_id = None;
+                s.editor.synced_updated_at = None;
+                return;
+            };
+            if s.editor.synced_updated_at.as_deref() == Some(proj.updated_at.as_str()) {
+                return;
+            }
+            (
+                pid,
+                proj.subtitle_json_path,
+                proj.updated_at,
+                s.editor.dirty(),
+            )
+        };
+        if dirty {
+            let mut s = state.lock();
+            s.editor.external_update_notice = Some(
+                "A newer version of this project is saved in Hub. Reopen it from Home to reload."
+                    .into(),
+            );
+            s.notify_ui();
+            return;
+        }
+        let Some(path) = path else { return };
+        let st = Arc::clone(state);
+        std::thread::spawn(move || {
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                return;
+            };
+            let Ok(fresh) = Transcript::from_json_compat(&raw) else {
+                return;
+            };
+            let mut s = st.lock();
+            if s.active_editor_project_id.as_deref() != Some(pid.as_str()) || s.editor.dirty() {
+                return;
+            }
+            let max_end = fresh.timeline_end();
+            s.editor.transcript = fresh.clone();
+            s.editor.checkpoint = Some(fresh);
+            s.editor.synced_updated_at = Some(hub_updated);
+            s.editor.duration_ms = s.editor.duration_ms.max(max_end + 1000).max(1000);
+            s.editor.external_update_notice = None;
+            s.editor.message = "Synced latest project data from Hub.".into();
+            s.editor.changed();
+            s.notify_ui();
+        });
     }
 
     /// Decodes a `MediaProject`'s referenced audio/video file off-thread and attaches its PCM + waveform
@@ -2188,18 +2327,29 @@ impl AppState {
             .and_then(|_| std::fs::rename(&temp, &dest))
             .map_err(|e| e.to_string())?;
         project.subtitle_json_path = Some(dest.display().to_string());
+        project.title = tr.title.clone();
+        project.source_lang = tr.source_language.clone();
+        project.target_lang = tr.target_language.clone();
+        if tr.translator_id.is_some() {
+            project.translator = tr.translator_id.clone();
+        }
+        if tr.batch_run.is_some() {
+            project.batch_run = tr.batch_run.clone();
+        }
         project.media_path = tr.media_path.clone();
         project.cue_count = tr.segments.len();
         project.speaker_count = tr.speakers.len();
         project.diarized = !tr.speakers.is_empty();
         project.duration_ms = duration;
-        project.updated_at = now;
+        project.updated_at = now.clone();
         let mut s = state.lock();
         s.db.as_ref()
             .ok_or("Hub database unavailable.")?
             .upsert_media_project(&project)
             .map_err(|e| e.to_string())?;
         s.active_editor_project_id = Some(project.id.clone());
+        s.editor.synced_updated_at = Some(now);
+        s.editor.external_update_notice = None;
         s.update_project_list(project);
         s.notify_ui();
         Ok(())

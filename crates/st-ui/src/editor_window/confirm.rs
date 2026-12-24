@@ -4,6 +4,7 @@ use crate::state::EditorSource;
 #[derive(Clone)]
 pub(super) enum Confirm {
     Save,
+    Reprocess,
     Home,
     Close,
     Quit,
@@ -66,6 +67,17 @@ impl SubtitleEditorWindow {
             Confirm::Home => {
                 self.state.lock().editor.home = true;
                 self.panel = Panel::Edit;
+            }
+            Confirm::Reprocess => {
+                let mut s = self.state.lock();
+                if let Some(pid) = s.active_editor_project_id.clone() {
+                    s.reprocess_project = Some(pid);
+                    s.media_hub_tab = crate::state::MediaHubTab::LibraryHub;
+                    let _ = s.ui_tx.send(crate::state::UiEvent::ShowMainWindow);
+                    s.notify_ui();
+                } else {
+                    s.editor.message = "Attach media and save project before reprocessing.".into();
+                }
             }
             Confirm::Switch(source) => {
                 self.panel = Panel::Edit;
@@ -198,6 +210,11 @@ impl SubtitleEditorWindow {
                 "Save changes?",
                 "Save all subtitle tracks, timing and cue styles to this project.",
                 "Save",
+            ),
+            Confirm::Reprocess => (
+                "Save and Reprocess?",
+                "Save current cues and lock states to Hub, then open Batch Reprocess options for this media file.",
+                "Save & Reprocess",
             ),
             Confirm::Home => (
                 "Return to editor home?",

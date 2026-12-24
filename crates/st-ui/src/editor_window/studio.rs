@@ -397,6 +397,7 @@ impl SubtitleEditorWindow {
                                     .id("resume")
                                     .child("Continue editing")
                                     .on_click(cx.listener(|a, _, _, cx| {
+                                        AppState::check_editor_freshness(&a.state);
                                         a.state.lock().editor.home = false;
                                         a.panel = Panel::Edit;
                                         a.refresh_inputs(cx);
@@ -694,7 +695,7 @@ impl SubtitleEditorWindow {
         redo: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (streams, index, message, title) = {
+        let (streams, index, message, title, has_media, ext_notice) = {
             let s = self.state.lock();
             let ed = &s.editor;
             (
@@ -706,6 +707,11 @@ impl SubtitleEditorWindow {
                 } else {
                     ed.transcript.title.clone()
                 },
+                ed.transcript
+                    .media_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty()),
+                ed.external_update_notice.clone(),
             )
         };
         div()
@@ -848,6 +854,42 @@ impl SubtitleEditorWindow {
                             }),
                         ))
                     })
+                    .when(self.panel != Panel::Deliver, |d| {
+                        d.child(guarded_btn(
+                            t,
+                            "reprocess-media",
+                            false,
+                            ActionGuard::check(
+                                has_media,
+                                "Send this media file to Batch Process (locked cues are preserved)",
+                                "Attach a video or audio file first",
+                            ),
+                            cx.listener(|a, _, _, cx| {
+                                let needs_save = {
+                                    let s = a.state.lock();
+                                    s.editor.dirty() || s.active_editor_project_id.is_none()
+                                };
+                                if needs_save {
+                                    a.prompt(Confirm::Reprocess, cx);
+                                } else {
+                                    let mut s = a.state.lock();
+                                    if let Some(pid) = s.active_editor_project_id.clone() {
+                                        s.reprocess_project = Some(pid);
+                                        s.media_hub_tab = crate::state::MediaHubTab::LibraryHub;
+                                        let _ = s.ui_tx.send(crate::state::UiEvent::ShowMainWindow);
+                                        s.notify_ui();
+                                    }
+                                }
+                            }),
+                        )
+                        .debug_selector(|| "editor-reprocess-btn".into())
+                        .child(fluent_icon(
+                            "batch",
+                            13.0,
+                            if has_media { t.accent } else { t.text_muted },
+                        ))
+                        .child("Reprocess…"))
+                    })
                     .child(
                         fluent_btn(t, false)
                             .id("save-hub")
@@ -856,6 +898,46 @@ impl SubtitleEditorWindow {
                             .on_click(cx.listener(|a, _, _, cx| a.prompt(Confirm::Save, cx))),
                     ),
             )
+            .when_some(ext_notice, |d, note| {
+                d.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(5.0))
+                        .bg(rgba(0xf59e0b18))
+                        .border_1()
+                        .border_color(rgba(0xf59e0b44))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .child(fluent_icon("info", 13.0, t.warning))
+                                .child(note),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("editor-reload-hub")
+                                .h(px(24.0))
+                                .px(px(9.0))
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    let pid = a.state.lock().active_editor_project_id.clone();
+                                    if let Some(id) = pid {
+                                        a.state.lock().editor.checkpoint = None;
+                                        AppState::open_media_project_in_editor(a.state.clone(), id);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Reload from Hub"),
+                        ),
+                )
+            })
     }
 
     pub(super) fn workspace_switch(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
@@ -1355,6 +1437,24 @@ impl SubtitleEditorWindow {
             let s = st.lock();
             let ed = &s.editor;
             if let Some(seg) = ed.transcript.segments.get(i) {
+                options.push(DropdownOption::simple(
+                    "lock-text",
+                    if seg.text_locked {
+                        "Unlock transcribed text"
+                    } else {
+                        "Lock transcribed text"
+                    },
+                    seg.text_locked,
+                ));
+                options.push(DropdownOption::simple(
+                    "lock-tl",
+                    if seg.translation_locked {
+                        "Unlock translation"
+                    } else {
+                        "Lock translation"
+                    },
+                    seg.translation_locked,
+                ));
                 let inside = seg.start_ms < ed.playhead_ms && ed.playhead_ms < seg.end_ms;
                 options.push(DropdownOption::simple(
                     "split",
@@ -1806,7 +1906,28 @@ pub(super) fn apply(ed: &mut EditorState, action: &str, offset: Option<u32>) {
             }
         }
         "clear-translation" => {
+            if tr.segments[i].translation_locked {
+                ed.message = "Unlock translation before clearing it.".into();
+                ed.changed();
+                return;
+            }
             tr.segments[i].translated_text = None;
+        }
+        "lock-text" => {
+            tr.segments[i].text_locked = !tr.segments[i].text_locked;
+            ed.message = if tr.segments[i].text_locked {
+                "Transcribed text locked — protected during reprocess.".into()
+            } else {
+                "Transcribed text unlocked.".into()
+            };
+        }
+        "lock-tl" => {
+            tr.segments[i].translation_locked = !tr.segments[i].translation_locked;
+            ed.message = if tr.segments[i].translation_locked {
+                "Translation locked — protected during reprocess.".into()
+            } else {
+                "Translation unlocked.".into()
+            };
         }
         "delete" => {
             tr.segments.remove(i);
@@ -1946,6 +2067,20 @@ mod tests {
         {
             use gpui::{MouseButton::Left, VisualTestContext};
             let mut view = VisualTestContext::from_window(window, cx);
+            assert!(view.debug_bounds("editor-reprocess-btn").is_some());
+            assert!(view.debug_bounds("editor-lock-text").is_some());
+            assert!(view.debug_bounds("editor-lock-tl").is_some());
+            let lock_t = view.debug_bounds("editor-lock-text").unwrap().center();
+            view.simulate_click(lock_t, Default::default());
+            assert!(st.lock().editor.transcript.segments[0].text_locked);
+            let lock_tl = view.debug_bounds("editor-lock-tl").unwrap().center();
+            view.simulate_click(lock_tl, Default::default());
+            assert!(st.lock().editor.transcript.segments[0].translation_locked);
+            // Unlock again so subsequent edits behave normally
+            view.simulate_click(lock_t, Default::default());
+            view.simulate_click(lock_tl, Default::default());
+            assert!(!st.lock().editor.transcript.segments[0].text_locked);
+            assert!(!st.lock().editor.transcript.segments[0].translation_locked);
             let pos = view.debug_bounds("video-settings").unwrap().center();
             view.simulate_click(pos, Default::default());
             view.refresh().unwrap();

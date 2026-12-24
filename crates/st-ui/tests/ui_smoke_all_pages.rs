@@ -129,6 +129,9 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 app.navigate_to_page(page, cx);
             });
             vcx.refresh().expect("render top-level page");
+            if page == NavPage::SpeechToSpeech {
+                assert!(vcx.debug_bounds("s2s-profile-cb").is_some());
+            }
             if page == NavPage::Tools {
                 let previous = state.lock().config.overlay_mode;
                 let (_, _, width, height) = state.lock().main_win_bounds;
@@ -308,6 +311,20 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 asr_tab != AsrBackendTab::CloudOpenAi
             );
             if asr_tab == AsrBackendTab::OnnxLocal {
+                // Also verify expanding runtime cards works cleanly (both downloadable and manual-setup)
+                let exp_cpu = vcx
+                    .debug_bounds("runtime-expand-sherpa-cpu")
+                    .unwrap()
+                    .center();
+                vcx.simulate_click(exp_cpu, Default::default());
+                vcx.refresh()
+                    .expect("render expanded sherpa-cpu runtime card");
+                assert!(vcx.debug_bounds("runtime-install-sherpa-cpu").is_some());
+                if let Some(dml) = vcx.debug_bounds("runtime-expand-sherpa-directml") {
+                    vcx.simulate_click(dml.center(), Default::default());
+                    vcx.refresh()
+                        .expect("render expanded sherpa-directml guidance card");
+                }
                 let install = vcx
                     .debug_bounds("runtime-install-sherpa-cpu")
                     .unwrap()
@@ -382,15 +399,32 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 let install = match engine {
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",
                     st_core::RustEngine::Trit => {
-                        assert!(vcx.debug_bounds("asr-dev-cpu").is_some());
-                        assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
+                        // Compute device buttons live inside the profile card when a Trit profile exists
+                        if state
+                            .lock()
+                            .profiles
+                            .asr_profiles
+                            .iter()
+                            .any(|p| p.backend == AsrBackendTab::Trit)
+                        {
+                            assert!(vcx.debug_bounds("asr-dev-cpu").is_some());
+                            assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
+                        }
                         assert!(vcx.debug_bounds("asr-dev-auto").is_none());
                         "runtime-install-trit"
                     }
                     st_core::RustEngine::Kyutai => {
                         assert!(vcx.debug_bounds("kyutai-runtime").is_some());
-                        assert!(vcx.debug_bounds("asr-dev-cpu").is_some());
-                        assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
+                        if state
+                            .lock()
+                            .profiles
+                            .asr_profiles
+                            .iter()
+                            .any(|p| p.backend == AsrBackendTab::Kyutai)
+                        {
+                            assert!(vcx.debug_bounds("asr-dev-cpu").is_some());
+                            assert!(vcx.debug_bounds("asr-dev-gpu").is_some());
+                        }
                         assert!(vcx.debug_bounds("asr-dev-auto").is_none());
                         assert!(vcx.debug_bounds("runtime-install-st-kyutai").is_none());
                         if st_models::kyutai::CUDA_PLATFORM {
@@ -454,31 +488,71 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             vcx.refresh().expect("render translator tab");
         }
 
-        // 5. Sweep all 6 engine-specific TTS / S2S tabs
+        // 5. Sweep all 5 engine-specific TTS / S2S tabs (Edge TTS removed) & verify per-engine profiles
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
         });
-        for tts_eng in ["system", "pocket", "kokoro", "piper", "edge", "cloud"] {
+        for tts_tab in st_core::TtsBackendTab::ALL {
             app_view.update(vcx, |app, cx| {
                 let mut s = app.state.lock();
-                s.config.tts_studio.active_engine = tts_eng.into();
-                s.config.tts_studio.pocket_model = "french_24l".into();
-                s.config.tts_studio.edge_voice = "id-ID-GadisNeural".into();
-                s.config.tts_studio.piper_voice_model = "de_DE-thorsten-medium".into();
+                if !s.profiles.tts_profiles.iter().any(|p| p.engine == tts_tab) {
+                    let mut p = st_core::TtsProfile::from_engine(
+                        format!("test-tts-{}", tts_tab.engine_id()),
+                        format!("Test {}", tts_tab.label()),
+                        tts_tab,
+                    );
+                    if tts_tab == st_core::TtsBackendTab::Pocket {
+                        p.settings.pocket_model = "french_24l".into();
+                    }
+                    if tts_tab == st_core::TtsBackendTab::Piper {
+                        p.settings.piper_voice_model = "de_DE-thorsten-medium".into();
+                    }
+                    s.profiles.add_tts_profile(p);
+                } else if let Some(p) = s
+                    .profiles
+                    .tts_profiles
+                    .iter_mut()
+                    .find(|p| p.engine == tts_tab)
+                {
+                    if tts_tab == st_core::TtsBackendTab::Pocket {
+                        p.settings.pocket_model = "french_24l".into();
+                    }
+                    if tts_tab == st_core::TtsBackendTab::Piper {
+                        p.settings.piper_voice_model = "de_DE-thorsten-medium".into();
+                    }
+                }
+                let pid = s
+                    .profiles
+                    .tts_profiles
+                    .iter()
+                    .find(|p| p.engine == tts_tab)
+                    .unwrap()
+                    .id
+                    .clone();
+                s.settings_tts_tab = tts_tab;
+                s.settings_selected_tts_profile_id = pid.clone();
+                let _ = s.profiles.set_active_tts(&pid);
+                s.sync_active_tts_to_config();
                 cx.notify();
             });
             vcx.refresh().expect("render TTS engine tab");
-            assert!(vcx.debug_bounds("tts-voice-preview").is_some(), "{tts_eng}");
+            assert!(
+                vcx.debug_bounds("tts-voice-preview").is_some(),
+                "{tts_tab:?}"
+            );
+            assert!(
+                vcx.debug_bounds("s-tts-prof-cb").is_some(),
+                "TTS profile chooser missing on {tts_tab:?}"
+            );
             app_view.update(vcx, |app, cx| {
                 let value = app.s2s_test_input.read(cx).value();
-                match tts_eng {
-                    "pocket" => assert!(value.starts_with("Bonjour")),
-                    "edge" => assert!(value.starts_with("Halo")),
-                    "piper" => assert!(value.starts_with("Hallo")),
+                match tts_tab {
+                    st_core::TtsBackendTab::Pocket => assert!(value.starts_with("Bonjour")),
+                    st_core::TtsBackendTab::Piper => assert!(value.starts_with("Hallo")),
                     _ => assert!(!value.is_empty()),
                 }
             });
-            if tts_eng == "pocket" {
+            if tts_tab == st_core::TtsBackendTab::Pocket {
                 assert!(vcx.debug_bounds("pocket-model").is_some());
                 assert!(vcx.debug_bounds("pocket-voice").is_some());
             }
@@ -488,7 +562,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             app.s2s_test_input.update(cx, |input, cx| {
                 input.set_value("A short custom sentence.", cx)
             });
-            app.state.lock().config.tts_studio.active_engine = "pocket".into();
+            app.state.lock().settings_tts_tab = st_core::TtsBackendTab::Pocket;
             cx.notify();
         });
         vcx.refresh().expect("render custom voice preview");

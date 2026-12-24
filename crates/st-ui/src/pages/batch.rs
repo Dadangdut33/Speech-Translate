@@ -975,7 +975,8 @@ fn start_batch(app: &SpeechTranslateApp) {
                         .iter()
                         .map(|p| p.display().to_string())
                         .collect();
-                    // Only populate an empty project. Reprocessing preserves edited versions.
+                    // In-place reprocess preserves locked edits & syncs directly into the open/cached Editor.
+                    // Empty pending imports are also populated in-place.
                     let existing = s
                         .media_projects
                         .iter()
@@ -985,20 +986,51 @@ fn start_batch(app: &SpeechTranslateApp) {
                         .as_ref()
                         .and_then(|p| p.import_path.clone())
                         .unwrap_or_else(|| item.path.clone());
-                    let pending = existing.filter(|p| {
+                    let is_empty_pending = existing.as_ref().is_some_and(|p| {
                         p.batch_run.is_none()
                             && p.cue_count == 0
                             && s.active_editor_project_id.as_ref() != Some(&p.id)
                     });
+                    let do_in_place =
+                        existing.is_some() && (item.update_in_place || is_empty_pending);
+                    let target_existing = if do_in_place { existing } else { None };
+                    let merged_transcript = if let Some(ref ex) = target_existing
+                        && !is_empty_pending
+                    {
+                        let base_tr =
+                            if s.active_editor_project_id.as_deref() == Some(ex.id.as_str()) {
+                                Some(s.editor.transcript.clone())
+                            } else {
+                                ex.subtitle_json_path
+                                    .as_deref()
+                                    .and_then(|p| std::fs::read_to_string(p).ok())
+                                    .and_then(|raw| Transcript::from_json_compat(&raw).ok())
+                            };
+                        match base_tr {
+                            Some(old) => Transcript::merge_preserving_locks(&old, &res.transcript),
+                            None => res.transcript.clone(),
+                        }
+                    } else {
+                        res.transcript.clone()
+                    };
+                    let (locked_text_kept, locked_tl_kept) = merged_transcript
+                        .segments
+                        .iter()
+                        .fold((0usize, 0usize), |(a, b), seg| {
+                            (
+                                a + usize::from(seg.text_locked),
+                                b + usize::from(seg.translation_locked),
+                            )
+                        });
                     let proj = s.save_batch_result(
-                        pending,
+                        target_existing,
                         Some(origin),
                         item.source_sha256,
                         item.tags,
                         fname.clone(),
                         Some(file_path.clone()),
                         exp_strs,
-                        &res.transcript,
+                        &merged_transcript,
                         res.decoded_audio.duration_ms,
                         asr_p.enable_diarization,
                         asr_p.dropdown_label(),
@@ -1017,6 +1049,13 @@ fn start_batch(app: &SpeechTranslateApp) {
                             continue;
                         }
                     };
+                    if do_in_place && !is_empty_pending {
+                        s.sync_editor_from_reprocess(
+                            &proj.id,
+                            &proj.updated_at,
+                            merged_transcript.clone(),
+                        );
+                    }
                     // Save a grouped History session for this batch run
                     let sid = s.start_history_session(
                         "batch",
@@ -1054,9 +1093,16 @@ fn start_batch(app: &SpeechTranslateApp) {
                     s.end_history_session(&sid);
 
                     if let Some(item) = s.batch_queue.get_mut(idx) {
-                        item.status = format!("Done ({cue_count} cues)");
+                        item.status = if locked_text_kept > 0 || locked_tl_kept > 0 {
+                            format!(
+                                "Done ({cue_count} cues · {} locked kept)",
+                                locked_text_kept + locked_tl_kept
+                            )
+                        } else {
+                            format!("Done ({cue_count} cues)")
+                        };
                         item.segments_count = cue_count;
-                        item.transcript = Some(res.transcript.clone());
+                        item.transcript = Some(merged_transcript.clone());
                         item.project_id = Some(proj.id.clone());
                     }
 
@@ -1122,6 +1168,8 @@ pub(crate) struct Review {
     export_only: bool,
     apply_to_others: bool,
     allow_duplicate: bool,
+    update_in_place: bool,
+    locked_counts: (usize, usize),
     model: Arc<Mutex<String>>,
     translator: Arc<Mutex<String>>,
 }
@@ -1220,6 +1268,8 @@ fn make_review(
         export_only: false,
         apply_to_others: false,
         allow_duplicate: false,
+        update_in_place: false,
+        locked_counts: (0, 0),
         model: Arc::new(Mutex::new(options.asr_profile.clone())),
         translator: Arc::new(Mutex::new(options.translator_profile.clone())),
         copy: editing
@@ -1299,6 +1349,32 @@ pub(crate) fn review_modal(
             *review.output.lock() = review.options.output.clone();
             if repeat || export {
                 review.export_only = export;
+                if repeat {
+                    let counts = {
+                        let s = app.state.lock();
+                        let tr_opt = if s.active_editor_project_id.as_deref() == Some(p.id.as_str())
+                        {
+                            Some(s.editor.transcript.clone())
+                        } else {
+                            p.subtitle_json_path
+                                .as_deref()
+                                .and_then(|fp| std::fs::read_to_string(fp).ok())
+                                .and_then(|raw| Transcript::from_json_compat(&raw).ok())
+                        };
+                        tr_opt
+                            .map(|tr| {
+                                tr.segments.iter().fold((0usize, 0usize), |(a, b), seg| {
+                                    (
+                                        a + usize::from(seg.text_locked),
+                                        b + usize::from(seg.translation_locked),
+                                    )
+                                })
+                            })
+                            .unwrap_or((0, 0))
+                    };
+                    review.locked_counts = counts;
+                    review.update_in_place = true;
+                }
                 review.rerun = Some(p);
             } else {
                 review.project = Some(p.id.clone());
@@ -1464,6 +1540,49 @@ pub(crate) fn review_modal(
         .flex_col()
         .gap(px(10.0))
         .when_some(r.rerun.as_ref(), |d, p| d.child(run_summary(t, p)))
+        .when(reprocess, |d| {
+            let (lt, ltl) = r.locked_counts;
+            let has_locks = lt > 0 || ltl > 0;
+            d.child(
+                group_box(t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .when(has_locks, |box_d| {
+                        box_d.child(
+                            div()
+                                .p(px(8.0))
+                                .rounded(px(5.0))
+                                .bg(rgba(0xf59e0b16))
+                                .border_1()
+                                .border_color(rgba(0xf59e0b44))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(fluent_icon("lock", 13.0, t.warning))
+                                .child(div().text_xs().text_color(t.text_primary).child(format!(
+                                    "{lt} text-locked and {ltl} translation-locked cue(s) — locked edits will be preserved when updating in-place."
+                                ))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("reprocess-in-place")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(rv) = this.review.as_mut() {
+                                    rv.update_in_place = !rv.update_in_place;
+                                }
+                                cx.notify();
+                            }))
+                            .child(fluent_checkbox(
+                                t,
+                                r.update_in_place,
+                                "Update this project in-place (preserve locked edits & sync Editor)",
+                            )),
+                    ),
+            )
+        })
         .when(!export_only, |outer| {
             outer.child(
                 group_box(t)
@@ -1764,7 +1883,11 @@ pub(crate) fn review_modal(
                                 if export_only {
                                     "Uses the saved transcript without running speech recognition."
                                 } else if reprocess {
-                                    "Your existing result stays in Hub."
+                                    if r.update_in_place {
+                                        "Updates the Hub project & open Editor in-place (preserves locked cues)."
+                                    } else {
+                                        "Creates a new copy in Hub; your existing result stays untouched."
+                                    }
                                 } else if checking {
                                     "Checking file contents for duplicates…"
                                 } else if editing_import {
@@ -1825,6 +1948,7 @@ pub(crate) fn review_modal(
                                                 p.source_lang = r.options.language;
                                                 p.updated_at = chrono::Utc::now().to_rfc3339();
                                                 s.save_media_project(p);
+                                                s.sync_editor_metadata_from_hub(&id);
                                             }
                                         } else if let Some(idx) = r.editing {
                                             let mut s = st.lock();
@@ -1848,6 +1972,7 @@ pub(crate) fn review_modal(
                                                         options: r.options,
                                                         source_sha256: p.source_sha256,
                                                         project_id: Some(p.id),
+                                                        update_in_place: r.update_in_place,
                                                         ..Default::default()
                                                     },
                                                 );
@@ -2579,6 +2704,7 @@ fn render_batch_queue_tab(
                     j.status.clone(),
                     j.project_id.clone(),
                     j.transcript.is_some(),
+                    j.update_in_place,
                 )
             })
             .collect::<Vec<_>>();
@@ -2624,7 +2750,7 @@ fn render_batch_queue_tab(
     if total == 0 {
         list=list.child(div().p(px(30.0)).text_color(t.text_secondary).child("Drop audio or video here. Choose tasks and formats for each file before you run the queue."));
     }
-    for (idx, title, path, o, status, pid, done) in rows {
+    for (idx, title, path, o, status, pid, done, in_place) in rows {
         let cover = app.thumbnails.get(path.into(), &app.state);
         let destination = o.output.clone().unwrap_or_else(|| dir.clone());
         let language = if o.translate {
@@ -2694,9 +2820,22 @@ fn render_batch_queue_tab(
                         .gap(px(4.0))
                         .child(
                             div()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .when(in_place, |d| {
+                                    d.child(badge(
+                                        rgba(0x22d3ee1f),
+                                        t.accent,
+                                        "In-place · keeps locks",
+                                    ))
+                                }),
                         )
                         .child(div().text_color(t.text_secondary).child(format!(
                             "{}   ·   {}",

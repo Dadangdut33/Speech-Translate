@@ -104,6 +104,10 @@ pub struct Segment {
     pub confidence: f32,
     #[serde(default)]
     pub words: Vec<Word>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_locked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub translation_locked: bool,
 }
 
 fn default_confidence() -> f32 {
@@ -131,6 +135,8 @@ impl Segment {
             input_source: None,
             confidence: 1.0,
             words: Vec::new(),
+            text_locked: false,
+            translation_locked: false,
         }
     }
 
@@ -396,6 +402,8 @@ impl Transcript {
             input_source: seg.input_source,
             confidence: seg.confidence,
             words: left_words,
+            text_locked: seg.text_locked,
+            translation_locked: seg.translation_locked,
         };
         let right = Segment {
             style: seg.style,
@@ -408,6 +416,8 @@ impl Transcript {
             input_source: seg.input_source,
             confidence: seg.confidence,
             words: right_words,
+            text_locked: seg.text_locked,
+            translation_locked: false,
         };
 
         self.segments[index] = left;
@@ -438,7 +448,116 @@ impl Transcript {
         }
         cur.confidence = (cur.confidence + next.confidence) * 0.5;
         cur.words.extend(next.words);
+        cur.text_locked = cur.text_locked || next.text_locked;
+        cur.translation_locked = cur.translation_locked || next.translation_locked;
         true
+    }
+
+    /// Merge a newly reprocessed `incoming` transcript over `existing` while preserving
+    /// every cue's locked transcription (`text_locked`) and/or locked translation (`translation_locked`),
+    /// plus existing inactive tracks and metadata.
+    pub fn merge_preserving_locks(existing: &Transcript, incoming: &Transcript) -> Transcript {
+        let mut out = incoming.clone();
+        out.id = existing.id;
+        out.track_name = existing.track_name.clone();
+        out.translation_name = existing.translation_name.clone();
+        out.other_tracks = existing.other_tracks.clone();
+        out.active_track_index = existing.active_track_index;
+
+        let locked_existing: Vec<&Segment> = existing
+            .segments
+            .iter()
+            .filter(|s| s.text_locked || s.translation_locked)
+            .collect();
+        if locked_existing.is_empty() {
+            return out;
+        }
+
+        let overlap_ms = |a: &Segment, b: &Segment| -> u64 {
+            let start = a.start_ms.max(b.start_ms);
+            let end = a.end_ms.min(b.end_ms);
+            end.saturating_sub(start)
+        };
+
+        let mut consumed = vec![false; out.segments.len()];
+        let mut dropped = vec![false; out.segments.len()];
+        let mut extras: Vec<Segment> = Vec::new();
+
+        for old in locked_existing {
+            // Match by identical UUID first, otherwise highest temporal overlap.
+            let best_idx = out
+                .segments
+                .iter()
+                .enumerate()
+                .find(|(i, s)| !consumed[*i] && !dropped[*i] && s.id == old.id)
+                .map(|(i, _)| i)
+                .or_else(|| {
+                    out.segments
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !consumed[*i] && !dropped[*i])
+                        .map(|(i, s)| (i, overlap_ms(old, s)))
+                        .filter(|(_, ov)| *ov > 0)
+                        .max_by_key(|(_, ov)| *ov)
+                        .map(|(i, _)| i)
+                });
+
+            if let Some(idx) = best_idx {
+                consumed[idx] = true;
+                let target = &mut out.segments[idx];
+                if old.text_locked {
+                    target.text = old.text.clone();
+                    target.start_ms = old.start_ms;
+                    target.end_ms = old.end_ms;
+                    target.words = old.words.clone();
+                    target.text_locked = true;
+                }
+                if old.translation_locked {
+                    target.translated_text = old.translated_text.clone();
+                    target.translation_locked = true;
+                }
+                if old.style.is_some() {
+                    target.style = old.style.clone();
+                }
+                if old.text_locked && old.speaker_id.is_some() {
+                    target.speaker_id = old.speaker_id.clone();
+                }
+                // Drop extra unlocked incoming cues whose midpoint falls inside a text-locked span
+                // so reprocessing doesn't duplicate a locked phrase that ASR split into multiple cues.
+                if old.text_locked {
+                    for (j, cand) in out.segments.iter().enumerate() {
+                        if !consumed[j] && !dropped[j] {
+                            let mid = (cand.start_ms + cand.end_ms) / 2;
+                            if mid >= old.start_ms && mid <= old.end_ms && overlap_ms(old, cand) > 0
+                            {
+                                dropped[j] = true;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // No overlapping incoming cue (e.g. VAD skipped this span) — keep locked cue intact.
+                extras.push(old.clone());
+            }
+        }
+
+        // Preserve any speakers referenced by retained locked cues.
+        for sp in &existing.speakers {
+            if !out.speakers.iter().any(|x| x.id == sp.id) {
+                out.speakers.push(sp.clone());
+            }
+        }
+
+        let mut kept: Vec<Segment> = out
+            .segments
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, seg)| (!dropped[i]).then_some(seg))
+            .collect();
+        kept.extend(extras);
+        out.segments = kept;
+        out.sort_by_time();
+        out
     }
 
     /// Sort segments chronologically by `start_ms`.
@@ -557,5 +676,64 @@ mod tests {
         assert_eq!(t.segments.len(), 1);
         assert_eq!(t.segments[0].start_ms, 500);
         assert_eq!(t.segments[0].words.len(), 1);
+    }
+
+    #[test]
+    fn merge_preserving_locks_keeps_locked_text_translation_and_skipped_cues() {
+        let mut old = Transcript::new("Video", "en");
+        let mut c1 = Segment::new(0, 2000, "Fixed original");
+        c1.translated_text = Some("Fixed translation".into());
+        c1.text_locked = true;
+        c1.translation_locked = true;
+
+        let mut c2 = Segment::new(3000, 5000, "Old original");
+        c2.translated_text = Some("Locked TL only".into());
+        c2.translation_locked = true;
+
+        let mut c3 = Segment::new(6000, 7000, "Unlocked old");
+        c3.translated_text = Some("Old TL".into());
+
+        let mut c4 = Segment::new(9000, 10000, "VAD skipped locked");
+        c4.text_locked = true;
+
+        old.segments = vec![c1, c2, c3, c4];
+        old.add_track("Extra".into(), vec![Segment::new(0, 500, "Note")]);
+        old.activate_track(0);
+
+        let mut incoming = Transcript::new("Video", "en");
+        // Split replacement over c1 should merge cleanly without duplicate
+        let mut n1a = Segment::new(0, 1000, "Raw part A");
+        n1a.translated_text = Some("Raw TL A".into());
+        let mut n1b = Segment::new(1000, 2000, "Raw part B");
+        n1b.translated_text = Some("Raw TL B".into());
+        let mut n2 = Segment::new(3000, 5000, "Better original");
+        n2.translated_text = Some("New TL ignored".into());
+        let mut n3 = Segment::new(6000, 7000, "Better unlocked");
+        n3.translated_text = Some("Better TL".into());
+        incoming.segments = vec![n1a, n1b, n2, n3];
+
+        let merged = Transcript::merge_preserving_locks(&old, &incoming);
+        assert_eq!(merged.id, old.id);
+        assert_eq!(merged.other_tracks.len(), 1);
+        assert_eq!(merged.segments.len(), 4);
+        assert_eq!(merged.segments[0].text, "Fixed original");
+        assert_eq!(
+            merged.segments[0].translated_text.as_deref(),
+            Some("Fixed translation")
+        );
+        assert!(merged.segments[0].text_locked && merged.segments[0].translation_locked);
+        assert_eq!(merged.segments[1].text, "Better original");
+        assert_eq!(
+            merged.segments[1].translated_text.as_deref(),
+            Some("Locked TL only")
+        );
+        assert!(!merged.segments[1].text_locked && merged.segments[1].translation_locked);
+        assert_eq!(merged.segments[2].text, "Better unlocked");
+        assert_eq!(
+            merged.segments[2].translated_text.as_deref(),
+            Some("Better TL")
+        );
+        assert_eq!(merged.segments[3].text, "VAD skipped locked");
+        assert!(merged.segments[3].text_locked);
     }
 }

@@ -137,6 +137,7 @@ impl SubtitleEditorWindow {
                     )
                 };
                 apply_fluent_window_backdrop(window, is_dark, mica);
+                AppState::check_editor_freshness(&state_clone);
 
                 cx.new(|cx| {
                     crate::platform::guard_window_input(window, cx);
@@ -248,6 +249,40 @@ impl SubtitleEditorWindow {
                                     return;
                                 };
                                 let key = (i, translated, ed.revision);
+                                let locked = {
+                                    let seg = &ed.transcript.segments[i];
+                                    if translated {
+                                        seg.translation_locked
+                                    } else {
+                                        seg.text_locked
+                                    }
+                                };
+                                if locked {
+                                    let restore = {
+                                        let seg = &ed.transcript.segments[i];
+                                        if translated {
+                                            seg.translated_text.clone().unwrap_or_default()
+                                        } else {
+                                            seg.text.clone()
+                                        }
+                                    };
+                                    ed.message = if translated {
+                                        "Translation is locked. Click the lock icon to edit.".into()
+                                    } else {
+                                        "Transcribed text is locked. Click the lock icon to edit."
+                                            .into()
+                                    };
+                                    ed.changed();
+                                    drop(s);
+                                    let target = if translated {
+                                        this.tl_input.clone()
+                                    } else {
+                                        this.text_input.clone()
+                                    };
+                                    target.update(cx, |inp, cx| inp.set_value(restore, cx));
+                                    cx.notify();
+                                    return;
+                                }
                                 if this.typing != Some(key) {
                                     ed.push_undo();
                                     this.typing = Some(key);
@@ -928,20 +963,42 @@ impl Render for SubtitleEditorWindow {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(t.text_primary)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(seg.text.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .when(seg.text_locked, |d| {
+                                        d.child(fluent_icon("lock", 11.0, t.warning))
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_xs()
+                                            .text_color(t.text_primary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(seg.text.clone()),
+                                    ),
                             )
                             .when_some(seg.translated_text.clone(), |d, tl| {
                                 d.child(
                                     div()
-                                        .text_size(px(11.0))
-                                        .text_color(t.text_muted)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .child(tl),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .when(seg.translation_locked, |r| {
+                                            r.child(fluent_icon("lock", 10.0, t.warning))
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .text_size(px(11.0))
+                                                .text_color(t.text_muted)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .child(tl),
+                                        ),
                                 )
                             }),
                     ),
@@ -963,7 +1020,17 @@ impl Render for SubtitleEditorWindow {
                                 .as_ref()
                                 .is_some_and(|t| !t.trim().is_empty())
                     })
-                    .map(|seg| (seg.start_ms, seg.end_ms))
+                    .map(|seg| {
+                        (
+                            seg.start_ms,
+                            seg.end_ms,
+                            if lane.linked() {
+                                seg.translation_locked
+                            } else {
+                                seg.text_locked
+                            },
+                        )
+                    })
                     .collect::<Vec<_>>();
                 (lane, blocks)
             })
@@ -1019,7 +1086,7 @@ impl Render for SubtitleEditorWindow {
                         Bounds::new(point(origin.x, y), size(bounds.size.width, px(1.))),
                         t.border_subtle,
                     ));
-                    for &(start, end) in blocks {
+                    for &(start, end, locked) in blocks {
                         let x = ms_to_x(start);
                         let bw = (ms_to_x(end) - x).max(6.);
                         if x + bw < ox + visible_start || x > ox + visible_start + viewport {
@@ -1039,9 +1106,22 @@ impl Render for SubtitleEditorWindow {
                                 0.12
                             }),
                             px(if emphasized { 1.5 } else { 1. }),
-                            color.opacity(if emphasized { 1. } else { 0.58 }),
+                            if locked {
+                                rgb(0xf59e0b).opacity(0.95)
+                            } else {
+                                color.opacity(if emphasized { 1. } else { 0.58 })
+                            },
                             BorderStyle::Solid,
                         ));
+                        if locked {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(px(x + 1.), y + px(3.)),
+                                    size(px((bw - 2.).max(2.)), px(2.5)),
+                                ),
+                                rgb(0xf59e0b),
+                            ));
+                        }
                         if bw >= 14. && focus && !lane.linked() {
                             for grip in [x + 2., x + bw - 5.] {
                                 window.paint_quad(fill(
@@ -1314,10 +1394,35 @@ impl Render for SubtitleEditorWindow {
                                                     cx,
                                                 ),
                                             )
-                                            .children([(Lane::Subtitle,"editor",self.text_input.clone()),(Lane::Translation,"translate",self.tl_input.clone())]
-                                                .into_iter().map(|(lane, icon,input)|div().flex().items_center().gap(px(7.))
+                                            .children([(Lane::Subtitle,"editor",self.text_input.clone(),selected_cue.is_some_and(|s| s.text_locked),"lock-text"),(Lane::Translation,"translate",self.tl_input.clone(),selected_cue.is_some_and(|s| s.translation_locked),"lock-tl")]
+                                                .into_iter().map(|(lane, icon, input, is_locked, lock_action)| div().flex().items_center().gap(px(7.))
                                                 .child(fluent_icon(icon,15.,if self.lane==lane {t.accent}else{t.text_secondary}))
-                                                .child(div().flex_1().min_w(px(0.)).child(input)))),
+                                                .child(div().flex_1().min_w(px(0.)).when(is_locked, |d| d.opacity(0.8)).child(input))
+                                                .child(
+                                                    guarded_icon_btn(
+                                                        t,
+                                                        SharedString::from(format!("inspector-{lock_action}")),
+                                                        if is_locked { "lock" } else { "unlock" },
+                                                        is_locked,
+                                                        ActionGuard::check(
+                                                            selected_cue.is_some(),
+                                                            if is_locked {
+                                                                "Unlock this field to allow editing and reprocessing"
+                                                            } else {
+                                                                "Lock this field to protect your edit during batch reprocess"
+                                                            },
+                                                            "Select a cue first",
+                                                        ),
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            studio::apply(&mut this.state.lock().editor, lock_action, None);
+                                                            this.refresh_inputs(cx);
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    .debug_selector(move || format!("editor-{lock_action}"))
+                                                    .w(px(28.))
+                                                    .h(px(28.)),
+                                                ))),
 
                                     ),
                             )
@@ -1357,26 +1462,92 @@ impl Render for SubtitleEditorWindow {
                                                         .children(cues_cols.header(t,cx,["#".into(), "Timecode".into(), "CPS".into(), "Speaker".into(), "Subtitle / Translation".into()])),
                                                 )
                                                 .child(
-                                                    fluent_btn(t, false)
-                                                        .id("nle-add-cue")
-                                                        .h(px(24.0))
-                                                        .px(px(8.0))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            studio::apply(
-                                                                &mut this.state.lock().editor,
-                                                                "insert",
-                                                                None,
-                                                            );
-                                                            this.lane = Lane::Subtitle;
-                                                            this.refresh_inputs(cx);
-                                                            cx.notify();
-                                                        }))
-                                                        .child(fluent_icon(
-                                                            "plus",
-                                                            12.0,
-                                                            t.text_primary,
-                                                        ))
-                                                        .child("Add Cue"),
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .when(!transcript.segments.is_empty(), |d| {
+                                                            let lock_cnt = transcript
+                                                                .segments
+                                                                .iter()
+                                                                .filter(|seg| seg.text_locked || seg.translation_locked)
+                                                                .count();
+                                                            let any_locked = lock_cnt > 0;
+                                                            d.when(any_locked, |r| {
+                                                                r.child(badge(
+                                                                    rgba(0xf59e0b1f),
+                                                                    t.warning,
+                                                                    format!("{lock_cnt} locked"),
+                                                                ))
+                                                            })
+                                                            .child(
+                                                                guarded_btn(
+                                                                    t,
+                                                                    "nle-toggle-lock-all",
+                                                                    false,
+                                                                    ActionGuard::ready(if any_locked {
+                                                                        "Unlock all cues (text and translations)"
+                                                                    } else {
+                                                                        "Lock all existing translations to preserve them during reprocess"
+                                                                    }),
+                                                                    cx.listener(move |this, _, _, cx| {
+                                                                        let mut s = this.state.lock();
+                                                                        let ed = &mut s.editor;
+                                                                        ed.push_undo();
+                                                                        if any_locked {
+                                                                            for seg in &mut ed.transcript.segments {
+                                                                                seg.text_locked = false;
+                                                                                seg.translation_locked = false;
+                                                                            }
+                                                                            ed.message = "Unlocked all cues.".into();
+                                                                        } else {
+                                                                            let mut count = 0usize;
+                                                                            for seg in &mut ed.transcript.segments {
+                                                                                if seg.translated_text.as_deref().is_some_and(|x| !x.trim().is_empty()) {
+                                                                                    seg.translation_locked = true;
+                                                                                    count += 1;
+                                                                                }
+                                                                            }
+                                                                            ed.message = format!("Locked {count} translation(s).");
+                                                                        }
+                                                                        ed.changed();
+                                                                        drop(s);
+                                                                        this.refresh_inputs(cx);
+                                                                        cx.notify();
+                                                                    }),
+                                                                )
+                                                                .h(px(24.0))
+                                                                .px(px(8.0))
+                                                                .child(fluent_icon(
+                                                                    if any_locked { "unlock" } else { "lock" },
+                                                                    11.0,
+                                                                    if any_locked { t.warning } else { t.text_secondary },
+                                                                ))
+                                                                .child(if any_locked { "Unlock all" } else { "Lock TL" }),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            fluent_btn(t, false)
+                                                                .id("nle-add-cue")
+                                                                .h(px(24.0))
+                                                                .px(px(8.0))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    studio::apply(
+                                                                        &mut this.state.lock().editor,
+                                                                        "insert",
+                                                                        None,
+                                                                    );
+                                                                    this.lane = Lane::Subtitle;
+                                                                    this.refresh_inputs(cx);
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(fluent_icon(
+                                                                    "plus",
+                                                                    12.0,
+                                                                    t.text_primary,
+                                                                ))
+                                                                .child("Add Cue"),
+                                                        ),
                                                 ),
                                         )
                                         .child(
