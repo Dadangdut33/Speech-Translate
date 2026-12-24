@@ -474,7 +474,7 @@ fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
-    let auto_supported = matches!(tab, AsrBackendTab::Trit | AsrBackendTab::Kyutai);
+    let auto_supported = tab == AsrBackendTab::Trit;
     let gpu_available = tab != AsrBackendTab::Kyutai || app.state.lock().kyutai.gpu_ready;
     let is_auto = auto_supported && selected_prof.params.device == ComputeDevice::Auto;
     let is_gpu = !is_auto && selected_prof.params.device != ComputeDevice::Cpu;
@@ -1179,9 +1179,6 @@ fn render_speech_asr(
                             cx.notify();
                         })).debug_selector(move || id.into()).flex_1().justify_center().child(label)
                 })))
-                .when(tab == AsrBackendTab::Kyutai, |d| d.child(div().text_xs().text_color(t.text_secondary).child(
-                    "Auto uses the GPU when available and retries on CPU if GPU inference fails."
-                )))
                 .when(tab == AsrBackendTab::Trit, |d| d.child(div().text_xs().text_color(t.text_secondary).child(
                     "Auto lets Trit choose by model and hardware. GPU requires a compatible adapter. Some operations and short clips can still run on CPU."
                 ))))

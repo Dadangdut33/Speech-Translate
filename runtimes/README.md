@@ -18,7 +18,7 @@ Open **Settings → STT / ASR → Kyutai** in a packaged release. CPU is the def
 
 CUDA requires a current NVIDIA driver, `nvidia-smi` and compute capability 8.0 or newer on the first GPU. The app checks the GPU before downloading NVIDIA's [cuBLAS](https://pypi.org/project/nvidia-cublas-cu12/12.6.4.1/) and [cuRAND](https://pypi.org/project/nvidia-curand-cu12/10.3.7.77/) packages. It verifies their SHA-256 hashes, extracts three libraries and tests a GPU calculation before enabling the selected profile. Python and the CUDA Toolkit are unnecessary for end users. These libraries stay in `<runtimes>/kyutai/cuda-12.6.3` so other engines can use different versions.
 
-**Auto** tries the installed GPU backend and falls back to CPU. **GPU** reports an error if acceleration fails. **CPU** always uses the CPU. Large models can take longer than real time on CPU. If live previews lag, transcribe only completed segments.
+Select **CPU** or **GPU** for each Kyutai profile. If GPU acceleration fails, the app reports the error and keeps the selected device. Large models can take longer than real time on CPU. If live previews lag, transcribe only completed segments.
 
 The bundled worker follows [Kyutai’s Rust implementation](https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs). It keeps weights loaded between requests and honors the ASR idle timeout in **Performance**. Each preview or completed segment is a separate audio window. The worker resets the decoder between windows to avoid repeating overlapping audio.
 

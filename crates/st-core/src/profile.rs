@@ -830,7 +830,7 @@ impl ProfileStore {
                         {
                             p.params.device = ComputeDevice::Gpu;
                         }
-                        if p.backend == AsrBackendTab::Qwen
+                        if matches!(p.backend, AsrBackendTab::Qwen | AsrBackendTab::Kyutai)
                             && matches!(p.params.device, ComputeDevice::Auto)
                         {
                             p.params.device = ComputeDevice::Cpu;

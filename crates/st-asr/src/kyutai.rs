@@ -141,27 +141,18 @@ pub(super) async fn recognize(
     pcm: &[f32],
     req: &AsrRequest,
 ) -> Result<AsrOutput, AsrError> {
-    let mut device = match req.params.device {
+    let device = match req.params.device {
         ComputeDevice::Cpu => Device::Cpu,
-        _ if Availability::inspect(root).gpu_ready => {
-            if kyutai::METAL_PLATFORM {
-                Device::Metal
-            } else {
-                Device::Cuda
-            }
+        ComputeDevice::Gpu if !Availability::inspect(root).gpu_ready => {
+            return Err(AsrError::Inference(
+                "Kyutai GPU support is unavailable. Check Settings → STT / ASR → Kyutai or select CPU.".into()
+            ));
         }
-        ComputeDevice::Auto => Device::Cpu,
-        _ => return Err(AsrError::Inference(
-            "Kyutai GPU support is unavailable. Check Settings → STT / ASR → Kyutai or select CPU."
-                .into(),
-        )),
+        ComputeDevice::Gpu if kyutai::METAL_PLATFORM => Device::Metal,
+        ComputeDevice::Gpu => Device::Cuda,
+        _ => return Err(AsrError::Inference("Select CPU or GPU for Kyutai.".into())),
     };
-    let mut result = run(dir, root, device.clone(), pcm, req.idle_timeout).await;
-    if result.is_err() && device != Device::Cpu && req.params.device == ComputeDevice::Auto {
-        tracing::warn!("Kyutai GPU inference failed. Retrying on CPU.");
-        device = Device::Cpu;
-        result = run(dir, root, device.clone(), pcm, req.idle_timeout).await;
-    }
+    let result = run(dir, root, device.clone(), pcm, req.idle_timeout).await;
     let tokens = result.map_err(|err| {
         AsrError::Inference(format!(
             "Kyutai {} failed ({err}). Check the bundled worker, model files and available memory.",
