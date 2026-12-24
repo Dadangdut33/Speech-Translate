@@ -510,6 +510,7 @@ fn render_speech_asr(
             preprocessing: VoicePreprocessingConfig::default(),
             hallucination_pack_ids: vec!["base-filter".into()],
             verified: false,
+            runtime_pack_id: String::new(),
         });
 
         let filtered = s.registry.list_matching(|spec| match tab {
@@ -1499,6 +1500,11 @@ fn render_speech_asr(
                                                 preprocessing: VoicePreprocessingConfig::default(),
                                                 hallucination_pack_ids: vec!["base-filter".into()],
                                                 verified: false,
+                                                runtime_pack_id: if tab == AsrBackendTab::CloudOpenAi {
+                                                    "cloud-api".into()
+                                                } else {
+                                                    String::new()
+                                                },
                                             });
                                             s.settings_selected_asr_profile_id = id;
                                             s.save_all();
@@ -1592,6 +1598,11 @@ fn render_speech_asr(
                                             preprocessing: VoicePreprocessingConfig::default(),
                                             hallucination_pack_ids: vec!["base-filter".into()],
                                             verified: false,
+                                            runtime_pack_id: if tab == AsrBackendTab::CloudOpenAi {
+                                                "cloud-api".into()
+                                            } else {
+                                                String::new()
+                                            },
                                         });
                                         s.settings_selected_asr_profile_id = id;
                                         s.save_all();
@@ -1665,8 +1676,9 @@ fn render_speech_asr(
                 .child(form_row(t, "Profile name:", app.asr_prof_name_input.clone()))
                 .when(tab != AsrBackendTab::CloudOpenAi, |d| {
                     let sel_pid = selected_prof.id.clone();
+                    let cur_rt = selected_prof.runtime_pack_id.clone();
                     let is_gpu = selected_prof.params.device != ComputeDevice::Cpu;
-                    let (gpu_hint, trit_ready, kyutai_cpu, kyutai_gpu, whisper_cpu_ok, whisper_gpu_ok, sherpa_ready_map) = {
+                    let (gpu_hint, rt_options) = {
                         let s = app.state.lock();
                         let hint = s.telemetry_snapshot.primary_gpu().map(|g| {
                             if let Some(vram) = g.vram_total_mb {
@@ -1675,187 +1687,208 @@ fn render_speech_asr(
                                 g.name.clone()
                             }
                         });
-                        let w_cpu = st_asr::WHISPER_CPP_ENABLED
-                            || s.runtime_packs.iter().any(|p| p.id == "whisper-cpu" && p.ready);
-                        let w_gpu = st_asr::WHISPER_CPP_ENABLED
-                            || s.runtime_packs.iter().any(|p| {
-                                matches!(
-                                    p.id.as_str(),
-                                    "whisper-cuda" | "whisper-vulkan" | "whisper-metal"
-                                ) && p.ready
-                            });
-                        let mut smap = Vec::new();
-                        for &prov in st_models::sherpa::Provider::available() {
-                            let ok = s
-                                .runtime_packs
-                                .iter()
-                                .any(|pk| pk.id == prov.pack().as_str() && pk.ready);
-                            smap.push((prov, ok));
-                        }
-                        (
-                            hint,
-                            s.rust_runtimes.contains_key(&st_core::RustEngine::Trit),
-                            s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
-                            s.kyutai.gpu_ready || (st_models::kyutai::METAL_PLATFORM && s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai)),
-                            w_cpu,
-                            w_gpu,
-                            smap,
-                        )
+                        (hint, s.asr_profile_runtime_options(tab))
                     };
-                    let dev_control: AnyElement = match tab {
-                        AsrBackendTab::OnnxLocal => {
-                            let cur_prov = st_models::sherpa::Provider::selected(&selected_prof.params);
-                            let mut row = div().flex().items_center().gap(px(6.0)).flex_wrap();
-                            for (prov, ok) in sherpa_ready_map {
-                                let pid = sel_pid.clone();
-                                let active = cur_prov == prov;
-                                let label = prov.label();
-                                let sel_tag = format!("asr-onnx-{label}");
-                                row = row.child(
-                                    guarded_btn(
-                                        t,
-                                        SharedString::from(format!("asr-prof-onnx-{label}")),
-                                        active,
-                                        ActionGuard::check(
-                                            ok,
-                                            format!("Use {label} for this profile"),
-                                            format!("Install Sherpa ONNX ({label}) in the runtime card above first"),
-                                        ),
-                                        cx.listener(move |this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid) {
-                                                prov.select(&mut p.params);
-                                                s.save_all();
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .debug_selector(move || sel_tag.clone())
-                                    .h(px(28.0))
-                                    .px(px(10.0))
-                                    .child(label),
-                                );
-                            }
-                            row.into_any_element()
-                        }
-                        AsrBackendTab::Qwen => badge(
-                            t.bg_control,
-                            t.text_secondary,
-                            "CPU only (fixed by Qwen3-ASR runtime)",
-                        )
-                        .into_any_element(),
-                        _ => {
-                            let (cpu_ok, gpu_ok, gpu_reason) = match tab {
-                                AsrBackendTab::WhisperCpp => (
-                                    whisper_cpu_ok,
-                                    whisper_gpu_ok,
-                                    "Install a whisper.cpp GPU runtime (CUDA / Vulkan / Metal) above first",
-                                ),
-                                AsrBackendTab::Trit => (
-                                    trit_ready,
-                                    trit_ready,
-                                    "Install Trit above first",
-                                ),
-                                AsrBackendTab::Kyutai => (
-                                    kyutai_cpu,
-                                    kyutai_gpu,
-                                    "Install Kyutai CUDA above (or use Apple Silicon Metal) first",
-                                ),
-                                _ => (true, false, "Unavailable"),
-                            };
-                            let pid_cpu = sel_pid.clone();
-                            let pid_gpu = sel_pid.clone();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .flex_wrap()
-                                .child(
-                                    guarded_btn(
-                                        t,
-                                        "asr-prof-dev-cpu",
-                                        !is_gpu,
-                                        ActionGuard::check(
-                                            cpu_ok,
-                                            "Run this profile on CPU",
-                                            "Install the CPU runtime above first",
-                                        ),
-                                        cx.listener(move |this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid_cpu) {
-                                                p.params.device = ComputeDevice::Cpu;
-                                                s.save_all();
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .debug_selector(|| "asr-dev-cpu".into())
-                                    .h(px(28.0))
-                                    .px(px(12.0))
-                                    .child(fluent_icon(
-                                        "cpu",
-                                        12.0,
-                                        if !is_gpu { t.accent_text } else { t.text_secondary },
-                                    ))
-                                    .child("CPU"),
-                                )
-                                .child(
-                                    guarded_btn(
-                                        t,
-                                        "asr-prof-dev-gpu",
-                                        is_gpu,
-                                        ActionGuard::check(
-                                            gpu_ok,
-                                            "Run this profile on GPU",
-                                            gpu_reason,
-                                        ),
-                                        cx.listener(move |this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid_gpu) {
-                                                p.params.device = ComputeDevice::Gpu;
-                                                s.save_all();
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .debug_selector(|| "asr-dev-gpu".into())
-                                    .h(px(28.0))
-                                    .px(px(12.0))
-                                    .child(fluent_icon(
-                                        "zap",
-                                        12.0,
-                                        if is_gpu { t.accent_text } else { t.text_secondary },
-                                    ))
-                                    .child("GPU"),
-                                )
-                                .when_some(gpu_hint, |r, hint| {
-                                    r.child(
-                                        div()
-                                            .pl(px(4.0))
-                                            .text_size(px(11.0))
-                                            .text_color(t.text_muted)
-                                            .child(format!("Detected: {hint}")),
-                                    )
-                                })
-                                .into_any_element()
-                        }
-                    };
+                    let selected_rt = rt_options.iter().find(|(id, _, _, _)| id == &cur_rt);
+                    let rt_missing = cur_rt.trim().is_empty() || selected_rt.is_none();
+                    let rt_ready = selected_rt.is_some_and(|(_, _, _, ok)| *ok);
+                    let rt_label = selected_rt
+                        .map(|(_, lbl, _, _)| lbl.clone())
+                        .unwrap_or_else(|| "Select runtime (required)…".into());
+                    let rt_dropdown_opts: Vec<DropdownOption> = rt_options
+                        .iter()
+                        .map(|(id, lbl, _, ok)| {
+                            DropdownOption::with_sub(
+                                id.clone(),
+                                lbl.clone(),
+                                if *ok { "Ready" } else { "Not installed" },
+                                id == &cur_rt,
+                            )
+                        })
+                        .collect();
+                    let rt_lookup = rt_options.clone();
+                    let pid_rt = sel_pid.clone();
+                    let pid_cpu = sel_pid.clone();
+                    let pid_gpu = sel_pid.clone();
+                    let trit_ready = selected_rt.is_some_and(|(_, _, _, ok)| *ok);
+
                     d.child(
                         div()
                             .locate(app, t, "compute-device")
                             .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .flex_wrap()
+                            .flex_col()
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .w(px(120.0))
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child("Compute device:"),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .w(px(120.0))
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(t.text_secondary)
+                                            .child("Runtime (required):"),
+                                    )
+                                    .child(
+                                        combo_trigger(t, rt_label, false)
+                                            .id("asr-prof-runtime-cb")
+                                            .debug_selector(|| "asr-prof-runtime-cb".into())
+                                            .w(px(280.0))
+                                            .h(px(28.0))
+                                            .when(rt_missing, |el| el.border_color(t.warning))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                    cx.stop_propagation();
+                                                    let st = this.state.clone();
+                                                    let st_cb = st.clone();
+                                                    let pid_cb = pid_rt.clone();
+                                                    let lookup = rt_lookup.clone();
+                                                    DropdownPopupWindow::open(
+                                                        st,
+                                                        DropdownRequest {
+                                                            screen_origin: popup_anchor_below_click(
+                                                                win,
+                                                                ev.position,
+                                                                310.0,
+                                                            ),
+                                                            width: 310.0,
+                                                            max_height: 280.0,
+                                                            searchable: false,
+                                                            options: rt_dropdown_opts.clone(),
+                                                            on_select: Arc::new(move |val| {
+                                                                let mut s = st_cb.lock();
+                                                                if let Some(p) = s
+                                                                    .profiles
+                                                                    .asr_profiles
+                                                                    .iter_mut()
+                                                                    .find(|x| x.id == pid_cb)
+                                                                {
+                                                                    p.runtime_pack_id = val.clone();
+                                                                    if p.backend == AsrBackendTab::OnnxLocal {
+                                                                        if let Some(&prov) = st_models::sherpa::Provider::available()
+                                                                            .iter()
+                                                                            .find(|pr| pr.pack().as_str() == val)
+                                                                        {
+                                                                            prov.select(&mut p.params);
+                                                                        }
+                                                                    } else if let Some((_, _, dev, _)) =
+                                                                        lookup.iter().find(|(id, _, _, _)| id == &val)
+                                                                    {
+                                                                        p.params.device = dev.clone();
+                                                                    }
+                                                                    s.save_all();
+                                                                }
+                                                                s.notify_ui();
+                                                            }),
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                    )
+                                    .child(if rt_missing {
+                                        badge(rgba(0xf59e0b24), t.warning, "Required")
+                                    } else if rt_ready {
+                                        badge(t.success_bg, t.success, "Ready")
+                                    } else {
+                                        badge(rgba(0xf59e0b24), t.warning, "Not installed")
+                                    })
+                                    .when_some(gpu_hint, |r, hint| {
+                                        r.child(
+                                            div()
+                                                .pl(px(4.0))
+                                                .text_size(px(11.0))
+                                                .text_color(t.text_muted)
+                                                .child(format!("Detected: {hint}")),
+                                        )
+                                    }),
                             )
-                            .child(dev_control),
+                            .when(rt_missing, |col| {
+                                col.child(
+                                    div()
+                                        .pl(px(130.0))
+                                        .text_size(px(11.0))
+                                        .text_color(t.warning)
+                                        .child("Choose a runtime above before this profile can be used for transcription."),
+                                )
+                            })
+                            .when(!rt_missing && !rt_ready, |col| {
+                                col.child(
+                                    div()
+                                        .pl(px(130.0))
+                                        .text_size(px(11.0))
+                                        .text_color(t.warning)
+                                        .child("This runtime is not ready yet. Install or verify it in the Runtime Packs card above."),
+                                )
+                            })
+                            .when(tab == AsrBackendTab::Trit && cur_rt == "trit", |col| {
+                                col.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .w(px(120.0))
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child("Execution device:"),
+                                        )
+                                        .child(
+                                            guarded_btn(
+                                                t,
+                                                "asr-prof-dev-cpu",
+                                                !is_gpu,
+                                                ActionGuard::check(
+                                                    trit_ready,
+                                                    "Run Trit on CPU",
+                                                    "Install Trit above first",
+                                                ),
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let mut s = this.state.lock();
+                                                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid_cpu) {
+                                                        p.params.device = ComputeDevice::Cpu;
+                                                        s.save_all();
+                                                    }
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .debug_selector(|| "asr-dev-cpu".into())
+                                            .h(px(26.0))
+                                            .px(px(10.0))
+                                            .child("CPU"),
+                                        )
+                                        .child(
+                                            guarded_btn(
+                                                t,
+                                                "asr-prof-dev-gpu",
+                                                is_gpu,
+                                                ActionGuard::check(
+                                                    trit_ready,
+                                                    "Run Trit on GPU",
+                                                    "Install Trit above first",
+                                                ),
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let mut s = this.state.lock();
+                                                    if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == pid_gpu) {
+                                                        p.params.device = ComputeDevice::Gpu;
+                                                        s.save_all();
+                                                    }
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .debug_selector(|| "asr-dev-gpu".into())
+                                            .h(px(26.0))
+                                            .px(px(10.0))
+                                            .child("GPU"),
+                                        ),
+                                )
+                            }),
                     )
                 })
                 .when(tab == AsrBackendTab::CloudOpenAi, |d| {

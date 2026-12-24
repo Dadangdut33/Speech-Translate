@@ -250,6 +250,7 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
         preprocessing: st_core::VoicePreprocessingConfig::default(),
         hallucination_pack_ids: vec!["base-filter".into()],
         verified: false,
+        runtime_pack_id: "whisper-cpu".into(),
     });
     profiles.asr_profiles[0].hallucination_pack_ids.clear();
     let saved: st_core::ProfileStore =
@@ -281,6 +282,10 @@ fn speech_profiles_default_empty_and_allow_adding_per_tab() {
             preprocessing: st_core::VoicePreprocessingConfig::default(),
             hallucination_pack_ids: vec!["base-filter".into()],
             verified: false,
+            runtime_pack_id: st_core::AsrEngineProfile::inferred_runtime_pack_id(
+                tab,
+                &st_core::ComputeDevice::Cpu,
+            ),
         });
     }
     for tab in st_core::AsrBackendTab::SPEECH_ENGINES {

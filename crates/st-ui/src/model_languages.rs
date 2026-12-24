@@ -318,6 +318,7 @@ mod tests {
                 preprocessing: st_core::VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: vec!["base-filter".into()],
                 verified: false,
+                runtime_pack_id: "trit".into(),
             });
             s.config.source_language = "fr".into();
             s.ensure_source_language();

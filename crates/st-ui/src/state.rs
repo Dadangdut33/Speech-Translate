@@ -1278,6 +1278,189 @@ impl AppState {
             .any(|p| p.id == pack.as_str() && p.ready)
     }
 
+    pub fn asr_profile_runtime_options(
+        &self,
+        tab: AsrBackendTab,
+    ) -> Vec<(String, String, st_core::ComputeDevice, bool)> {
+        let mut out = Vec::new();
+        match tab {
+            AsrBackendTab::WhisperCpp => {
+                for p in self.runtime_packs.iter().filter(|p| p.backend == "whisper") {
+                    let dev = if p.id == "whisper-cpu" {
+                        st_core::ComputeDevice::Cpu
+                    } else {
+                        st_core::ComputeDevice::Gpu
+                    };
+                    let ready = st_asr::WHISPER_CPP_ENABLED || p.ready;
+                    out.push((p.id.clone(), p.name.clone(), dev, ready));
+                }
+            }
+            AsrBackendTab::OnnxLocal => {
+                for &prov in st_models::sherpa::Provider::available() {
+                    let pack = prov.pack();
+                    let ready = self
+                        .runtime_packs
+                        .iter()
+                        .any(|pk| pk.id == pack.as_str() && pk.ready);
+                    let dev = if prov == st_models::sherpa::Provider::Cpu {
+                        st_core::ComputeDevice::Cpu
+                    } else {
+                        st_core::ComputeDevice::Gpu
+                    };
+                    out.push((
+                        pack.as_str().to_string(),
+                        format!("Sherpa ONNX · {}", prov.label()),
+                        dev,
+                        ready,
+                    ));
+                }
+            }
+            AsrBackendTab::Trit => {
+                let ready = self.rust_runtimes.contains_key(&st_core::RustEngine::Trit);
+                out.push((
+                    "trit".into(),
+                    "Trit runtime (CPU / GPU)".into(),
+                    st_core::ComputeDevice::Cpu,
+                    ready,
+                ));
+            }
+            AsrBackendTab::Kyutai => {
+                let cpu = self
+                    .rust_runtimes
+                    .contains_key(&st_core::RustEngine::Kyutai);
+                let gpu = self.kyutai.gpu_ready || (st_models::kyutai::METAL_PLATFORM && cpu);
+                out.push((
+                    "kyutai-cpu".into(),
+                    "Kyutai Worker · CPU".into(),
+                    st_core::ComputeDevice::Cpu,
+                    cpu,
+                ));
+                out.push((
+                    "kyutai-cuda".into(),
+                    if st_models::kyutai::METAL_PLATFORM {
+                        "Kyutai GPU · Apple Metal".into()
+                    } else {
+                        "Kyutai GPU Addon · CUDA 12".into()
+                    },
+                    st_core::ComputeDevice::Gpu,
+                    gpu,
+                ));
+            }
+            AsrBackendTab::Qwen => {
+                let ready = self.rust_runtimes.contains_key(&st_core::RustEngine::Qwen);
+                out.push((
+                    "qwen-asr".into(),
+                    "Qwen3-ASR · CPU".into(),
+                    st_core::ComputeDevice::Cpu,
+                    ready,
+                ));
+            }
+            AsrBackendTab::CloudOpenAi => {
+                out.push((
+                    "cloud-api".into(),
+                    "Cloud / OpenAI-compatible API".into(),
+                    st_core::ComputeDevice::Auto,
+                    true,
+                ));
+            }
+        }
+        out
+    }
+
+    pub fn tts_profile_runtime_options(
+        &self,
+        tab: st_core::TtsBackendTab,
+    ) -> Vec<(String, String, st_core::ComputeDevice, bool)> {
+        match tab {
+            st_core::TtsBackendTab::System => vec![(
+                "system-os".into(),
+                "OS Speech Synthesis · CPU".into(),
+                st_core::ComputeDevice::Cpu,
+                true,
+            )],
+            st_core::TtsBackendTab::Pocket => {
+                let ready = self
+                    .runtime_packs
+                    .iter()
+                    .any(|p| p.id == "pocket-tts" && p.ready);
+                vec![(
+                    "pocket-tts".into(),
+                    "Pocket TTS Runtime · CPU".into(),
+                    st_core::ComputeDevice::Cpu,
+                    ready,
+                )]
+            }
+            st_core::TtsBackendTab::Kokoro | st_core::TtsBackendTab::Piper => {
+                let cpu_ok = self
+                    .runtime_packs
+                    .iter()
+                    .any(|p| p.id == "onnx-cpu" && p.ready);
+                let gpu_ok = self
+                    .runtime_packs
+                    .iter()
+                    .any(|p| p.id == "onnx-gpu" && p.ready);
+                vec![
+                    (
+                        "onnx-cpu".into(),
+                        "ONNX Runtime · CPU".into(),
+                        st_core::ComputeDevice::Cpu,
+                        cpu_ok,
+                    ),
+                    (
+                        "onnx-gpu".into(),
+                        "ONNX Runtime · GPU".into(),
+                        st_core::ComputeDevice::Gpu,
+                        gpu_ok,
+                    ),
+                ]
+            }
+            st_core::TtsBackendTab::Cloud => vec![(
+                "cloud-api".into(),
+                "Cloud TTS API (remote)".into(),
+                st_core::ComputeDevice::Auto,
+                true,
+            )],
+        }
+    }
+
+    pub fn asr_profile_runtime_ready(&self, p: &st_core::AsrEngineProfile) -> bool {
+        if p.backend == AsrBackendTab::CloudOpenAi {
+            return true;
+        }
+        let rt_id = p.runtime_pack_id.trim();
+        if rt_id.is_empty() {
+            return false;
+        }
+        match p.backend {
+            AsrBackendTab::WhisperCpp => {
+                st_asr::WHISPER_CPP_ENABLED
+                    || self
+                        .runtime_packs
+                        .iter()
+                        .any(|pk| pk.id == rt_id && pk.ready)
+            }
+            AsrBackendTab::OnnxLocal => {
+                self.runtime_packs
+                    .iter()
+                    .any(|pk| pk.id == rt_id && pk.ready)
+                    && self.onnx_asr_ready(&p.params)
+            }
+            AsrBackendTab::Trit => self.rust_runtimes.contains_key(&st_core::RustEngine::Trit),
+            AsrBackendTab::Qwen => self.rust_runtimes.contains_key(&st_core::RustEngine::Qwen),
+            AsrBackendTab::Kyutai => {
+                let cpu = self
+                    .rust_runtimes
+                    .contains_key(&st_core::RustEngine::Kyutai);
+                if rt_id == "kyutai-cuda" {
+                    self.kyutai.gpu_ready || (st_models::kyutai::METAL_PLATFORM && cpu)
+                } else {
+                    cpu
+                }
+            }
+            AsrBackendTab::CloudOpenAi => true,
+        }
+    }
+
     /// Returns only ASR profiles that are actually usable in the main ComboBox:
     /// local models MUST be downloaded on disk before appearing; cloud API profiles appear when configured.
     pub fn ready_asr_profiles(&self) -> Vec<st_core::AsrEngineProfile> {
@@ -1287,6 +1470,8 @@ impl AppState {
             .filter(|p| {
                 if p.backend == AsrBackendTab::CloudOpenAi {
                     p.verified && !p.base_url.trim().is_empty() && !p.remote_model.trim().is_empty()
+                } else if !self.asr_profile_runtime_ready(p) {
+                    false
                 } else if let Some(m) = self.registry.get(&p.model_id) {
                     m.state.is_ready()
                         && m.spec.kind == st_core::ModelKind::Asr
@@ -2622,6 +2807,22 @@ impl AppState {
                 "No ASR profile configured yet. Add a profile and download a model in Settings → STT / ASR.".into(),
             );
         };
+        if active.backend != AsrBackendTab::CloudOpenAi && active.runtime_pack_id.trim().is_empty()
+        {
+            return Some(format!(
+                "Select a runtime for '{}' in Settings → STT / ASR before starting capture.",
+                active.name
+            ));
+        }
+        if active.backend == AsrBackendTab::WhisperCpp
+            && !st_asr::WHISPER_CPP_ENABLED
+            && !self.asr_profile_runtime_ready(active)
+        {
+            return Some(format!(
+                "Install the selected whisper.cpp runtime ({}) in Settings → STT / ASR → whisper.cpp.",
+                active.runtime_pack_id
+            ));
+        }
         if active.backend == AsrBackendTab::OnnxLocal {
             if !self
                 .registry

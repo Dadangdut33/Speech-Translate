@@ -9,8 +9,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_audio::{BUILTIN_SOUNDS, play_sound_cue, sound_label};
 use st_core::{
-    AsrBackendTab, ComputeDevice, ModelRuntime, ProxyCollection, default_sound_actions,
-    resolve_language_key,
+    AsrBackendTab, ModelRuntime, ProxyCollection, default_sound_actions, resolve_language_key,
 };
 use st_translate::translate_texts;
 use std::sync::Arc;
@@ -1545,8 +1544,8 @@ pub fn render_tts_studio_settings(
         s2s,
         paths,
         onnx_ready,
-        onnx_cpu_ready,
-        onnx_gpu_ready,
+        _onnx_cpu_ready,
+        _onnx_gpu_ready,
         kokoro_ready,
         piper_ready,
         out_devices,
@@ -1715,7 +1714,6 @@ pub fn render_tts_studio_settings(
         .to_string();
 
     let engine = tab.engine_id();
-    let is_gpu = !matches!(tts.compute_device, ComputeDevice::Cpu);
 
     // Engine-specific body card(s)
     sync_preview_text(app, &tts, cx);
@@ -3042,8 +3040,7 @@ pub fn render_tts_studio_settings(
                 .map(|p| p.id.clone())
                 .unwrap_or_default();
             let sel_id_del = sel_id_dup.clone();
-            let sel_id_dev_cpu = sel_id_dup.clone();
-            let sel_id_dev_gpu = sel_id_dup.clone();
+            let sel_id_rt = sel_id_dup.clone();
             let delete_name = selected_prof_opt
                 .as_ref()
                 .map(|p| p.name.clone())
@@ -3105,11 +3102,14 @@ pub fn render_tts_studio_settings(
                                             let mut s = this.state.lock();
                                             let n = s.profiles.tts_profiles.len() + 1;
                                             let id = format!("tts-profile-{n}");
-                                            let prof = st_core::TtsProfile::from_engine(
+                                            let mut prof = st_core::TtsProfile::from_engine(
                                                 id.clone(),
                                                 format!("{} {n}", cur_cur_tab.short_tag()),
                                                 cur_cur_tab,
                                             );
+                                            if cur_cur_tab != st_core::TtsBackendTab::Cloud {
+                                                prof.runtime_pack_id.clear();
+                                            }
                                             s.profiles.add_tts_profile(prof);
                                             s.settings_selected_tts_profile_id = id;
                                             s.sync_active_tts_to_config();
@@ -3177,11 +3177,14 @@ pub fn render_tts_studio_settings(
                                             let mut s = this.state.lock();
                                             let n = s.profiles.tts_profiles.len() + 1;
                                             let id = format!("tts-profile-{n}");
-                                            let prof = st_core::TtsProfile::from_engine(
+                                            let mut prof = st_core::TtsProfile::from_engine(
                                                 id.clone(),
                                                 format!("Custom {} {n}", cur_cur_tab.short_tag()),
                                                 cur_cur_tab,
                                             );
+                                            if cur_cur_tab != st_core::TtsBackendTab::Cloud {
+                                                prof.runtime_pack_id.clear();
+                                            }
                                             s.profiles.add_tts_profile(prof);
                                             s.settings_selected_tts_profile_id = id;
                                             s.sync_active_tts_to_config();
@@ -3251,112 +3254,129 @@ pub fn render_tts_studio_settings(
                             )),
                     )
                     .child(prx_row(t, "Profile name:", app.tts_prof_name_input.clone()))
-                    .child(
+                    .child({
+                        let cur_rt = selected_prof_opt
+                            .as_ref()
+                            .map(|p| p.runtime_pack_id.clone())
+                            .unwrap_or_default();
+                        let rt_options = app.state.lock().tts_profile_runtime_options(tab);
+                        let selected_rt = rt_options.iter().find(|(id, _, _, _)| id == &cur_rt);
+                        let rt_missing = tab != st_core::TtsBackendTab::Cloud
+                            && (cur_rt.trim().is_empty() || selected_rt.is_none());
+                        let rt_ready = selected_rt.is_some_and(|(_, _, _, ok)| *ok);
+                        let rt_label = selected_rt
+                            .map(|(_, lbl, _, _)| lbl.clone())
+                            .unwrap_or_else(|| "Select runtime (required)…".into());
+                        let rt_dropdown_opts: Vec<DropdownOption> = rt_options
+                            .iter()
+                            .map(|(id, lbl, _, ok)| {
+                                DropdownOption::with_sub(
+                                    id.clone(),
+                                    lbl.clone(),
+                                    if *ok { "Ready" } else { "Not installed" },
+                                    id == &cur_rt,
+                                )
+                            })
+                            .collect();
+                        let rt_lookup = rt_options.clone();
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .flex_wrap()
+                            .flex_col()
+                            .gap(px(6.0))
                             .child(
-                                div()
-                                    .w(px(110.0))
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child("Compute device:"),
-                            )
-                            .child(if tab.supports_gpu() {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(10.0))
+                                    .flex_wrap()
                                     .child(
-                                        guarded_btn(
-                                            t,
-                                            "tts-prof-dev-cpu",
-                                            !is_gpu,
-                                            ActionGuard::check(
-                                                onnx_cpu_ready,
-                                                "Run this TTS profile on CPU",
-                                                "Install ONNX Runtime (CPU) below first",
-                                            ),
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.state.lock();
-                                                if let Some(p) = s
-                                                    .profiles
-                                                    .tts_profiles
-                                                    .iter_mut()
-                                                    .find(|x| x.id == sel_id_dev_cpu)
-                                                {
-                                                    p.compute_device = ComputeDevice::Cpu;
-                                                    p.settings.compute_device = ComputeDevice::Cpu;
-                                                }
-                                                s.sync_active_tts_to_config();
-                                                s.save_all();
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .h(px(28.0))
-                                        .px(px(12.0))
-                                        .child(fluent_icon(
-                                            "cpu",
-                                            12.0,
-                                            if !is_gpu {
-                                                t.accent_text
-                                            } else {
-                                                t.text_secondary
-                                            },
-                                        ))
-                                        .child("CPU"),
+                                        div()
+                                            .w(px(110.0))
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(t.text_secondary)
+                                            .child("Runtime (required):"),
                                     )
                                     .child(
-                                        guarded_btn(
-                                            t,
-                                            "tts-prof-dev-gpu",
-                                            is_gpu,
-                                            ActionGuard::check(
-                                                onnx_gpu_ready,
-                                                "Run this TTS profile on GPU (ONNX)",
-                                                "Install ONNX Runtime (GPU) below first",
+                                        combo_trigger(t, rt_label, false)
+                                            .id("tts-prof-runtime-cb")
+                                            .debug_selector(|| "tts-prof-runtime-cb".into())
+                                            .w(px(280.0))
+                                            .h(px(28.0))
+                                            .when(rt_missing, |el| el.border_color(t.warning))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                                    cx.stop_propagation();
+                                                    let st = this.state.clone();
+                                                    let st_cb = st.clone();
+                                                    let pid_cb = sel_id_rt.clone();
+                                                    let lookup = rt_lookup.clone();
+                                                    DropdownPopupWindow::open(
+                                                        st,
+                                                        DropdownRequest {
+                                                            screen_origin: popup_anchor_below_click(
+                                                                win,
+                                                                ev.position,
+                                                                310.0,
+                                                            ),
+                                                            width: 310.0,
+                                                            max_height: 240.0,
+                                                            searchable: false,
+                                                            options: rt_dropdown_opts.clone(),
+                                                            on_select: Arc::new(move |val| {
+                                                                let mut s = st_cb.lock();
+                                                                if let Some(p) = s
+                                                                    .profiles
+                                                                    .tts_profiles
+                                                                    .iter_mut()
+                                                                    .find(|x| x.id == pid_cb)
+                                                                {
+                                                                    p.runtime_pack_id = val.clone();
+                                                                    if let Some((_, _, dev, _)) =
+                                                                        lookup.iter().find(|(id, _, _, _)| id == &val)
+                                                                    {
+                                                                        p.compute_device = dev.clone();
+                                                                        p.settings.compute_device = dev.clone();
+                                                                    }
+                                                                }
+                                                                s.sync_active_tts_to_config();
+                                                                s.save_all();
+                                                                s.notify_ui();
+                                                            }),
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
                                             ),
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.state.lock();
-                                                if let Some(p) = s
-                                                    .profiles
-                                                    .tts_profiles
-                                                    .iter_mut()
-                                                    .find(|x| x.id == sel_id_dev_gpu)
-                                                {
-                                                    p.compute_device = ComputeDevice::Gpu;
-                                                    p.settings.compute_device = ComputeDevice::Gpu;
-                                                }
-                                                s.sync_active_tts_to_config();
-                                                s.save_all();
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .h(px(28.0))
-                                        .px(px(12.0))
-                                        .child(fluent_icon(
-                                            "zap",
-                                            12.0,
-                                            if is_gpu {
-                                                t.accent_text
-                                            } else {
-                                                t.text_secondary
-                                            },
-                                        ))
-                                        .child("GPU (ONNX)"),
                                     )
-                                    .into_any_element()
-                            } else if tab == st_core::TtsBackendTab::Cloud {
-                                badge(t.bg_control, t.text_secondary, "Cloud API (remote)")
-                                    .into_any_element()
-                            } else {
-                                badge(t.bg_control, t.text_secondary, "CPU only (local)")
-                                    .into_any_element()
-                            }),
-                    )
+                                    .child(if rt_missing {
+                                        badge(rgba(0xf59e0b24), t.warning, "Required")
+                                    } else if rt_ready {
+                                        badge(t.success_bg, t.success, "Ready")
+                                    } else {
+                                        badge(rgba(0xf59e0b24), t.warning, "Not installed")
+                                    }),
+                            )
+                            .when(rt_missing, |col| {
+                                col.child(
+                                    div()
+                                        .pl(px(120.0))
+                                        .text_size(px(11.0))
+                                        .text_color(t.warning)
+                                        .child("Choose a runtime above before using this TTS profile."),
+                                )
+                            })
+                            .when(!rt_missing && !rt_ready, |col| {
+                                col.child(
+                                    div()
+                                        .pl(px(120.0))
+                                        .text_size(px(11.0))
+                                        .text_color(t.warning)
+                                        .child("This runtime is not ready yet. Install or verify it below."),
+                                )
+                            })
+                    })
                     .when(tab == st_core::TtsBackendTab::Cloud, |d| {
                         d.child(prx_row(t, "Base URL:", app.tts_prof_url_input.clone()))
                             .child(prx_row(t, "API Key:", app.tts_prof_key_input.clone()))

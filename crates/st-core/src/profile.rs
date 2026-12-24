@@ -307,6 +307,9 @@ pub struct AsrEngineProfile {
     /// For Cloud / OpenAI-Compatible endpoints: true ONLY after "Test connection" succeeds.
     #[serde(default)]
     pub verified: bool,
+    /// Explicitly chosen runtime pack ID (required before a profile is usable).
+    #[serde(default)]
+    pub runtime_pack_id: String,
 }
 
 fn default_hallucination_pack_ids() -> Vec<String> {
@@ -314,8 +317,44 @@ fn default_hallucination_pack_ids() -> Vec<String> {
 }
 
 impl AsrEngineProfile {
+    pub fn inferred_runtime_pack_id(backend: AsrBackendTab, device: &ComputeDevice) -> String {
+        let is_gpu = !matches!(device, ComputeDevice::Cpu);
+        match backend {
+            AsrBackendTab::WhisperCpp => {
+                if is_gpu {
+                    if cfg!(target_os = "macos") {
+                        "whisper-metal"
+                    } else {
+                        "whisper-cuda"
+                    }
+                } else {
+                    "whisper-cpu"
+                }
+            }
+            AsrBackendTab::OnnxLocal => match device {
+                ComputeDevice::Cuda { .. } | ComputeDevice::Gpu => "sherpa-cuda12",
+                ComputeDevice::DirectMl { .. } => "sherpa-directml",
+                _ => "sherpa-cpu",
+            },
+            AsrBackendTab::Trit => "trit",
+            AsrBackendTab::Kyutai => {
+                if is_gpu {
+                    "kyutai-cuda"
+                } else {
+                    "kyutai-cpu"
+                }
+            }
+            AsrBackendTab::Qwen => "qwen-asr",
+            AsrBackendTab::CloudOpenAi => "cloud-api",
+        }
+        .to_string()
+    }
+
     /// Formatted label shown in the main window's ASR ComboBox (matching `[PaddleOCR · GPU] PP-OCRv6`).
     pub fn dropdown_label(&self) -> String {
+        if self.runtime_pack_id.trim().is_empty() && self.backend != AsrBackendTab::CloudOpenAi {
+            return format!("[{} · No runtime] {}", self.backend.short_tag(), self.name);
+        }
         let dev = match self.params.device {
             ComputeDevice::Cpu => "CPU",
             ComputeDevice::Auto if self.backend == AsrBackendTab::WhisperCpp => "GPU",
@@ -524,6 +563,9 @@ pub struct TtsProfile {
     pub base_url: String,
     #[serde(default)]
     pub settings: TtsStudioSettings,
+    /// Explicitly chosen runtime pack ID (required before a TTS profile is usable).
+    #[serde(default)]
+    pub runtime_pack_id: String,
 }
 
 fn default_tts_profile_speed() -> f32 {
@@ -531,6 +573,22 @@ fn default_tts_profile_speed() -> f32 {
 }
 
 impl TtsProfile {
+    pub fn inferred_runtime_pack_id(engine: TtsBackendTab, device: &ComputeDevice) -> String {
+        match engine {
+            TtsBackendTab::System => "system-os",
+            TtsBackendTab::Pocket => "pocket-tts",
+            TtsBackendTab::Kokoro | TtsBackendTab::Piper => {
+                if matches!(device, ComputeDevice::Cpu) {
+                    "onnx-cpu"
+                } else {
+                    "onnx-gpu"
+                }
+            }
+            TtsBackendTab::Cloud => "cloud-api",
+        }
+        .to_string()
+    }
+
     pub fn from_engine(id: String, name: String, engine: TtsBackendTab) -> Self {
         let mut settings = TtsStudioSettings::default();
         settings.active_engine = engine.engine_id().into();
@@ -548,6 +606,7 @@ impl TtsProfile {
         } else {
             String::new()
         };
+        let runtime_pack_id = Self::inferred_runtime_pack_id(engine, &compute_device);
         Self {
             id,
             name,
@@ -559,6 +618,7 @@ impl TtsProfile {
             api_key: String::new(),
             base_url,
             settings,
+            runtime_pack_id,
         }
     }
 
@@ -611,6 +671,9 @@ impl TtsProfile {
     }
 
     pub fn dropdown_label(&self) -> String {
+        if self.runtime_pack_id.trim().is_empty() && self.engine != TtsBackendTab::Cloud {
+            return format!("[{} · No runtime] {}", self.engine.short_tag(), self.name);
+        }
         let dev = match self.engine {
             TtsBackendTab::Cloud => "API",
             TtsBackendTab::Kokoro | TtsBackendTab::Piper => {
@@ -662,6 +725,10 @@ impl TtsProfile {
         self.settings.active_engine = self.engine.engine_id().into();
         self.settings.compute_device = self.compute_device.clone();
         self.voice = self.active_voice().to_string();
+        if self.runtime_pack_id.trim().is_empty() {
+            self.runtime_pack_id =
+                Self::inferred_runtime_pack_id(self.engine, &self.compute_device);
+        }
     }
 }
 
@@ -960,6 +1027,12 @@ impl ProfileStore {
                         {
                             p.params.device = ComputeDevice::Cpu;
                         }
+                        if p.runtime_pack_id.trim().is_empty() {
+                            p.runtime_pack_id = AsrEngineProfile::inferred_runtime_pack_id(
+                                p.backend,
+                                &p.params.device,
+                            );
+                        }
                     }
                     return store;
                 }
@@ -1178,6 +1251,7 @@ mod tests {
     use super::*;
 
     fn sample_profile(id: &str, backend: AsrBackendTab, device: ComputeDevice) -> AsrEngineProfile {
+        let runtime_pack_id = AsrEngineProfile::inferred_runtime_pack_id(backend, &device);
         AsrEngineProfile {
             id: id.into(),
             name: id.into(),
@@ -1196,6 +1270,7 @@ mod tests {
             preprocessing: VoicePreprocessingConfig::default(),
             hallucination_pack_ids: default_hallucination_pack_ids(),
             verified: false,
+            runtime_pack_id,
         }
     }
 
@@ -1319,6 +1394,20 @@ mod tests {
         assert_eq!(mig.engine, TtsBackendTab::System);
         assert_eq!(mig.settings.active_engine, "system");
         assert_eq!(mig.compute_device, ComputeDevice::Cpu);
+        assert_eq!(mig.runtime_pack_id, "system-os");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn empty_runtime_pack_id_shows_no_runtime_label_and_config_warms_by_default() {
+        let mut p = sample_profile("w", AsrBackendTab::WhisperCpp, ComputeDevice::Cpu);
+        p.runtime_pack_id.clear();
+        assert!(p.dropdown_label().contains("No runtime"));
+
+        let mut tp = TtsProfile::from_engine("k".into(), "K".into(), TtsBackendTab::Kokoro);
+        tp.runtime_pack_id.clear();
+        assert!(tp.dropdown_label().contains("No runtime"));
+
+        assert!(crate::AppConfig::default().enable_model_warming);
     }
 }
