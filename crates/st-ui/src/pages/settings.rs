@@ -370,6 +370,19 @@ fn settings_nav_item(
 // SPEECH & ASR (Images #11, #12, #13): Provider Tabs + 3-Step Stepper +
 // Compute Toggle + Per-Engine Profiles + Models Table + Inference Params
 // ---------------------------------------------------------------------------
+fn model_search_url(tab: AsrBackendTab) -> Option<&'static str> {
+    Some(match tab {
+        AsrBackendTab::WhisperCpp => "https://huggingface.co/models?search=whisper.cpp",
+        AsrBackendTab::OnnxLocal => {
+            "https://huggingface.co/models?search=sherpa-onnx"
+        }
+        AsrBackendTab::Qwen => "https://huggingface.co/models?search=Qwen3-ASR&library=safetensors",
+        AsrBackendTab::Trit => "https://huggingface.co/models?author=handy-computer&search=gguf",
+        AsrBackendTab::Kyutai => "https://huggingface.co/models?author=kyutai&search=candle",
+        AsrBackendTab::CloudOpenAi => return None,
+    })
+}
+
 fn render_speech_asr(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
@@ -2147,12 +2160,21 @@ fn render_speech_asr(
                             .flex()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
+                            .gap_2()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text_primary)
-                                    .child("Models & Weights"),
+                                div().flex().items_center().gap_3().flex_wrap()
+                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary).child("Models & Weights"))
+                                    .when_some(model_search_url(tab), |d,url| d.child(
+                                        div().id("asr-hf-search").debug_selector(||"asr-hf-search".into())
+                                            .flex().items_center().gap(px(5.0)).text_xs()
+                                            .text_color(t.accent).cursor_pointer()
+                                            .hover(move |style| style.text_color(t.accent_hover))
+                                            .on_click(move |_,_,cx|cx.open_url(url))
+                                            .child(fluent_icon("globe",12.0,t.accent))
+                                            .child("Search Hugging Face")
+                                    )),
                             )
                         .child(
                             div()

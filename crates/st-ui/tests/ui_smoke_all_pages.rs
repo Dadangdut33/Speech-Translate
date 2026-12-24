@@ -302,6 +302,10 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 vcx.debug_bounds("asr-engine-source").is_some(),
                 "{asr_tab:?}"
             );
+            assert_eq!(
+                vcx.debug_bounds("asr-hf-search").is_some(),
+                asr_tab != AsrBackendTab::CloudOpenAi
+            );
             if asr_tab == AsrBackendTab::OnnxLocal {
                 let id = st_models::RuntimePackId::OnnxGpu.as_str();
                 app_view.update(vcx, |app, cx| {
