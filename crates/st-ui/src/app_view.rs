@@ -3052,10 +3052,16 @@ impl Render for SpeechTranslateApp {
                                                 })
                                                 .hover(move |s| s.opacity(0.9))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    {
+                                                    let profile_changed={
                                                         let mut s = this.state.lock();
                                                         s.pending_confirm = None;
+                                                        let asr=s.settings_selected_asr_profile_id.clone();
+                                                        let tl=s.settings_selected_tl_profile_id.clone();
                                                         on_ok(&mut s);
+                                                        asr!=s.settings_selected_asr_profile_id || tl!=s.settings_selected_tl_profile_id
+                                                    };
+                                                    if profile_changed {
+                                                        this.load_selected_settings_profiles_into_inputs(cx);
                                                     }
                                                     cx.notify();
                                                 }))

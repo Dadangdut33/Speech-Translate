@@ -869,6 +869,7 @@ fn render_speech_asr(
 
     let sel_id_dup = selected_prof.id.clone();
     let sel_id_del = selected_prof.id.clone();
+    let delete_name = selected_prof.name.clone();
     let models_dir_open = models_dir.clone();
 
     // Active download progress cards (Fluent Download Progress Card with elapsed/ETA/%)
@@ -1417,18 +1418,20 @@ fn render_speech_asr(
                                     "Keep at least one profile in this engine category",
                                 ),
                                 cx.listener(move |this, _, _, cx| {
-                                    {
-                                        let mut s = this.state.lock();
-                                        if let Err(e) = s.profiles.delete_asr_profile(&sel_id_del) {
-                                            s.set_notice(InfoSeverity::Warning, e.to_string());
-                                        } else {
-                                            if let Some(next) = s.profiles.asr_profiles.iter().find(|p| p.backend == tab) {
-                                                s.settings_selected_asr_profile_id = next.id.clone();
+                                    let sel_id_del = sel_id_del.clone();
+                                    this.state.lock().request_confirm(
+                                        "Delete speech profile?",
+                                        format!("Delete the profile “{delete_name}”? Downloaded models and runtimes will be kept."),
+                                        "Delete", true, move |s| {
+                                            if let Err(e) = s.profiles.delete_asr_profile(&sel_id_del) {
+                                                s.set_notice(InfoSeverity::Warning, e.to_string());
+                                            } else {
+                                                if let Some(next) = s.profiles.asr_profiles.iter().find(|p| p.backend == tab) {
+                                                    s.settings_selected_asr_profile_id = next.id.clone();
+                                                }
+                                                s.save_all();
                                             }
-                                            s.save_all();
-                                        }
-                                    }
-                                    this.load_selected_settings_profiles_into_inputs(cx);
+                                        });
                                     cx.notify();
                                 }),
                             ),
@@ -2526,6 +2529,7 @@ fn render_translation(
 
     let sel_id_dup = selected_prof.id.clone();
     let sel_id_del = selected_prof.id.clone();
+    let delete_name = selected_prof.name.clone();
 
     div()
         .flex()
@@ -3420,17 +3424,19 @@ fn render_translation(
                                         "Keep at least one profile in this provider tab",
                                     ),
                                     cx.listener(move |this, _, _, cx| {
-                                        {
-                                            let mut s = this.state.lock();
-                                            if let Err(e) = s.profiles.delete_translator_profile(&sel_id_del) {
-                                                s.set_notice(InfoSeverity::Warning, e.to_string());
-                                            } else {
-                                                s.settings_selected_tl_profile_id =
-                                                    s.profiles.active_translator_profile_id.clone();
-                                                s.save_all();
-                                            }
-                                        }
-                                        this.load_selected_settings_profiles_into_inputs(cx);
+                                        let sel_id_del = sel_id_del.clone();
+                                        this.state.lock().request_confirm(
+                                            "Delete translator profile?",
+                                            format!("Delete the profile “{delete_name}”? This will remove its saved settings."),
+                                            "Delete", true, move |s| {
+                                                if let Err(e) = s.profiles.delete_translator_profile(&sel_id_del) {
+                                                    s.set_notice(InfoSeverity::Warning, e.to_string());
+                                                } else {
+                                                    s.settings_selected_tl_profile_id =
+                                                        s.profiles.active_translator_profile_id.clone();
+                                                    s.save_all();
+                                                }
+                                            });
                                         cx.notify();
                                     }),
                                 )),
