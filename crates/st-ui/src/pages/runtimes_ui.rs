@@ -382,8 +382,18 @@ pub fn render_runtime_packs_section(
         }
         return out;
     }
-    let (packs, installs, rt_dir, logs, console_open, auto_scroll, system_only, expanded_set) = {
-        let s = app.state.lock();
+    let (
+        packs,
+        installs,
+        rt_dir,
+        logs,
+        console_open,
+        auto_scroll,
+        system_only,
+        expanded_set,
+        selected_card_id,
+    ) = {
+        let mut s = app.state.lock();
         let filtered: Vec<_> = s
             .runtime_packs
             .iter()
@@ -394,6 +404,30 @@ pub fn render_runtime_packs_section(
             .filter(|p| p.id != "qwen-asr" || p.has_official_prebuilt || p.installed)
             .cloned()
             .collect();
+        let card_key = format!("{id_prefix}:{}", backend_filter.unwrap_or("all"));
+        let stored = s.selected_runtime_cards.get(&card_key).cloned();
+        let selected_id = stored
+            .filter(|id| filtered.iter().any(|p| &p.id == id))
+            .unwrap_or_else(|| {
+                let def = filtered
+                    .iter()
+                    .find(|p| p.ready && backend_filter.is_none_or(|b| p.backend == b))
+                    .or_else(|| {
+                        filtered
+                            .iter()
+                            .find(|p| backend_filter.is_none_or(|b| p.backend == b))
+                    })
+                    .or_else(|| filtered.iter().find(|p| p.ready))
+                    .or_else(|| filtered.first())
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default();
+                if !def.is_empty() {
+                    s.selected_runtime_cards
+                        .insert(card_key.clone(), def.clone());
+                    s.expanded_runtime_packs.insert(def.clone());
+                }
+                def
+            });
         (
             filtered,
             s.runtime_installs.clone(),
@@ -403,6 +437,7 @@ pub fn render_runtime_packs_section(
             s.runtime_log_autoscroll,
             s.config.runtime_resolution_mode == RuntimeResolutionMode::System,
             s.expanded_runtime_packs.clone(),
+            selected_id,
         )
     };
 
@@ -543,7 +578,137 @@ pub fn render_runtime_packs_section(
                 .when_some(trail, |d, el| d.child(el))
         };
 
-    for pack in packs {
+    if packs.is_empty() {
+        out = out.child(
+            group_box(t)
+                .w_full()
+                .text_xs()
+                .text_color(t.text_muted)
+                .child("No runtime packs are available for this engine on this platform."),
+        );
+    } else if let Some(sel_pack) = packs
+        .iter()
+        .find(|p| p.id == selected_card_id)
+        .or_else(|| packs.first())
+    {
+        let card_opts: Vec<DropdownOption> = packs
+            .iter()
+            .map(|p| {
+                let sub_status = match &p.state {
+                    RuntimePackState::Installed {
+                        version,
+                        marker_verified,
+                        ..
+                    } => {
+                        if *marker_verified {
+                            format!("Installed · {version}")
+                        } else {
+                            "Detected".into()
+                        }
+                    }
+                    RuntimePackState::SystemDetected { .. } => "System PATH".into(),
+                    RuntimePackState::Embedded => "Built-in".into(),
+                    RuntimePackState::MissingFiles { .. } => "Missing files".into(),
+                    RuntimePackState::NotInstalled => {
+                        let guided = RuntimePackId::from_str_id(&p.id)
+                            .and_then(|id| id.unavailable_guidance())
+                            .is_some();
+                        if guided {
+                            "Manual setup".into()
+                        } else if p.approx_size_mb > 0 {
+                            format!("Not installed (~{} MB)", p.approx_size_mb)
+                        } else {
+                            "Not installed".into()
+                        }
+                    }
+                };
+                DropdownOption::with_sub(
+                    p.id.clone(),
+                    format!("{} · {}", p.name, p.device_label),
+                    sub_status,
+                    p.id == sel_pack.id,
+                )
+            })
+            .collect();
+        let sel_label = format!("{} · {}", sel_pack.name, sel_pack.device_label);
+        let (sel_bg, sel_fg, sel_badge) = if sel_pack.ready {
+            (t.success_bg, t.success, "Ready")
+        } else if matches!(sel_pack.state, RuntimePackState::MissingFiles { .. }) {
+            (rgba(0xf59e0b24), t.warning, "Missing files")
+        } else if RuntimePackId::from_str_id(&sel_pack.id)
+            .and_then(|id| id.unavailable_guidance())
+            .is_some()
+        {
+            (rgba(0xf59e0b1a), t.warning, "Manual setup")
+        } else {
+            (t.bg_control, t.text_muted, "Not installed")
+        };
+        let prefix_cb = format!("{id_prefix}:{}", backend_filter.unwrap_or("all"));
+        let opts_cb = card_opts.clone();
+        out = out.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .flex_shrink_0()
+                        .child("Selected runtime:"),
+                )
+                .child(
+                    combo_trigger(t, sel_label, false)
+                        .id(SharedString::from(format!("{id_prefix}-card-select")))
+                        .debug_selector(move || format!("runtime-card-selector-{id_prefix}"))
+                        .w(px(300.0))
+                        .h(px(28.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                let prefix_cb = prefix_cb.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(
+                                            win,
+                                            ev.position,
+                                            340.0,
+                                        ),
+                                        width: 340.0,
+                                        max_height: 300.0,
+                                        searchable: opts_cb.len() > 5,
+                                        options: opts_cb.clone(),
+                                        on_select: Arc::new(move |val| {
+                                            let mut s = st_cb.lock();
+                                            s.selected_runtime_cards
+                                                .insert(prefix_cb.clone(), val.clone());
+                                            s.expanded_runtime_packs.insert(val);
+                                            s.notify_ui();
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+                .child(badge(sel_bg, sel_fg, sel_badge))
+                .when(packs.len() > 1, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(t.text_muted)
+                            .child(format!("{} options", packs.len())),
+                    )
+                }),
+        );
+    }
+
+    for pack in packs.into_iter().filter(|p| p.id == selected_card_id) {
         let Some(pack_enum) = RuntimePackId::from_str_id(&pack.id) else {
             continue;
         };
@@ -2252,15 +2417,33 @@ fn kyutai_card(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     use st_models::kyutai::{CUDA_PLATFORM, DOWNLOAD_BYTES, INSTALL_ID, METAL_PLATFORM};
-    let (cpu, availability, progress, busy, root_dir, expanded_set) = {
-        let s = app.state.lock();
+    let (cpu, availability, progress, busy, root_dir, expanded_set, selected_kyutai_id) = {
+        let mut s = app.state.lock();
+        let cpu_ok = s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai);
+        let avail = s.kyutai;
+        let stored = s.selected_runtime_cards.get("kyutai").cloned();
+        let sel = stored
+            .filter(|id| id == "kyutai-cpu" || id == "kyutai-cuda")
+            .unwrap_or_else(|| {
+                let def = if avail.gpu_ready {
+                    "kyutai-cuda"
+                } else {
+                    "kyutai-cpu"
+                }
+                .to_string();
+                s.selected_runtime_cards
+                    .insert("kyutai".into(), def.clone());
+                s.expanded_runtime_packs.insert(def.clone());
+                def
+            });
         (
-            s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
-            s.kyutai,
+            cpu_ok,
+            avail,
             s.runtime_installs.get(INSTALL_ID).cloned(),
             s.runtime_cancels.contains_key(INSTALL_ID),
             s.paths.runtimes_dir.clone(),
             s.expanded_runtime_packs.clone(),
+            sel,
         )
     };
     let installing = progress.is_some();
@@ -2958,6 +3141,41 @@ fn kyutai_card(
         gpu_card = gpu_card.child(details);
     }
 
+    let kyutai_opts = vec![
+        DropdownOption::with_sub(
+            "kyutai-cpu",
+            "Kyutai Worker (Bundled) · CPU",
+            if cpu {
+                "Built-in · Ready"
+            } else {
+                "Missing worker"
+            },
+            selected_kyutai_id == "kyutai-cpu",
+        ),
+        DropdownOption::with_sub(
+            "kyutai-cuda",
+            gpu_title,
+            if availability.gpu_ready || (METAL_PLATFORM && cpu) {
+                "Ready"
+            } else if CUDA_PLATFORM && availability.cuda_worker {
+                "Not installed"
+            } else {
+                "Unavailable"
+            },
+            selected_kyutai_id == "kyutai-cuda",
+        ),
+    ];
+    let sel_kyutai_label = if selected_kyutai_id == "kyutai-cuda" {
+        gpu_title
+    } else {
+        "Kyutai Worker (Bundled) · CPU"
+    };
+    let sel_kyutai_ready = if selected_kyutai_id == "kyutai-cuda" {
+        availability.gpu_ready || (METAL_PLATFORM && cpu)
+    } else {
+        cpu
+    };
+
     div()
         .w_full()
         .flex()
@@ -2989,8 +3207,79 @@ fn kyutai_card(
                     },
                 )),
         )
-        .child(cpu_card)
-        .child(gpu_card)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .flex_shrink_0()
+                        .child("Selected runtime:"),
+                )
+                .child(
+                    combo_trigger(t, sel_kyutai_label, false)
+                        .id("kyutai-card-select")
+                        .debug_selector(|| "runtime-card-selector-kyutai".into())
+                        .w(px(300.0))
+                        .h(px(28.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                cx.stop_propagation();
+                                let st = this.state.clone();
+                                let st_cb = st.clone();
+                                DropdownPopupWindow::open(
+                                    st,
+                                    DropdownRequest {
+                                        screen_origin: popup_anchor_below_click(
+                                            win,
+                                            ev.position,
+                                            340.0,
+                                        ),
+                                        width: 340.0,
+                                        max_height: 200.0,
+                                        searchable: false,
+                                        options: kyutai_opts.clone(),
+                                        on_select: Arc::new(move |val| {
+                                            let mut s = st_cb.lock();
+                                            s.selected_runtime_cards
+                                                .insert("kyutai".into(), val.clone());
+                                            s.expanded_runtime_packs.insert(val);
+                                            s.notify_ui();
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+                .child(badge(
+                    if sel_kyutai_ready {
+                        t.success_bg
+                    } else {
+                        t.bg_control
+                    },
+                    if sel_kyutai_ready {
+                        t.success
+                    } else {
+                        t.text_muted
+                    },
+                    if sel_kyutai_ready {
+                        "Ready"
+                    } else {
+                        "Not ready"
+                    },
+                )),
+        )
+        .child(if selected_kyutai_id == "kyutai-cuda" {
+            gpu_card
+        } else {
+            cpu_card
+        })
 }
 
 fn request_kyutai_cuda_delete(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
