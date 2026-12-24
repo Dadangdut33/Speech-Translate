@@ -5246,6 +5246,23 @@ fn render_transcription(
         ).locate(app,t,"live-output"))
         .child(setting_card(
             t,
+            "zap",
+            "Model warming",
+            "Pre-load persistent local speech models (whisper.cpp and Kyutai) before opening audio capture so the first utterance starts without cold-start delay.",
+            div()
+                .id("gen-model-warming")
+                .debug_selector(|| "gen-model-warming".into())
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.enable_model_warming = !s.config.enable_model_warming;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.enable_model_warming)),
+        ).locate(app,t,"model-warming"))
+        .child(setting_card(
+            t,
             "list",
             "Max utterances shown in main window",
             "Limit how many recent transcript rows remain displayed in the main Transcribe view (0 = Unlimited; History still keeps everything).",

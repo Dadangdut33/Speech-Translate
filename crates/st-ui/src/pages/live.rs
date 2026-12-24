@@ -23,6 +23,7 @@ pub fn render_transcribe_page(
 ) -> Div {
     let (
         is_recording,
+        is_warming_model,
         is_paused,
         is_monitoring,
         meter_expanded,
@@ -184,6 +185,7 @@ pub fn render_transcribe_page(
         }
         (
             s.is_recording,
+            s.is_warming_model,
             s.is_paused,
             s.is_monitoring,
             s.config.audio_meter_expanded,
@@ -1249,20 +1251,24 @@ pub fn render_transcribe_page(
                 .child(guarded_btn(t,"tb-run",true,run_guard,
                     cx.listener(move |a,_,_,cx|a.request_capture(capture_mode,cx)))
                     .gap(px(5.)).child(fluent_icon(if is_recording {"stop"} else {"play"},15.,t.accent_text))
-                    .child(if is_recording {"Stop"} else {"Start"}))
+                    .child(if is_warming_model { "Cancel" } else if is_recording { "Stop" } else { "Start" }))
                 .child(guarded_icon_btn(
                     t,
                     "tb-pause",
                     if is_paused { "play" } else { "pause" },
                     is_paused,
                     ActionGuard::check(
-                        is_recording,
+                        is_recording && !is_warming_model,
                         if is_paused {
                             "Resume live capture (keep current session)"
                         } else {
                             "Pause live capture without ending session"
                         },
-                        "Start transcription before pausing",
+                        if is_warming_model {
+                            "Wait for model warm-up to finish"
+                        } else {
+                            "Start transcription before pausing"
+                        },
                     ),
                     cx.listener(|this, _, _, cx| {
                         this.toggle_live_pause(cx);
@@ -1683,7 +1689,9 @@ pub fn render_transcribe_page(
             let stage_txt = live_stage
                 .clone()
                 .unwrap_or_else(|| {
-                    if is_paused {
+                    if is_warming_model {
+                        "Warming up model…".into()
+                    } else if is_paused {
                         "Paused — click Resume to continue".into()
                     } else if metrics.is_speech {
                         "Speech detected...".into()
@@ -1693,7 +1701,9 @@ pub fn render_transcribe_page(
                 });
             let dot_col = if is_paused {
                 t.warning
-            } else if stage_txt.contains("Loading")
+            } else if is_warming_model
+                || stage_txt.contains("Warming")
+                || stage_txt.contains("Loading")
                 || stage_txt.contains("Transcribing")
                 || stage_txt.contains("Translating")
                 || stage_txt.contains("Speaking")
@@ -1704,50 +1714,141 @@ pub fn render_transcribe_page(
             } else {
                 t.text_muted
             };
-            d.child(
+            let warm_card = is_warming_model.then(|| {
+                let phase = ((std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+                    % 1400) as f32)
+                    / 1400.0;
                 div()
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(5.0))
-                    .bg(t.bg_card)
+                    .id("live-model-warming-banner")
+                    .debug_selector(|| "live-model-warming-banner".into())
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(if t.is_dark {
+                        rgba(0x22d3ee14)
+                    } else {
+                        rgba(0x0078d412)
+                    })
                     .border_1()
-                    .border_color(t.border_subtle)
+                    .border_color(if t.is_dark {
+                        rgba(0x22d3ee40)
+                    } else {
+                        rgba(0x0078d440)
+                    })
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
+                    .flex_col()
+                    .gap(px(6.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
-                            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(dot_col))
+                            .justify_between()
+                            .gap(px(10.0))
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_primary)
-                                    .child(stage_txt),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(fluent_icon("zap", 13.0, t.accent))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(stage_txt.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_secondary)
+                                            .child("Pre-loading model into memory before starting capture so the first utterance responds immediately."),
+                                    ),
                             )
-                            .when(live_queue_depth > 0, |r| {
-                                r.child(badge(
-                                    rgba(0xfacc1520),
-                                    t.warning,
-                                    format!("{live_queue_depth} queued"),
-                                ))
-                            }),
+                            .child(
+                                badge(
+                                    rgba(0x22d3ee22),
+                                    t.accent,
+                                    "Warming",
+                                ),
+                            ),
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .text_size(px(10.5))
-                            .text_color(t.text_muted)
-                            .when_some(live_last_inf_ms, |r, ms| {
-                                r.child(format!("Last inference: {ms} ms"))
-                            }),
-                    ),
+                            .relative()
+                            .w_full()
+                            .h(px(3.0))
+                            .rounded(px(999.0))
+                            .bg(t.bg_control)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(relative(phase * 0.68))
+                                    .w(relative(0.32))
+                                    .rounded(px(999.0))
+                                    .bg(t.accent),
+                            ),
+                    )
+            });
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .when_some(warm_card, |el, card| el.child(card))
+                    .when(!is_warming_model, |el| {
+                        el.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(t.bg_card)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(dot_col))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(t.text_primary)
+                                                .child(stage_txt),
+                                        )
+                                        .when(live_queue_depth > 0, |r| {
+                                            r.child(badge(
+                                                rgba(0xfacc1520),
+                                                t.warning,
+                                                format!("{live_queue_depth} queued"),
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .text_size(px(10.5))
+                                        .text_color(t.text_muted)
+                                        .when_some(live_last_inf_ms, |r, ms| {
+                                            r.child(format!("Last inference: {ms} ms"))
+                                        }),
+                                ),
+                        )
+                    }),
             )
         })
         // Float on hover to avoid rewrapping every line of the transcript on every frame.

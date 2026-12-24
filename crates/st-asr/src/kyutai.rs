@@ -37,6 +37,68 @@ pub fn kyutai_is_idle() -> bool {
     SESSION.try_lock().is_ok_and(|slot| slot.is_some())
 }
 
+pub fn is_kyutai_model_warm(dir: &Path, root: &Path, device: &ComputeDevice) -> bool {
+    let want = match device {
+        ComputeDevice::Cpu => Device::Cpu,
+        ComputeDevice::Gpu if kyutai::METAL_PLATFORM => Device::Metal,
+        ComputeDevice::Gpu => Device::Cuda,
+        _ => return false,
+    };
+    SESSION.try_lock().is_ok_and(|mut slot| {
+        slot.as_mut().is_some_and(|s| {
+            s.dir == dir
+                && s.root == root
+                && s.device == want
+                && s.child.try_wait().ok().flatten().is_none()
+        })
+    })
+}
+
+pub async fn warm_kyutai_worker(
+    dir: &Path,
+    root: &Path,
+    device: ComputeDevice,
+    idle_timeout: Option<Duration>,
+) -> Result<String, AsrError> {
+    let dev = match device {
+        ComputeDevice::Cpu => Device::Cpu,
+        ComputeDevice::Gpu if !Availability::inspect(root).gpu_ready => {
+            return Err(AsrError::Inference(
+                "Kyutai GPU support is unavailable. Check Settings → STT / ASR → Kyutai or select CPU.".into(),
+            ));
+        }
+        ComputeDevice::Gpu if kyutai::METAL_PLATFORM => Device::Metal,
+        ComputeDevice::Gpu => Device::Cuda,
+        _ => return Err(AsrError::Inference("Select CPU or GPU for Kyutai.".into())),
+    };
+    let mut slot = SESSION.lock().await;
+    if let Some(ref mut s) = *slot {
+        if s.dir == dir
+            && s.root == root
+            && s.device == dev
+            && s.child.try_wait().ok().flatten().is_none()
+        {
+            return Ok(dev.label().to_string());
+        }
+    }
+    let mut prev = slot.take();
+    if let Some(task) = prev.as_mut().and_then(|s| s.idle.take()) {
+        task.abort();
+    }
+    drop(prev);
+    let mut session = Session::start(dir, root, dev.clone()).map_err(|err| {
+        AsrError::Inference(format!("Kyutai {} warm-up failed ({err}).", dev.label()))
+    })?;
+    if let Some(duration) = idle_timeout {
+        session.idle = Some(tokio::spawn(async move {
+            tokio::time::sleep(duration).await;
+            SESSION.lock().await.take();
+        }));
+    }
+    *slot = Some(session);
+    Ok(dev.label().to_string())
+}
+
 pub fn unload_idle_kyutai() -> bool {
     if let Ok(mut slot) = SESSION.try_lock()
         && let Some(mut session) = slot.take()

@@ -1971,6 +1971,8 @@ pub struct AppConfig {
     pub auto_pip_quick_control: bool,
     #[serde(default = "default_true_cfg")]
     pub true_live_streaming: bool,
+    #[serde(default = "default_true_cfg")]
+    pub enable_model_warming: bool,
     #[serde(default = "default_stream_interval_ms")]
     pub streaming_interval_ms: u32,
     #[serde(default = "default_main_max_segments")]
@@ -2051,6 +2053,7 @@ impl Default for AppConfig {
             quick_control_always_on_top: true,
             auto_pip_quick_control: true,
             true_live_streaming: true,
+            enable_model_warming: true,
             streaming_interval_ms: default_stream_interval_ms(),
             main_max_visible_segments: default_main_max_segments(),
             main_max_words_per_line: default_main_max_words_per_line(),

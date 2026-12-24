@@ -9,8 +9,11 @@ pub mod whisper_cpp;
 pub use batch::{
     BatchFileResult, BatchProgress, config_with_translator_profile, process_media_file,
 };
-pub use kyutai::{kyutai_is_idle, remove_kyutai_cuda, unload_idle_kyutai};
-pub use whisper_cpp::{stop_whisper_server, warm_whisper_server};
+pub use kyutai::{
+    is_kyutai_model_warm, kyutai_is_idle, remove_kyutai_cuda, unload_idle_kyutai,
+    warm_kyutai_worker,
+};
+pub use whisper_cpp::{is_whisper_model_warm, stop_whisper_server, warm_whisper_server};
 
 pub const WHISPER_CPP_ENABLED: bool = cfg!(feature = "whisper-cpp");
 pub const ONNX_ENABLED: bool = cfg!(feature = "onnx-runtime");

@@ -2075,7 +2075,10 @@ impl SpeechTranslateApp {
     }
 
     pub fn toggle_live_recording(&mut self, cx: &mut Context<Self>) {
-        let already_recording = self.state.lock().is_recording;
+        let (already_recording, was_warming) = {
+            let s = self.state.lock();
+            (s.is_recording, s.is_warming_model)
+        };
         if already_recording {
             let mut s = self.state.lock();
             let started = s.capture_handle.is_some();
@@ -2085,6 +2088,7 @@ impl SpeechTranslateApp {
             }
             s.dictation.disarm();
             s.is_recording = false;
+            s.is_warming_model = false;
             s.is_paused = false;
             s.partial(None, None, false);
             s.live_stage = None;
@@ -2093,6 +2097,8 @@ impl SpeechTranslateApp {
                 s.play_sound("capture_stop");
                 tracing::info!("Live capture stopped");
                 s.set_notice(InfoSeverity::Info, "Live capture session stopped.");
+            } else if was_warming {
+                s.set_notice(InfoSeverity::Info, "Model warm-up cancelled.");
             } else {
                 s.set_notice(InfoSeverity::Info, "Capture cancelled.");
             }
@@ -2113,12 +2119,17 @@ impl SpeechTranslateApp {
             asr_label,
             asr_model_id,
             asr_model_path,
+            kyutai_model_dir,
+            asr_device,
             prefer_gpu,
             cpu_threads,
             rt_dir,
             rt_mode,
             diar_cfg,
             reset_gen_arc,
+            warm_enabled,
+            idle_timeout,
+            animate_warm,
         ) = {
             let s = self.state.lock();
             let mode = s.config.capture_mode;
@@ -2147,12 +2158,22 @@ impl SpeechTranslateApp {
             };
             let vad_cfg = s.live_vad_config();
             let pp_cfg = asr.preprocessing.clone();
-            let model_path = s
-                .registry
-                .get(&asr.model_id)
+            let model_entry = s.registry.get(&asr.model_id);
+            let model_path = model_entry
+                .as_ref()
                 .filter(|m| m.spec.runtime == st_core::ModelRuntime::WhisperCpp)
                 .and_then(|m| s.registry.primary_file_for(&m.spec));
-            let prefer_gpu = !matches!(asr.params.device, st_core::ComputeDevice::Cpu);
+            let kyutai_dir = model_entry
+                .as_ref()
+                .filter(|m| {
+                    matches!(
+                        m.spec.runtime,
+                        st_core::ModelRuntime::RustAsr(st_core::RustEngine::Kyutai)
+                    )
+                })
+                .map(|m| s.registry.model_dir_for(&m.spec));
+            let asr_device = asr.params.device.clone();
+            let prefer_gpu = !matches!(asr_device, st_core::ComputeDevice::Cpu);
             (
                 mode,
                 dev,
@@ -2165,202 +2186,316 @@ impl SpeechTranslateApp {
                 asr.dropdown_label(),
                 asr.model_id.clone(),
                 model_path,
+                kyutai_dir,
+                asr_device,
                 prefer_gpu,
                 asr.params.cpu_threads,
                 s.paths.runtimes_dir.clone(),
                 s.config.runtime_resolution_mode,
                 s.config.diarization.clone(),
                 s.diarizer_reset_gen.clone(),
+                s.config.enable_model_warming,
+                s.config.performance.asr_idle_timeout(),
+                s.config.animations.enabled,
             )
         };
+
+        let whisper_needs_warm = warm_enabled
+            && asr_model_path
+                .as_ref()
+                .is_some_and(|p| !st_asr::is_whisper_model_warm(p, prefer_gpu));
+        let kyutai_needs_warm = warm_enabled
+            && kyutai_model_dir
+                .as_ref()
+                .is_some_and(|d| !st_asr::is_kyutai_model_warm(d, &rt_dir, &asr_device));
+        let needs_pre_warm = whisper_needs_warm || kyutai_needs_warm;
 
         let state = self.state.clone();
         let mut s = self.state.lock();
         let merge_both = s.config.merge_both_inputs;
-        // A second press can cancel startup, even while a device is opening.
+        // A second press can cancel startup, even while warming up or opening a device.
         s.is_recording = true;
+        s.is_warming_model = needs_pre_warm;
         s.is_paused = false;
-        s.live_stage = Some("Opening audio devices…".into());
+        s.live_stage = Some(if whisper_needs_warm {
+            "Warming up Whisper model…".into()
+        } else if kyutai_needs_warm {
+            "Warming up Kyutai model…".into()
+        } else {
+            "Opening audio devices…".into()
+        });
         s.change_audio_device(move |cancel| {
-            match AudioCaptureHandle::start(
-                mode,
-                pref_dev.as_deref(),
-                loopback.as_deref(),
-                vad_cfg,
-                pp_cfg,
-                (stream_on, stream_ms),
-                merge_both,
-            ) {
-                Ok((handle, mut seg_rx)) => {
-                    let dev_name = handle.device_name.clone();
-                    let init_reset_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
-                    {
-                        let mut s = state.lock();
+            let st_cap = Arc::clone(&state);
+            let rt_dir_cap = rt_dir.clone();
+            let rt_cap = rt.clone();
+            let launch_capture = move |cancel: CancellationToken, warm_stage: Option<String>| {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                match AudioCaptureHandle::start(
+                    mode,
+                    pref_dev.as_deref(),
+                    loopback.as_deref(),
+                    vad_cfg,
+                    pp_cfg,
+                    (stream_on, stream_ms),
+                    merge_both,
+                ) {
+                    Ok((handle, mut seg_rx)) => {
+                        let dev_name = handle.device_name.clone();
+                        let init_reset_gen =
+                            reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
+                        {
+                            let mut s = st_cap.lock();
+                            if cancel.is_cancelled() || s.quitting {
+                                return;
+                            }
+                            handle.set_paused(s.is_paused);
+                            let _ = s.worker_manager.ensure_worker(
+                                WorkerRole::Asr,
+                                asr_label,
+                                &rt_dir_cap,
+                                &asr_model_id,
+                            );
+                            s.clear_live_subtitles();
+                            s.capture_handle = Some(handle);
+                            s.is_warming_model = false;
+                            let translate = s.config.enable_translate;
+                            s.log_event(
+                                "INFO",
+                                "capture",
+                                &format!(
+                                    "Started {mode:?} · translation {translate} · streaming {stream_on}"
+                                ),
+                            );
+                            s.live_queue_depth = 0;
+                            s.live_stage = Some(if s.is_paused {
+                                "Paused".into()
+                            } else if let Some(st_msg) = warm_stage {
+                                st_msg
+                            } else {
+                                "Listening...".into()
+                            });
+                            let kind = match mode {
+                                AudioCaptureMode::Microphone => "live_mic",
+                                AudioCaptureMode::SystemLoopback => "live_speaker",
+                                AudioCaptureMode::Both => "live_both",
+                            };
+                            let title = format!(
+                                "{} · {}",
+                                if mode == AudioCaptureMode::Both {
+                                    "Mic + Speaker"
+                                } else if mode == AudioCaptureMode::Microphone {
+                                    "Live Mic"
+                                } else {
+                                    "System Audio"
+                                },
+                                chrono::Local::now().format("%b %d, %H:%M")
+                            );
+                            let diar_on = s.effective_diarization();
+                            let sid = s.start_history_session(kind, title, None, diar_on);
+                            s.active_history_session_id = Some(sid);
+                            s.notify_ui();
+                            s.play_sound("capture_start");
+                            s.set_notice(
+                                InfoSeverity::Success,
+                                format!("Listening on '{dev_name}' ({mode:?})"),
+                            );
+                        }
+
+                        let state_worker = Arc::clone(&st_cap);
+                        rt_cap.spawn(async move {
+                            let mut diarizer = OnlineSpeakerClusterer::new(
+                                diar_cfg.similarity_threshold,
+                                diar_cfg.max_speakers,
+                            );
+                            let mut loopback_diarizer = OnlineSpeakerClusterer::new(
+                                diar_cfg.similarity_threshold,
+                                diar_cfg.max_speakers,
+                            );
+                            let mut seen_reset_gen = init_reset_gen;
+                            let mut queue = std::collections::VecDeque::new();
+                            loop {
+                                if cancel.is_cancelled() {
+                                    break;
+                                }
+                                if queue.is_empty() {
+                                    let first = tokio::select! {
+                                        _ = cancel.cancelled() => break,
+                                        chunk = seg_rx.recv() => match chunk { Some(chunk) => chunk, None => break },
+                                    };
+                                    queue.extend(pending_speech(first, &mut seg_rx));
+                                }
+                                while let Ok(chunk) = seg_rx.try_recv() {
+                                    enqueue_speech(&mut queue, chunk);
+                                }
+                                let Some(captured) = queue.pop_front() else {
+                                    continue;
+                                };
+                                let cur_gen =
+                                    reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
+                                if cur_gen != seen_reset_gen {
+                                    diarizer.reset();
+                                    loopback_diarizer.reset();
+                                    seen_reset_gen = cur_gen;
+                                }
+                                if captured.is_partial {
+                                    let external = state_worker
+                                        .lock()
+                                        .profiles
+                                        .active_asr()
+                                        .is_some_and(|a| a.backend.engine().is_some());
+                                    let prediction =
+                                        process_live_partial(&state_worker, captured, &cancel);
+                                    tokio::pin!(prediction);
+                                    loop {
+                                        tokio::select! {
+                                            _ = cancel.cancelled() => break,
+                                            _ = &mut prediction => break,
+                                            Some(chunk) = seg_rx.recv(), if external => {
+                                                let completed = !chunk.is_partial;
+                                                enqueue_speech(&mut queue, chunk);
+                                                // External helpers load weights per invocation. Drop the preview
+                                                // (kill_on_drop) instead of delaying a finalized utterance.
+                                                if completed { break; }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    let clusterer = if captured.input_source
+                                        == Some(AudioCaptureMode::SystemLoopback)
+                                    {
+                                        &mut loopback_diarizer
+                                    } else {
+                                        &mut diarizer
+                                    };
+                                    process_live_segment(
+                                        &state_worker,
+                                        clusterer,
+                                        captured,
+                                        &cancel,
+                                    )
+                                    .await;
+                                }
+                            }
+                            let mut s = state_worker.lock();
+                            if !s.is_recording {
+                                s.live_stage = None;
+                                s.live_queue_depth = 0;
+                                s.notify_ui();
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        let mut s = st_cap.lock();
                         if cancel.is_cancelled() || s.quitting {
                             return;
                         }
-                        handle.set_paused(s.is_paused);
-                        let _ = s.worker_manager.ensure_worker(
-                            WorkerRole::Asr, asr_label, &rt_dir, &asr_model_id,
-                        );
-                        s.clear_live_subtitles();
-                        s.capture_handle = Some(handle);
-                        let translate = s.config.enable_translate;
-                        s.log_event("INFO", "capture", &format!("Started {mode:?} · translation {translate} · streaming {stream_on}"));
-                        s.live_queue_depth = 0;
-                        s.live_stage = Some(if s.is_paused {
-                            "Paused".into()
-                        } else if asr_model_path.is_some() {
-                            "Loading Whisper model into GPU/memory...".into()
-                        } else {
-                            "Listening...".into()
-                        });
-                        let kind = match mode {
-                            AudioCaptureMode::Microphone => "live_mic",
-                            AudioCaptureMode::SystemLoopback => "live_speaker",
-                            AudioCaptureMode::Both => "live_both",
-                        };
-                        let title = format!(
-                            "{} · {}",
-                            if mode == AudioCaptureMode::Both {
-                                "Mic + Speaker"
-                            } else if mode == AudioCaptureMode::Microphone {
-                                "Live Mic"
-                            } else {
-                                "System Audio"
-                            },
-                            chrono::Local::now().format("%b %d, %H:%M")
-                        );
-                        let diar_on = s.effective_diarization();
-                        let sid = s.start_history_session(kind, title, None, diar_on);
-                        s.active_history_session_id = Some(sid);
+                        s.is_recording = false;
+                        s.is_warming_model = false;
+                        s.is_paused = false;
+                        s.live_stage = None;
+                        s.dictation.disarm();
+                        s.set_notice(InfoSeverity::Error, format!("Audio capture error: {e}"));
                         s.notify_ui();
-                        s.play_sound("capture_start");
-                        s.set_notice(
-                            InfoSeverity::Success,
-                            format!("Listening on '{dev_name}' ({mode:?})"),
-                        );
                     }
+                }
+            };
 
-                    // Warm-up and the first utterance share the same managed server.
-                    let st_warm = Arc::clone(&state);
-                    if let Some(mpath) = asr_model_path {
-                        let rt_dir_w = rt_dir.clone();
-                        let warm_cancel = cancel.clone();
-                        rt.spawn(async move {
-                            match st_asr::warm_whisper_server(
-                                &mpath,
-                                &rt_dir_w,
-                                rt_mode,
-                                prefer_gpu,
-                                cpu_threads,
-                            )
-                            .await
-                            {
-                                Ok(dev) => {
-                                    let mut s = st_warm.lock();
-                                    if !warm_cancel.is_cancelled() && !s.is_paused && s.live_queue_depth == 0 {
-                                        s.live_stage = Some(format!("Listening · Model warm ({dev})"));
-                                        s.notify_ui();
-                                    }
-                                }
-                                Err(e) => {
-                                    let mut s = st_warm.lock();
-                                    if !warm_cancel.is_cancelled() && !s.is_paused && s.live_queue_depth == 0 {
-                                        s.live_stage = Some("Listening (CLI fallback)".into());
-                                        s.push_log("WARN", "st_asr::whisper", format!("Warm server unavailable: {e}"));
-                                        s.notify_ui();
-                                    }
-                                }
-                            }
-                        });
-                    }
-
-                    let state_worker = Arc::clone(&state);
+            if needs_pre_warm {
+                let st_warm = Arc::clone(&state);
+                let rt_dir_w = rt_dir.clone();
+                let rt_for_launch = rt.clone();
+                let warm_cancel = cancel.clone();
+                let tick_cancel = cancel.clone();
+                let st_tick = Arc::clone(&state);
+                if animate_warm {
                     rt.spawn(async move {
-                        let mut diarizer = OnlineSpeakerClusterer::new(
-                            diar_cfg.similarity_threshold,
-                            diar_cfg.max_speakers,
-                        );
-                        let mut loopback_diarizer = OnlineSpeakerClusterer::new(
-                            diar_cfg.similarity_threshold,
-                            diar_cfg.max_speakers,
-                        );
-                        let mut seen_reset_gen = init_reset_gen;
-                        let mut queue = std::collections::VecDeque::new();
+                        let mut interval =
+                            tokio::time::interval(std::time::Duration::from_millis(80));
                         loop {
-                            if cancel.is_cancelled() {
-                                break;
-                            }
-                            if queue.is_empty() {
-                                let first = tokio::select! {
-                                    _ = cancel.cancelled() => break,
-                                    chunk = seg_rx.recv() => match chunk { Some(chunk) => chunk, None => break },
-                                };
-                                queue.extend(pending_speech(first, &mut seg_rx));
-                            }
-                            while let Ok(chunk) = seg_rx.try_recv() {
-                                enqueue_speech(&mut queue, chunk);
-                            }
-                            let Some(captured) = queue.pop_front() else {
-                                continue;
-                            };
-                            let cur_gen = reset_gen_arc.load(std::sync::atomic::Ordering::Relaxed);
-                            if cur_gen != seen_reset_gen {
-                                diarizer.reset();
-                                loopback_diarizer.reset();
-                                seen_reset_gen = cur_gen;
-                            }
-                            if captured.is_partial {
-                                let external = state_worker
-                                    .lock()
-                                    .profiles
-                                    .active_asr()
-                                    .is_some_and(|a| a.backend.engine().is_some());
-                                let prediction = process_live_partial(&state_worker, captured, &cancel);
-                                tokio::pin!(prediction);
-                                loop {
-                                    tokio::select! {
-                                        _ = cancel.cancelled() => break,
-                                        _ = &mut prediction => break,
-                                        Some(chunk) = seg_rx.recv(), if external => {
-                                            let completed = !chunk.is_partial;
-                                            enqueue_speech(&mut queue, chunk);
-                                            // External helpers load weights per invocation. Drop the preview
-                                            // (kill_on_drop) instead of delaying a finalized utterance.
-                                            if completed { break; }
-                                        }
+                            tokio::select! {
+                                _ = tick_cancel.cancelled() => break,
+                                _ = interval.tick() => {
+                                    let s = st_tick.lock();
+                                    if !s.is_warming_model || s.quitting {
+                                        break;
                                     }
+                                    s.notify_ui();
                                 }
-                            } else {
-                                let clusterer = if captured.input_source == Some(AudioCaptureMode::SystemLoopback) {
-                                    &mut loopback_diarizer
-                                } else {
-                                    &mut diarizer
-                                };
-                                process_live_segment(&state_worker, clusterer, captured, &cancel).await;
                             }
-                        }
-                        let mut s = state_worker.lock();
-                        if !s.is_recording {
-                            s.live_stage = None;
-                            s.live_queue_depth = 0;
-                            s.notify_ui();
                         }
                     });
                 }
-                Err(e) => {
-                    let mut s = state.lock();
-                    if cancel.is_cancelled() || s.quitting {
+                rt_for_launch.spawn(async move {
+                    let warm_stage: Option<String> = if let Some(mpath) = asr_model_path {
+                        let warm_fut = st_asr::warm_whisper_server(
+                            &mpath,
+                            &rt_dir_w,
+                            rt_mode,
+                            prefer_gpu,
+                            cpu_threads,
+                        );
+                        tokio::select! {
+                            _ = warm_cancel.cancelled() => return,
+                            res = warm_fut => match res {
+                                Ok(dev) => Some(format!("Listening · Model warm ({dev})")),
+                                Err(e) => {
+                                    let mut s = st_warm.lock();
+                                    s.push_log("WARN", "st_asr::whisper", format!("Warm server unavailable: {e}"));
+                                    Some("Listening (CLI fallback)".into())
+                                }
+                            }
+                        }
+                    } else if let Some(mdir) = kyutai_model_dir {
+                        let warm_fut = st_asr::warm_kyutai_worker(
+                            &mdir,
+                            &rt_dir_w,
+                            asr_device.clone(),
+                            idle_timeout,
+                        );
+                        tokio::select! {
+                            _ = warm_cancel.cancelled() => return,
+                            res = warm_fut => match res {
+                                Ok(dev) => Some(format!("Listening · Model warm ({dev})")),
+                                Err(e) => {
+                                    let mut s = st_warm.lock();
+                                    s.push_log("WARN", "st_asr::kyutai", format!("Warm-up unavailable: {e}"));
+                                    None
+                                }
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if warm_cancel.is_cancelled() {
                         return;
                     }
-                    s.is_recording = false;
-                    s.is_paused = false;
-                    s.live_stage = None;
-                    s.dictation.disarm();
-                    s.set_notice(InfoSeverity::Error, format!("Audio capture error: {e}"));
-                    s.notify_ui();
-                }
+                    {
+                        let mut s = st_warm.lock();
+                        if s.quitting {
+                            return;
+                        }
+                        s.is_warming_model = false;
+                        s.live_stage = Some("Opening audio devices…".into());
+                        s.notify_ui();
+                    }
+                    let _ = tokio::task::spawn_blocking(move || {
+                        launch_capture(warm_cancel, warm_stage);
+                    })
+                    .await;
+                });
+            } else {
+                let stage_hint = if asr_model_path.is_some() || kyutai_model_dir.is_some() {
+                    if warm_enabled {
+                        Some("Listening · Model warm".into())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                launch_capture(cancel, stage_hint);
             }
         });
         drop(s);

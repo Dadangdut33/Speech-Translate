@@ -588,6 +588,12 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         Transcription,
+        "model-warming",
+        "Model warming",
+        "Pre-load persistent local speech models (whisper.cpp and Kyutai) before opening audio capture so the first utterance starts without cold-start delay.",
+    ),
+    Item(
+        Transcription,
         "replace-newlines-with",
         "Replace newlines with",
         "Character or text inserted wherever a line break is removed (default: single space).",

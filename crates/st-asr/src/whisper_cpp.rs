@@ -73,6 +73,19 @@ mod warm_server {
         drop(server);
     }
 
+    pub fn is_warm(model_path: &Path, prefer_gpu: bool) -> bool {
+        let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(ref mut existing) = *guard {
+            if existing.key.model_path == model_path
+                && existing.key.prefer_gpu == prefer_gpu
+                && existing.child.try_wait().ok().flatten().is_none()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub async fn ensure_running(
         server_exe: &Path,
         model_path: &Path,
@@ -334,6 +347,19 @@ mod warm_server {
 pub fn stop_whisper_server() {
     #[cfg(not(feature = "whisper-cpp"))]
     warm_server::stop();
+}
+
+/// Returns true if the requested Whisper model is already loaded in the warm `whisper-server` process.
+pub fn is_whisper_model_warm(model_path: &Path, prefer_gpu: bool) -> bool {
+    #[cfg(not(feature = "whisper-cpp"))]
+    {
+        warm_server::is_warm(model_path, prefer_gpu)
+    }
+    #[cfg(feature = "whisper-cpp")]
+    {
+        let _ = (model_path, prefer_gpu);
+        true
+    }
 }
 
 /// Pre-loads the selected Whisper model onto GPU/CPU using `whisper-server` so the first live
