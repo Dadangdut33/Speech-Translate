@@ -115,12 +115,11 @@ pub async fn transcribe_with_spec(
             cloud::transcribe_openai_compat(base_url, remote_model_name, key, pcm_16khz, req)
                 .await?
         }
-        ModelRuntime::OnnxParakeet
-        | ModelRuntime::OnnxCanary
-        | ModelRuntime::OnnxMoonshine
-        | ModelRuntime::OnnxSenseVoice
-        | ModelRuntime::OnnxZipformerStreaming => {
-            let dir = registry.model_dir_for(spec);
+        runtime if runtime.is_onnx_asr() => {
+            let dir = match &spec.source {
+                ModelSource::LocalPath { path } => std::path::PathBuf::from(path),
+                _ => registry.model_dir_for(spec),
+            };
             if !dir.exists() {
                 return Err(AsrError::ModelNotInstalled(spec.display_name.clone()));
             }

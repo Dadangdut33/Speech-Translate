@@ -1,29 +1,239 @@
-use crate::{AsrError, AsrOutput, AsrRequest};
-use st_core::ModelSpec;
-use std::path::Path;
+//! Out-of-process speech recognition with the official sherpa-onnx binary.
+use crate::{AsrError, AsrOutput, AsrRequest, Segment};
+use st_core::{ModelRuntime, ModelSource, ModelSpec};
+use st_models::{
+    RuntimeAccelerator,
+    sherpa::{self, Provider},
+};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::process::Command;
 
-/// Multi-model ONNX ASR entry point (NVIDIA Parakeet TDT, Canary, Moonshine, SenseVoice, Zipformer).
-/// Uses `ort` (`--features onnx-runtime`) for hardware-accelerated CUDA/DirectML/CoreML/CPU execution.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("input.wav"));
+        let _ = std::fs::remove_file(self.0.join("provider.conf"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+fn language_args(
+    runtime: &ModelRuntime,
+    lang: &str,
+    translate: bool,
+) -> Result<Vec<String>, AsrError> {
+    if translate && *runtime != ModelRuntime::OnnxCanary {
+        return Err(AsrError::Inference(
+            "Choose a separate translator for this ONNX model.".into(),
+        ));
+    }
+    let lang = if lang.is_empty() { "auto" } else { lang };
+    Ok(match runtime {
+        ModelRuntime::OnnxCanary => {
+            if !matches!(lang, "en" | "es" | "de" | "fr") {
+                return Err(AsrError::Inference(
+                    "Select English, Spanish, German or French for Canary Flash.".into(),
+                ));
+            }
+            let target = if translate { "en" } else { lang };
+            vec![
+                format!("--canary-src-lang={lang}"),
+                format!("--canary-tgt-lang={target}"),
+            ]
+        }
+        ModelRuntime::OnnxSenseVoice
+            if matches!(lang, "en" | "zh" | "ja" | "ko" | "yue" | "auto") =>
+        {
+            vec![format!("--sense-voice-language={lang}")]
+        }
+        _ => Vec::new(),
+    })
+}
+
 pub async fn transcribe_onnx_asr(
     spec: &ModelSpec,
-    _model_dir: &Path,
-    _pcm_16khz: &[f32],
-    _req: &AsrRequest,
+    model_dir: &Path,
+    pcm: &[f32],
+    req: &AsrRequest,
 ) -> Result<AsrOutput, AsrError> {
-    #[cfg(not(feature = "onnx-runtime"))]
-    {
-        Err(AsrError::BackendNotEnabled(
-            spec.runtime.label().to_string(),
-            "onnx-runtime".into(),
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _permit = SLOT
+        .acquire()
+        .await
+        .map_err(|_| AsrError::Inference("ONNX runtime unavailable.".into()))?;
+    let root = req
+        .runtime_dir
+        .as_deref()
+        .ok_or_else(|| AsrError::Inference("Missing runtime directory.".into()))?;
+    let provider = Provider::selected(&req.params);
+    let pack = provider.pack();
+    let runtime = st_models::verify_runtime_pack(pack, root, req.runtime_mode, false, false);
+    let exe = runtime.primary_file.ok_or_else(|| {
+        AsrError::Inference(format!(
+            "Set up {} under Settings → STT / ASR → ONNX.",
+            pack.display_name()
         ))
+    })?;
+    let graphs = match &spec.source {
+        ModelSource::HuggingFace { files, .. } => sherpa::graphs(&spec.runtime, files),
+        _ => sherpa::local_graphs(&spec.runtime, model_dir),
     }
+    .map_err(AsrError::Inference)?;
+    let args = language_args(
+        &spec.runtime,
+        &req.source_language,
+        req.translate_to_english,
+    )?;
+    let dir = std::path::absolute(model_dir)?;
+    let mut cmd = Command::new(std::path::absolute(exe)?);
+    cmd.kill_on_drop(true).stdin(Stdio::null()).args(args);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    for (role, file) in graphs {
+        let path = dir.join(file);
+        if !path.is_file() {
+            return Err(AsrError::ModelNotInstalled(spec.display_name.clone()));
+        }
+        cmd.arg(format!("--{role}={}", path.display()));
+    }
+    if req.params.cpu_threads > 0 {
+        cmd.arg(format!("--num-threads={}", req.params.cpu_threads));
+    }
+    let scratch = root
+        .join("sherpa")
+        .join("scratch")
+        .join(uuid::Uuid::new_v4().to_string());
+    tokio::fs::create_dir_all(&scratch).await?;
+    let scratch = Scratch(scratch);
+    let backend = match provider {
+        Provider::Cpu => "cpu",
+        Provider::CoreMl => "coreml",
+        Provider::Cuda12 | Provider::Cuda13 => "cuda",
+        Provider::DirectMl => "directml",
+        Provider::OpenVino => {
+            tokio::fs::write(scratch.0.join("provider.conf"), b"device_type=GPU\n").await?;
+            "openvino:provider.conf"
+        }
+    };
+    tokio::fs::write(
+        scratch.0.join("input.wav"),
+        super::cloud::encode_pcm_to_wav_bytes(pcm)?,
+    )
+    .await?;
+    cmd.current_dir(&scratch.0)
+        .arg(format!("--provider={backend}"))
+        .arg("input.wav");
+    let output = tokio::time::timeout(Duration::from_secs(600), cmd.output())
+        .await
+        .map_err(|_| AsrError::Inference("Sherpa ONNX timed out.".into()))??;
+    if !output.status.success() {
+        return Err(AsrError::Inference(format!(
+            "{} exited with {}. Check the model files and provider dependencies or try CPU.",
+            pack.display_name(),
+            output.status
+        )));
+    }
+    parse_output(
+        &output.stdout,
+        &output.stderr,
+        provider,
+        req.time_offset_ms,
+        pcm.len() as u64 / 16,
+    )
+}
 
-    #[cfg(feature = "onnx-runtime")]
+fn parse_output(
+    stdout: &[u8],
+    stderr: &[u8],
+    provider: Provider,
+    offset: u64,
+    duration: u64,
+) -> Result<AsrOutput, AsrError> {
+    #[derive(serde::Deserialize)]
+    struct ResultLine {
+        text: String,
+        #[serde(default)]
+        lang: String,
+    }
+    let diagnostic = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if provider != Provider::Cpu
+        && (diagnostic.contains("fallback to cpu")
+            || diagnostic.contains("falling back to cpu")
+            || diagnostic.contains("unknown provider"))
     {
-        Err(AsrError::Inference(format!(
-            "ONNX model session initialized for '{}' ({}); model-specific tokenizer/decoder graph pending Phase 2 weights binding.",
-            spec.display_name,
-            spec.runtime.label()
-        )))
+        let hint = match provider {
+            Provider::Cuda12 | Provider::Cuda13 => {
+                "Check the NVIDIA driver, matching CUDA runtime, cuBLAS, cuFFT and cuDNN 9."
+            }
+            Provider::DirectMl => "Import a DirectML-enabled Sherpa ONNX build.",
+            Provider::OpenVino => {
+                "Check the Intel GPU driver and import a build with the OpenVINO provider."
+            }
+            _ => "Check the installed provider and model.",
+        };
+        return Err(AsrError::Inference(format!(
+            "Sherpa ONNX could not enable {}. {hint} You can also select CPU.",
+            provider.label()
+        )));
+    }
+    let line: ResultLine = serde_json::from_slice(stdout)
+        .map_err(|_| AsrError::Inference("Sherpa ONNX returned an invalid transcript.".into()))?;
+    let text = line.text.trim();
+    let lang = line.lang.trim_matches(['<', '|', '>', ' ']);
+    Ok(AsrOutput {
+        segments: if text.is_empty() {
+            vec![]
+        } else {
+            vec![Segment::new(
+                offset,
+                offset.saturating_add(duration),
+                text.to_owned(),
+            )]
+        },
+        detected_language: (!lang.is_empty()).then(|| lang.to_owned()),
+        accelerator: if provider == Provider::Cpu {
+            RuntimeAccelerator::Cpu
+        } else {
+            RuntimeAccelerator::GpuRequested
+        },
+        inference_ms: 0,
+        audio_duration_ms: duration,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn handles_silence_language_offsets_and_gpu_fallback() {
+        let json = br#"{"text":" hello ","lang":"<|en|>"}"#;
+        let out = parse_output(json, b"", Provider::Cpu, 500, 700).unwrap();
+        assert_eq!(out.detected_language.as_deref(), Some("en"));
+        let s = &out.segments[0];
+        assert_eq!(
+            (s.start_ms, s.end_ms, s.text.as_str()),
+            (500, 1200, "hello")
+        );
+        assert!(
+            parse_output(br#"{"text":""}"#, b"", Provider::Cpu, 0, 12)
+                .unwrap()
+                .segments
+                .is_empty()
+        );
+        assert!(parse_output(json, b"Fallback to cpu!", Provider::DirectMl, 0, 100).is_err());
+        assert!(parse_output(b"invalid", b"", Provider::Cuda12, 0, 100).is_err());
+    }
+    #[test]
+    fn canary_requires_language_and_translates_to_english() {
+        let model = ModelRuntime::OnnxCanary;
+        assert!(language_args(&model, "auto", false).is_err());
+        assert_eq!(
+            language_args(&model, "es", true).unwrap(),
+            ["--canary-src-lang=es", "--canary-tgt-lang=en"]
+        );
     }
 }

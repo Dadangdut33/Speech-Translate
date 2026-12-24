@@ -180,7 +180,9 @@ pub fn languages_for_asr_model(spec: &ModelSpec, cache: &LanguageCache) -> Vec<L
             })
             .collect::<Vec<_>>();
         list.sort_by(|a, b| a.name.cmp(&b.name));
-        if list.len() > 1 || spec.languages.iter().any(|c| c == "auto") {
+        if spec.runtime != crate::ModelRuntime::OnnxCanary
+            && (list.len() > 1 || spec.languages.iter().any(|c| c == "auto"))
+        {
             list.insert(
                 0,
                 LanguageEntry {

@@ -28,6 +28,9 @@ pub fn custom_model(
     let source = if std::path::Path::new(url).is_absolute() {
         let path = std::path::Path::new(url);
         match base.runtime {
+            ref runtime if runtime.is_onnx_asr() => {
+                crate::sherpa::local_graphs(runtime, path)?;
+            }
             ModelRuntime::RustAsr(_) if !path.is_dir() => {
                 return Err("Select the folder containing the model files.".into());
             }
@@ -135,6 +138,10 @@ pub fn custom_model(
                         }),
                         _ => true,
                     }
+            }
+            ref runtime if runtime.is_onnx_asr() => {
+                crate::sherpa::graphs(runtime, &files)?;
+                true
             }
             _ => has(".onnx"),
         };

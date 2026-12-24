@@ -69,7 +69,7 @@ impl AsrBackendTab {
             Self::Qwen => "Qwen3-ASR",
             Self::Trit => "Trit",
             Self::Kyutai => "Kyutai",
-            Self::OnnxLocal => "ONNX (Parakeet / SenseVoice / Moonshine)",
+            Self::OnnxLocal => "ONNX (Sherpa ONNX)",
             Self::CloudOpenAi => "Cloud / OpenAI-Compatible",
         }
     }
@@ -318,6 +318,7 @@ impl AsrEngineProfile {
     pub fn dropdown_label(&self) -> String {
         let dev = match self.params.device {
             ComputeDevice::Cpu => "CPU",
+            ComputeDevice::Auto if self.backend == AsrBackendTab::OnnxLocal => "CPU",
             ComputeDevice::Auto if self.backend == AsrBackendTab::WhisperCpp => "GPU",
             ComputeDevice::Auto if self.backend != AsrBackendTab::CloudOpenAi => "Auto",
             ComputeDevice::Gpu
@@ -534,7 +535,10 @@ impl Default for ProfileStore {
                 base_url: String::new(),
                 api_key: String::new(),
                 remote_model: String::new(),
-                params: ModelInferenceParams::default(),
+                params: ModelInferenceParams {
+                    device: ComputeDevice::Cpu,
+                    ..Default::default()
+                },
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
@@ -550,7 +554,10 @@ impl Default for ProfileStore {
                 base_url: String::new(),
                 api_key: String::new(),
                 remote_model: String::new(),
-                params: ModelInferenceParams::default(),
+                params: ModelInferenceParams {
+                    device: ComputeDevice::Cpu,
+                    ..Default::default()
+                },
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,

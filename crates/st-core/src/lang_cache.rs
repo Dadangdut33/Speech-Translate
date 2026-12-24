@@ -167,7 +167,9 @@ pub fn languages_for_asr_runtime(
         ModelRuntime::OnnxMoonshine => cache.for_provider("moonshine").to_vec(),
         ModelRuntime::OnnxCanary => cache.for_provider("canary").to_vec(),
         ModelRuntime::OnnxSenseVoice => cache.for_provider("sensevoice").to_vec(),
-        ModelRuntime::OnnxZipformerStreaming => cache.for_provider("en_only").to_vec(),
+        ModelRuntime::OnnxZipformer | ModelRuntime::OnnxNemoCtc => {
+            cache.for_provider("en_only").to_vec()
+        }
         ModelRuntime::WhisperCpp => cache.for_provider("whisper").to_vec(),
         _ => entries(&[("auto", "Auto Detect")]),
     }

@@ -7,6 +7,7 @@ pub mod listing;
 pub mod registry;
 pub mod runtimes;
 pub mod rust_asr;
+pub mod sherpa;
 pub mod speech_build;
 pub mod telemetry;
 pub mod workers;

@@ -443,6 +443,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tags: vec!["tts".into(), "cloud".into(), "free".into()],
         },
     ];
+    catalog.extend(crate::sherpa::models());
     for &(name, size_mb) in crate::checkpoints::GGML {
         let id = format!("whisper-{name}");
         if let Some(existing) = catalog.iter_mut().find(|s| s.id == id) {

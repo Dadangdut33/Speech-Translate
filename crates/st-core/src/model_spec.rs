@@ -39,7 +39,9 @@ pub enum ModelRuntime {
     OnnxCanary,
     OnnxMoonshine,
     OnnxSenseVoice,
-    OnnxZipformerStreaming,
+    OnnxZipformer,
+    OnnxNemoCtc,
+    OnnxParaformer,
     OnnxSileroVad,
     OnnxWav2Vec2Align,
     OnnxPyannoteDiarize,
@@ -91,6 +93,19 @@ impl RustEngine {
 }
 
 impl ModelRuntime {
+    pub fn is_onnx_asr(&self) -> bool {
+        matches!(
+            self,
+            Self::OnnxParakeet
+                | Self::OnnxCanary
+                | Self::OnnxMoonshine
+                | Self::OnnxSenseVoice
+                | Self::OnnxZipformer
+                | Self::OnnxNemoCtc
+                | Self::OnnxParaformer
+        )
+    }
+
     pub fn is_local(&self) -> bool {
         !matches!(
             self,
@@ -112,7 +127,9 @@ impl ModelRuntime {
             Self::OnnxCanary => "ONNX • NVIDIA Canary",
             Self::OnnxMoonshine => "ONNX • Moonshine",
             Self::OnnxSenseVoice => "ONNX • SenseVoice",
-            Self::OnnxZipformerStreaming => "ONNX • Zipformer Streaming",
+            Self::OnnxZipformer => "ONNX • Zipformer",
+            Self::OnnxNemoCtc => "ONNX • NeMo CTC",
+            Self::OnnxParaformer => "ONNX • Paraformer",
             Self::OnnxSileroVad => "ONNX • Silero VAD",
             Self::OnnxWav2Vec2Align => "ONNX • Wav2Vec2 Aligner",
             Self::OnnxPyannoteDiarize => "ONNX • Pyannote Diarization",

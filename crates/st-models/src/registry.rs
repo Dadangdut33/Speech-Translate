@@ -159,7 +159,7 @@ impl ModelRegistry {
                         .is_some_and(|selected| selected.family() == e.family()),
                     st_core::ModelRuntime::WhisperCpp => tab == st_core::AsrBackendTab::WhisperCpp,
                     st_core::ModelRuntime::CloudOpenAi => false,
-                    _ => tab == st_core::AsrBackendTab::OnnxLocal,
+                    runtime => runtime.is_onnx_asr() && tab == st_core::AsrBackendTab::OnnxLocal,
                 }
         })
     }
@@ -318,7 +318,8 @@ impl ModelRegistry {
             ModelSource::CloudApi { .. } => InstalledState::CloudReady,
             ModelSource::LocalPath { path } => {
                 let p = PathBuf::from(path);
-                if p.is_file()
+                if (spec.runtime.is_onnx_asr() && p.is_dir())
+                    || (!spec.runtime.is_onnx_asr() && p.is_file())
                     || (matches!(spec.runtime, st_core::ModelRuntime::RustAsr(_)) && p.is_dir())
                 {
                     let bytes = p
