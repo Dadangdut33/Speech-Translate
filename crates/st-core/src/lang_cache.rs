@@ -2,8 +2,8 @@ use crate::config::TranslatorKind;
 use crate::model_spec::ModelRuntime;
 mod asr;
 pub use asr::{
-    ModelLanguages, languages_for_asr_model, languages_from_model_metadata, model_language_source,
-    normalized_language_code,
+    ModelLanguages, base_model_language_source, languages_for_asr_model,
+    languages_from_model_metadata, model_language_source, normalized_language_code,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -102,14 +102,9 @@ impl LanguageCache {
         if path.exists() {
             if let Ok(raw) = std::fs::read_to_string(path) {
                 if let Ok(mut cache) = serde_json::from_str::<Self>(&raw) {
-                    // Backfill any newly added per-method catalogs that older cache files lacked
+                    // Backfill only missing provider entries so cached upstream refetches survive restarts.
                     for (k, v) in defaults.by_provider {
-                        if k == "whisper" || k == "default" {
-                            // Older versions copied Google and Bing results into these lists.
-                            cache.by_provider.insert(k, v);
-                        } else {
-                            cache.by_provider.entry(k).or_insert(v);
-                        }
+                        cache.by_provider.entry(k).or_insert(v);
                     }
                     return cache;
                 }

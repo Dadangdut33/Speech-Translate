@@ -82,6 +82,18 @@ fn with_auto_detect(mut languages: Vec<LanguageEntry>) -> Vec<LanguageEntry> {
     languages
 }
 
+async fn fetch_json(client: &reqwest::Client, url: &str) -> Option<Value> {
+    let mut resp = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 1_048_576 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
 async fn fetch(spec: Option<&ModelSpec>, proxy: Option<String>) -> Option<ModelLanguages> {
     let spec = spec?;
     let source = model_language_source(spec)?;
@@ -91,32 +103,26 @@ async fn fetch(spec: Option<&ModelSpec>, proxy: Option<String>) -> Option<ModelL
     if let Some(proxy) = proxy.filter(|p| !p.is_empty()) {
         client = client.proxy(reqwest::Proxy::all(proxy).ok()?);
     }
-    let mut resp = client
-        .build()
-        .ok()?
-        .get(&source)
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > 1_048_576 {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let data = serde_json::from_slice(&bytes).ok()?;
-    let languages = parse(&data)?;
+    let client = client.build().ok()?;
+    let data = fetch_json(&client, &source).await?;
+    let (resolved_source, languages) = if let Some(list) = parse(&data) {
+        (source, list)
+    } else if let Some(base_url) = st_core::lang_cache::base_model_language_source(&data)
+        && let Some(base_data) = fetch_json(&client, &base_url).await
+        && let Some(list) = parse(&base_data)
+    {
+        (base_url, list)
+    } else {
+        return None;
+    };
     Some(ModelLanguages {
-        source,
+        source: resolved_source,
         checked: chrono::Utc::now(),
         languages,
     })
 }
 
-async fn replace_cache_file(
+pub(crate) async fn replace_cache_file(
     tmp: std::path::PathBuf,
     target: std::path::PathBuf,
 ) -> std::io::Result<()> {
@@ -180,17 +186,21 @@ pub fn refresh(app: &SpeechTranslateApp, model_id: Option<String>, web: bool) {
                 let fetch = |name: &'static str| {
                     st_translate::try_fetch_dynamic_languages(&client, &cfg, name)
                 };
-                let (google, bing, lingva, simply) = tokio::join!(
+                let (google, bing, lingva, simply, deepl, libre) = tokio::join!(
                     fetch("google"),
                     fetch("bing"),
                     fetch("lingva"),
-                    fetch("simply_translate")
+                    fetch("simply_translate"),
+                    fetch("deepl"),
+                    fetch("libre")
                 );
                 for (name, result) in [
                     ("google", google),
                     ("bing", bing),
                     ("lingva", lingva),
                     ("simply_translate", simply),
+                    ("deepl", deepl),
+                    ("libre", libre),
                 ] {
                     if let Some(entries) = result {
                         lists.push((name, entries));
@@ -215,15 +225,29 @@ pub fn refresh(app: &SpeechTranslateApp, model_id: Option<String>, web: bool) {
                 updates.push(format!("{} · {count} languages", spec.display_name));
                 s.lang_cache.asr_models.insert(spec.id.clone(), record);
                 s.model_lang_page = 0;
-                if s.profiles.active_asr().model_id == spec.id && !s.is_recording {
+                if s.profiles
+                    .active_asr()
+                    .is_some_and(|a| a.model_id == spec.id)
+                    && !s.is_recording
+                {
                     s.ensure_source_language();
                 }
             }
             if !lists.is_empty() {
-                updates.push(format!("{} of 4 translator lists", lists.len()));
+                updates.push(format!("{} translator lists", lists.len()));
                 for (provider, languages) in lists {
-                    s.lang_cache
-                        .update_provider(format!("web:{provider}"), languages);
+                    if provider == "google" {
+                        s.lang_cache.update_provider("default", languages.clone());
+                    }
+                    if provider == "deepl" {
+                        s.lang_cache.update_provider("deepl", languages.clone());
+                    }
+                    let key = if provider == "libre" {
+                        "libre".to_owned()
+                    } else {
+                        format!("web:{provider}")
+                    };
+                    s.lang_cache.update_provider(key, languages);
                 }
             }
             s.lang_cache.clone()
@@ -276,14 +300,34 @@ mod tests {
             crate::AppState::init_in_dir(tokio::runtime::Handle::current(), Some(root.clone()));
         {
             let mut s = state.lock();
-            s.profiles.active_asr_mut().model_id = "trit-moonshine".into();
+            s.profiles.add_asr_profile(st_core::AsrEngineProfile {
+                id: "test-trit".into(),
+                name: "Test Trit".into(),
+                backend: st_core::AsrBackendTab::Trit,
+                model_id: "trit-moonshine".into(),
+                base_url: String::new(),
+                api_key: String::new(),
+                remote_model: String::new(),
+                params: st_core::ModelInferenceParams {
+                    device: st_core::ComputeDevice::Cpu,
+                    ..Default::default()
+                },
+                enable_vad: true,
+                enable_forced_alignment: false,
+                enable_diarization: false,
+                preprocessing: st_core::VoicePreprocessingConfig::default(),
+                hallucination_pack_ids: vec!["base-filter".into()],
+                verified: false,
+            });
             s.config.source_language = "fr".into();
             s.ensure_source_language();
             assert_eq!(s.config.source_language, "en");
             s.config.target_language = "fr".into();
             s.swap_languages();
             assert_eq!(s.config.source_language, "en");
-            s.profiles.active_asr_mut().model_id = "trit-qwen-06".into();
+            if let Some(p) = s.profiles.active_asr_mut() {
+                p.model_id = "trit-qwen-06".into();
+            }
             s.swap_languages();
             assert_eq!(s.config.source_language, "fr");
             assert_eq!(s.config.target_language, "en");

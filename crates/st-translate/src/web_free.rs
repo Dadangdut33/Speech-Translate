@@ -1221,6 +1221,35 @@ pub async fn try_fetch_dynamic_languages(
             }
         }
     }
+    if p == "libre" && !cfg.libre_url.trim().is_empty() {
+        let base = cfg.libre_url.trim().trim_end_matches('/');
+        if let Ok(resp) = client
+            .get(format!("{base}/languages"))
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            && let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await
+        {
+            let mut out = vec![st_core::LanguageEntry {
+                code: "auto".into(),
+                name: "Auto Detect".into(),
+            }];
+            for item in arr {
+                if let (Some(c), Some(n)) = (
+                    item.get("code").and_then(|v| v.as_str()),
+                    item.get("name").and_then(|v| v.as_str()),
+                ) {
+                    out.push(st_core::LanguageEntry {
+                        code: c.to_owned(),
+                        name: n.to_owned(),
+                    });
+                }
+            }
+            if out.len() > 2 {
+                return Some(out);
+            }
+        }
+    }
     if p == "deepl" && !cfg.deepl_api_key.trim().is_empty() {
         let ep = if cfg.deepl_use_pro || !cfg.deepl_api_key.trim().ends_with(":fx") {
             "https://api.deepl.com/v2/languages?type=target"

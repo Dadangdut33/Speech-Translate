@@ -59,6 +59,12 @@ fn whisper_checkpoint(spec: &ModelSpec) -> Option<&str> {
 /// A model-level endpoint. A GGML repository can contain English and multilingual
 /// weights together, so never assign its repository-wide language tags to all files.
 pub fn model_language_source(spec: &ModelSpec) -> Option<String> {
+    if spec.id.starts_with("whisper-distil-large-v3") {
+        return Some(
+            "https://huggingface.co/distil-whisper/distil-large-v3/raw/main/generation_config.json"
+                .into(),
+        );
+    }
     if let Some(name) = whisper_checkpoint(spec) {
         return Some(format!(
             "https://huggingface.co/openai/whisper-{name}/raw/main/generation_config.json"
@@ -91,6 +97,39 @@ pub fn model_language_source(spec: &ModelSpec) -> Option<String> {
     }
     Some(format!(
         "https://huggingface.co/api/models/{repo_id}/revision/{revision}?expand=cardData"
+    ))
+}
+
+/// Resolves a quantized or converted HF repository's upstream `base_model` card endpoint
+/// when the converted repo itself omits `cardData.language`.
+pub fn base_model_language_source(data: &serde_json::Value) -> Option<String> {
+    let valid = |s: &str| {
+        !matches!(s, "" | "." | "..")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    };
+    let candidate = match &data["cardData"]["base_model"] {
+        serde_json::Value::String(s) => Some(s.as_str()),
+        serde_json::Value::Array(arr) => arr.iter().find_map(serde_json::Value::as_str),
+        _ => None,
+    }
+    .or_else(|| {
+        data["tags"].as_array()?.iter().find_map(|v| {
+            let tag = v.as_str()?.strip_prefix("base_model:")?;
+            let repo = tag
+                .strip_prefix("quantized:")
+                .or_else(|| tag.strip_prefix("finetune:"))
+                .unwrap_or(tag);
+            (repo.split('/').count() == 2).then_some(repo)
+        })
+    })?;
+    let mut parts = candidate.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() || !valid(owner) || !valid(name) {
+        return None;
+    }
+    Some(format!(
+        "https://huggingface.co/api/models/{owner}/{name}?expand=cardData"
     ))
 }
 
