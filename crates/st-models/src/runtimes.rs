@@ -292,12 +292,21 @@ pub struct RuntimePackInfo {
     pub state: RuntimePackState,
 }
 
-/// Live byte/speed/ETA progress snapshot for a runtime pack installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeInstallPhase {
+    Preparing,
+    Downloading,
+    Extracting,
+    Verifying,
+}
+
+/// Byte counts and rates are relative to the current phase.
 #[derive(Debug, Clone)]
 pub struct RuntimeInstallProgress {
     pub pack_id: String,
     pub filename: String,
-    pub downloaded_bytes: u64,
+    pub phase: RuntimeInstallPhase,
+    pub processed_bytes: u64,
     pub total_bytes: Option<u64>,
     pub speed_bps: u64,
     pub elapsed_secs: u64,
@@ -305,10 +314,30 @@ pub struct RuntimeInstallProgress {
 }
 
 impl RuntimeInstallProgress {
+    pub(crate) fn extracting(
+        id: &str,
+        filename: &str,
+        processed: u64,
+        total: u64,
+        elapsed: Duration,
+    ) -> Self {
+        let speed_bps = (processed as f64 / elapsed.as_secs_f64().max(0.05)) as u64;
+        Self {
+            pack_id: id.into(),
+            filename: filename.into(),
+            phase: RuntimeInstallPhase::Extracting,
+            processed_bytes: processed,
+            total_bytes: Some(total),
+            elapsed_secs: elapsed.as_secs(),
+            speed_bps,
+            eta_secs: total.saturating_sub(processed).checked_div(speed_bps),
+        }
+    }
+
     pub fn fraction(&self) -> f32 {
         match self.total_bytes {
             Some(total) if total > 0 => {
-                (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0)
+                (self.processed_bytes as f32 / total as f32).clamp(0.0, 1.0)
             }
             _ => 0.0,
         }
@@ -1056,10 +1085,88 @@ fn safe_join(dest_root: &Path, entry_path: &Path) -> Result<PathBuf, String> {
     Ok(dest_root.join(clean))
 }
 
-fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+/// Count bytes while the decoder is working, even for a single large library.
+/// Emit at most one update per percentage point, independent of read buffer size.
+pub(crate) struct Extraction<'a> {
+    cancel: &'a CancellationToken,
+    report: &'a dyn Fn(u64, u64),
+    total: u64,
+    done: u64,
+    percent: u64,
+}
+
+impl<'a> Extraction<'a> {
+    pub(crate) fn new(
+        total: u64,
+        cancel: &'a CancellationToken,
+        report: &'a dyn Fn(u64, u64),
+    ) -> Self {
+        report(0, total);
+        Self {
+            cancel,
+            report,
+            total,
+            done: 0,
+            percent: 0,
+        }
+    }
+
+    pub(crate) fn track<'m, R: io::Read + 'm>(&'m mut self, reader: R) -> impl io::Read + 'm {
+        struct Tracked<'m, 'a, R> {
+            meter: &'m mut Extraction<'a>,
+            reader: R,
+        }
+        impl<R: io::Read> io::Read for Tracked<'_, '_, R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let m = &mut self.meter;
+                if m.cancel.is_cancelled() {
+                    return Err(io::Error::other("Cancelled"));
+                }
+                let n = self.reader.read(buf)?;
+                m.done = m.done.saturating_add(n as u64);
+                let percent = m.done.saturating_mul(100) / m.total.max(1);
+                if percent > m.percent && percent < 100 {
+                    m.percent = percent;
+                    (m.report)(m.done, m.total);
+                }
+                Ok(n)
+            }
+        }
+        Tracked {
+            meter: self,
+            reader,
+        }
+    }
+
+    pub(crate) fn finish(self) {
+        (self.report)(self.total, self.total);
+    }
+}
+
+fn extract_zip_archive(
+    archive_path: &Path,
+    dest_dir: &Path,
+    cancel: &CancellationToken,
+    report: &dyn Fn(u64, u64),
+) -> Result<(), String> {
     let file = std::fs::File::open(archive_path)
         .map_err(|e| format!("Failed to open zip archive: {e}"))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip archive: {e}"))?;
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        if cancel.is_cancelled() {
+            return Err("Cancelled".into());
+        }
+        let entry = zip
+            .by_index_raw(i)
+            .map_err(|e| format!("Invalid ZIP entry {i}: {e}"))?;
+        if !entry.is_dir() && entry.enclosed_name().is_some() {
+            total = total
+                .checked_add(entry.size())
+                .ok_or("Invalid archive size")?;
+        }
+    }
+    let mut meter = Extraction::new(total, cancel, report);
     for i in 0..zip.len() {
         let mut entry = zip
             .by_index(i)
@@ -1078,7 +1185,7 @@ fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), Strin
             }
             let mut out = std::fs::File::create(&out_path)
                 .map_err(|e| format!("Failed to create file '{}': {e}", out_path.display()))?;
-            io::copy(&mut entry, &mut out)
+            io::copy(&mut meter.track(&mut entry), &mut out)
                 .map_err(|e| format!("Failed to extract '{}': {e}", out_path.display()))?;
             #[cfg(unix)]
             if let Some(mode) = entry.unix_mode() {
@@ -1087,13 +1194,23 @@ fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), Strin
             }
         }
     }
+    meter.finish();
     Ok(())
 }
 
-fn extract_tar_gz_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+fn extract_tar_gz_archive(
+    archive_path: &Path,
+    dest_dir: &Path,
+    cancel: &CancellationToken,
+    report: &dyn Fn(u64, u64),
+) -> Result<(), String> {
     let file =
         std::fs::File::open(archive_path).map_err(|e| format!("Failed to open tarball: {e}"))?;
-    let dec = GzDecoder::new(file);
+    // TAR has no directory of unpacked sizes. Track compressed input bytes in
+    // one pass without decompressing the archive twice or losing Unix modes.
+    let total = file.metadata().map_err(|err| err.to_string())?.len();
+    let mut meter = Extraction::new(total, cancel, report);
+    let dec = GzDecoder::new(meter.track(file));
     let mut archive = Archive::new(dec);
     let entries = archive
         .entries()
@@ -1118,6 +1235,8 @@ fn extract_tar_gz_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), St
                 .map_err(|e| format!("Failed to unpack '{}': {e}", out_path.display()))?;
         }
     }
+    drop(archive);
+    meter.finish();
     Ok(())
 }
 
@@ -1165,6 +1284,16 @@ pub fn import_speech_file(
     root: &Path,
     source: &Path,
 ) -> Result<RuntimeMarker, String> {
+    import_speech_file_with_progress(engine, root, source, &CancellationToken::new(), |_| {})
+}
+
+pub fn import_speech_file_with_progress(
+    engine: RustEngine,
+    root: &Path,
+    source: &Path,
+    cancel: &CancellationToken,
+    progress: impl Fn(RuntimeInstallProgress),
+) -> Result<RuntimeMarker, String> {
     if source
         .extension()
         .is_none_or(|ext| !ext.eq_ignore_ascii_case("zip"))
@@ -1173,7 +1302,21 @@ pub fn import_speech_file(
     }
     let temp = root.join(".tmp").join(format!("import-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
-    let result = extract_zip_archive(source, &temp).and_then(|_| {
+    let started = Instant::now();
+    let name = source.file_name().and_then(|n| n.to_str()).unwrap_or("ZIP");
+    let result = extract_zip_archive(source, &temp, cancel, &|done, total| {
+        progress(RuntimeInstallProgress::extracting(
+            engine.binary(),
+            name,
+            done,
+            total,
+            started.elapsed(),
+        ));
+    })
+    .and_then(|_| {
+        if cancel.is_cancelled() {
+            return Err("Cancelled".into());
+        }
         let primary = find_primary_file_in_dir(&temp, RuntimePackId::Speech(engine), 3)
             .ok_or_else(|| format!("The archive does not contain {}", engine.binary()))?;
         install_speech_binary(engine, root, &primary, "local-import", "local-archive")
@@ -1743,7 +1886,8 @@ pub async fn install_runtime_pack_version(
     let _ = tx.send(RuntimeInstallEvent::Progress(RuntimeInstallProgress {
         pack_id: pack_id.as_str().into(),
         filename: asset_name.clone(),
-        downloaded_bytes: 0,
+        phase: RuntimeInstallPhase::Downloading,
+        processed_bytes: 0,
         total_bytes,
         speed_bps: 0,
         elapsed_secs: 0,
@@ -1784,7 +1928,8 @@ pub async fn install_runtime_pack_version(
             let _ = tx.send(RuntimeInstallEvent::Progress(RuntimeInstallProgress {
                 pack_id: pack_id.as_str().into(),
                 filename: asset_name.clone(),
-                downloaded_bytes: downloaded,
+                phase: RuntimeInstallPhase::Downloading,
+                processed_bytes: downloaded,
                 total_bytes,
                 speed_bps,
                 elapsed_secs: elapsed.as_secs(),
@@ -1816,13 +1961,27 @@ pub async fn install_runtime_pack_version(
     let stage_clone = staging.clone();
     let lower_name = asset_name.to_lowercase();
 
+    let extract_tx = tx.clone();
+    let extract_cancel = cancel.clone();
     let extract_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let started = Instant::now();
+        let report = |processed, total| {
+            let _ = extract_tx.send(RuntimeInstallEvent::Progress(
+                RuntimeInstallProgress::extracting(
+                    pack_id.as_str(),
+                    &asset_name,
+                    processed,
+                    total,
+                    started.elapsed(),
+                ),
+            ));
+        };
         std::fs::create_dir_all(&stage_clone)
             .map_err(|e| format!("Failed to create staging dir: {e}"))?;
         if lower_name.ends_with(".zip") {
-            extract_zip_archive(&arch_clone, &stage_clone)
+            extract_zip_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
         } else if lower_name.ends_with(".tgz") || lower_name.ends_with(".tar.gz") {
-            extract_tar_gz_archive(&arch_clone, &stage_clone)
+            extract_tar_gz_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
         } else {
             Err(format!(
                 "Unsupported archive format: {lower_name} (expected .zip, .tgz, or .tar.gz)"
@@ -1833,6 +1992,11 @@ pub async fn install_runtime_pack_version(
     .map_err(|e| format!("Extraction task panicked: {e}"))?;
 
     let _ = std::fs::remove_file(&archive_path);
+    if cancel.is_cancelled() {
+        let _ = std::fs::remove_dir_all(&staging);
+        let _ = tx.send(RuntimeInstallEvent::Cancelled);
+        return Err("Cancelled".into());
+    }
     if let Err(e) = extract_res {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
@@ -1862,15 +2026,6 @@ pub async fn install_runtime_pack_version(
         let _ = std::fs::remove_dir_all(&staging);
     }
     let marker = installed?;
-    let _ = tx.send(RuntimeInstallEvent::Progress(RuntimeInstallProgress {
-        pack_id: pack_id.as_str().into(),
-        filename: asset_name,
-        downloaded_bytes: downloaded,
-        total_bytes: Some(downloaded),
-        speed_bps: 0,
-        elapsed_secs: started.elapsed().as_secs(),
-        eta_secs: Some(0),
-    }));
     emit_log(format!(
         "Installed {} ({}) into {}.",
         pack_id.display_name(),
@@ -1892,6 +2047,89 @@ mod tests {
     }
 
     #[test]
+    fn extraction_progress_tracks_large_files_and_can_cancel_mid_file() {
+        use std::cell::RefCell;
+        use std::io::Write;
+        let root = temp_rt_dir();
+        let zip_path = root.join("gpu.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file(
+            "lib/onnxruntime.dll",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        let payload = vec![42; 1024 * 1024];
+        zip.write_all(&payload).unwrap();
+        drop(zip.finish().unwrap());
+        let progress = RefCell::new(Vec::new());
+        let cancel = CancellationToken::new();
+        extract_zip_archive(&zip_path, &root.join("ok"), &cancel, &|done, total| {
+            assert_eq!(total, payload.len() as u64);
+            progress.borrow_mut().push(done);
+        })
+        .unwrap();
+        let updates = progress.into_inner();
+        assert_eq!(updates[0], 0);
+        assert!(updates.len() > 2);
+        assert!(updates.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(updates.last(), Some(&(payload.len() as u64)));
+        let partial = root.join("cancel");
+        let result = extract_zip_archive(&zip_path, &partial, &cancel, &|done, total| {
+            if done > 0 && done < total {
+                cancel.cancel();
+            }
+        });
+        assert!(result.is_err());
+        assert!(
+            partial
+                .join("lib/onnxruntime.dll")
+                .metadata()
+                .unwrap()
+                .len()
+                < payload.len() as u64
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tar_extraction_reports_input_bytes() {
+        let root = temp_rt_dir();
+        let path = root.join("runtime.tgz");
+        let encoder = flate2::write::GzEncoder::new(
+            std::fs::File::create(&path).unwrap(),
+            flate2::Compression::none(),
+        );
+        let mut tar = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(256 * 1024);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, "lib/file", &vec![0u8; 256 * 1024][..])
+            .unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+        let total = std::fs::metadata(&path).unwrap().len();
+        let updates = std::cell::RefCell::new(Vec::new());
+        extract_tar_gz_archive(
+            &path,
+            &root.join("out"),
+            &CancellationToken::new(),
+            &|done, size| {
+                assert_eq!(size, total);
+                updates.borrow_mut().push(done);
+            },
+        )
+        .unwrap();
+        let updates = updates.into_inner();
+        assert_eq!(updates[0], 0);
+        assert!(updates.len() > 2);
+        assert_eq!(updates.last(), Some(&total));
+        assert_eq!(
+            root.join("out/lib/file").metadata().unwrap().len(),
+            256 * 1024
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn imported_runtime_zip_preserves_companion_files_and_rejects_wrong_engine() {
         use std::io::Write;
         let root = temp_rt_dir();
@@ -1909,7 +2147,19 @@ mod tests {
         }
         drop(zip.finish().unwrap());
         assert!(import_speech_file(RustEngine::Trit, &root, &zip_path).is_err());
-        let marker = import_speech_file(engine, &root, &zip_path).unwrap();
+        let events = std::cell::RefCell::new(Vec::new());
+        let marker = import_speech_file_with_progress(
+            engine,
+            &root,
+            &zip_path,
+            &CancellationToken::new(),
+            |p| events.borrow_mut().push(p),
+        )
+        .unwrap();
+        let events = events.into_inner();
+        assert!(events.iter().all(|p| p.phase==RuntimeInstallPhase::Extracting && p.pack_id==engine.binary()));
+        assert_eq!(events.first().unwrap().fraction(), 0.);
+        assert_eq!(events.last().unwrap().fraction(), 1.);
         assert_eq!(marker.primary_file, name);
         assert!(marker.files.contains(&"LICENSE".to_string()));
         assert!(crate::rust_asr::locate(engine, &root, RuntimeResolutionMode::AppOnly).is_some());

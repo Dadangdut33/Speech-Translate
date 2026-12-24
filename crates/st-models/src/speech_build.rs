@@ -69,7 +69,8 @@ impl Build {
         let _ = self.events.send(Event::Progress(RuntimeInstallProgress {
             pack_id: self.pack.as_str().into(),
             filename: title.into(),
-            downloaded_bytes: 0,
+            phase: crate::RuntimeInstallPhase::Preparing,
+            processed_bytes: 0,
             total_bytes: None,
             speed_bps: 0,
             elapsed_secs: 0,

@@ -302,6 +302,28 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 vcx.debug_bounds("asr-engine-source").is_some(),
                 "{asr_tab:?}"
             );
+            if asr_tab == AsrBackendTab::OnnxLocal {
+                let id = st_models::RuntimePackId::OnnxGpu.as_str();
+                app_view.update(vcx, |app, cx| {
+                    app.state.lock().runtime_installs.insert(
+                        id.into(),
+                        st_models::RuntimeInstallProgress {
+                            pack_id: id.into(),
+                            filename: "onnxruntime.zip".into(),
+                            phase: st_models::RuntimeInstallPhase::Extracting,
+                            processed_bytes: 512_000_000,
+                            total_bytes: Some(1_024_000_000),
+                            speed_bps: 128_000_000,
+                            elapsed_secs: 4,
+                            eta_secs: Some(4),
+                        },
+                    );
+                    cx.notify();
+                });
+                vcx.refresh().expect("render runtime extraction progress");
+                assert!(vcx.debug_bounds("runtime-Extracting-onnx-gpu").is_some());
+                state.lock().runtime_installs.remove(id);
+            }
             if let Some(engine) = asr_tab.engine() {
                 let install = match engine {
                     st_core::RustEngine::Qwen => "runtime-install-qwen-asr",

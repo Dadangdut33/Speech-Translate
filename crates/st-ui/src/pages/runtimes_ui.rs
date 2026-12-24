@@ -30,13 +30,55 @@ fn speech_pack(pack: RuntimePackId) -> bool {
     matches!(pack, RuntimePackId::Speech(_))
 }
 use st_models::{
-    RuntimeInstallEvent, RuntimePackId, RuntimePackState, import_runtime_folder, pack_dir,
-    uninstall_runtime_pack, verify_runtime_pack,
+    RuntimeInstallEvent, RuntimeInstallPhase, RuntimeInstallProgress, RuntimePackId,
+    RuntimePackState, import_runtime_folder, pack_dir, uninstall_runtime_pack, verify_runtime_pack,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+fn install_progress_card(t: FluentTheme, name: &str, progress: &RuntimeInstallProgress) -> Div {
+    let phase = match progress.phase {
+        RuntimeInstallPhase::Preparing => "Preparing",
+        RuntimeInstallPhase::Downloading => "Downloading",
+        RuntimeInstallPhase::Extracting => "Extracting",
+        RuntimeInstallPhase::Verifying => "Verifying",
+    };
+    let pct = progress.fraction();
+    let measured = matches!(
+        progress.phase,
+        RuntimeInstallPhase::Downloading | RuntimeInstallPhase::Extracting
+    );
+    let pill = if measured && progress.total_bytes.is_some_and(|n| n > 0) {
+        format!("{}%", (pct * 100.0).floor() as u32)
+    } else {
+        "Working…".into()
+    };
+    let detail = if measured {
+        let total = progress
+            .total_bytes
+            .map(|n| format!(" / {}", fmt_size_mb(n)))
+            .unwrap_or_default();
+        let eta = progress
+            .eta_secs
+            .filter(|s| *s > 0)
+            .map(|s| format!(" · ETA {s}s"))
+            .unwrap_or_default();
+        format!(
+            "{}{total} · {}/s · {}s elapsed{eta} · {}",
+            fmt_size_mb(progress.processed_bytes),
+            fmt_size_mb(progress.speed_bps),
+            progress.elapsed_secs,
+            progress.filename
+        )
+    } else {
+        progress.filename.clone()
+    };
+    let pack_id = progress.pack_id.clone();
+    fluent_download_progress_card(t, format!("{phase} {name}"), pill, detail, pct, false)
+        .debug_selector(move || format!("runtime-{phase}-{pack_id}"))
+}
 
 fn fmt_size_mb(bytes: u64) -> String {
     let mb = bytes as f64 / (1024.0 * 1024.0);
@@ -1037,46 +1079,7 @@ pub fn render_runtime_packs_section(
             );
 
         if let Some(prog) = active_prog {
-            let pct = prog.fraction();
-            let done_mb = prog.downloaded_bytes as f64 / (1024.0 * 1024.0);
-            let tot_mb = prog.total_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
-            let spd_mb = prog.speed_bps as f64 / (1024.0 * 1024.0);
-            let eta_txt = prog
-                .eta_secs
-                .map(|s| format!(" · ETA {s}s"))
-                .unwrap_or_default();
-            let detail = if prog.downloaded_bytes == 0 && prog.total_bytes.is_none() {
-                prog.filename.clone()
-            } else if tot_mb > 0.0 {
-                format!(
-                    "{done_mb:.1} MB / {tot_mb:.1} MB · {spd_mb:.1} MB/s · {}s elapsed{eta_txt} · {}",
-                    prog.elapsed_secs, prog.filename
-                )
-            } else {
-                format!(
-                    "{done_mb:.1} MB · {spd_mb:.1} MB/s · {}s elapsed · {}",
-                    prog.elapsed_secs, prog.filename
-                )
-            };
-            let pill = if pct >= 0.999 {
-                "Extracting...".into()
-            } else if prog.downloaded_bytes == 0 {
-                if prog.filename.starts_with("resolving") {
-                    "Resolving…".into()
-                } else {
-                    "Working…".into()
-                }
-            } else {
-                format!("{:.0}%", pct * 100.0)
-            };
-            row = row.child(fluent_download_progress_card(
-                t,
-                format!("Installing {}", pack.name),
-                pill,
-                detail,
-                pct,
-                false,
-            ));
+            row = row.child(install_progress_card(t, &pack.name, &prog));
         }
 
         list_card = list_card.child(row);
@@ -1295,10 +1298,35 @@ fn import_from_disk(app: &SpeechTranslateApp, pack_enum: RuntimePackId) {
     let pname = pack_enum.display_name();
     std::thread::spawn(move || {
         let dialog = rfd::FileDialog::new().set_title(format!("Import {pname}"));
+        let cancel = CancellationToken::new();
+        let key = pack_enum.as_str();
         let result = if let RuntimePackId::Speech(engine) = pack_enum {
-            dialog
-                .pick_file()
-                .map(|path| st_models::runtimes::import_speech_file(engine, &rt_d, &path))
+            let Some(path) = dialog.pick_file() else {
+                return;
+            };
+            {
+                let mut s = st.lock();
+                if s.runtime_cancels.contains_key(key) {
+                    return;
+                }
+                s.runtime_cancels.insert(key.into(), cancel.clone());
+            }
+            let result = st_models::runtimes::import_speech_file_with_progress(
+                engine,
+                &rt_d,
+                &path,
+                &cancel,
+                |progress| {
+                    let mut s = st.lock();
+                    s.runtime_installs.insert(key.into(), progress);
+                    s.notify_ui();
+                },
+            );
+            let mut s = st.lock();
+            s.runtime_installs.remove(key);
+            s.runtime_cancels.remove(key);
+            s.notify_ui();
+            Some(result)
         } else {
             dialog
                 .pick_folder()
@@ -1319,6 +1347,10 @@ fn import_from_disk(app: &SpeechTranslateApp, pack_enum: RuntimePackId) {
                         format!("Imported {pname} successfully."),
                     );
                     s.notify_ui();
+                }
+                Err(_) if cancel.is_cancelled() => {
+                    st.lock()
+                        .set_notice(InfoSeverity::Info, "Runtime import cancelled.");
                 }
                 Err(e) => {
                     let mut s = st.lock();
@@ -1585,7 +1617,7 @@ fn spawn_runtime_install(
     let (rt, proxy_url, version) = {
         let mut s = state.lock();
         let key = pack_id.as_str().to_string();
-        if s.runtime_installs.contains_key(&key) {
+        if s.runtime_cancels.contains_key(&key) {
             return;
         }
         s.runtime_console_open = true;
@@ -1595,7 +1627,8 @@ fn spawn_runtime_install(
             st_models::RuntimeInstallProgress {
                 pack_id: pack_id.as_str().into(),
                 filename: "resolving release...".into(),
-                downloaded_bytes: 0,
+                phase: RuntimeInstallPhase::Preparing,
+                processed_bytes: 0,
                 total_bytes: None,
                 speed_bps: 0,
                 elapsed_secs: 0,
@@ -1622,6 +1655,12 @@ fn spawn_runtime_install(
     let key_ev = pack_id.as_str().to_string();
     rt.spawn(async move {
         while let Some(ev) = rx.recv().await {
+            let terminal = matches!(
+                ev,
+                RuntimeInstallEvent::Completed(_)
+                    | RuntimeInstallEvent::Failed(_)
+                    | RuntimeInstallEvent::Cancelled
+            );
             let mut s = st_ev.lock();
             match ev {
                 RuntimeInstallEvent::Log(line) => s.push_runtime_log(line),
@@ -1650,12 +1689,13 @@ fn spawn_runtime_install(
                 }
             }
             s.notify_ui();
+            if terminal {
+                break;
+            }
         }
     });
 
-    let st_done = state.clone();
     let tx_fail = tx.clone();
-    let key_done = pack_id.as_str().to_string();
     rt.spawn(async move {
         let result = if let Some(device) = build {
             st_models::speech_build::build_and_install(pack_id, device, &runtimes_dir, cancel, tx)
@@ -1677,10 +1717,9 @@ fn spawn_runtime_install(
             if err != "Cancelled" {
                 let _ = tx_fail.send(RuntimeInstallEvent::Failed(err));
             } else {
-                let mut s = st_done.lock();
-                s.runtime_installs.remove(&key_done);
-                s.runtime_cancels.remove(&key_done);
-                s.notify_ui();
+                // Queue cancellation after all progress events so a late update
+                // cannot resurrect the cancelled install in Settings.
+                let _ = tx_fail.send(RuntimeInstallEvent::Cancelled);
             }
         }
     });
@@ -1755,19 +1794,7 @@ fn kyutai_card(
                 .debug_selector(|| "kyutai-runtime".into()),
         )
         .when_some(progress, |d, p| {
-            let fraction = p.fraction();
-            d.child(fluent_download_progress_card(
-                t,
-                p.filename,
-                format!("{:.0}%", fraction * 100.),
-                format!(
-                    "{} / {}",
-                    fmt_size_mb(p.downloaded_bytes),
-                    fmt_size_mb(DOWNLOAD_BYTES)
-                ),
-                fraction,
-                false,
-            ))
+            d.child(install_progress_card(t, "Kyutai CUDA", &p))
         })
 }
 
@@ -1785,7 +1812,8 @@ fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
             st_models::RuntimeInstallProgress {
                 pack_id: INSTALL_ID.into(),
                 filename: "Checking the NVIDIA GPU".into(),
-                downloaded_bytes: 0,
+                phase: RuntimeInstallPhase::Preparing,
+                processed_bytes: 0,
                 total_bytes: Some(kyutai::DOWNLOAD_BYTES),
                 elapsed_secs: 0,
                 speed_bps: 0,
@@ -1802,8 +1830,9 @@ fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
         )
     };
     rt.spawn(async move {
-        let result = kyutai::install(&root, proxy, &token, |progress| {
-            let mut s = state.lock();
+        let progress_state = state.clone();
+        let result = kyutai::install(&root, proxy, &token, move |progress| {
+            let mut s = progress_state.lock();
             s.runtime_installs.insert(INSTALL_ID.into(), progress);
             s.notify_ui();
         })

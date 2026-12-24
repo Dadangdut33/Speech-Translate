@@ -1,7 +1,10 @@
 //! Kyutai ships with the app. Only NVIDIA's redistributable libraries are downloaded.
 //! The NVIDIA wheels are ZIP files. Never execute wheel code or run an installer.
-use crate::{RuntimeAccelerator, RuntimeInstallProgress};
+use crate::{
+    RuntimeAccelerator, RuntimeInstallPhase, RuntimeInstallProgress, runtimes::Extraction,
+};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -127,32 +130,32 @@ fn extract(
     package: &Package,
     dir: &Path,
     cancel: &CancellationToken,
+    report: &dyn Fn(u64, u64),
 ) -> io::Result<()> {
-    use std::io::{Read, Write};
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut total = 0u64;
+    let mut entries = Vec::new();
     for &name in package.libraries {
-        if cancel.is_cancelled() {
-            return Err(io::Error::other("Cancelled"));
-        }
         let entry = zip
             .file_names()
             .find(|path| path.rsplit('/').next() == Some(name))
             .ok_or_else(|| io::Error::other(format!("Missing {name} in NVIDIA package")))?
             .to_owned();
-        let mut input = zip.by_name(&entry)?;
-        let mut out = std::fs::File::create_new(dir.join(name))?;
-        let mut buf = vec![0u8; 1024 * 1024];
-        loop {
-            if cancel.is_cancelled() {
-                return Err(io::Error::other("Cancelled"));
-            }
-            let n = input.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])?;
-        }
+        total = total
+            .checked_add(zip.by_name(&entry)?.size())
+            .ok_or_else(|| io::Error::other("Invalid library size"))?;
+        entries.push((name, entry));
     }
+    let mut meter = Extraction::new(total, cancel, report);
+    for (name, entry) in entries {
+        if cancel.is_cancelled() {
+            return Err(io::Error::other("Cancelled"));
+        }
+        let input = zip.by_name(&entry)?;
+        let mut out = std::fs::File::create_new(dir.join(name))?;
+        io::copy(&mut meter.track(input), &mut out)?;
+    }
+    meter.finish();
     Ok(())
 }
 
@@ -162,24 +165,26 @@ async fn stage(
     dir: &Path,
     client: reqwest::Client,
     cancel: &CancellationToken,
-    progress: impl Fn(RuntimeInstallProgress),
+    progress: impl Fn(RuntimeInstallProgress) + Send + Sync + 'static,
 ) -> Result<(), Error> {
     let start = Instant::now();
+    let progress = Arc::new(progress);
     let mut downloaded = 0;
     let mut last = 0;
-    let report = |filename: &str, downloaded: u64| {
+    let report = |phase, filename: &str, downloaded: u64| {
         let elapsed = start.elapsed().as_secs();
         progress(RuntimeInstallProgress {
             pack_id: INSTALL_ID.into(),
             filename: filename.into(),
-            downloaded_bytes: downloaded,
+            phase,
+            processed_bytes: downloaded,
             total_bytes: Some(DOWNLOAD_BYTES),
             speed_bps: downloaded / elapsed.max(1),
             elapsed_secs: elapsed,
             eta_secs: None,
         })
     };
-    for package in PACKAGES {
+    for (package, library) in PACKAGES.iter().zip(["cuBLAS", "cuRAND"]) {
         let file = dir.join("package.whl");
         let download = async {
             let mut res = client
@@ -200,7 +205,11 @@ async fn stage(
                 out.write_all(&bytes).await?;
                 downloaded += bytes.len() as u64;
                 if downloaded - last >= 1024 * 1024 {
-                    report("Downloading NVIDIA libraries", downloaded);
+                    report(
+                        RuntimeInstallPhase::Downloading,
+                        "NVIDIA libraries",
+                        downloaded,
+                    );
                     last = downloaded;
                 }
             }
@@ -214,12 +223,28 @@ async fn stage(
             _=cancel.cancelled()=>return Err("Cancelled".into()),
             result=download=>result?,
         }
-        report("Extracting NVIDIA libraries", downloaded);
         let (path, d, token) = (file.clone(), dir.to_owned(), cancel.clone());
-        tokio::task::spawn_blocking(move || extract(&path, package, &d, &token)).await??;
+        let updates = progress.clone();
+        tokio::task::spawn_blocking(move || {
+            let start = Instant::now();
+            extract(&path, package, &d, &token, &|done, total| {
+                updates(RuntimeInstallProgress::extracting(
+                    INSTALL_ID,
+                    library,
+                    done,
+                    total,
+                    start.elapsed(),
+                ));
+            })
+        })
+        .await??;
         fs::remove_file(file).await?;
     }
-    report("Testing CUDA on this GPU", downloaded);
+    report(
+        RuntimeInstallPhase::Verifying,
+        "Testing CUDA on this GPU",
+        downloaded,
+    );
     let mut probe = command(&RuntimeAccelerator::Cuda, dir)?;
     probe
         .arg("--probe")
@@ -237,7 +262,7 @@ pub async fn install(
     root: &Path,
     proxy: Option<String>,
     cancel: &CancellationToken,
-    progress: impl Fn(RuntimeInstallProgress),
+    progress: impl Fn(RuntimeInstallProgress) + Send + Sync + 'static,
 ) -> Result<(), Error> {
     if !Availability::inspect(root).cuda_worker {
         return Err("Missing bundled Kyutai CUDA worker".into());
@@ -321,9 +346,17 @@ mod tests {
         zip.finish()?;
         let token = CancellationToken::new();
         token.cancel();
-        assert!(extract(&file, package, &root, &token).is_err());
+        assert!(extract(&file, package, &root, &token, &|_, _| {}).is_err());
         assert!(!root.join(library).exists());
-        extract(&file, package, &root, &CancellationToken::new())?;
+        let updates = std::cell::RefCell::new(Vec::new());
+        extract(
+            &file,
+            package,
+            &root,
+            &CancellationToken::new(),
+            &|done, total| updates.borrow_mut().push((done, total)),
+        )?;
+        assert_eq!(updates.into_inner(), [(0, 4), (4, 4)]);
         assert_eq!(std::fs::read(root.join(library))?, b"data");
         assert!(!root.join("arbitrary.exe").exists());
         std::fs::remove_dir_all(root)?;
