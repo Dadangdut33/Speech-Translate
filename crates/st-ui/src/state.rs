@@ -727,6 +727,10 @@ pub struct AppState {
     pub selected_runtime_cards: BTreeMap<String, String>,
     pub pending_max_rows_input_sync: Option<usize>,
     pub pending_max_words_input_sync: Option<usize>,
+    pub model_lang_editor_open: bool,
+    pub pending_model_lang_input_sync: Option<String>,
+    pub tl_lang_override_target: String,
+    pub pending_tl_lang_input_sync: Option<String>,
     pub settings_web_provider: String,
     pub web_probe_status: String,
     pub tl_test_engine: String,
@@ -1038,6 +1042,10 @@ impl AppState {
             selected_runtime_cards: BTreeMap::new(),
             pending_max_rows_input_sync: None,
             pending_max_words_input_sync: None,
+            model_lang_editor_open: false,
+            pending_model_lang_input_sync: None,
+            tl_lang_override_target: "web:google".into(),
+            pending_tl_lang_input_sync: None,
             settings_web_provider: "google".into(),
             web_probe_status: String::new(),
             tl_test_engine: "web:google".into(),
@@ -1146,6 +1154,13 @@ impl AppState {
     pub fn languages_for_translator_id(&self, id: &str) -> Vec<st_core::LanguageEntry> {
         let (kind, _) = self.resolve_translator_by_id(id);
         st_core::languages_for_translator(&kind, &self.lang_cache)
+    }
+
+    pub fn save_lang_cache(&self) {
+        let path = self.paths.cache_dir.join("languages.json");
+        if let Err(err) = self.lang_cache.save(&path) {
+            tracing::warn!("Failed to save language cache {}: {err}", path.display());
+        }
     }
 
     pub fn play_sound(&self, action_id: &str) {

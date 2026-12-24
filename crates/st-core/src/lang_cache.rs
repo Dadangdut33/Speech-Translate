@@ -2,7 +2,7 @@ use crate::config::TranslatorKind;
 use crate::model_spec::ModelRuntime;
 mod asr;
 pub use asr::{
-    ModelLanguages, base_model_language_source, languages_for_asr_model,
+    MANUAL_LANGUAGE_SOURCE, ModelLanguages, base_model_language_source, languages_for_asr_model,
     languages_from_model_metadata, model_language_source, normalized_language_code,
 };
 use chrono::{DateTime, Utc};
@@ -41,6 +41,10 @@ pub struct LanguageCache {
     /// Keyed by method/provider id (`"default"`, `"whisper"`, `"sensevoice"`, `"parakeet"`, `"canary"`,
     /// `"deepl"`, `"web:papago"`, `"web:baidu"`, `"web:reverso"`, `"web:google"`, `"libre"`, `"nmt"`, etc.).
     pub by_provider: BTreeMap<String, Vec<LanguageEntry>>,
+    /// User-defined manual language list overrides per translator/provider key.
+    /// Kept separate from `by_provider` so upstream refreshes never overwrite them.
+    #[serde(default)]
+    pub manual_providers: BTreeMap<String, Vec<LanguageEntry>>,
 }
 
 impl Default for LanguageCache {
@@ -92,6 +96,7 @@ impl Default for LanguageCache {
             updated_at: Utc::now(),
             by_provider,
             asr_models: BTreeMap::new(),
+            manual_providers: BTreeMap::new(),
         }
     }
 }
@@ -124,11 +129,38 @@ impl LanguageCache {
     }
 
     pub fn for_provider(&self, provider_id: &str) -> &[LanguageEntry] {
-        self.by_provider
+        self.manual_providers
             .get(provider_id)
+            .or_else(|| self.by_provider.get(provider_id))
+            .or_else(|| self.manual_providers.get("default"))
             .or_else(|| self.by_provider.get("default"))
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    pub fn has_manual_provider(&self, provider_id: &str) -> bool {
+        self.manual_providers
+            .get(provider_id)
+            .is_some_and(|v| !v.is_empty())
+    }
+
+    pub fn set_manual_provider(
+        &mut self,
+        provider_id: impl Into<String>,
+        langs: Vec<LanguageEntry>,
+    ) {
+        if !langs.is_empty() {
+            self.manual_providers.insert(provider_id.into(), langs);
+            self.updated_at = Utc::now();
+        }
+    }
+
+    pub fn clear_manual_provider(&mut self, provider_id: &str) -> bool {
+        let removed = self.manual_providers.remove(provider_id).is_some();
+        if removed {
+            self.updated_at = Utc::now();
+        }
+        removed
     }
 
     pub fn update_provider(&mut self, provider_id: impl Into<String>, langs: Vec<LanguageEntry>) {
@@ -170,11 +202,92 @@ pub fn languages_for_asr_runtime(
     }
 }
 
+/// Maps a `TranslatorKind` to the cache key stored inside `by_provider` / `manual_providers`.
+pub fn translator_cache_key(kind: &TranslatorKind) -> String {
+    match kind {
+        TranslatorKind::WhisperNativeToEnglish => "en_only".into(),
+        TranslatorKind::DeepL => "deepl".into(),
+        TranslatorKind::LibreTranslate => "libre".into(),
+        TranslatorKind::LocalOnnxNmt => "nmt".into(),
+        TranslatorKind::LlmOpenAiCompat => "llm".into(),
+        TranslatorKind::Yandex => "web:yandex".into(),
+        TranslatorKind::Google | TranslatorKind::MyMemory => "web:google".into(),
+        TranslatorKind::MicrosoftBing => "web:bing".into(),
+        TranslatorKind::WebFree { provider } => format!("web:{}", provider.to_lowercase()),
+    }
+}
+
+/// Parses a user-supplied comma-, semicolon-, or newline-separated language list.
+/// Each entry may be either `code` (e.g. `en`, `zh-CN`) or `code=Display Name` / `code:Display Name`.
+pub fn parse_manual_language_list(raw: &str, cache: &LanguageCache) -> Vec<LanguageEntry> {
+    let mut out: Vec<LanguageEntry> = Vec::new();
+    for token in raw.split([',', ';', '\n', '\r']) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (raw_code, raw_name) = if let Some((c, n)) = trimmed.split_once(['=', ':']) {
+            (c.trim(), Some(n.trim()).filter(|s| !s.is_empty()))
+        } else {
+            (trimmed, None)
+        };
+        if raw_code.is_empty() || raw_code.len() > 24 {
+            continue;
+        }
+        if !raw_code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            continue;
+        }
+        if out.iter().any(|e| e.code.eq_ignore_ascii_case(raw_code)) {
+            continue;
+        }
+        let name = raw_name
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| cache.name_for(raw_code));
+        out.push(LanguageEntry {
+            code: raw_code.to_string(),
+            name,
+        });
+    }
+    out
+}
+
+/// Formats a language list into a compact editable string.
+pub fn format_language_list(langs: &[LanguageEntry]) -> String {
+    langs
+        .iter()
+        .map(|l| l.code.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Returns whether a translator cache key currently has an online dynamic fetch endpoint.
+pub fn translator_has_dynamic_source(cache_key: &str) -> bool {
+    matches!(
+        cache_key,
+        "web:google"
+            | "web:bing"
+            | "web:lingva"
+            | "web:simply_translate"
+            | "deepl"
+            | "libre"
+            | "web:argos"
+    )
+}
+
 /// Returns the supported languages for a specific translation method (`TranslatorKind`).
 pub fn languages_for_translator(
     kind: &TranslatorKind,
     cache: &LanguageCache,
 ) -> Vec<LanguageEntry> {
+    let key = translator_cache_key(kind);
+    if let Some(manual) = cache.manual_providers.get(&key)
+        && !manual.is_empty()
+    {
+        return manual.clone();
+    }
     match kind {
         TranslatorKind::WhisperNativeToEnglish => cache.for_provider("en_only").to_vec(),
         TranslatorKind::DeepL => cache.for_provider("deepl").to_vec(),
@@ -544,4 +657,68 @@ pub fn builtin_languages() -> Vec<LanguageEntry> {
         ("yi", "Yiddish"),
         ("yo", "Yoruba"),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_language_overrides_parse_and_take_precedence() {
+        let mut cache = LanguageCache::default();
+        let parsed = parse_manual_language_list(
+            "en, jp=Japanese (Custom), zh-CN:Chinese (Simplified), en, bad key!",
+            &cache,
+        );
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].code, "en");
+        assert_eq!(parsed[0].name, "English");
+        assert_eq!(parsed[1].code, "jp");
+        assert_eq!(parsed[1].name, "Japanese (Custom)");
+        assert_eq!(parsed[2].code, "zh-CN");
+        assert_eq!(parsed[2].name, "Chinese (Simplified)");
+
+        // Translator manual override survives dynamic update_provider
+        let kind = TranslatorKind::WebFree {
+            provider: "papago".into(),
+        };
+        cache.set_manual_provider(translator_cache_key(&kind), parsed.clone());
+        cache.update_provider("web:papago", entries(&[("ko", "Korean")]));
+        let resolved = languages_for_translator(&kind, &cache);
+        assert_eq!(resolved, parsed);
+        assert!(cache.has_manual_provider("web:papago"));
+        assert!(cache.clear_manual_provider("web:papago"));
+        assert_eq!(languages_for_translator(&kind, &cache)[0].code, "ko");
+
+        // Model manual override works even when model_language_source is None
+        let local_spec = crate::ModelSpec {
+            id: "custom-local".into(),
+            display_name: "Custom Local".into(),
+            description: String::new(),
+            kind: crate::ModelKind::Asr,
+            runtime: ModelRuntime::WhisperCpp,
+            quantization: crate::Quantization::Fp16,
+            source: crate::ModelSource::LocalPath {
+                path: "C:/models/custom.bin".into(),
+            },
+            original_url: None,
+            sha256: None,
+            size_mb: 0,
+            vram_mb: 0,
+            languages: vec!["auto".into()],
+            supports_translate_to_en: false,
+            supports_word_timestamps: false,
+            supports_streaming: false,
+            params: crate::ModelInferenceParams::default(),
+            is_user_defined: true,
+            is_modified: false,
+            tags: vec![],
+        };
+        assert!(model_language_source(&local_spec).is_none());
+        cache.set_manual_model_languages("custom-local", entries(&[("id", "Indonesian")]));
+        assert!(cache.has_manual_model_languages("custom-local"));
+        let model_langs = languages_for_asr_model(&local_spec, &cache);
+        assert_eq!(model_langs.len(), 1);
+        assert_eq!(model_langs[0].code, "id");
+    }
 }

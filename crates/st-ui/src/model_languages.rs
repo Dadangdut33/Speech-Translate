@@ -220,6 +220,7 @@ pub fn refresh(app: &SpeechTranslateApp, model_id: Option<String>, web: bool) {
             }
             if let (Some(spec), Some(record)) = (&spec, refreshed)
                 && s.registry.spec(&spec.id) == Some(spec)
+                && !s.lang_cache.has_manual_model_languages(&spec.id)
             {
                 let count = record.languages.iter().filter(|v| v.code != "auto").count();
                 updates.push(format!("{} · {count} languages", spec.display_name));

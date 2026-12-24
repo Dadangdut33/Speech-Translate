@@ -5,11 +5,19 @@ use crate::model_spec::{ModelRuntime, ModelSource, ModelSpec};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub const MANUAL_LANGUAGE_SOURCE: &str = "manual";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelLanguages {
     pub source: String,
     pub checked: DateTime<Utc>,
     pub languages: Vec<LanguageEntry>,
+}
+
+impl ModelLanguages {
+    pub fn is_manual(&self) -> bool {
+        self.source == MANUAL_LANGUAGE_SOURCE
+    }
 }
 
 // The 99 tokens in openai/whisper-small's generation_config.json. Large-v3
@@ -164,8 +172,43 @@ pub fn languages_from_model_metadata(data: &serde_json::Value) -> Option<Vec<Lan
 impl LanguageCache {
     pub fn cached_model_languages(&self, spec: &ModelSpec) -> Option<&ModelLanguages> {
         let record = self.asr_models.get(&spec.id)?;
+        if record.is_manual() && !record.languages.is_empty() {
+            return Some(record);
+        }
         (record.source == model_language_source(spec)? && !record.languages.is_empty())
             .then_some(record)
+    }
+
+    pub fn has_manual_model_languages(&self, model_id: &str) -> bool {
+        self.asr_models
+            .get(model_id)
+            .is_some_and(ModelLanguages::is_manual)
+    }
+
+    pub fn set_manual_model_languages(
+        &mut self,
+        model_id: impl Into<String>,
+        languages: Vec<LanguageEntry>,
+    ) {
+        if !languages.is_empty() {
+            self.asr_models.insert(
+                model_id.into(),
+                ModelLanguages {
+                    source: MANUAL_LANGUAGE_SOURCE.into(),
+                    checked: Utc::now(),
+                    languages,
+                },
+            );
+            self.updated_at = Utc::now();
+        }
+    }
+
+    pub fn clear_model_languages(&mut self, model_id: &str) -> bool {
+        let removed = self.asr_models.remove(model_id).is_some();
+        if removed {
+            self.updated_at = Utc::now();
+        }
+        removed
     }
 }
 

@@ -32,9 +32,11 @@ pub use filter::{
     remove_repetitions,
 };
 pub use lang_cache::{
-    LanguageCache, LanguageEntry, builtin_languages, languages_for_asr_model,
-    languages_for_asr_runtime, languages_for_translator, languages_from_model_metadata,
-    model_language_source, normalized_language_code, resolve_language_key,
+    LanguageCache, LanguageEntry, MANUAL_LANGUAGE_SOURCE, builtin_languages, format_language_list,
+    languages_for_asr_model, languages_for_asr_runtime, languages_for_translator,
+    languages_from_model_metadata, model_language_source, normalized_language_code,
+    parse_manual_language_list, resolve_language_key, translator_cache_key,
+    translator_has_dynamic_source,
 };
 pub use model_spec::{
     ComputeDevice, ModelInferenceParams, ModelKind, ModelRuntime, ModelSource, ModelSpec,

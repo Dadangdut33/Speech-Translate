@@ -1117,24 +1117,51 @@ fn render_speech_asr(
         .as_ref()
         .and_then(st_core::lang_cache::model_language_source);
     let lang_count = model_langs.iter().filter(|l| l.code != "auto").count();
-    let refreshing_languages = app.state.lock().language_refresh;
+    let (refreshing_languages, is_manual_model_langs, model_lang_editor_open, sync_model_lang_txt) = {
+        let mut s = app.state.lock();
+        let manual = bound_spec
+            .as_ref()
+            .is_some_and(|sp| s.lang_cache.has_manual_model_languages(&sp.id));
+        (
+            s.language_refresh,
+            manual,
+            s.model_lang_editor_open,
+            s.pending_model_lang_input_sync.take(),
+        )
+    };
+    if let Some(txt) = sync_model_lang_txt {
+        app.model_lang_override_input
+            .update(cx, |i, cx| i.set_value(txt, cx));
+    }
     let refresh_id = selected_prof.model_id.clone();
+    let manual_model_id = bound_spec.as_ref().map(|sp| sp.id.clone());
+    let current_langs_csv = st_core::format_language_list(&model_langs);
     let language_info = if let Some(record) = bound_spec
         .as_ref()
         .and_then(|spec| lang_cache.cached_model_languages(spec))
     {
-        format!(
-            "Cached {} · {}",
-            record
-                .checked
-                .with_timezone(&chrono::Local)
-                .format("%b %d, %H:%M"),
-            if record.source.contains("/api/models/") {
-                "Model card"
-            } else {
-                "Model configuration"
-            }
-        )
+        if record.is_manual() {
+            format!(
+                "Manual override · Saved {}",
+                record
+                    .checked
+                    .with_timezone(&chrono::Local)
+                    .format("%b %d, %H:%M")
+            )
+        } else {
+            format!(
+                "Cached {} · {}",
+                record
+                    .checked
+                    .with_timezone(&chrono::Local)
+                    .format("%b %d, %H:%M"),
+                if record.source.contains("/api/models/") {
+                    "Model card"
+                } else {
+                    "Model configuration"
+                }
+            )
+        }
     } else if lang_count == 0 {
         "The model does not list individual language options.".to_string()
     } else if refresh_source.is_none() {
@@ -2924,24 +2951,167 @@ fn render_speech_asr(
                         .child(div().w(px(220.0)).child(app.model_lang_search_input.clone())),
                 )
                 .child(
-                    div().flex().items_center().gap_2()
-                        .child(div().flex_1().text_xs().text_color(t.text_secondary).child(language_info))
+                    div().flex().items_center().gap_2().flex_wrap()
+                        .child(badge(
+                            if is_manual_model_langs {
+                                rgba(0xf59e0b22)
+                            } else if refresh_source.is_some() {
+                                rgba(0x22d3ee1f)
+                            } else {
+                                t.bg_control
+                            },
+                            if is_manual_model_langs {
+                                t.warning
+                            } else if refresh_source.is_some() {
+                                t.accent
+                            } else {
+                                t.text_secondary
+                            },
+                            if is_manual_model_langs {
+                                "Manual override"
+                            } else if refresh_source.is_some() {
+                                "Online metadata"
+                            } else {
+                                "Bundled default"
+                            },
+                        ))
+                        .child(div().flex_1().min_w(px(160.0)).text_xs().text_color(t.text_secondary).child(language_info))
+                        .when_some(manual_model_id.clone(), |row, _| {
+                            let prefill = current_langs_csv.clone();
+                            row.child(
+                                fluent_btn(t, model_lang_editor_open)
+                                    .id("model-lang-edit-btn")
+                                    .debug_selector(|| "model-lang-edit-btn".into())
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut s = this.state.lock();
+                                        s.model_lang_editor_open = !s.model_lang_editor_open;
+                                        if s.model_lang_editor_open {
+                                            s.pending_model_lang_input_sync = Some(prefill.clone());
+                                        }
+                                        drop(s);
+                                        cx.notify();
+                                    }))
+                                    .child(if model_lang_editor_open {
+                                        "Close editor"
+                                    } else {
+                                        "Manual override"
+                                    }),
+                            )
+                        })
                         .when_some(refresh_source, |row, url| {
                             row.child(fluent_btn(t, false).id("model-language-source")
+                                .h(px(26.0))
                                 .child("Source")
                                 .on_click(move |_, _, _| { let _ = open::that(&url); }))
                             .child(guarded_btn(t, "model-language-refresh", false,
-                                ActionGuard::check(!refreshing_languages,
+                                ActionGuard::check(!refreshing_languages && !is_manual_model_langs,
                                     "Read language support from this checkpoint’s metadata",
-                                    "Language refresh in progress"),
+                                    if is_manual_model_langs {
+                                        "Reset the manual override first to refresh from upstream metadata"
+                                    } else {
+                                        "Language refresh in progress"
+                                    }),
                                 cx.listener(move |this, _, _, cx| {
                                     crate::model_languages::refresh(this, Some(refresh_id.clone()), false);
                                     cx.notify();
                                 }))
+                                .h(px(26.0))
                                 .child(fluent_icon("refresh", 12.0, t.text_primary))
                                 .child(if refreshing_languages { "Checking…" } else { "Refresh languages" }))
                         }),
                 )
+                .when(model_lang_editor_open && manual_model_id.is_some(), |d| {
+                    let mid_save = manual_model_id.clone().unwrap_or_default();
+                    let mid_reset = mid_save.clone();
+                    d.child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(6.0))
+                            .bg(t.bg_input)
+                            .border_1()
+                            .border_color(t.accent)
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_secondary)
+                                    .child("Enter comma-separated language codes (optional custom label: code=Name, e.g. en, ja, zh-CN=Chinese (Simplified)). Stored locally in languages.json and protected from upstream refreshes."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .child(div().flex_1().min_w(px(220.0)).child(app.model_lang_override_input.clone()))
+                                    .child(
+                                        fluent_btn(t, true)
+                                            .id("model-lang-save-ov")
+                                            .debug_selector(|| "model-lang-save-ov".into())
+                                            .h(px(28.0))
+                                            .px(px(10.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let raw = this.model_lang_override_input.read(cx).value();
+                                                let mut s = this.state.lock();
+                                                let parsed = st_core::parse_manual_language_list(&raw, &s.lang_cache);
+                                                if parsed.is_empty() {
+                                                    s.set_notice(
+                                                        InfoSeverity::Warning,
+                                                        "Enter at least one valid language code (letters, digits, '-' or '_').",
+                                                    );
+                                                } else {
+                                                    let cnt = parsed.len();
+                                                    s.lang_cache.set_manual_model_languages(mid_save.clone(), parsed);
+                                                    s.save_lang_cache();
+                                                    s.model_lang_page = 0;
+                                                    s.model_lang_editor_open = false;
+                                                    s.ensure_source_language();
+                                                    s.set_notice(
+                                                        InfoSeverity::Success,
+                                                        format!("Saved manual language list ({cnt} entries) for {mid_save}."),
+                                                    );
+                                                }
+                                                drop(s);
+                                                cx.notify();
+                                            }))
+                                            .child("Save Override"),
+                                    )
+                                    .child(
+                                        guarded_btn(
+                                            t,
+                                            "model-lang-reset-ov",
+                                            false,
+                                            ActionGuard::check(
+                                                is_manual_model_langs,
+                                                "Remove manual override and revert to upstream/bundled list",
+                                                "No manual override is set for this model",
+                                            ),
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut s = this.state.lock();
+                                                s.lang_cache.clear_model_languages(&mid_reset);
+                                                s.save_lang_cache();
+                                                s.model_lang_page = 0;
+                                                s.model_lang_editor_open = false;
+                                                s.ensure_source_language();
+                                                s.set_notice(
+                                                    InfoSeverity::Info,
+                                                    "Reset model language list to automatic/bundled default.",
+                                                );
+                                                drop(s);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .h(px(28.0))
+                                        .px(px(10.0))
+                                        .child("Reset to Auto"),
+                                    ),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .rounded(px(5.0))
@@ -4175,6 +4345,278 @@ fn render_translation(
                             ),
                     ),
             )
+        })
+        // Translator Language List & Manual Override (applies to Web, DeepL, Libre, NMT, LLM)
+        .child({
+            let (
+                tl_entries_ov,
+                target_id,
+                cache_key,
+                eff_langs,
+                is_manual_tl,
+                is_dynamic_tl,
+                sync_tl_txt,
+                refreshing_tl,
+            ) = {
+                let mut s = app.state.lock();
+                let entries = s.translator_combobox_entries();
+                if !entries.iter().any(|(id, _)| id == &s.tl_lang_override_target) {
+                    if let Some((first, _)) = entries.first() {
+                        s.tl_lang_override_target = first.clone();
+                    }
+                }
+                let tid = s.tl_lang_override_target.clone();
+                let (kind, _) = s.resolve_translator_by_id(&tid);
+                let ckey = st_core::translator_cache_key(&kind);
+                let langs = st_core::languages_for_translator(&kind, &s.lang_cache);
+                let manual = s.lang_cache.has_manual_provider(&ckey);
+                let dynamic = st_core::translator_has_dynamic_source(&ckey);
+                (
+                    entries,
+                    tid,
+                    ckey,
+                    langs,
+                    manual,
+                    dynamic,
+                    s.pending_tl_lang_input_sync.take(),
+                    s.language_refresh,
+                )
+            };
+            if let Some(txt) = sync_tl_txt {
+                app.tl_lang_override_input
+                    .update(cx, |i, cx| i.set_value(txt, cx));
+            }
+            let target_lbl = tl_entries_ov
+                .iter()
+                .find(|(id, _)| id == &target_id)
+                .map(|(_, l)| l.clone())
+                .unwrap_or_else(|| target_id.clone());
+            let tl_dd_opts: Vec<DropdownOption> = tl_entries_ov
+                .iter()
+                .map(|(id, lbl)| DropdownOption::simple(id.clone(), lbl.clone(), id == &target_id))
+                .collect();
+            let eff_csv = st_core::format_language_list(&eff_langs);
+            let eff_count = eff_langs.iter().filter(|l| l.code != "auto").count();
+            let ckey_save = cache_key.clone();
+            let ckey_reset = cache_key.clone();
+            let eff_csv_load = eff_csv.clone();
+
+            group_box(t)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Translator Language List & Manual Override"),
+                                )
+                                .child(badge(
+                                    if is_manual_tl {
+                                        rgba(0xf59e0b22)
+                                    } else if is_dynamic_tl {
+                                        rgba(0x22d3ee1f)
+                                    } else {
+                                        t.bg_control
+                                    },
+                                    if is_manual_tl {
+                                        t.warning
+                                    } else if is_dynamic_tl {
+                                        t.accent
+                                    } else {
+                                        t.text_secondary
+                                    },
+                                    if is_manual_tl {
+                                        "Manual override"
+                                    } else if is_dynamic_tl {
+                                        "Dynamic (live refresh)"
+                                    } else {
+                                        "Hardcoded default"
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .child(format!("{eff_count} languages")),
+                                )
+                                .child(
+                                    guarded_btn(
+                                        t,
+                                        "tl-lang-refresh-ov",
+                                        false,
+                                        ActionGuard::check(
+                                            !refreshing_tl,
+                                            "Refresh dynamic translator language lists (Google, Bing, Lingva, SimplyTranslate, DeepL API, LibreTranslate)",
+                                            "Language refresh in progress",
+                                        ),
+                                        cx.listener(|this, _, _, cx| {
+                                            crate::model_languages::refresh(this, None, true);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .child(fluent_icon("refresh", 11.0, t.text_primary))
+                                    .child("Refresh"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child("Only Google, Bing, Lingva, SimplyTranslate, DeepL (with API key), and LibreTranslate fetch languages online; other translators use built-in defaults. Override any translator's language list below (comma-separated, optional code=Name). Manual overrides persist in languages.json and are never overwritten by Refresh."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(div().w(px(120.0)).text_xs().text_color(t.text_secondary).child("Translator:"))
+                        .child(
+                            combo_trigger(t, target_lbl, false)
+                                .id("tl-lang-ov-cb")
+                                .debug_selector(|| "tl-lang-ov-cb".into())
+                                .w(px(260.0))
+                                .h(px(28.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        let opts = tl_dd_opts.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    280.0,
+                                                ),
+                                                width: 280.0,
+                                                max_height: 320.0,
+                                                searchable: true,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    s.tl_lang_override_target = val.clone();
+                                                    let (kind, _) = s.resolve_translator_by_id(&val);
+                                                    let langs = st_core::languages_for_translator(
+                                                        &kind,
+                                                        &s.lang_cache,
+                                                    );
+                                                    s.pending_tl_lang_input_sync =
+                                                        Some(st_core::format_language_list(&langs));
+                                                    s.notify_ui();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .child(
+                            fluent_btn(t, false)
+                                .id("tl-lang-load-cur")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tl_lang_override_input
+                                        .update(cx, |i, cx| i.set_value(eff_csv_load.clone(), cx));
+                                    cx.notify();
+                                }))
+                                .child("Load current"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_wrap()
+                        .child(div().flex_1().min_w(px(220.0)).child(app.tl_lang_override_input.clone()))
+                        .child(
+                            fluent_btn(t, true)
+                                .id("tl-lang-save-ov")
+                                .debug_selector(|| "tl-lang-save-ov".into())
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let raw = this.tl_lang_override_input.read(cx).value();
+                                    let mut s = this.state.lock();
+                                    let parsed = st_core::parse_manual_language_list(&raw, &s.lang_cache);
+                                    if parsed.is_empty() {
+                                        s.set_notice(
+                                            InfoSeverity::Warning,
+                                            "Enter at least one valid language code (letters, digits, '-' or '_').",
+                                        );
+                                    } else {
+                                        let cnt = parsed.len();
+                                        s.lang_cache.set_manual_provider(ckey_save.clone(), parsed);
+                                        s.save_lang_cache();
+                                        s.set_notice(
+                                            InfoSeverity::Success,
+                                            format!("Saved manual override ({cnt} entries) for {ckey_save}."),
+                                        );
+                                    }
+                                    drop(s);
+                                    cx.notify();
+                                }))
+                                .child("Save Override"),
+                        )
+                        .child(
+                            guarded_btn(
+                                t,
+                                "tl-lang-reset-ov",
+                                false,
+                                ActionGuard::check(
+                                    is_manual_tl,
+                                    "Clear manual override and restore dynamic/default languages",
+                                    "No manual override is set for this translator",
+                                ),
+                                cx.listener(move |this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    s.lang_cache.clear_manual_provider(&ckey_reset);
+                                    s.save_lang_cache();
+                                    let (kind, _) = s.resolve_translator_by_id(&s.tl_lang_override_target);
+                                    let langs = st_core::languages_for_translator(&kind, &s.lang_cache);
+                                    s.pending_tl_lang_input_sync =
+                                        Some(st_core::format_language_list(&langs));
+                                    s.set_notice(
+                                        InfoSeverity::Info,
+                                        format!("Cleared manual language override for {ckey_reset}."),
+                                    );
+                                    drop(s);
+                                    cx.notify();
+                                }),
+                            )
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .child("Reset to Default"),
+                        ),
+                )
         })
         // Interactive Translator Tester
         .child(settings_more::render_translator_tester_card(app, t, cx))
