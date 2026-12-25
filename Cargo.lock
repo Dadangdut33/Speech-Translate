@@ -2373,6 +2373,7 @@ dependencies = [
 [[package]]
 name = "gpui-fluent-widgets"
 version = "0.1.0"
+source = "git+https://github.com/Dadangdut33/gpui-fluent-widgets.git?branch=master#31924a0dec63da12d4afd06f320e93448b1d81ed"
 dependencies = [
  "chrono",
  "gpui",
