@@ -94,23 +94,86 @@ pub fn render_about_page(
     let funding_links = parse_funding_links();
 
     let libs = [
-        ("gpui", "0.3.0", "https://www.gpui.rs"),
+        // UI Framework, Components & Icons
+        ("GPUI", "0.3.0", "https://www.gpui.rs"),
         (
-            "rusqlite (bundled SQLite)",
-            "0.37.0",
-            "https://github.com/rusqlite/rusqlite",
+            "gpui-fluent-widgets",
+            "Fluent UI Library",
+            "https://github.com/Dadangdut33/gpui-fluent-widgets",
         ),
         (
-            "whisper-rs (whisper.cpp)",
-            "0.16.0",
+            "PyQt-Fluent-Widgets",
+            "Design Reference",
+            "https://github.com/zhiyiYo/PyQt-Fluent-Widgets",
+        ),
+        ("Lucide Icons", "SVG Icon Set", "https://lucide.dev"),
+        // Speech Recognition, VAD & Audio
+        (
+            "whisper.cpp",
+            "Local ASR Engine",
+            "https://github.com/ggml-org/whisper.cpp",
+        ),
+        (
+            "whisper-rs",
+            "0.16",
             "https://github.com/tazz4843/whisper-rs",
         ),
-        ("ort (ONNX Runtime)", "2.0.0-rc.15", "https://ort.pyke.io"),
-        ("cpal", "0.18.2", "https://github.com/RustAudio/cpal"),
         (
-            "symphonia",
+            "Sherpa-ONNX",
+            "ONNX ASR Runtime",
+            "https://github.com/k2-fsa/sherpa-onnx",
+        ),
+        ("ort (ONNX Runtime)", "2.0.0-rc.15", "https://ort.pyke.io"),
+        ("Trit", "Rust ASR Engine", "https://github.com/Hi9841/trit"),
+        (
+            "Kyutai STT",
+            "Streaming ASR",
+            "https://github.com/kyutai-labs/delayed-streams-modeling",
+        ),
+        (
+            "Qwen3-ASR",
+            "Multilingual ASR",
+            "https://github.com/QwenLM/Qwen3-ASR",
+        ),
+        (
+            "Silero VAD",
+            "Voice Activity",
+            "https://github.com/snakers4/silero-vad",
+        ),
+        ("cpal", "0.18", "https://github.com/RustAudio/cpal"),
+        (
+            "Symphonia",
             "0.5.5",
             "https://github.com/pdeljanov/Symphonia",
+        ),
+        // Translation & Text-to-Speech
+        (
+            "uliontse/translators",
+            "Web Translation Ref",
+            "https://github.com/uliontse/translators",
+        ),
+        (
+            "Pocket TTS",
+            "Local Neural TTS",
+            "https://github.com/kyutai-labs/pocket-tts",
+        ),
+        (
+            "Kokoro-ONNX",
+            "Local Neural TTS",
+            "https://github.com/thewh1teagle/kokoro-onnx",
+        ),
+        (
+            "Piper TTS",
+            "Local Neural TTS",
+            "https://github.com/OHF-Voice/piper1-gpl",
+        ),
+        // Core Runtime, Storage & OS Integration
+        ("Tokio", "1.x", "https://tokio.rs"),
+        ("reqwest", "0.12", "https://github.com/seanmonstar/reqwest"),
+        (
+            "rusqlite (bundled SQLite)",
+            "0.37",
+            "https://github.com/rusqlite/rusqlite",
         ),
         (
             "tray-icon",
@@ -118,15 +181,16 @@ pub fn render_about_page(
             "https://github.com/tauri-apps/tray-icon",
         ),
         (
-            "interprocess",
-            "2.4.11",
-            "https://github.com/kotauskas/interprocess",
-        ),
-        (
             "global-hotkey",
-            "0.11.0",
+            "0.11",
             "https://github.com/tauri-apps/global-hotkey",
         ),
+        (
+            "interprocess",
+            "2.4",
+            "https://github.com/kotauskas/interprocess",
+        ),
+        ("rfd", "0.18", "https://github.com/PolyMeilex/rfd"),
     ];
 
     let mut lib_rows = div().flex().flex_col();
@@ -140,13 +204,15 @@ pub fn render_about_page(
                 .border_color(t.border_subtle)
                 .flex()
                 .items_center()
+                .gap(px(8.0))
                 .text_xs()
-                .child(div().w(px(210.0)).text_color(t.text_primary).child(name))
-                .child(div().w(px(110.0)).text_color(t.text_secondary).child(ver))
+                .child(div().w(px(195.0)).text_color(t.text_primary).child(name))
+                .child(div().w(px(135.0)).text_color(t.text_secondary).child(ver))
                 .child(
                     div()
                         .id(SharedString::from(format!("lib-url-{name}")))
                         .flex_1()
+                        .min_w(px(0.0))
                         .text_color(t.accent)
                         .cursor_pointer()
                         .on_click(move |_, _, _| {
@@ -201,6 +267,7 @@ pub fn render_about_page(
         None
     };
 
+    let about_scroll = app.about_scroll_handle.clone();
     div().relative().size_full().child(
         div()
             .id("about-scroll")
@@ -208,6 +275,19 @@ pub fn render_about_page(
             .size_full()
             .pr(px(12.0))
             .overflow_y_scroll()
+            .on_scroll(move |ev, win, cx| {
+                handle_fluent_scroll_event(
+                    "st-about-scroll",
+                    &about_scroll,
+                    ev,
+                    win,
+                    cx,
+                    t,
+                    None,
+                    false,
+                    true,
+                );
+            })
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -456,11 +536,12 @@ pub fn render_about_page(
                                 .border_b_1()
                                 .border_color(t.border_subtle)
                                 .flex()
+                                .gap(px(8.0))
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .child(div().w(px(210.0)).child("Library"))
-                                .child(div().w(px(110.0)).child("Version"))
+                                .child(div().w(px(195.0)).child("Project / Library"))
+                                .child(div().w(px(135.0)).child("Role / Version"))
                                 .child(div().flex_1().child("URL")),
                         )
                         .child(lib_rows),

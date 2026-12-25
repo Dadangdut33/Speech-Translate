@@ -5,6 +5,7 @@ pub(super) struct StepEngineCtx<'a> {
     pub kyutai_ready: bool,
     pub model_entries: &'a [st_models::ModelWithStatus],
     pub onnx_ready: bool,
+    pub qwen_ready: bool,
     pub rt_dir_path: &'a std::path::Path,
     pub rt_options: &'a [(String, String, ComputeDevice, bool)],
     pub runtimes_dir: &'a str,
@@ -28,6 +29,7 @@ impl OnboardingWindow {
             kyutai_ready,
             model_entries,
             onnx_ready,
+            qwen_ready,
             rt_dir_path,
             rt_options,
             runtimes_dir,
@@ -112,7 +114,7 @@ impl OnboardingWindow {
                 )
         };
 
-        let mut choices = div()
+        let choices = div()
             .flex()
             .gap(px(8.0))
             .flex_wrap()
@@ -120,7 +122,7 @@ impl OnboardingWindow {
                 AsrBackendTab::WhisperCpp,
                 "cpu",
                 "whisper.cpp",
-                "Offline GGML models (CPU / CUDA / Vulkan).",
+                "Offline GGML models (CPU / CUDA / Vulkan / Metal).",
                 whisper_ready,
                 cx,
             ))
@@ -128,7 +130,7 @@ impl OnboardingWindow {
                 AsrBackendTab::OnnxLocal,
                 "sparkles",
                 "Sherpa ONNX",
-                "Fast Parakeet, SenseVoice & Moonshine packs.",
+                "Fast Parakeet, SenseVoice, Canary & Moonshine packs.",
                 onnx_ready,
                 cx,
             ))
@@ -136,28 +138,34 @@ impl OnboardingWindow {
                 AsrBackendTab::Trit,
                 "zap",
                 "Trit",
-                "Local CLI supporting Moonshine & Whisper.",
+                "Rust local speech engine supporting Moonshine & Whisper.",
                 trit_ready,
                 cx,
-            ));
-        if kyutai_ready {
-            choices = choices.child(backend_card(
+            ))
+            .child(backend_card(
                 AsrBackendTab::Kyutai,
                 "waveform",
                 "Kyutai",
-                "Bundled local streaming worker.",
-                true,
+                "Low-latency streaming STT model for real-time capture.",
+                kyutai_ready,
+                cx,
+            ))
+            .child(backend_card(
+                AsrBackendTab::Qwen,
+                "globe",
+                "Qwen3-ASR",
+                "Multilingual recognition for 30 languages & 22 Chinese dialects.",
+                qwen_ready,
+                cx,
+            ))
+            .child(backend_card(
+                AsrBackendTab::CloudOpenAi,
+                "globe",
+                "Cloud API",
+                "Groq, OpenAI, or custom endpoint (no local GPU).",
+                false,
                 cx,
             ));
-        }
-        choices = choices.child(backend_card(
-            AsrBackendTab::CloudOpenAi,
-            "globe",
-            "Cloud API",
-            "Groq, OpenAI, or custom endpoint (no GPU).",
-            false,
-            cx,
-        ));
 
         let setup_panel: Div = if self.backend == AsrBackendTab::CloudOpenAi {
             let preset_btn = |lbl: &'static str,
@@ -284,8 +292,25 @@ impl OnboardingWindow {
                 .filter(|p| p.approx_size_mb > 0)
                 .map(|p| format!("Install (~{} MB)", p.approx_size_mb))
                 .unwrap_or_else(|| "Install Runtime".into());
-            let rt_guidance = st_models::RuntimePackId::from_str_id(&self.selected_runtime_id)
-                .and_then(|id| id.unavailable_guidance());
+            let rt_guidance: Option<(&str, &str)> =
+                st_models::RuntimePackId::from_str_id(&self.selected_runtime_id)
+                    .and_then(|id| id.unavailable_guidance())
+                    .or_else(|| match self.backend {
+                        AsrBackendTab::Kyutai if !rt_sel_ready => {
+                            if self.selected_runtime_id == "kyutai-cuda" {
+                                Some((
+                                    "Kyutai CUDA GPU addon is not installed yet.",
+                                    "Install it in Settings -> STT / ASR -> Kyutai, or choose Kyutai Worker (CPU).",
+                                ))
+                            } else {
+                                Some((
+                                    "Bundled Kyutai worker binary was not found in the runtimes directory.",
+                                    "Inspect or install the worker in Settings -> STT / ASR -> Kyutai.",
+                                ))
+                            }
+                        }
+                        _ => None,
+                    });
             let rt_dir_for_inst = rt_dir_path.clone();
 
             let model_dd_opts: Vec<DropdownOption> = model_entries

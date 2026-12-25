@@ -1,5 +1,9 @@
 mod step_engine;
+mod step_overlay_tts;
+mod step_welcome;
 use step_engine::StepEngineCtx;
+use step_overlay_tts::{StepOverlayCtx, StepTtsCtx};
+use step_welcome::StepWelcomeCtx;
 
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -38,11 +42,12 @@ pub struct OnboardingWindow {
 }
 
 const ONBOARD_STEPS: &[&str] = &[
-    "Welcome",
+    "Location",
     "Speech Engine",
     "Audio & Language",
     "Hotkeys",
-    "Overlay & TTS",
+    "Overlay",
+    "Text-to-Speech",
     "Ready",
 ];
 
@@ -265,6 +270,7 @@ impl OnboardingWindow {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                diarization: st_core::DiarizationConfig::default(),
                 preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: vec!["base-filter".into()],
                 verified: false,
@@ -312,6 +318,7 @@ impl OnboardingWindow {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                diarization: st_core::DiarizationConfig::default(),
                 preprocessing: VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: vec!["base-filter".into()],
                 verified: true,
@@ -338,40 +345,55 @@ impl Render for OnboardingWindow {
         if let Some(mdl_id) = self.pending_model_pick.lock().take() {
             self.selected_model_id = mdl_id;
         }
-        let (
-            whisper_ready,
-            onnx_ready,
-            trit_ready,
-            kyutai_ready,
-            rt_options,
-            sel_pack_info,
-            sel_pack_prog,
-            model_entries,
-            sel_model_entry,
-            sel_model_prog,
-            ready_asrs,
-            active_asr_label,
-            mic_lbl,
-            mic_opts,
-            spk_lbl,
-            spk_opts,
-            enable_tl,
-            active_tl_lbl,
-            tl_entries,
-            src_lbl,
-            src_opts,
-            tgt_lbl,
-            tgt_opts,
-            warm_enabled,
-            shortcuts_enabled,
-            hk_entries,
-            ov_mode,
-            s2s_enabled,
-            out_dev_lbl,
-            out_dev_opts,
-            runtimes_dir,
-            rt_dir_path,
-        ) = {
+        struct ObSnap {
+            base_dir: std::path::PathBuf,
+            theme_mode: ThemeMode,
+            whisper_ready: bool,
+            onnx_ready: bool,
+            trit_ready: bool,
+            kyutai_ready: bool,
+            qwen_ready: bool,
+            rt_options: Vec<(String, String, ComputeDevice, bool)>,
+            sel_pack_info: Option<st_models::RuntimePackInfo>,
+            sel_pack_prog: Option<st_models::RuntimeInstallProgress>,
+            model_entries: Vec<st_models::ModelWithStatus>,
+            sel_model_entry: Option<st_models::ModelWithStatus>,
+            sel_model_prog: Option<st_models::DownloadProgress>,
+            ready_asrs: usize,
+            active_asr_label: String,
+            mic_lbl: String,
+            mic_opts: Vec<DropdownOption>,
+            spk_lbl: String,
+            spk_opts: Vec<DropdownOption>,
+            enable_tl: bool,
+            active_tl_lbl: String,
+            tl_entries: Vec<(String, String)>,
+            src_lbl: String,
+            src_opts: Vec<DropdownOption>,
+            tgt_lbl: String,
+            tgt_opts: Vec<DropdownOption>,
+            warm_enabled: bool,
+            shortcuts_enabled: bool,
+            hk_entries: Vec<st_core::HotkeyTaskEntry>,
+            ov_mode: OverlayMode,
+            ov_aot: bool,
+            ov_style: bool,
+            ov_ct: bool,
+            s2s_enabled: bool,
+            speak_source: st_core::S2sSpeakSource,
+            interrupt_previous: bool,
+            out_dev_lbl: String,
+            out_dev_opts: Vec<DropdownOption>,
+            active_tts_label: String,
+            pocket_ready: bool,
+            kokoro_ready: bool,
+            piper_ready: bool,
+            cloud_tts_ready: bool,
+            runtimes_dir: String,
+            rt_dir_path: std::path::PathBuf,
+        }
+
+        let snap = {
             let s = self.state.lock();
             let (ml, mo) = s.audio_device_dropdown(AudioCaptureMode::Microphone);
             let (sl, so) = s.audio_device_dropdown(AudioCaptureMode::SystemLoopback);
@@ -440,49 +462,98 @@ impl Render for OnboardingWindow {
                     s.config.s2s.output_device.as_deref() == Some(d.name.as_str()),
                 ));
             }
-            (
-                s.whisper_runtime_ready(),
-                s.runtime_packs
+            let onnx_tts_rt = s.onnx_runtime_ready();
+            let pocket_ready = s
+                .runtime_packs
+                .iter()
+                .any(|p| p.id == "pocket-tts" && p.ready);
+            let kokoro_ready = onnx_tts_rt
+                && s.registry
+                    .get("kokoro-82m-onnx")
+                    .is_some_and(|m| m.state.is_ready());
+            let piper_ready = onnx_tts_rt
+                && s.registry
+                    .get("piper-en-us-lessac")
+                    .is_some_and(|m| m.state.is_ready());
+            let cloud_tts_ready = s
+                .profiles
+                .tts_profiles
+                .iter()
+                .any(|p| p.engine == TtsBackendTab::Cloud && !p.api_key.trim().is_empty())
+                || s.config
+                    .translator
+                    .cloud_api_keys
+                    .get("openai_api_key")
+                    .is_some_and(|k| !k.trim().is_empty())
+                || s.config
+                    .translator
+                    .cloud_api_keys
+                    .get("elevenlabs_api_key")
+                    .is_some_and(|k| !k.trim().is_empty());
+
+            ObSnap {
+                base_dir: s.paths.base_dir.clone(),
+                theme_mode: s.config.theme,
+                whisper_ready: s.whisper_runtime_ready(),
+                onnx_ready: s
+                    .runtime_packs
                     .iter()
                     .any(|p| p.backend == "sherpa" && p.ready),
-                s.rust_runtimes.contains_key(&st_core::RustEngine::Trit),
-                s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
-                rt_opts,
-                pack_info,
-                pack_prog,
-                models,
-                sel_m,
-                sel_m_prog,
-                s.ready_asr_profiles().len(),
-                s.profiles
+                trit_ready: s.rust_runtimes.contains_key(&st_core::RustEngine::Trit),
+                kyutai_ready: s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai),
+                qwen_ready: s.rust_runtimes.contains_key(&st_core::RustEngine::Qwen),
+                rt_options: rt_opts,
+                sel_pack_info: pack_info,
+                sel_pack_prog: pack_prog,
+                model_entries: models,
+                sel_model_entry: sel_m,
+                sel_model_prog: sel_m_prog,
+                ready_asrs: s.ready_asr_profiles().len(),
+                active_asr_label: s
+                    .profiles
                     .active_asr()
                     .map(|p| p.dropdown_label())
                     .unwrap_or_else(|| "None configured yet".into()),
-                ml,
-                mo,
-                sl,
-                so,
-                s.config.enable_translate,
-                s.active_translator_display(),
-                s.translator_combobox_entries(),
-                s.language_display(&cur_src),
-                so_langs,
-                s.language_display(&cur_tgt),
-                to_langs,
-                s.config.enable_model_warming,
-                s.config.shortcuts.enabled,
-                s.config.shortcuts.entries.clone(),
-                s.config.overlay_mode,
-                s.config.s2s.enabled,
-                s.config
+                mic_lbl: ml,
+                mic_opts: mo,
+                spk_lbl: sl,
+                spk_opts: so,
+                enable_tl: s.config.enable_translate,
+                active_tl_lbl: s.active_translator_display(),
+                tl_entries: s.translator_combobox_entries(),
+                src_lbl: s.language_display(&cur_src),
+                src_opts: so_langs,
+                tgt_lbl: s.language_display(&cur_tgt),
+                tgt_opts: to_langs,
+                warm_enabled: s.config.enable_model_warming,
+                shortcuts_enabled: s.config.shortcuts.enabled,
+                hk_entries: s.config.shortcuts.entries.clone(),
+                ov_mode: s.config.overlay_mode,
+                ov_aot: s.config.overlay.always_on_top,
+                ov_style: s.config.overlay.subtitle_style_enabled,
+                ov_ct: s.config.overlay.click_through,
+                s2s_enabled: s.config.s2s.enabled,
+                speak_source: s.config.s2s.speak_source,
+                interrupt_previous: s.config.s2s.interrupt_previous,
+                out_dev_lbl: s
+                    .config
                     .s2s
                     .output_device
                     .clone()
                     .unwrap_or_else(|| "System Default Playback Device".into()),
-                out_opts,
-                s.paths.runtimes_dir.display().to_string(),
-                s.paths.runtimes_dir.clone(),
-            )
+                out_dev_opts: out_opts,
+                active_tts_label: s
+                    .profiles
+                    .active_tts()
+                    .map(|p| p.dropdown_label())
+                    .unwrap_or_else(|| "System Voice".into()),
+                pocket_ready,
+                kokoro_ready,
+                piper_ready,
+                cloud_tts_ready,
+                runtimes_dir: s.paths.runtimes_dir.display().to_string(),
+                rt_dir_path: s.paths.runtimes_dir.clone(),
+            }
         };
         let (t, sync_key) = {
             let s = self.state.lock();
@@ -503,40 +574,6 @@ impl Render for OnboardingWindow {
         }
 
         let cur = self.step;
-        let feature_card = |icon: &'static str, title: &'static str, desc: &'static str| {
-            div()
-                .flex_1()
-                .min_w(px(280.0))
-                .p(px(13.0))
-                .rounded(px(8.0))
-                .bg(t.bg_card)
-                .border_1()
-                .border_color(t.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(fluent_icon(icon, 15.0, t.accent))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .line_height(px(16.5))
-                        .text_color(t.text_secondary)
-                        .child(desc),
-                )
-        };
 
         // Step indicator strip
         let mut step_bar = div()
@@ -607,159 +644,51 @@ impl Render for OnboardingWindow {
         }
 
         let body: Div = match cur {
-            // Step 0: Welcome
-            0 => div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(260.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child("Welcome to Speech Translate"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(t.text_muted)
-                                        .child("Set up your speech engine, audio devices, optional hotkeys, and overlays right here — no redirects required."),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    fluent_btn(t, t.is_dark)
-                                        .id("ob-theme-dark")
-                                        .h(px(26.0))
-                                        .px(px(10.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.config.theme = ThemeMode::Dark;
-                                            s.save_all();
-                                            s.notify_ui();
-                                            cx.notify();
-                                        }))
-                                        .child("Dark"),
-                                )
-                                .child(
-                                    fluent_btn(t, !t.is_dark)
-                                        .id("ob-theme-light")
-                                        .h(px(26.0))
-                                        .px(px(10.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.config.theme = ThemeMode::Light;
-                                            s.save_all();
-                                            s.notify_ui();
-                                            cx.notify();
-                                        }))
-                                        .child("Light"),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(10.0))
-                        .flex_wrap()
-                        .child(feature_card(
-                            "mic",
-                            "Live Mic & System Audio",
-                            "Capture microphone input, system audio loopback, or both with persistent model warming to cut startup delay.",
-                        ))
-                        .child(feature_card(
-                            "overlay",
-                            "Floating Subtitle Overlays",
-                            "Use a single Combined window or Separate Source/Translated windows with borderless caption styles and click-through.",
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(10.0))
-                        .flex_wrap()
-                        .child(feature_card(
-                            "library",
-                            "Media Hub & Subtitle Editor",
-                            "Drop files for batch transcription or translation, lock edited cues, and export SRT, VTT, ASS, LRC, or JSON.",
-                        ))
-                        .child(feature_card(
-                            "keyboard",
-                            "Optional Hotkeys, Dictation & TTS",
-                            "Global hotkeys start off until you opt in on Step 4. Control live sessions via `stctl` CLI or send translated speech to any device.",
-                        )),
-                )
-                .child(
-                    group_box(t)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Platform notes"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child(if cfg!(target_os = "windows") {
-                                    "Windows: Native WASAPI loopback, multi-monitor overlays, and global hotkeys work directly. Install a runtime and model on the next step for offline transcription."
-                                } else if cfg!(target_os = "macos") {
-                                    "macOS: Grant Microphone access for capture, Accessibility for global hotkeys/dictation, and a loopback device (e.g., BlackHole) for system audio."
-                                } else {
-                                    "Linux: PipeWire/PulseAudio `.monitor` sources handle system audio. On Wayland, trigger actions via `stctl --action <name>` if global hotkeys are restricted."
-                                }),
-                        ),
-                ),
+            // Step 0: Location & Welcome (First setting: Settings & Data Directory)
+            0 => self.render_step_welcome(
+                t,
+                StepWelcomeCtx {
+                    base_dir: &snap.base_dir,
+                    theme_mode: snap.theme_mode,
+                },
+                cx,
+            ),
 
-            // Step 1: Interactive Speech Engine, Runtime & Model Setup
+            // Step 1: Interactive Speech Engine, Runtime & Model Setup (all engines shown)
             1 => self.render_step_engine(
                 t,
                 StepEngineCtx {
-                    active_asr_label: &active_asr_label,
-                    kyutai_ready,
-                    model_entries: &model_entries,
-                    onnx_ready,
-                    rt_dir_path: &rt_dir_path,
-                    rt_options: &rt_options,
-                    runtimes_dir: &runtimes_dir,
-                    sel_model_entry: &sel_model_entry,
-                    sel_model_prog: &sel_model_prog,
-                    sel_pack_info: &sel_pack_info,
-                    sel_pack_prog: &sel_pack_prog,
-                    trit_ready,
-                    whisper_ready,
+                    active_asr_label: &snap.active_asr_label,
+                    kyutai_ready: snap.kyutai_ready,
+                    model_entries: &snap.model_entries,
+                    onnx_ready: snap.onnx_ready,
+                    qwen_ready: snap.qwen_ready,
+                    rt_dir_path: &snap.rt_dir_path,
+                    rt_options: &snap.rt_options,
+                    runtimes_dir: &snap.runtimes_dir,
+                    sel_model_entry: &snap.sel_model_entry,
+                    sel_model_prog: &snap.sel_model_prog,
+                    sel_pack_info: &snap.sel_pack_info,
+                    sel_pack_prog: &snap.sel_pack_prog,
+                    trit_ready: snap.trit_ready,
+                    whisper_ready: snap.whisper_ready,
                 },
                 cx,
             ),
 
             // Step 2: Audio & Language
             2 => {
-                let tl_opts: Vec<DropdownOption> = tl_entries
+                let tl_opts: Vec<DropdownOption> = snap
+                    .tl_entries
                     .iter()
-                    .map(|(id, lbl)| DropdownOption::simple(id.clone(), lbl.clone(), lbl == &active_tl_lbl))
+                    .map(|(id, lbl)| {
+                        DropdownOption::simple(id.clone(), lbl.clone(), lbl == &snap.active_tl_lbl)
+                    })
                     .collect();
+                let mic_opts = snap.mic_opts.clone();
+                let spk_opts = snap.spk_opts.clone();
+                let src_opts = snap.src_opts.clone();
+                let tgt_opts = snap.tgt_opts.clone();
                 div()
                     .flex()
                     .flex_col()
@@ -776,7 +705,7 @@ impl Render for OnboardingWindow {
                         "mic",
                         "Microphone Input",
                         "Used when capturing your own voice.",
-                        combo_trigger(t, mic_lbl, false)
+                        combo_trigger(t, snap.mic_lbl.clone(), false)
                             .id("ob-mic-cb")
                             .w(px(260.0))
                             .h(px(28.0))
@@ -810,7 +739,7 @@ impl Render for OnboardingWindow {
                         "speaker",
                         "System Audio Loopback",
                         "Used for meetings, videos, streams, or games.",
-                        combo_trigger(t, spk_lbl, false)
+                        combo_trigger(t, snap.spk_lbl.clone(), false)
                             .id("ob-spk-cb")
                             .w(px(260.0))
                             .h(px(28.0))
@@ -854,7 +783,7 @@ impl Render for OnboardingWindow {
                                 s.notify_ui();
                                 cx.notify();
                             }))
-                            .child(fluent_switch(t, enable_tl)),
+                            .child(fluent_switch(t, snap.enable_tl)),
                     ))
                     .child(
                         group_box(t)
@@ -868,7 +797,7 @@ impl Render for OnboardingWindow {
                                     .gap(px(10.0))
                                     .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Source language:"))
                                     .child(
-                                        combo_trigger(t, src_lbl, false)
+                                        combo_trigger(t, snap.src_lbl.clone(), false)
                                             .id("ob-src-cb")
                                             .w(px(260.0))
                                             .h(px(28.0))
@@ -906,7 +835,7 @@ impl Render for OnboardingWindow {
                                     .gap(px(10.0))
                                     .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Target language:"))
                                     .child(
-                                        combo_trigger(t, tgt_lbl, false)
+                                        combo_trigger(t, snap.tgt_lbl.clone(), false)
                                             .id("ob-tgt-cb")
                                             .w(px(260.0))
                                             .h(px(28.0))
@@ -944,7 +873,7 @@ impl Render for OnboardingWindow {
                                     .gap(px(10.0))
                                     .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Translation method:"))
                                     .child(
-                                        combo_trigger(t, active_tl_lbl, false)
+                                        combo_trigger(t, snap.active_tl_lbl.clone(), false)
                                             .id("ob-tl-cb")
                                             .w(px(260.0))
                                             .h(px(28.0))
@@ -991,14 +920,14 @@ impl Render for OnboardingWindow {
                                 s.notify_ui();
                                 cx.notify();
                             }))
-                            .child(fluent_switch(t, warm_enabled)),
+                            .child(fluent_switch(t, snap.warm_enabled)),
                     ))
             }
 
             // Step 3: Global Hotkeys (explicit opt-in since they start OFF by default!)
             3 => {
                 let mut rows = div().flex().flex_col();
-                for (idx, entry) in hk_entries.iter().enumerate() {
+                for (idx, entry) in snap.hk_entries.iter().enumerate() {
                     let meta = st_core::resolve_hotkey_task_meta(&entry.task_id, &[]);
                     let eid = entry.id.clone();
                     rows = rows.child(
@@ -1015,7 +944,9 @@ impl Render for OnboardingWindow {
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut s = this.state.lock();
-                                if let Some(e) = s.config.shortcuts.entries.iter_mut().find(|x| x.id == eid) {
+                                if let Some(e) =
+                                    s.config.shortcuts.entries.iter_mut().find(|x| x.id == eid)
+                                {
                                     e.enabled = !e.enabled;
                                     if e.enabled {
                                         s.config.shortcuts.enabled = true;
@@ -1030,20 +961,30 @@ impl Render for OnboardingWindow {
                                     .flex()
                                     .items_center()
                                     .gap(px(10.0))
-                                    .child(fluent_checkbox(t, entry.enabled && shortcuts_enabled, ""))
+                                    .child(fluent_checkbox(
+                                        t,
+                                        entry.enabled && snap.shortcuts_enabled,
+                                        "",
+                                    ))
                                     .child(fluent_icon(&meta.1, 13.0, t.text_secondary))
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(if shortcuts_enabled && entry.enabled {
-                                                t.text_primary
-                                            } else {
-                                                t.text_secondary
-                                            })
+                                            .text_color(
+                                                if snap.shortcuts_enabled && entry.enabled {
+                                                    t.text_primary
+                                                } else {
+                                                    t.text_secondary
+                                                },
+                                            )
                                             .child(meta.0),
                                     ),
                             )
-                            .child(badge(t.bg_control, t.text_secondary, entry.hotkey.to_uppercase())),
+                            .child(badge(
+                                t.bg_control,
+                                t.text_secondary,
+                                entry.hotkey.to_uppercase(),
+                            )),
                     );
                 }
 
@@ -1127,7 +1068,7 @@ impl Render for OnboardingWindow {
                                         s.notify_ui();
                                         cx.notify();
                                     }))
-                                    .child(fluent_switch(t, shortcuts_enabled)),
+                                    .child(fluent_switch(t, snap.shortcuts_enabled)),
                             ),
                     ))
                     .child(
@@ -1138,189 +1079,44 @@ impl Render for OnboardingWindow {
                     )
             }
 
-            // Step 4: Overlay & TTS
-            4 => {
-                let tts_btn = |target: TtsBackendTab,
-                               label: &'static str,
-                               id: &'static str,
-                               cx: &mut Context<Self>| {
-                    let active = self.tts_engine == target;
-                    fluent_btn(t, active)
-                        .id(id)
-                        .h(px(28.0))
-                        .px(px(10.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tts_engine = target;
-                            let mut s = this.state.lock();
-                            let existing = s
-                                .profiles
-                                .tts_profiles
-                                .iter()
-                                .find(|p| p.engine == target)
-                                .map(|p| p.id.clone());
-                            if let Some(pid) = existing {
-                                let _ = s.profiles.set_active_tts(&pid);
-                                s.settings_selected_tts_profile_id = pid;
-                            } else {
-                                let pid = format!("tts-onboard-{}", target.engine_id());
-                                let prof = TtsProfile::from_engine(
-                                    pid.clone(),
-                                    format!("Default {}", target.short_tag()),
-                                    target,
-                                );
-                                s.profiles.add_tts_profile(prof);
-                                let _ = s.profiles.set_active_tts(&pid);
-                                s.settings_selected_tts_profile_id = pid;
-                            }
-                            s.settings_tts_tab = target;
-                            s.sync_active_tts_to_config();
-                            s.save_all();
-                            s.notify_ui();
-                            cx.notify();
-                        }))
-                        .child(label)
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child("Subtitle Overlay Layout & Speech-to-Speech"),
-                    )
-                    .child(setting_card(
-                        t,
-                        "overlay",
-                        "Default Overlay Layout",
-                        "Each mode keeps its own independent font, opacity, color, and position.",
-                        div()
-                            .flex()
-                            .gap(px(6.0))
-                            .child(
-                                fluent_btn(t, ov_mode != OverlayMode::Separate)
-                                    .id("ob-ov-comb")
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.overlay_mode = OverlayMode::Bilingual;
-                                        s.save_all();
-                                        s.notify_ui();
-                                        cx.notify();
-                                    }))
-                                    .child("Combined (1 Window)"),
-                            )
-                            .child(
-                                fluent_btn(t, ov_mode == OverlayMode::Separate)
-                                    .id("ob-ov-sep")
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.overlay_mode = OverlayMode::Separate;
-                                        s.save_all();
-                                        s.notify_ui();
-                                        cx.notify();
-                                    }))
-                                    .child("Separate (2 Windows)"),
-                            ),
-                    ))
-                    .child(setting_card(
-                        t,
-                        "headphones",
-                        "Enable Speech-to-Speech (TTS)",
-                        "Speak finalized transcripts or translations aloud or into a virtual microphone.",
-                        div()
-                            .id("ob-tts-toggle")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                s.config.s2s.enabled = !s.config.s2s.enabled;
-                                s.save_all();
-                                s.notify_ui();
-                                cx.notify();
-                            }))
-                            .child(fluent_switch(t, s2s_enabled)),
-                    ))
-                    .child(
-                        group_box(t)
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .flex_wrap()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(t.text_secondary)
-                                            .child("Default TTS voice engine:"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .flex_wrap()
-                                            .child(tts_btn(TtsBackendTab::System, "System Voice", "ob-tts-sys", cx))
-                                            .child(tts_btn(TtsBackendTab::Pocket, "Pocket TTS", "ob-tts-pocket", cx))
-                                            .child(tts_btn(TtsBackendTab::Cloud, "Cloud TTS", "ob-tts-cloud", cx)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Output device:"))
-                                    .child(
-                                        combo_trigger(t, out_dev_lbl, false)
-                                            .id("ob-tts-out-cb")
-                                            .w(px(280.0))
-                                            .h(px(28.0))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                                    cx.stop_propagation();
-                                                    let st = this.state.clone();
-                                                    let st_cb = st.clone();
-                                                    DropdownPopupWindow::open(
-                                                        st,
-                                                        DropdownRequest {
-                                                            screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
-                                                            width: 300.0,
-                                                            max_height: 240.0,
-                                                            searchable: true,
-                                                            options: out_dev_opts.clone(),
-                                                            on_select: Arc::new(move |val| {
-                                                                let mut s = st_cb.lock();
-                                                                s.config.s2s.output_device = if val == "__default__" {
-                                                                    None
-                                                                } else {
-                                                                    Some(val)
-                                                                };
-                                                                s.save_all();
-                                                                s.notify_ui();
-                                                            }),
-                                                        },
-                                                        cx,
-                                                    );
-                                                }),
-                                            ),
-                                    ),
-                            ),
-                    )
-            }
+            // Step 4: Dedicated Floating Subtitle Overlay step
+            4 => self.render_step_overlay(
+                t,
+                StepOverlayCtx {
+                    ov_mode: snap.ov_mode,
+                    always_on_top: snap.ov_aot,
+                    subtitle_style_enabled: snap.ov_style,
+                    click_through: snap.ov_ct,
+                },
+                cx,
+            ),
 
-            // Step 5: Live Summary Checklist
+            // Step 5: Dedicated Text-to-Speech (TTS / Speech-to-Speech) step
+            5 => self.render_step_tts(
+                t,
+                StepTtsCtx {
+                    s2s_enabled: snap.s2s_enabled,
+                    speak_source: snap.speak_source,
+                    interrupt_previous: snap.interrupt_previous,
+                    out_dev_lbl: &snap.out_dev_lbl,
+                    out_dev_opts: &snap.out_dev_opts,
+                    active_tts_label: &snap.active_tts_label,
+                    pocket_ready: snap.pocket_ready,
+                    kokoro_ready: snap.kokoro_ready,
+                    piper_ready: snap.piper_ready,
+                    cloud_tts_ready: snap.cloud_tts_ready,
+                },
+                cx,
+            ),
+
+            // Step 6: Live Summary Checklist
             _ => {
-                let hk_on_count = hk_entries.iter().filter(|e| e.enabled).count();
-                let check_row = |ok: bool, label: &'static str, detail: String, jump: usize, cx: &mut Context<Self>| {
+                let hk_on_count = snap.hk_entries.iter().filter(|e| e.enabled).count();
+                let check_row = |ok: bool,
+                                 label: &'static str,
+                                 detail: String,
+                                 jump: usize,
+                                 cx: &mut Context<Self>| {
                     div()
                         .px(px(12.0))
                         .py(px(8.0))
@@ -1335,14 +1131,29 @@ impl Render for OnboardingWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(fluent_icon(if ok { "check" } else { "info" }, 14.0, if ok { t.success } else { t.warning }))
+                                .child(fluent_icon(
+                                    if ok { "check" } else { "info" },
+                                    14.0,
+                                    if ok { t.success } else { t.warning },
+                                ))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
                                         .gap(px(1.0))
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child(label))
-                                        .child(div().text_size(px(11.0)).text_color(t.text_secondary).child(detail)),
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.text_primary)
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(t.text_secondary)
+                                                .child(detail),
+                                        ),
                                 ),
                         )
                         .child(
@@ -1372,7 +1183,7 @@ impl Render for OnboardingWindow {
                                     .text_lg()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(t.text_primary)
-                                    .child(if ready_asrs > 0 {
+                                    .child(if snap.ready_asrs > 0 {
                                         "You're ready to transcribe!"
                                     } else {
                                         "Setup summary"
@@ -1390,12 +1201,19 @@ impl Render for OnboardingWindow {
                             .p(px(0.0))
                             .overflow_hidden()
                             .child(check_row(
-                                ready_asrs > 0,
+                                true,
+                                "Settings & Data Directory",
+                                snap.base_dir.display().to_string(),
+                                0,
+                                cx,
+                            ))
+                            .child(check_row(
+                                snap.ready_asrs > 0,
                                 "Speech Engine & Profile",
-                                if ready_asrs > 0 {
-                                    format!("{ready_asrs} ready · Active: {active_asr_label}")
+                                if snap.ready_asrs > 0 {
+                                    format!("{} ready · Active: {}", snap.ready_asrs, snap.active_asr_label)
                                 } else {
-                                    format!("Active: {active_asr_label} (install runtime & download model on Step 2)")
+                                    format!("Active: {} (install runtime & download model on Step 2)", snap.active_asr_label)
                                 },
                                 1,
                                 cx,
@@ -1404,8 +1222,9 @@ impl Render for OnboardingWindow {
                                 true,
                                 "Audio & Translation",
                                 format!(
-                                    "Mic: {mic_lbl} · Translation: {}",
-                                    if enable_tl { active_tl_lbl } else { "Off".into() }
+                                    "Mic: {} · Translation: {}",
+                                    snap.mic_lbl,
+                                    if snap.enable_tl { snap.active_tl_lbl.clone() } else { "Off".into() }
                                 ),
                                 2,
                                 cx,
@@ -1413,7 +1232,7 @@ impl Render for OnboardingWindow {
                             .child(check_row(
                                 true,
                                 "Global Hotkeys",
-                                if shortcuts_enabled {
+                                if snap.shortcuts_enabled {
                                     format!("Enabled ({hk_on_count} active shortcut(s))")
                                 } else {
                                     "Disabled (default — enable anytime in Settings -> Hotkeys)".into()
@@ -1423,13 +1242,25 @@ impl Render for OnboardingWindow {
                             ))
                             .child(check_row(
                                 true,
-                                "Overlay & Speech-to-Speech",
+                                "Subtitle Overlay",
                                 format!(
-                                    "Layout: {} · TTS: {}",
-                                    if ov_mode == OverlayMode::Separate { "Separate (2 Windows)" } else { "Combined (1 Window)" },
-                                    if s2s_enabled { "Enabled" } else { "Off" }
+                                    "Layout: {} · Style: {}",
+                                    if snap.ov_mode == OverlayMode::Separate { "Separate (2 Windows)" } else { "Combined (1 Window)" },
+                                    if snap.ov_style { "Borderless" } else { "Framed" }
                                 ),
                                 4,
+                                cx,
+                            ))
+                            .child(check_row(
+                                true,
+                                "Text-to-Speech (TTS)",
+                                format!(
+                                    "{} · Engine: {} · Output: {}",
+                                    if snap.s2s_enabled { "Enabled" } else { "Off" },
+                                    snap.active_tts_label,
+                                    snap.out_dev_lbl
+                                ),
+                                5,
                                 cx,
                             )),
                     )
@@ -1438,6 +1269,7 @@ impl Render for OnboardingWindow {
 
         let is_first = cur == 0;
         let is_last = cur == ONBOARD_STEPS.len() - 1;
+        let ob_scroll = self.scroll_handle.clone();
 
         let body = div()
             .id("ob-root")
@@ -1499,6 +1331,19 @@ impl Render for OnboardingWindow {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
+                            .on_scroll(move |ev, win, cx| {
+                                handle_fluent_scroll_event(
+                                    "st-onboarding-scroll",
+                                    &ob_scroll,
+                                    ev,
+                                    win,
+                                    cx,
+                                    t,
+                                    None,
+                                    false,
+                                    true,
+                                );
+                            })
                             .pr(px(10.0))
                             .child(body),
                     )
@@ -1546,9 +1391,9 @@ impl Render for OnboardingWindow {
                             .items_center()
                             .gap(px(10.0))
                             .child(badge(
-                                if ready_asrs > 0 { t.success_bg } else { t.bg_control },
-                                if ready_asrs > 0 { t.success } else { t.text_muted },
-                                if ready_asrs > 0 {
+                                if snap.ready_asrs > 0 { t.success_bg } else { t.bg_control },
+                                if snap.ready_asrs > 0 { t.success } else { t.text_muted },
+                                if snap.ready_asrs > 0 {
                                     "Speech profile ready"
                                 } else {
                                     "No speech profile ready yet"

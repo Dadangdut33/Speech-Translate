@@ -889,6 +889,7 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
             enable_vad: true,
             enable_forced_alignment: false,
             enable_diarization: false,
+            diarization: st_core::DiarizationConfig::default(),
             preprocessing: st_core::VoicePreprocessingConfig::default(),
             hallucination_pack_ids: vec!["base-filter".into()],
             verified: false,
@@ -1168,6 +1169,7 @@ fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppCo
             enable_vad: true,
             enable_forced_alignment: false,
             enable_diarization: false,
+            diarization: st_core::DiarizationConfig::default(),
             preprocessing: st_core::VoicePreprocessingConfig::default(),
             hallucination_pack_ids: vec!["base-filter".into()],
             verified: false,
@@ -1390,4 +1392,168 @@ fn fluent_window_skins_backdrops_and_animations_settings_no_panic(cx: &mut TestA
             );
         }
     }
+}
+
+#[gpui::test]
+fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut TestAppContext) {
+    use st_core::{AsrEngineProfile, DiarizationConfig, VoicePreprocessingConfig};
+
+    let tmp = TempTestDir::new("diar-and-onboarding");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    {
+        let mut s = state.lock();
+        s.config.animations.enabled = false;
+        s.profiles.add_asr_profile(AsrEngineProfile {
+            id: "asr-w".into(),
+            name: "Whisper Meeting".into(),
+            backend: AsrBackendTab::WhisperCpp,
+            model_id: AsrBackendTab::WhisperCpp.default_model().into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            remote_model: String::new(),
+            params: Default::default(),
+            enable_vad: true,
+            enable_forced_alignment: false,
+            enable_diarization: true,
+            diarization: DiarizationConfig {
+                max_speakers: 17,
+                similarity_threshold: 0.73,
+                include_labels_in_export: true,
+            },
+            preprocessing: VoicePreprocessingConfig::default(),
+            hallucination_pack_ids: vec!["base-filter".into()],
+            verified: false,
+            runtime_pack_id: "whisper-cpu".into(),
+        });
+        s.profiles.add_asr_profile(AsrEngineProfile {
+            id: "asr-o".into(),
+            name: "ONNX Duo".into(),
+            backend: AsrBackendTab::OnnxLocal,
+            model_id: AsrBackendTab::OnnxLocal.default_model().into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            remote_model: String::new(),
+            params: Default::default(),
+            enable_vad: true,
+            enable_forced_alignment: false,
+            enable_diarization: true,
+            diarization: DiarizationConfig {
+                max_speakers: 3,
+                similarity_threshold: 0.92,
+                include_labels_in_export: false,
+            },
+            preprocessing: VoicePreprocessingConfig::default(),
+            hallucination_pack_ids: vec!["base-filter".into()],
+            verified: false,
+            runtime_pack_id: "sherpa-cpu".into(),
+        });
+        s.settings_asr_tab = AsrBackendTab::WhisperCpp;
+        s.settings_selected_asr_profile_id = "asr-w".into();
+    }
+
+    let state_for_app = Arc::clone(&state);
+    let (app_view, vcx) =
+        cx.add_window_view(|_win, cx| SpeechTranslateApp::new_headless(state_for_app, cx));
+
+    // 1. Verify Whisper profile diarization spinboxes sync to (17, 0.73)
+    app_view.update(vcx, |app, cx| {
+        app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
+    });
+    vcx.refresh().expect("render whisper diarization");
+    assert!(vcx.debug_bounds("asr-diar-max-spin").is_some());
+    assert!(vcx.debug_bounds("asr-diar-sens-spin").is_some());
+    app_view.update(vcx, |app, cx| {
+        assert_eq!(app.asr_diar_max_speakers_spin.read(cx).value(), 17.0);
+        assert!((app.asr_diar_sensitivity_spin.read(cx).value() - 0.73).abs() < 1e-4);
+    });
+
+    // 2. Switch to ONNX profile -> spinboxes sync independently to (3, 0.92)
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        s.settings_asr_tab = AsrBackendTab::OnnxLocal;
+        s.settings_selected_asr_profile_id = "asr-o".into();
+        drop(s);
+        app.load_selected_settings_profiles_into_inputs(cx);
+        cx.notify();
+    });
+    vcx.refresh().expect("render onnx diarization");
+    app_view.update(vcx, |app, cx| {
+        assert_eq!(app.asr_diar_max_speakers_spin.read(cx).value(), 3.0);
+        assert!((app.asr_diar_sensitivity_spin.read(cx).value() - 0.92).abs() < 1e-4);
+    });
+
+    // 3. Render updated About page attributions
+    app_view.update(vcx, |app, cx| {
+        app.navigate_to_page(NavPage::About, cx);
+    });
+    vcx.refresh().expect("render updated About page");
+
+    // 4. Open Onboarding and walk Step 0 (Base Dir), Step 1 (ALL 6 Speech Engines), Step 4 (Overlay), Step 5 (Dedicated TTS), Step 6 (Ready)
+    cx.update(|app| {
+        OnboardingWindow::open(Arc::clone(&state), app);
+    });
+    cx.run_until_parked();
+    let ob_win = state.lock().onboarding_win.expect("onboarding window");
+    let mut ob = gpui::VisualTestContext::from_window(ob_win, cx);
+    ob.refresh().expect("render onboarding step 0");
+    assert!(ob.debug_bounds("ob-base-dir-card").is_some());
+    assert!(ob.debug_bounds("ob-choose-base-dir").is_some());
+
+    // Step 1: Speech Engine must show ALL 6 engines
+    let step1 = ob.debug_bounds("ob-step-1").expect("step 1 tab").center();
+    ob.simulate_click(step1, Default::default());
+    ob.refresh().expect("render onboarding step 1");
+    for engine_sel in [
+        "ob-be-WhisperCpp",
+        "ob-be-OnnxLocal",
+        "ob-be-Trit",
+        "ob-be-Kyutai",
+        "ob-be-Qwen",
+        "ob-be-CloudOpenAi",
+    ] {
+        assert!(
+            ob.debug_bounds(engine_sel).is_some(),
+            "missing onboarding engine card `{engine_sel}`"
+        );
+    }
+    // Click Qwen & Kyutai cards to ensure zero panics on every engine panel
+    for pick in ["ob-be-Qwen", "ob-be-Kyutai"] {
+        let pt = ob.debug_bounds(pick).unwrap().center();
+        ob.simulate_click(pt, Default::default());
+        ob.refresh().expect("render selected speech engine panel");
+    }
+
+    // Step 4: Overlay
+    let step4 = ob.debug_bounds("ob-step-4").expect("step 4 tab").center();
+    ob.simulate_click(step4, Default::default());
+    ob.refresh().expect("render onboarding step 4 (Overlay)");
+    assert!(ob.debug_bounds("ob-ov-comb").is_some());
+    assert!(ob.debug_bounds("ob-ov-sep").is_some());
+
+    // Step 5: Dedicated TTS step with all 5 TTS engines
+    let step5 = ob.debug_bounds("ob-step-5").expect("step 5 tab").center();
+    ob.simulate_click(step5, Default::default());
+    ob.refresh().expect("render onboarding step 5 (TTS)");
+    assert!(ob.debug_bounds("ob-tts-toggle").is_some());
+    for tts_sel in [
+        "ob-tts-System",
+        "ob-tts-Pocket",
+        "ob-tts-Kokoro",
+        "ob-tts-Piper",
+        "ob-tts-Cloud",
+    ] {
+        assert!(
+            ob.debug_bounds(tts_sel).is_some(),
+            "missing onboarding TTS engine card `{tts_sel}`"
+        );
+    }
+
+    // Step 6: Summary Ready checklist
+    let step6 = ob.debug_bounds("ob-step-6").expect("step 6 tab").center();
+    ob.simulate_click(step6, Default::default());
+    ob.refresh().expect("render onboarding step 6 (Ready)");
 }
