@@ -85,6 +85,8 @@ pub struct PocketTts {
     pub voice: String,
     pub quantize: bool,
     pub proxy: Option<String>,
+    /// Optional custom YAML config path/URL/hf:// passed via `--config` instead of `--language`.
+    pub config_path: Option<String>,
 }
 
 impl PocketTts {
@@ -94,8 +96,12 @@ impl PocketTts {
                 "Set up Pocket TTS in TTS / S2S settings.".into(),
             ));
         }
-        if !MODELS.iter().any(|(id, _)| *id == self.model) || !VOICES.contains(&self.voice.as_str())
-        {
+        let valid_model = !self.model.is_empty()
+            && self
+                .model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+        if self.config_path.is_none() && (!valid_model || !VOICES.contains(&self.voice.as_str())) {
             return Err(TtsError::Synthesis(
                 "Choose a Pocket TTS model and matching voice.".into(),
             ));
@@ -128,19 +134,13 @@ impl PocketTts {
             TtsError::Synthesis(format!("Cannot create Pocket TTS model folder. {e}"))
         })?;
         let mut cmd = Command::new(exe);
-        cmd.env("HF_HOME", &self.home)
-            .args([
-                "generate",
-                "--quiet",
-                "--language",
-                &self.model,
-                "--voice",
-                &self.voice,
-                "--text",
-                "-",
-                "--output-path",
-                "-",
-            ])
+        cmd.env("HF_HOME", &self.home).args(["generate", "--quiet"]);
+        if let Some(cfg) = &self.config_path {
+            cmd.args(["--config", cfg]);
+        } else {
+            cmd.args(["--language", &self.model]);
+        }
+        cmd.args(["--voice", &self.voice, "--text", "-", "--output-path", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -211,6 +211,7 @@ mod tests {
             voice: String::new(),
             quantize: false,
             proxy: None,
+            config_path: None,
         };
         for &(id, _) in MODELS {
             tts.model = id.into();
@@ -239,6 +240,7 @@ mod tests {
             voice: "alba".into(),
             quantize: false,
             proxy: None,
+            config_path: None,
         };
         let audio = tts
             .synthesize("The train is ready to leave.")

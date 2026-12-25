@@ -1,19 +1,21 @@
+use super::actions::{confirm_tts_model_action, refresh_tts_listing, tts_catalog_key};
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::pages::settings::{ModelAction, confirm_model_action, model_language_summary};
+use crate::pages::settings::{ModelAction, model_language_summary};
 use crate::pages::settings_search::Locate;
 use crate::state::InfoSeverity;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{ModelKind, ModelRuntime, ModelSource, TtsBackendTab};
-use st_models::InstalledState;
+use st_models::{InstalledState, ModelRegistry};
 use std::sync::Arc;
 
 fn tts_model_search_url(tab: TtsBackendTab) -> Option<&'static str> {
     match tab {
+        TtsBackendTab::Pocket => Some("https://huggingface.co/models?search=pocket-tts"),
         TtsBackendTab::Kokoro => Some("https://huggingface.co/models?search=Kokoro-82M+onnx"),
         TtsBackendTab::Piper => Some("https://huggingface.co/rhasspy/piper-voices"),
         _ => None,
@@ -49,12 +51,26 @@ pub(super) fn model_id_for_piper_voice(voice: &str) -> Option<&'static str> {
 fn sync_profile_from_selected_model(
     profile: &mut st_core::TtsProfile,
     tab: TtsBackendTab,
-    model_id: &str,
+    spec: &st_core::ModelSpec,
 ) {
-    profile.model_id = model_id.to_string();
+    let model_id = &spec.id;
+    profile.model_id = model_id.clone();
     match tab {
+        TtsBackendTab::Pocket => {
+            if let Some(lang) = ModelRegistry::pocket_lang_key(spec) {
+                let prev_default = st_tts::pocket::default_voice(&profile.settings.pocket_model);
+                if profile.settings.pocket_voice == prev_default
+                    || !st_tts::pocket::VOICES.contains(&profile.settings.pocket_voice.as_str())
+                {
+                    let next_voice = st_tts::pocket::default_voice(lang).to_string();
+                    profile.settings.pocket_voice = next_voice.clone();
+                    profile.voice = next_voice;
+                }
+                profile.settings.pocket_model = lang.to_string();
+            }
+        }
         TtsBackendTab::Kokoro => {
-            if let Some(variant) = match model_id {
+            if let Some(variant) = match model_id.as_str() {
                 "kokoro-82m-onnx" => Some("Kokoro v1.0 (INT8 · Compact) (~88 MB)"),
                 "kokoro-82m-onnx-fp16" => Some("Kokoro v1.0 (FP16 · Balanced) (~169 MB)"),
                 "kokoro-82m-onnx-fp32" => Some("Kokoro v1.0 (FP32 · Full Quality) (~310 MB)"),
@@ -64,7 +80,11 @@ fn sync_profile_from_selected_model(
             }
         }
         TtsBackendTab::Piper => {
-            if let Some(voice) = match model_id {
+            let voice_from_tag = spec
+                .tags
+                .iter()
+                .find_map(|tag| tag.strip_prefix("piper-voice:"));
+            let voice = voice_from_tag.or(match model_id.as_str() {
                 "piper-en-us-lessac" => Some("en_US-lessac-medium"),
                 "piper-en-amy" => Some("en_US-amy-medium"),
                 "piper-en-gb-alan" => Some("en_GB-alan-medium"),
@@ -74,7 +94,8 @@ fn sync_profile_from_selected_model(
                 "piper-ru-dmitri" => Some("ru_RU-dmitri-medium"),
                 "piper-zh-huayan" => Some("zh_CN-huayan-medium"),
                 _ => None,
-            } {
+            });
+            if let Some(voice) = voice {
                 profile.settings.piper_voice_model = voice.to_string();
                 profile.voice = voice.to_string();
             }
@@ -92,16 +113,33 @@ pub(super) fn render_tts_models_card(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Option<Div> {
     let expected_runtime = match tab {
+        TtsBackendTab::Pocket => ModelRuntime::PocketTts,
         TtsBackendTab::Kokoro => ModelRuntime::OnnxKokoroTts,
         TtsBackendTab::Piper => ModelRuntime::OnnxPiperTts,
         _ => return None,
     };
 
-    let (models, downloads, models_dir, lang_cache, models_page, model_scope, model_lang_filter) = {
+    let (
+        models,
+        downloads,
+        models_dir,
+        lang_cache,
+        models_page,
+        model_scope,
+        model_lang_filter,
+        refreshing,
+        catalog_label,
+        pocket_rt_ready,
+    ) = {
         let s = app.state.lock();
         let list = s
             .registry
             .list_matching(|spec| spec.kind == ModelKind::Tts && spec.runtime == expected_runtime);
+        let key = tts_catalog_key(tab);
+        let pocket_rt = s
+            .runtime_packs
+            .iter()
+            .any(|p| p.id == "pocket-tts" && p.ready);
         (
             list,
             s.active_downloads.clone(),
@@ -110,6 +148,12 @@ pub(super) fn render_tts_models_card(
             s.tts_models_table_page,
             s.tts_model_list_scope,
             s.tts_model_lang_filter.clone(),
+            s.catalog_loading.contains(&key),
+            s.catalog_status
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| "Built-in list".to_owned()),
+            pocket_rt,
         )
     };
 
@@ -246,7 +290,9 @@ pub(super) fn render_tts_models_card(
         let mid = spec.id.clone();
         let is_bound = bound_model_id == spec.id;
         let dl = downloads.get(&spec.id).cloned();
-        let vram_note = if spec.vram_mb > 0 {
+        let vram_note = if spec.runtime == ModelRuntime::PocketTts {
+            "CPU only".to_owned()
+        } else if spec.vram_mb > 0 {
             format!("~{} MB", spec.vram_mb)
         } else {
             "—".to_string()
@@ -259,6 +305,9 @@ pub(super) fn render_tts_models_card(
         let mid_edit = mid.clone();
         let mid_rm = mid.clone();
         let is_custom = spec.is_user_defined;
+        let needs_pocket_rt = spec.runtime == ModelRuntime::PocketTts
+            && ModelRegistry::pocket_lang_key(spec).is_some()
+            && !pocket_rt_ready;
         let source_url_opt = spec.source_web_url();
         let source_sub_lbl = match &spec.source {
             ModelSource::HuggingFace { repo_id, .. } => format!("Hugging Face · {repo_id}"),
@@ -269,6 +318,7 @@ pub(super) fn render_tts_models_card(
             } => format!("API · {remote_model_name}"),
         };
         let (lang_short, lang_full) = model_language_summary(spec, &lang_cache);
+        let spec_for_use = spec.clone();
         let spec_for_edit = spec.clone();
 
         model_rows = model_rows.child(
@@ -297,7 +347,7 @@ pub(super) fn render_tts_models_card(
                                 .iter_mut()
                                 .find(|x| x.id == sel_id && x.engine == tab)
                             {
-                                sync_profile_from_selected_model(p, tab, &mid_use);
+                                sync_profile_from_selected_model(p, tab, &spec_for_use);
                                 s.sync_active_tts_to_config();
                                 s.save_all();
                             } else {
@@ -458,21 +508,37 @@ pub(super) fn render_tts_models_card(
                             |d| {
                                 let dl_sel = format!("tts-m-dl-{mid_dl}");
                                 d.child(
-                                    fluent_btn(t, false)
-                                        .id(SharedString::from(dl_sel.clone()))
-                                        .debug_selector(move || dl_sel.clone())
-                                        .h(px(24.0))
-                                        .px(px(8.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            confirm_model_action(
+                                    guarded_btn(
+                                        t,
+                                        SharedString::from(dl_sel.clone()),
+                                        false,
+                                        ActionGuard::check(
+                                            !needs_pocket_rt,
+                                            "Download model weights to local storage",
+                                            "Install the Pocket TTS runtime above first to download weights",
+                                        ),
+                                        cx.listener(move |this, _, _, cx| {
+                                            confirm_tts_model_action(
                                                 this,
                                                 &mid_dl,
                                                 ModelAction::Download,
                                             );
                                             cx.notify();
-                                        }))
-                                        .child(fluent_icon("download", 12.0, t.text_primary))
-                                        .child("Get"),
+                                        }),
+                                    )
+                                    .debug_selector(move || dl_sel.clone())
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .child(fluent_icon(
+                                        "download",
+                                        12.0,
+                                        if needs_pocket_rt {
+                                            t.text_muted
+                                        } else {
+                                            t.text_primary
+                                        },
+                                    ))
+                                    .child("Get"),
                                 )
                             },
                         )
@@ -558,7 +624,7 @@ pub(super) fn render_tts_models_card(
                                         "Delete this custom model from catalog (and remove downloaded files)",
                                     ),
                                     cx.listener(move |this, _, _, cx| {
-                                        confirm_model_action(
+                                        confirm_tts_model_action(
                                             this,
                                             &mid_rm,
                                             ModelAction::RemoveCustom,
@@ -584,7 +650,7 @@ pub(super) fn render_tts_models_card(
                                         false,
                                         ActionGuard::ready("Delete downloaded model weights"),
                                         cx.listener(move |this, _, _, cx| {
-                                            confirm_model_action(
+                                            confirm_tts_model_action(
                                                 this,
                                                 &mid_del,
                                                 ModelAction::DeleteWeights,
@@ -635,7 +701,12 @@ pub(super) fn render_tts_models_card(
         ));
     }
 
-    let models_dir_open = models_dir.clone();
+    let location_dir = if tab == TtsBackendTab::Pocket {
+        models_dir.join("tts").join("pocket-tts")
+    } else {
+        models_dir.clone()
+    };
+    let models_dir_open = location_dir.clone();
 
     Some(
         group_box(t)
@@ -751,7 +822,7 @@ pub(super) fn render_tts_models_card(
                 div()
                     .text_size(px(11.0))
                     .text_color(t.text_muted)
-                    .child(format!("Location: {}", models_dir.display())),
+                    .child(format!("Location: {}", location_dir.display())),
             )
             .child(
                 div()
@@ -846,6 +917,24 @@ pub(super) fn render_tts_models_card(
                                         }),
                                     ),
                             )
+                            .child(
+                                guarded_btn(
+                                    t,
+                                    "tts-refresh-default-models",
+                                    false,
+                                    ActionGuard::check(
+                                        !refreshing,
+                                        "Refresh model list, sizes, and language metadata from Hugging Face and cache it locally",
+                                        "Already refreshing",
+                                    ),
+                                    cx.listener(move |this, _, _, cx| {
+                                        refresh_tts_listing(this, tab, true);
+                                        cx.notify();
+                                    }),
+                                )
+                                .debug_selector(|| "tts-refresh-default-models".into())
+                                .child("Refresh"),
+                            )
                             .when(!query.is_empty() || model_lang_filter != "all", |d| {
                                 d.child(
                                     fluent_btn(t, false)
@@ -869,12 +958,13 @@ pub(super) fn render_tts_models_card(
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.text_muted)
-                                    .child(format!("{} catalog", tab.label())),
-                            )
+                            .child(div().text_xs().text_color(t.text_muted).child(
+                                if refreshing {
+                                    "Checking catalog & Hugging Face…".into()
+                                } else {
+                                    catalog_label
+                                },
+                            ))
                             .child(
                                 div()
                                     .text_xs()
@@ -887,7 +977,7 @@ pub(super) fn render_tts_models_card(
                 div()
                     .text_xs()
                     .text_color(t.text_muted)
-                    .child("Recommended models are shown by default. Switch to All models to browse every voice or precision variant, or add a custom ONNX checkpoint."),
+                    .child("Recommended models are shown by default. Switch to All models after Refresh to browse additional Hugging Face models. VRAM estimates are model references."),
             )
             .when(has_tab_downloads, |d| d.child(dl_cards))
             .child(

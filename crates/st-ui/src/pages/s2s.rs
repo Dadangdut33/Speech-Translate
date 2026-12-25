@@ -25,6 +25,37 @@ pub(crate) fn pocket_tts_for(
         .find(|pack| pack.id == "pocket-tts" && pack.ready)
         .and_then(|pack| pack.primary_file.as_deref())
         .map(std::path::PathBuf::from);
+    let config_path = s
+        .profiles
+        .active_tts()
+        .filter(|p| p.engine == st_core::TtsBackendTab::Pocket)
+        .and_then(|p| s.registry.spec(&p.model_id))
+        .filter(|spec| {
+            spec.runtime == st_core::ModelRuntime::PocketTts
+                && st_models::ModelRegistry::pocket_lang_key(spec).is_none()
+        })
+        .and_then(|spec| match &spec.source {
+            st_core::ModelSource::LocalPath { path }
+                if path.ends_with(".yaml") || path.ends_with(".yml") =>
+            {
+                Some(path.clone())
+            }
+            st_core::ModelSource::HuggingFace { repo_id, files, .. } => files
+                .iter()
+                .find(|f| f.ends_with(".yaml") || f.ends_with(".yml"))
+                .map(|f| {
+                    let local = s
+                        .registry
+                        .model_dir_for(spec)
+                        .join(std::path::Path::new(f).file_name().unwrap_or_default());
+                    if local.is_file() {
+                        local.display().to_string()
+                    } else {
+                        format!("hf://{repo_id}/{f}")
+                    }
+                }),
+            _ => None,
+        });
     Some(st_tts::pocket::PocketTts {
         executable,
         model: t.pocket_model.clone(),
@@ -35,6 +66,7 @@ pub(crate) fn pocket_tts_for(
             .config
             .proxy
             .first_proxy_url(&s.config.proxy.asr_downloads),
+        config_path,
     })
 }
 

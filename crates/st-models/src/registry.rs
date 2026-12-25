@@ -179,11 +179,48 @@ impl ModelRegistry {
             spec.kind == ModelKind::Tts
                 && !spec.tags.iter().any(|t| t == "hf-discovered")
                 && match &spec.runtime {
+                    st_core::ModelRuntime::PocketTts => tab == st_core::TtsBackendTab::Pocket,
                     st_core::ModelRuntime::OnnxKokoroTts => tab == st_core::TtsBackendTab::Kokoro,
                     st_core::ModelRuntime::OnnxPiperTts => tab == st_core::TtsBackendTab::Piper,
                     _ => false,
                 }
         })
+    }
+
+    pub fn pocket_lang_key(spec: &ModelSpec) -> Option<&str> {
+        spec.tags
+            .iter()
+            .find_map(|tag| tag.strip_prefix("pocket-lang:"))
+    }
+
+    fn pocket_hf_snapshots_dir(&self) -> PathBuf {
+        self.models_dir
+            .join("tts")
+            .join("pocket-tts")
+            .join("hub")
+            .join("models--kyutai--pocket-tts-without-voice-cloning")
+            .join("snapshots")
+    }
+
+    fn pocket_hf_cached_lang(&self, lang: &str) -> Option<(PathBuf, u64)> {
+        let snaps = self.pocket_hf_snapshots_dir();
+        let entries = std::fs::read_dir(&snaps).ok()?;
+        let mut found_dir: Option<PathBuf> = None;
+        let mut total = 0u64;
+        for entry in entries.flatten() {
+            let lang_dir = entry.path().join("languages").join(lang);
+            let weights = lang_dir.join("model.safetensors");
+            if let Ok(meta) = std::fs::metadata(&weights)
+                && meta.is_file()
+                && meta.len() > 0
+            {
+                total += dir_or_file_size(&lang_dir);
+                if found_dir.is_none() {
+                    found_dir = Some(lang_dir);
+                }
+            }
+        }
+        found_dir.map(|path| (path, total))
     }
 
     pub fn spec(&self, id: &str) -> Option<&ModelSpec> {
@@ -305,6 +342,17 @@ impl ModelRegistry {
         ) {
             return Ok(());
         }
+        if model.spec.runtime == st_core::ModelRuntime::PocketTts
+            && let Some(lang) = Self::pocket_lang_key(&model.spec)
+            && let Ok(entries) = std::fs::read_dir(self.pocket_hf_snapshots_dir())
+        {
+            for entry in entries.flatten() {
+                let lang_dir = entry.path().join("languages").join(lang);
+                if lang_dir.exists() {
+                    let _ = std::fs::remove_dir_all(&lang_dir);
+                }
+            }
+        }
         let dir = self.model_dir_for(&model.spec);
         if dir.exists() {
             std::fs::remove_dir_all(&dir)?;
@@ -336,6 +384,12 @@ impl ModelRegistry {
     }
 
     pub fn installed_state(&self, spec: &ModelSpec) -> InstalledState {
+        if spec.runtime == st_core::ModelRuntime::PocketTts
+            && let Some(lang) = Self::pocket_lang_key(spec)
+            && let Some((path, total_bytes)) = self.pocket_hf_cached_lang(lang)
+        {
+            return InstalledState::Installed { path, total_bytes };
+        }
         match &spec.source {
             ModelSource::CloudApi { .. } => InstalledState::CloudReady,
             ModelSource::LocalPath { path } => {

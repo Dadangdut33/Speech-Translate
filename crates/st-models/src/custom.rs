@@ -35,6 +35,19 @@ pub fn custom_model(
                 return Err("Select the folder containing the model files.".into());
             }
             ModelRuntime::RustAsr(_) => (),
+            ModelRuntime::PocketTts => {
+                let ext_ok = path.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("yaml")
+                        || e.eq_ignore_ascii_case("yml")
+                        || e.eq_ignore_ascii_case("safetensors")
+                });
+                if !path.is_dir() && !(path.is_file() && ext_ok) {
+                    return Err(
+                        "Select a Pocket TTS .yaml config, .safetensors weights file, or model folder."
+                            .into(),
+                    );
+                }
+            }
             _ => {
                 let ext = if matches!(base.runtime, ModelRuntime::WhisperCpp) {
                     "bin"
@@ -143,6 +156,7 @@ pub fn custom_model(
                 crate::sherpa::graphs(runtime, &files)?;
                 true
             }
+            ModelRuntime::PocketTts => has(".yaml") || has(".yml") || has(".safetensors"),
             _ => has(".onnx"),
         };
         if !valid {

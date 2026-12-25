@@ -1,5 +1,8 @@
 //! Read data only from fixed catalog endpoints. Never execute the CLI examples
 //! in the upstream manifest or replace a user's custom models and overrides.
+mod tts;
+pub use tts::{TtsDiscoveredModel, TtsListing, refresh_tts, tts_file};
+
 use crate::registry::ModelRegistry;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};

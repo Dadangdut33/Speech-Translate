@@ -49,6 +49,7 @@ pub enum ModelRuntime {
     OnnxNmt,
     OnnxKokoroTts,
     OnnxPiperTts,
+    PocketTts,
     // Cloud / Remote APIs (including custom OpenAI-compatible Colab / self-hosted servers)
     CloudOpenAi,
     CloudGroq,
@@ -135,6 +136,7 @@ impl ModelRuntime {
             Self::OnnxNmt => "ONNX • Local NMT",
             Self::OnnxKokoroTts => "ONNX • Kokoro-82M TTS",
             Self::OnnxPiperTts => "ONNX • Piper VITS TTS",
+            Self::PocketTts => "Kyutai • Pocket TTS (CPU)",
             Self::CloudOpenAi => "Cloud • OpenAI",
             Self::CloudGroq => "Cloud • Groq",
             Self::CloudDeepgram => "Cloud • Deepgram",

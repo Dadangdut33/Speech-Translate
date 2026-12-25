@@ -135,7 +135,7 @@ pub fn render_custom_model_modal(
                 let (send,receive)=tokio::sync::oneshot::channel();
                 std::thread::spawn(move||{
                     let dialog=rfd::FileDialog::new();
-                    let path=if folder {dialog.pick_folder()}else if target_tts.is_none() && asr_tab==AsrBackendTab::WhisperCpp{dialog.add_filter("GGML",&["bin"]).pick_file()}else{dialog.add_filter("ONNX",&["onnx"]).pick_file()};
+                    let path=if folder {dialog.pick_folder()}else if target_tts.is_none() && asr_tab==AsrBackendTab::WhisperCpp{dialog.add_filter("GGML",&["bin"]).pick_file()}else if target_tts==Some(st_core::TtsBackendTab::Pocket){dialog.add_filter("Pocket TTS",&["yaml","yml","safetensors"]).pick_file()}else{dialog.add_filter("ONNX",&["onnx"]).pick_file()};
                     let _=send.send(path);
                 });
                 cx.spawn(async move|weak,cx|{
@@ -157,6 +157,8 @@ pub fn render_custom_model_modal(
             .child("Use a Sherpa ONNX export matching the template. Include tokens.txt and one file per graph. Leave blank for the template filenames.")))
         .when(base.runtime == ModelRuntime::OnnxPiperTts,|d|d.child(div().text_xs().text_color(t.text_secondary)
             .child("For Piper Hugging Face checkpoints, include both the .onnx and .onnx.json files separated by a comma, or paste the .onnx file URL and click Fetch info.")))
+        .when(base.runtime == ModelRuntime::PocketTts,|d|d.child(div().text_xs().text_color(t.text_secondary)
+            .child("For custom Pocket TTS checkpoints, select a local .yaml config / .safetensors file or paste a Hugging Face repo containing a .yaml config and weights.")))
         .child(prx_row(t, "Original / Docs URL:", app.custom_model_docs_input.clone()))
         .child(prx_row(t, "Notes:", app.custom_model_notes_input.clone()))
         .when(!fetch_status.is_empty(), |d| {

@@ -92,9 +92,10 @@ fn ob_tts_for_model(spec: &st_core::ModelSpec, tab: TtsBackendTab) -> bool {
         return false;
     }
     match tab {
+        TtsBackendTab::Pocket => spec.runtime == st_core::ModelRuntime::PocketTts,
         TtsBackendTab::Kokoro => spec.runtime == st_core::ModelRuntime::OnnxKokoroTts,
         TtsBackendTab::Piper => spec.runtime == st_core::ModelRuntime::OnnxPiperTts,
-        TtsBackendTab::System | TtsBackendTab::Pocket | TtsBackendTab::Cloud => false,
+        TtsBackendTab::System | TtsBackendTab::Cloud => false,
     }
 }
 

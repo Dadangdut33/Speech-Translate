@@ -594,6 +594,7 @@ impl OnboardingWindow {
                                                                 p.engine == TtsBackendTab::Pocket
                                                             })
                                                         {
+                                                            p.model_id = format!("pocket-{val}");
                                                             p.settings.pocket_model = val;
                                                             p.settings.pocket_voice =
                                                                 next_voice.clone();

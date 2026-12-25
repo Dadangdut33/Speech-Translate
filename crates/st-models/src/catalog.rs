@@ -664,6 +664,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tags: vec!["tts".into(), "cpu-friendly".into()],
         },
     ];
+    catalog.extend(pocket_tts_models());
     catalog.extend(crate::sherpa::models());
     for &(name, size_mb) in crate::checkpoints::GGML {
         let id = format!("whisper-{name}");
@@ -711,6 +712,150 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
     }
     catalog.extend(crate::rust_asr::catalog());
     catalog
+}
+
+fn pocket_tts_models() -> Vec<ModelSpec> {
+    // Mirrors kyutai/pocket-tts-without-voice-cloning built-in v4.0.1 language models.
+    const POCKET_BUILTINS: &[(&str, &str, &str, u32, bool)] = &[
+        ("english", "Pocket TTS · English", "en", 219, true),
+        (
+            "english_18m_2026-10",
+            "Pocket TTS · English (18M)",
+            "en",
+            112,
+            true,
+        ),
+        (
+            "english_7m_2026-10",
+            "Pocket TTS · English (7M)",
+            "en",
+            66,
+            true,
+        ),
+        (
+            "english_2m_2026-10",
+            "Pocket TTS · English (2M)",
+            "en",
+            47,
+            true,
+        ),
+        ("french", "Pocket TTS · French", "fr", 219, true),
+        ("german", "Pocket TTS · German", "de", 219, true),
+        ("spanish", "Pocket TTS · Spanish", "es", 219, true),
+        ("italian", "Pocket TTS · Italian", "it", 219, true),
+        ("dutch", "Pocket TTS · Dutch", "nl", 219, true),
+        ("portuguese", "Pocket TTS · Portuguese", "pt", 219, true),
+        (
+            "english_18m_refl_2026-10",
+            "Pocket TTS · English (18M Refl)",
+            "en",
+            112,
+            false,
+        ),
+        (
+            "english_7m_refl_2026-10",
+            "Pocket TTS · English (7M Refl)",
+            "en",
+            66,
+            false,
+        ),
+        (
+            "english_2m_refl_2026-10",
+            "Pocket TTS · English (2M Refl)",
+            "en",
+            47,
+            false,
+        ),
+        (
+            "english_drifting_26-09",
+            "Pocket TTS · English (Drifting)",
+            "en",
+            217,
+            false,
+        ),
+        (
+            "dutch_24l",
+            "Pocket TTS · Dutch (24 layers preview)",
+            "nl",
+            672,
+            false,
+        ),
+        (
+            "french_24l",
+            "Pocket TTS · French (24 layers preview)",
+            "fr",
+            672,
+            false,
+        ),
+        (
+            "german_24l",
+            "Pocket TTS · German (24 layers preview)",
+            "de",
+            672,
+            false,
+        ),
+        (
+            "italian_24l",
+            "Pocket TTS · Italian (24 layers preview)",
+            "it",
+            672,
+            false,
+        ),
+        (
+            "portuguese_24l",
+            "Pocket TTS · Portuguese (24 layers preview)",
+            "pt",
+            672,
+            false,
+        ),
+        (
+            "spanish_24l",
+            "Pocket TTS · Spanish (24 layers preview)",
+            "es",
+            672,
+            false,
+        ),
+    ];
+    POCKET_BUILTINS
+        .iter()
+        .map(|&(lang_id, name, lang_code, size_mb, recommended)| {
+            let mut tags = vec![
+                "tts".into(),
+                "pocket".into(),
+                format!("pocket-lang:{lang_id}"),
+            ];
+            if recommended {
+                tags.push("recommended".into());
+            }
+            ModelSpec {
+                id: format!("pocket-{lang_id}"),
+                display_name: name.into(),
+                description: "Kyutai Pocket TTS standalone CPU voice model (cached in HF_HOME).".into(),
+                kind: ModelKind::Tts,
+                runtime: ModelRuntime::PocketTts,
+                quantization: Quantization::Fp32,
+                source: ModelSource::HuggingFace {
+                    repo_id: "kyutai/pocket-tts-without-voice-cloning".into(),
+                    revision: "main".into(),
+                    files: vec![format!("languages/{lang_id}/model.safetensors")],
+                },
+                sha256: None,
+                original_url: Some(format!(
+                    "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/tree/main/languages/{lang_id}"
+                )),
+                size_mb,
+                vram_mb: 0,
+                languages: vec![lang_code.into()],
+                supports_translate_to_en: false,
+                supports_word_timestamps: false,
+                supports_streaming: true,
+                params: ModelInferenceParams::default(),
+                is_user_defined: false,
+                is_modified: false,
+                tags,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

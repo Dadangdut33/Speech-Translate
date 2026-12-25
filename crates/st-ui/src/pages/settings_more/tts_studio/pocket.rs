@@ -67,6 +67,7 @@ pub(super) fn pocket_controls(
                         options: models.clone(),
                         on_select: Arc::new(move |value| {
                             let mut s = state.lock();
+                            let model_id = format!("pocket-{value}");
                             mutate_selected_tts(&mut s, |tts| {
                                 if tts.pocket_voice == default_voice(&tts.pocket_model)
                                     || !VOICES.contains(&tts.pocket_voice.as_str())
@@ -75,6 +76,12 @@ pub(super) fn pocket_controls(
                                 }
                                 tts.pocket_model = value;
                             });
+                            let sel_id = s.settings_selected_tts_profile_id.clone();
+                            if let Some(p) =
+                                s.profiles.tts_profiles.iter_mut().find(|x| x.id == sel_id)
+                            {
+                                p.model_id = model_id;
+                            }
                             s.save_all();
                             s.notify_ui();
                         }),
@@ -179,7 +186,7 @@ pub(super) fn pocket_controls(
                 )
                 .child(
                     div().text_xs().text_color(t.text_secondary).child(
-                        "Choose the language of the text to read aloud. The first preview downloads weights and voice data from Hugging Face. Speech runs locally on CPU.",
+                        "Pocket TTS runs strictly on CPU (upstream pocket-tts uses a SIMD CPU backend with no GPU mode). Download models in Models & Weights above, or let Pocket TTS fetch them automatically on first preview.",
                     ),
                 )
                 .child(

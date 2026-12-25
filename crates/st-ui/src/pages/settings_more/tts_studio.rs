@@ -1,8 +1,10 @@
+mod actions;
 mod engines;
 mod models;
 mod pocket;
 mod preview;
 
+pub(crate) use actions::{read_cached_tts_listings, refresh_tts_listing};
 use engines::{EngineContext, render_engine_body};
 use models::render_tts_models_card;
 pub(in crate::pages) use preview::sync_preview_text;
@@ -172,6 +174,7 @@ pub fn render_tts_studio_settings(
         pivot_tab(t, target.label(), tab == target)
             .id(SharedString::from(format!("ttstab-{}", target.engine_id())))
             .on_click(cx.listener(move |this, _, _, cx| {
+                refresh_tts_listing(this, target, false);
                 this.tts_model_search_input
                     .update(cx, |i, cx| i.set_value("", cx));
                 let anim_cfg = {

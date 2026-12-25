@@ -39,6 +39,10 @@ impl SpeechTranslateApp {
             let tab = self.state.lock().settings_asr_tab;
             pages::settings::refresh_listing(self, tab, false);
         }
+        if section == SettingsSection::TtsS2s {
+            let tab = self.state.lock().settings_tts_tab;
+            pages::settings_more::refresh_tts_listing(self, tab, false);
+        }
         self.animator.trigger_settings_switch(&anim_cfg);
         self.load_selected_settings_profiles_into_inputs(cx);
         cx.notify();

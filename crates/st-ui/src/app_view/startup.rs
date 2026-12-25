@@ -985,6 +985,7 @@ impl SpeechTranslateApp {
         };
         if start_services {
             pages::settings::read_cached_listings(&app);
+            pages::settings_more::read_cached_tts_listings(&app);
         }
         if start_services && check_upd_on_start {
             app.check_for_updates(false);

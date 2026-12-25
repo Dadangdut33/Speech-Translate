@@ -727,7 +727,7 @@ const ITEMS: &[Item] = &[
         TtsS2s,
         "tts-models",
         "TTS Models & Weights",
-        "Download, manage, or add custom Kokoro-ONNX and Piper-TTS voice models.",
+        "Download, manage, or add custom Pocket TTS, Kokoro-ONNX, and Piper-TTS voice models.",
     ),
     Item(
         TtsS2s,
@@ -912,7 +912,9 @@ pub fn results(
                         let mut s = this.state.lock();
                         if !matches!(
                             s.settings_tts_tab,
-                            st_core::TtsBackendTab::Kokoro | st_core::TtsBackendTab::Piper
+                            st_core::TtsBackendTab::Pocket
+                                | st_core::TtsBackendTab::Kokoro
+                                | st_core::TtsBackendTab::Piper
                         ) {
                             s.settings_tts_tab = st_core::TtsBackendTab::Kokoro;
                             s.tts_models_table_page = 0;

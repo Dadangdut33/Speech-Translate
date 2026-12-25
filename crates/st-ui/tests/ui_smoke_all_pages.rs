@@ -1589,9 +1589,14 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
     let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
     state.lock().config.animations.enabled = false;
 
-    // Verify curated TTS templates and expanded catalog entries exist
+    // Verify curated TTS templates and expanded catalog entries exist for Pocket, Kokoro, and Piper
     {
         let s = state.lock();
+        let pocket_tpls: Vec<_> = s
+            .registry
+            .tts_templates(st_core::TtsBackendTab::Pocket)
+            .map(|m| m.id.clone())
+            .collect();
         let kokoro_tpls: Vec<_> = s
             .registry
             .tts_templates(st_core::TtsBackendTab::Kokoro)
@@ -1602,6 +1607,9 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
             .tts_templates(st_core::TtsBackendTab::Piper)
             .map(|m| m.id.clone())
             .collect();
+        assert!(pocket_tpls.contains(&"pocket-english".to_string()));
+        assert!(pocket_tpls.contains(&"pocket-english_18m_2026-10".to_string()));
+        assert!(pocket_tpls.len() >= 20);
         assert!(kokoro_tpls.contains(&"kokoro-82m-onnx".to_string()));
         assert!(kokoro_tpls.contains(&"kokoro-82m-onnx-fp16".to_string()));
         assert!(kokoro_tpls.contains(&"kokoro-82m-onnx-fp32".to_string()));
@@ -1632,6 +1640,7 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("tts-add-custom-modal").is_some());
     assert!(vcx.debug_bounds("tts-scope-filter").is_some());
     assert!(vcx.debug_bounds("tts-lang-filter").is_some());
+    assert!(vcx.debug_bounds("tts-refresh-default-models").is_some());
     assert!(vcx.debug_bounds("tts-m-dl-kokoro-82m-onnx").is_some());
 
     let scroll_to = |vcx: &mut gpui::VisualTestContext,
@@ -1711,6 +1720,34 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
     }
     vcx.simulate_keystrokes("escape");
     vcx.refresh().expect("dismiss Piper modal");
+
+    // Switch to Pocket TTS tab and verify full Models & Weights parity + Refresh + Custom Modal
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        s.settings_tts_tab = st_core::TtsBackendTab::Pocket;
+        s.tts_model_list_scope = st_ui::state::ModelListScope::Recommended;
+        s.tts_models_table_page = 0;
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh().expect("render Pocket TTS settings");
+    assert!(vcx.debug_bounds("tts-models-card").is_some());
+    assert!(vcx.debug_bounds("tts-refresh-default-models").is_some());
+    assert!(vcx.debug_bounds("tts-m-dl-pocket-english").is_some());
+
+    let add_pocket = scroll_to(vcx, &app_view, "tts-add-custom-modal");
+    vcx.simulate_click(add_pocket, Default::default());
+    vcx.refresh().expect("render Pocket Add Custom Model modal");
+    {
+        let s = state.lock();
+        assert!(s.custom_model_modal_open);
+        assert_eq!(
+            s.custom_model_target_tts,
+            Some(st_core::TtsBackendTab::Pocket)
+        );
+    }
+    vcx.simulate_keystrokes("escape");
+    vcx.refresh().expect("dismiss Pocket modal");
 
     // Verify System & Cloud tabs hide Models & Weights card cleanly
     for tab in [

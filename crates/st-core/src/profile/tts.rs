@@ -66,7 +66,7 @@ impl TtsBackendTab {
     pub fn default_model_id(self) -> &'static str {
         match self {
             Self::System => "system-os-tts",
-            Self::Pocket => "pocket-tts",
+            Self::Pocket => "pocket-english",
             Self::Kokoro => "kokoro-82m-onnx",
             Self::Piper => "piper-en-us-lessac",
             Self::Cloud => "cloud-openai-tts",
