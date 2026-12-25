@@ -517,7 +517,7 @@ const ITEMS: &[Item] = &[
         SpeechAsr,
         "speaker-diarization",
         "Speaker diarization",
-        "Identify speakers in live and batch transcription.",
+        "Per-profile speaker diarization: max speakers, sensitivity, and export labels.",
     ),
     Item(
         SpeechAsr,

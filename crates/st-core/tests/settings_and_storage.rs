@@ -247,6 +247,7 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
         enable_vad: true,
         enable_forced_alignment: false,
         enable_diarization: false,
+        diarization: st_core::DiarizationConfig::default(),
         preprocessing: st_core::VoicePreprocessingConfig::default(),
         hallucination_pack_ids: vec!["base-filter".into()],
         verified: false,
@@ -279,6 +280,7 @@ fn speech_profiles_default_empty_and_allow_adding_per_tab() {
             enable_vad: true,
             enable_forced_alignment: false,
             enable_diarization: false,
+            diarization: st_core::DiarizationConfig::default(),
             preprocessing: st_core::VoicePreprocessingConfig::default(),
             hallucination_pack_ids: vec!["base-filter".into()],
             verified: false,
@@ -358,4 +360,76 @@ fn appearance_and_animation_settings_defaults_and_round_trip() {
         SmoothScrollCurve::Cosine
     );
     assert_eq!(saved.animations.preset, AnimationPreset::Standard);
+}
+
+#[test]
+fn speaker_diarization_settings_are_independent_per_asr_profile() {
+    use st_core::{AsrBackendTab, AsrEngineProfile, DiarizationConfig, ProfileStore};
+
+    let mut store = ProfileStore::default();
+    store.add_asr_profile(AsrEngineProfile {
+        id: "prof-meeting".into(),
+        name: "Meeting".into(),
+        backend: AsrBackendTab::WhisperCpp,
+        model_id: AsrBackendTab::WhisperCpp.default_model().into(),
+        base_url: String::new(),
+        api_key: String::new(),
+        remote_model: String::new(),
+        params: Default::default(),
+        enable_vad: true,
+        enable_forced_alignment: false,
+        enable_diarization: true,
+        diarization: DiarizationConfig {
+            max_speakers: 14,
+            similarity_threshold: 0.74,
+            include_labels_in_export: true,
+        },
+        preprocessing: Default::default(),
+        hallucination_pack_ids: vec!["base-filter".into()],
+        verified: false,
+        runtime_pack_id: "whisper-cpu".into(),
+    });
+    store.add_asr_profile(AsrEngineProfile {
+        id: "prof-interview".into(),
+        name: "Interview".into(),
+        backend: AsrBackendTab::OnnxLocal,
+        model_id: AsrBackendTab::OnnxLocal.default_model().into(),
+        base_url: String::new(),
+        api_key: String::new(),
+        remote_model: String::new(),
+        params: Default::default(),
+        enable_vad: true,
+        enable_forced_alignment: false,
+        enable_diarization: true,
+        diarization: DiarizationConfig {
+            max_speakers: 2,
+            similarity_threshold: 0.91,
+            include_labels_in_export: false,
+        },
+        preprocessing: Default::default(),
+        hallucination_pack_ids: vec!["base-filter".into()],
+        verified: false,
+        runtime_pack_id: "sherpa-cpu".into(),
+    });
+
+    let roundtrip: ProfileStore =
+        serde_json::from_value(serde_json::to_value(&store).unwrap()).unwrap();
+    let meeting = roundtrip
+        .asr_profiles
+        .iter()
+        .find(|p| p.id == "prof-meeting")
+        .unwrap();
+    let interview = roundtrip
+        .asr_profiles
+        .iter()
+        .find(|p| p.id == "prof-interview")
+        .unwrap();
+
+    assert_eq!(meeting.diarization.max_speakers, 14);
+    assert!((meeting.diarization.similarity_threshold - 0.74).abs() < 1e-6);
+    assert!(meeting.diarization.include_labels_in_export);
+
+    assert_eq!(interview.diarization.max_speakers, 2);
+    assert!((interview.diarization.similarity_threshold - 0.91).abs() < 1e-6);
+    assert!(!interview.diarization.include_labels_in_export);
 }

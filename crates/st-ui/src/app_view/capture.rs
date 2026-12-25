@@ -557,7 +557,7 @@ impl SpeechTranslateApp {
                 asr.params.cpu_threads,
                 s.paths.runtimes_dir.clone(),
                 s.config.runtime_resolution_mode,
-                s.config.diarization.clone(),
+                asr.diarization.clone(),
                 s.diarizer_reset_gen.clone(),
                 s.config.enable_model_warming,
                 s.config.performance.asr_idle_timeout(),

@@ -284,6 +284,8 @@ pub struct AsrEngineProfile {
     #[serde(default)]
     pub enable_diarization: bool,
     #[serde(default)]
+    pub diarization: crate::config::DiarizationConfig,
+    #[serde(default)]
     pub preprocessing: VoicePreprocessingConfig,
     /// Multi-select list of Hallucination Filter Pack IDs applied to this ASR profile.
     #[serde(default = "default_hallucination_pack_ids")]

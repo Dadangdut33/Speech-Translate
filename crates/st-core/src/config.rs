@@ -217,8 +217,6 @@ pub struct AppConfig {
     pub ipc: IpcConfig,
     pub s2s: S2sConfig,
     #[serde(default)]
-    pub diarization: DiarizationConfig,
-    #[serde(default)]
     pub text_processing: TextProcessingConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
@@ -312,7 +310,6 @@ impl Default for AppConfig {
             shortcuts: ShortcutConfig::default(),
             ipc: IpcConfig::default(),
             s2s: S2sConfig::default(),
-            diarization: DiarizationConfig::default(),
             text_processing: TextProcessingConfig::default(),
             logging: LoggingConfig::default(),
             admin: AdminConfig::default(),

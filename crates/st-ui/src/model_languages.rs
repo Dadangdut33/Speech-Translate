@@ -316,6 +316,7 @@ mod tests {
                 enable_vad: true,
                 enable_forced_alignment: false,
                 enable_diarization: false,
+                diarization: st_core::DiarizationConfig::default(),
                 preprocessing: st_core::VoicePreprocessingConfig::default(),
                 hallucination_pack_ids: vec!["base-filter".into()],
                 verified: false,

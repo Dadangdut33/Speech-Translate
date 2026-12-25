@@ -425,29 +425,33 @@ pub(super) fn render_preprocessing_and_diarization(
                         ),
                 )
         })
-        // Speaker Diarization Tuning Card (Shared by Live Capture & Batch Process)
-        .child({
-            let diar_cfg = app.state.lock().config.diarization.clone();
-            let spk_opts: Vec<DropdownOption> = [2usize, 3, 4, 6, 8, 12]
-                .into_iter()
-                .map(|n| {
-                    DropdownOption::simple(
-                        n.to_string(),
-                        format!("Up to {n} speakers"),
-                        diar_cfg.max_speakers == n,
-                    )
-                })
-                .collect();
+        // Per-ASR Profile Speaker Diarization Tuning Card (applies live & in batch!)
+        .when(has_tab_profile, |outer| outer.child({
+            if app.last_diar_synced_profile_id != selected_prof.id {
+                app.last_diar_synced_profile_id = selected_prof.id.clone();
+                let max_spk = selected_prof.diarization.max_speakers as f64;
+                let sens = selected_prof.diarization.similarity_threshold as f64;
+                app.asr_diar_max_speakers_spin
+                    .update(cx, |sp, cx| sp.set_value(max_spk, cx));
+                app.asr_diar_sensitivity_spin
+                    .update(cx, |sp, cx| sp.set_value(sens, cx));
+            }
+            let diar_cfg = selected_prof.diarization.clone();
+            let diar_enabled = selected_prof.enable_diarization;
+            let diar_prof_id_en = selected_prof.id.clone();
+            let diar_prof_id_exp = selected_prof.id.clone();
+            let diar_prof_name = selected_prof.name.clone();
             group_box(t).locate(app,t,"speaker-diarization")
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(px(10.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
+                        .flex_wrap()
                         .child(
                             div()
                                 .flex()
@@ -462,65 +466,79 @@ pub(super) fn render_preprocessing_and_diarization(
                                         .child("Speaker Diarization (Live & Batch)"),
                                 ),
                         )
-                        .child(badge(t.bg_control, t.text_secondary, "Voice Diarization")),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(badge(
+                                    t.bg_control,
+                                    t.text_secondary,
+                                    format!("Profile: {diar_prof_name}"),
+                                ))
+                                .child(
+                                    div()
+                                        .id("asr-diar-enable-sw")
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut s = this.state.lock();
+                                            if let Some(p) = s
+                                                .profiles
+                                                .asr_profiles
+                                                .iter_mut()
+                                                .find(|x| x.id == diar_prof_id_en)
+                                            {
+                                                p.enable_diarization = !p.enable_diarization;
+                                            }
+                                            s.save_all();
+                                            cx.notify();
+                                        }))
+                                        .child(fluent_switch(t, diar_enabled)),
+                                ),
+                        ),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(t.text_muted)
-                        .child("Tags each transcription by voice signature."),
+                        .child("Tags each transcription segment by voice signature for this ASR profile."),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(14.0))
+                        .gap(px(16.0))
                         .flex_wrap()
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(div().text_xs().text_color(t.text_secondary).child("Max speakers:"))
                                 .child(
-                                    combo_trigger(
-                                        t,
-                                        format!("Up to {} speakers", diar_cfg.max_speakers),
-                                        false,
-                                    )
-                                    .id("asr-diar-max-cb")
-                                    .w(px(152.0))
-                                    .h(px(28.0))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                            cx.stop_propagation();
-                                            let st = this.state.clone();
-                                            let st_cb = st.clone();
-                                            DropdownPopupWindow::open(
-                                                st,
-                                                DropdownRequest {
-                                                    screen_origin: popup_anchor_below_click(
-                                                        win,
-                                                        ev.position,
-                                                        180.0,
-                                                    ),
-                                                    width: 180.0,
-                                                    max_height: 220.0,
-                                                    searchable: false,
-                                                    options: spk_opts.clone(),
-                                                    on_select: Arc::new(move |val| {
-                                                        if let Ok(n) = val.parse::<usize>() {
-                                                            let mut s = st_cb.lock();
-                                                            s.config.diarization.max_speakers = n;
-                                                            s.save_all();
-                                                        }
-                                                    }),
-                                                },
-                                                cx,
-                                            );
-                                        }),
-                                    ),
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child("Max speakers:"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(t.text_muted)
+                                                .child(format!(
+                                                    "Min {} · Max {}",
+                                                    st_core::DiarizationConfig::MIN_MAX_SPEAKERS,
+                                                    st_core::DiarizationConfig::MAX_MAX_SPEAKERS
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "asr-diar-max-spin".into())
+                                        .child(app.asr_diar_max_speakers_spin.clone()),
                                 ),
                         )
                         .child(
@@ -528,34 +546,48 @@ pub(super) fn render_preprocessing_and_diarization(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(div().text_xs().text_color(t.text_secondary).child("Sensitivity:"))
-                                .child(fluent_slider(
-                                    "asr-diar-thresh-sl",
-                                    t,
-                                    ((diar_cfg.similarity_threshold - 0.55) / 0.40).clamp(0.0, 1.0),
-                                    cx.listener(|this, v: &f32, _, cx| {
-                                        let mut s = this.state.lock();
-                                        s.config.diarization.similarity_threshold =
-                                            ((0.55 + *v * 0.40) * 100.0).round() / 100.0;
-                                        s.mark_save_dirty();
-                                        cx.notify();
-                                    }),
-                                ))
                                 .child(
                                     div()
-                                        .w(px(38.0))
-                                        .text_xs()
-                                        .text_color(t.text_primary)
-                                        .child(format!("{:.2}", diar_cfg.similarity_threshold)),
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child("Sensitivity:"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(t.text_muted)
+                                                .child(format!(
+                                                    "Min {:.2} · Max {:.2}",
+                                                    st_core::DiarizationConfig::MIN_SENSITIVITY,
+                                                    st_core::DiarizationConfig::MAX_SENSITIVITY
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "asr-diar-sens-spin".into())
+                                        .child(app.asr_diar_sensitivity_spin.clone()),
                                 ),
                         )
                         .child(
                             div()
                                 .id("asr-diar-export-lbl")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.diarization.include_labels_in_export =
-                                        !s.config.diarization.include_labels_in_export;
+                                    if let Some(p) = s
+                                        .profiles
+                                        .asr_profiles
+                                        .iter_mut()
+                                        .find(|x| x.id == diar_prof_id_exp)
+                                    {
+                                        p.diarization.include_labels_in_export =
+                                            !p.diarization.include_labels_in_export;
+                                    }
                                     s.save_all();
                                     cx.notify();
                                 }))
@@ -566,5 +598,5 @@ pub(super) fn render_preprocessing_and_diarization(
                                 )),
                         ),
                 )
-        }))
+        })))
 }

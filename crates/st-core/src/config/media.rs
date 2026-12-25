@@ -414,7 +414,7 @@ impl Default for S2sConfig {
     }
 }
 
-/// Speaker diarization tuning shared by Live Capture and Batch Process.
+/// Per-ASR-profile speaker diarization tuning shared by Live Capture and Batch Process.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiarizationConfig {
     #[serde(default = "default_diar_max_speakers")]
@@ -423,6 +423,13 @@ pub struct DiarizationConfig {
     pub similarity_threshold: f32,
     #[serde(default = "default_true_cfg")]
     pub include_labels_in_export: bool,
+}
+
+impl DiarizationConfig {
+    pub const MIN_MAX_SPEAKERS: usize = 1;
+    pub const MAX_MAX_SPEAKERS: usize = 64;
+    pub const MIN_SENSITIVITY: f32 = 0.10;
+    pub const MAX_SENSITIVITY: f32 = 0.99;
 }
 
 fn default_diar_max_speakers() -> usize {

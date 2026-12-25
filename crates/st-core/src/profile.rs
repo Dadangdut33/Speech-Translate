@@ -562,6 +562,7 @@ mod tests {
             enable_vad: true,
             enable_forced_alignment: false,
             enable_diarization: false,
+            diarization: crate::config::DiarizationConfig::default(),
             preprocessing: VoicePreprocessingConfig::default(),
             hallucination_pack_ids: default_hallucination_pack_ids(),
             verified: false,

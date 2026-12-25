@@ -6,8 +6,9 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 pub use gpui_fluent_widgets::{
-    badge, fluent_btn, fluent_checkbox, fluent_divider, fluent_icon, group_box, guarded_btn,
-    guarded_icon_btn, section_label, setting_card, settings_page_header, toolbar_icon_btn,
+    FluentSpinBox, SpinBoxEvent, SpinWheelMode, badge, fluent_btn, fluent_checkbox, fluent_divider,
+    fluent_icon, group_box, guarded_btn, guarded_icon_btn, section_label, setting_card,
+    settings_page_header, toolbar_icon_btn,
 };
 
 /// Exact PyQt-Fluent-Widgets ComboBox trigger with optional leading icon/flag & right chevron.

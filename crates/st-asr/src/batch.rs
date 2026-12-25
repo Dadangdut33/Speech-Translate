@@ -135,7 +135,7 @@ pub async fn process_media_file(
         diarize: asr_profile.enable_diarization,
         align: asr_profile.params.word_timestamps,
         speaker_labels: asr_profile.enable_diarization
-            && config.diarization.include_labels_in_export,
+            && asr_profile.diarization.include_labels_in_export,
         formats: config.export_formats.clone(),
         max_words_per_line,
         chunks: chunks.len(),
@@ -153,8 +153,8 @@ pub async fn process_media_file(
     }
 
     let mut diarizer = OnlineSpeakerClusterer::new(
-        config.diarization.similarity_threshold,
-        config.diarization.max_speakers,
+        asr_profile.diarization.similarity_threshold,
+        asr_profile.diarization.max_speakers,
     );
     let params = asr_profile.params.clone();
 
@@ -256,7 +256,7 @@ pub async fn process_media_file(
         use_translated: false,
         bilingual: config.enable_translate,
         include_speaker_labels: asr_profile.enable_diarization
-            && config.diarization.include_labels_in_export,
+            && asr_profile.diarization.include_labels_in_export,
         max_chars_per_cue: None,
         max_words_per_line,
     };

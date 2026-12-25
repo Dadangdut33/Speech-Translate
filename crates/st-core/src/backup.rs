@@ -231,7 +231,6 @@ pub fn export_backup(
             BackupSection::TranscriptionFilters => {
                 for key in [
                     "enable_transcribe",
-                    "diarization",
                     "true_live_streaming",
                     "streaming_interval_ms",
                     "main_max_visible_segments",

@@ -334,6 +334,12 @@ impl SpeechTranslateApp {
                 .update(cx, |i, cx| i.set_value(asr.api_key, cx));
             self.asr_prof_remote_model_input
                 .update(cx, |i, cx| i.set_value(asr.remote_model, cx));
+            self.asr_diar_max_speakers_spin.update(cx, |sp, cx| {
+                sp.set_value(asr.diarization.max_speakers as f64, cx)
+            });
+            self.asr_diar_sensitivity_spin.update(cx, |sp, cx| {
+                sp.set_value(asr.diarization.similarity_threshold as f64, cx)
+            });
         }
         if let Some(tl) = tl_opt {
             self.tl_prof_name_input

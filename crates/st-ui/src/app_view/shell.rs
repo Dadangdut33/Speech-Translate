@@ -172,6 +172,12 @@ impl Render for SpeechTranslateApp {
             ] {
                 input.update(cx, |inp, cx| inp.set_theme(t, cx));
             }
+            for spin in [
+                &self.asr_diar_max_speakers_spin,
+                &self.asr_diar_sensitivity_spin,
+            ] {
+                spin.update(cx, |sp, cx| sp.set_theme(t, cx));
+            }
         }
 
         let page_content = match self.active_page {

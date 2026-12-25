@@ -178,6 +178,119 @@ impl SpeechTranslateApp {
                 cx,
             )
         });
+        let init_diar = init_asr
+            .as_ref()
+            .map(|a| a.diarization.clone())
+            .unwrap_or_default();
+        let init_theme = {
+            let s = state.lock();
+            resolve_app_theme_headless(&s.config)
+        };
+        let asr_diar_max_speakers_spin = cx.new(|cx| {
+            FluentSpinBox::new(
+                init_diar.max_speakers as f64,
+                st_core::DiarizationConfig::MIN_MAX_SPEAKERS as f64,
+                st_core::DiarizationConfig::MAX_MAX_SPEAKERS as f64,
+                1.0,
+                init_theme,
+                cx,
+            )
+            .with_decimals(0)
+            .with_width(116.0)
+        });
+        {
+            let st = state.clone();
+            cx.subscribe(
+                &asr_diar_max_speakers_spin,
+                move |_: &mut Self, _, ev: &SpinBoxEvent, cx| {
+                    let val = match *ev {
+                        SpinBoxEvent::Changed(v) | SpinBoxEvent::Submitted(v) => v,
+                    };
+                    let n = (val.round() as usize).clamp(
+                        st_core::DiarizationConfig::MIN_MAX_SPEAKERS,
+                        st_core::DiarizationConfig::MAX_MAX_SPEAKERS,
+                    );
+                    let mut s = st.lock();
+                    let sel_id = s.settings_selected_asr_profile_id.clone();
+                    let tab = s.settings_asr_tab;
+                    let idx = s
+                        .profiles
+                        .asr_profiles
+                        .iter()
+                        .position(|p| p.id == sel_id && p.backend == tab)
+                        .or_else(|| {
+                            s.profiles
+                                .asr_profiles
+                                .iter()
+                                .position(|p| p.backend == tab)
+                        });
+                    if let Some(i) = idx {
+                        if s.profiles.asr_profiles[i].diarization.max_speakers != n {
+                            s.profiles.asr_profiles[i].diarization.max_speakers = n;
+                            s.save_all();
+                        }
+                    }
+                    cx.notify();
+                },
+            )
+            .detach();
+        }
+        let asr_diar_sensitivity_spin = cx.new(|cx| {
+            FluentSpinBox::new(
+                init_diar.similarity_threshold as f64,
+                st_core::DiarizationConfig::MIN_SENSITIVITY as f64,
+                st_core::DiarizationConfig::MAX_SENSITIVITY as f64,
+                0.01,
+                init_theme,
+                cx,
+            )
+            .with_decimals(2)
+            .with_width(120.0)
+        });
+        {
+            let st = state.clone();
+            cx.subscribe(
+                &asr_diar_sensitivity_spin,
+                move |_: &mut Self, _, ev: &SpinBoxEvent, cx| {
+                    let val = match *ev {
+                        SpinBoxEvent::Changed(v) | SpinBoxEvent::Submitted(v) => v,
+                    };
+                    let clamped = ((val as f32).clamp(
+                        st_core::DiarizationConfig::MIN_SENSITIVITY,
+                        st_core::DiarizationConfig::MAX_SENSITIVITY,
+                    ) * 100.0)
+                        .round()
+                        / 100.0;
+                    let mut s = st.lock();
+                    let sel_id = s.settings_selected_asr_profile_id.clone();
+                    let tab = s.settings_asr_tab;
+                    let idx = s
+                        .profiles
+                        .asr_profiles
+                        .iter()
+                        .position(|p| p.id == sel_id && p.backend == tab)
+                        .or_else(|| {
+                            s.profiles
+                                .asr_profiles
+                                .iter()
+                                .position(|p| p.backend == tab)
+                        });
+                    if let Some(i) = idx {
+                        if (s.profiles.asr_profiles[i].diarization.similarity_threshold - clamped)
+                            .abs()
+                            > 1e-4
+                        {
+                            s.profiles.asr_profiles[i].diarization.similarity_threshold = clamped;
+                            s.save_all();
+                        }
+                    }
+                    cx.notify();
+                },
+            )
+            .detach();
+        }
+        let last_diar_synced_profile_id =
+            init_asr.as_ref().map(|a| a.id.clone()).unwrap_or_default();
 
         let tl_prof_name_input = cx.new(|cx| {
             FluentTextInput::new(init_tl.name.clone(), "Profile display name...", false, cx)
@@ -777,6 +890,9 @@ impl SpeechTranslateApp {
             asr_prof_url_input,
             asr_prof_key_input,
             asr_prof_remote_model_input,
+            asr_diar_max_speakers_spin,
+            asr_diar_sensitivity_spin,
+            last_diar_synced_profile_id,
             tl_prof_name_input,
             tl_prof_url_input,
             tl_prof_key_input,
