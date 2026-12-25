@@ -632,11 +632,13 @@ impl OnboardingWindow {
                                                 .h(px(26.0))
                                                 .px(px(9.0))
                                                 .on_click(cx.listener(|this, _, _, _| {
-                                                    let _ = this
-                                                        .state
-                                                        .lock()
-                                                        .ui_tx
-                                                        .send(UiEvent::OpenSettingsSection(SettingsSection::SpeechAsr));
+                                                    let s = this.state.lock();
+                                                    let _ = s.ui_tx.send(
+                                                        UiEvent::OpenSettingsSection(
+                                                            SettingsSection::SpeechAsr,
+                                                        ),
+                                                    );
+                                                    let _ = s.ui_tx.send(UiEvent::ShowMainWindow);
                                                 }))
                                                 .child("Full Settings"),
                                         )

@@ -63,9 +63,53 @@ pub fn cuda_dir(root: &Path) -> PathBuf {
     root.join("kyutai").join("cuda-12.6.3")
 }
 
+/// Locates the bundled Kyutai worker binary (`st-kyutai` or `st-kyutai-cuda`).
+///
+/// Checks beside the running executable first (the packaged release layout). In debug builds
+/// (`cargo run -p st-app`), also falls back to the workspace's `runtimes/kyutai/target/{release,debug}`
+/// output so deleting AppData/runtimes in dev mode still detects locally built Kyutai workers.
+pub fn locate_worker(cuda: bool) -> Option<PathBuf> {
+    let name = if cuda { "st-kyutai-cuda" } else { "st-kyutai" };
+    let exe_name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let current = std::env::current_exe().ok()?;
+    let sibling = current.with_file_name(&exe_name);
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    #[cfg(debug_assertions)]
+    {
+        // Only fall back to the workspace checkout when running the desktop binary in dev mode
+        // (`cargo run -p st-app`), keeping `cargo test` binaries strictly isolated.
+        if current.file_stem().and_then(|s| s.to_str()) == Some("speech-translate") {
+            let mut dir = current.parent();
+            for _ in 0..7 {
+                let Some(root) = dir else { break };
+                for profile in ["release", "debug"] {
+                    let dev_bin = root
+                        .join("runtimes")
+                        .join("kyutai")
+                        .join("target")
+                        .join(profile)
+                        .join(&exe_name);
+                    if dev_bin.is_file() {
+                        return Some(dev_bin);
+                    }
+                }
+                dir = root.parent();
+            }
+        }
+    }
+    None
+}
+
 fn worker(cuda: bool) -> io::Result<PathBuf> {
     let name = if cuda { "st-kyutai-cuda" } else { "st-kyutai" };
-    Ok(std::env::current_exe()?.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+    locate_worker(cuda).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Missing Kyutai worker binary ({name})"),
+        )
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,9 +121,9 @@ pub struct Availability {
 
 impl Availability {
     pub fn inspect(root: &Path) -> Self {
-        let cuda_worker = CUDA_PLATFORM && worker(true).is_ok_and(|path| path.is_file());
+        let cuda_worker = CUDA_PLATFORM && locate_worker(true).is_some();
         let gpu_ready = if METAL_PLATFORM {
-            worker(false).is_ok_and(|path| path.is_file())
+            locate_worker(false).is_some()
         } else {
             cuda_worker && complete(&cuda_dir(root))
         };

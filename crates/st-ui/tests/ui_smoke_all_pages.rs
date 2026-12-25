@@ -1534,11 +1534,12 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
     assert!(ob.debug_bounds("ob-ov-comb").is_some());
     assert!(ob.debug_bounds("ob-ov-sep").is_some());
 
-    // Step 5: Dedicated TTS step with all 5 TTS engines
+    // Step 5: Dedicated TTS step with all 5 TTS engines + interactive runtime/model setup panel
     let step5 = ob.debug_bounds("ob-step-5").expect("step 5 tab").center();
     ob.simulate_click(step5, Default::default());
     ob.refresh().expect("render onboarding step 5 (TTS)");
     assert!(ob.debug_bounds("ob-tts-toggle").is_some());
+    assert!(ob.debug_bounds("ob-tts-setup-panel").is_some());
     for tts_sel in [
         "ob-tts-System",
         "ob-tts-Pocket",
@@ -1551,9 +1552,29 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
             "missing onboarding TTS engine card `{tts_sel}`"
         );
     }
+    // Click Kokoro, Piper, Pocket, and Cloud cards and verify runtime/model setup controls render
+    for pick in ["ob-tts-Kokoro", "ob-tts-Piper", "ob-tts-Pocket"] {
+        let pt = ob.debug_bounds(pick).unwrap().center();
+        ob.simulate_click(pt, Default::default());
+        ob.refresh().expect("render selected local TTS panel");
+        assert!(
+            ob.debug_bounds("ob-tts-rt-cb").is_some(),
+            "missing runtime selector for `{pick}`"
+        );
+        assert!(
+            ob.debug_bounds("ob-tts-mdl-cb").is_some(),
+            "missing model selector for `{pick}`"
+        );
+    }
+    let cloud_tts_pt = ob.debug_bounds("ob-tts-Cloud").unwrap().center();
+    ob.simulate_click(cloud_tts_pt, Default::default());
+    ob.refresh().expect("render Cloud TTS setup panel");
+    assert!(ob.debug_bounds("ob-tts-setup-panel").is_some());
 
-    // Step 6: Summary Ready checklist
+    // Step 6: Summary Ready checklist + Full Settings customization notice & redirect button
     let step6 = ob.debug_bounds("ob-step-6").expect("step 6 tab").center();
     ob.simulate_click(step6, Default::default());
     ob.refresh().expect("render onboarding step 6 (Ready)");
+    assert!(ob.debug_bounds("ob-ready-settings-notice").is_some());
+    assert!(ob.debug_bounds("ob-ready-open-settings").is_some());
 }

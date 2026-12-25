@@ -13,8 +13,7 @@ pub fn binary_name(engine: RustEngine) -> String {
 pub fn locate(engine: RustEngine, root: &Path, mode: RuntimeResolutionMode) -> Option<PathBuf> {
     let exe = binary_name(engine);
     if engine == RustEngine::Kyutai {
-        let path = std::env::current_exe().ok()?.with_file_name(exe);
-        return executable(&path).then_some(path);
+        return crate::kyutai::locate_worker(false).filter(|path| executable(path));
     }
     if mode != RuntimeResolutionMode::System {
         let path = root.join("rust-asr").join(engine.binary()).join(&exe);

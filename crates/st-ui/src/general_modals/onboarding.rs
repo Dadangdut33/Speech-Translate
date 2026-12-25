@@ -1,8 +1,10 @@
 mod step_engine;
-mod step_overlay_tts;
+mod step_overlay;
+mod step_tts;
 mod step_welcome;
 use step_engine::StepEngineCtx;
-use step_overlay_tts::{StepOverlayCtx, StepTtsCtx};
+use step_overlay::StepOverlayCtx;
+use step_tts::StepTtsCtx;
 use step_welcome::StepWelcomeCtx;
 
 use crate::dropdown_window::{
@@ -39,6 +41,13 @@ pub struct OnboardingWindow {
     cloud_key_input: Entity<FluentTextInput>,
     cloud_model_input: Entity<FluentTextInput>,
     tts_engine: TtsBackendTab,
+    selected_tts_runtime_id: String,
+    selected_tts_model_id: String,
+    pending_tts_runtime_pick: Arc<Mutex<Option<String>>>,
+    pending_tts_model_pick: Arc<Mutex<Option<String>>>,
+    tts_cloud_url_input: Entity<FluentTextInput>,
+    tts_cloud_key_input: Entity<FluentTextInput>,
+    tts_cloud_model_input: Entity<FluentTextInput>,
 }
 
 const ONBOARD_STEPS: &[&str] = &[
@@ -78,6 +87,17 @@ fn ob_backend_for_model(spec: &st_core::ModelSpec, tab: AsrBackendTab) -> bool {
     }
 }
 
+fn ob_tts_for_model(spec: &st_core::ModelSpec, tab: TtsBackendTab) -> bool {
+    if spec.kind != st_core::ModelKind::Tts {
+        return false;
+    }
+    match tab {
+        TtsBackendTab::Kokoro => spec.runtime == st_core::ModelRuntime::OnnxKokoroTts,
+        TtsBackendTab::Piper => spec.runtime == st_core::ModelRuntime::OnnxPiperTts,
+        TtsBackendTab::System | TtsBackendTab::Pocket | TtsBackendTab::Cloud => false,
+    }
+}
+
 impl OnboardingWindow {
     pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
         cx.defer(move |cx| {
@@ -113,7 +133,7 @@ impl OnboardingWindow {
         let st = Arc::clone(&state);
         cx.open_window(opts, move |window, cx| {
             st.lock().onboarding_win = Some(window.window_handle());
-            let (t, init_backend, init_rt, init_model, init_tts) = {
+            let (t, init_backend, init_rt, init_model, init_tts, init_tts_rt, init_tts_model) = {
                 let s = st.lock();
                 let active = s.profiles.active_asr();
                 let backend = active
@@ -135,17 +155,47 @@ impl OnboardingWindow {
                     .map(|p| p.model_id.clone())
                     .filter(|id| !id.is_empty())
                     .unwrap_or_else(|| backend.default_model().into());
-                let init_tts = s
-                    .profiles
-                    .active_tts()
+                let active_tts = s.profiles.active_tts();
+                let init_tts = active_tts
                     .map(|p| p.engine)
                     .unwrap_or(TtsBackendTab::System);
+                let tts_rt_opts = s.tts_profile_runtime_options(init_tts);
+                let init_tts_rt = active_tts
+                    .map(|p| p.runtime_pack_id.clone())
+                    .filter(|id| !id.trim().is_empty())
+                    .or_else(|| {
+                        tts_rt_opts
+                            .iter()
+                            .find(|(_, _, _, ok)| *ok)
+                            .or_else(|| tts_rt_opts.first())
+                            .map(|(id, _, _, _)| id.clone())
+                    })
+                    .unwrap_or_default();
+                let tts_matching: Vec<_> = s
+                    .registry
+                    .list(Some(st_core::ModelKind::Tts))
+                    .into_iter()
+                    .filter(|m| ob_tts_for_model(&m.spec, init_tts))
+                    .collect();
+                let init_tts_model = active_tts
+                    .map(|p| p.model_id.clone())
+                    .filter(|id| tts_matching.iter().any(|m| &m.spec.id == id))
+                    .or_else(|| {
+                        tts_matching
+                            .iter()
+                            .find(|m| m.state.is_ready())
+                            .or_else(|| tts_matching.first())
+                            .map(|m| m.spec.id.clone())
+                    })
+                    .unwrap_or_else(|| init_tts.default_model_id().into());
                 (
                     resolve_app_theme(&s.config, window),
                     backend,
                     init_rt,
                     init_model,
                     init_tts,
+                    init_tts_rt,
+                    init_tts_model,
                 )
             };
             apply_app_window_backdrop(window, t);
@@ -171,6 +221,19 @@ impl OnboardingWindow {
                 let cloud_model_input = cx.new(|cx| {
                     FluentTextInput::new("whisper-large-v3-turbo", "Remote model name", false, cx)
                 });
+                let tts_cloud_url_input = cx.new(|cx| {
+                    FluentTextInput::new(
+                        "https://api.openai.com/v1",
+                        "https://api.openai.com/v1",
+                        false,
+                        cx,
+                    )
+                });
+                let tts_cloud_key_input =
+                    cx.new(|cx| FluentTextInput::new("", "API Key (optional for local)", true, cx));
+                let tts_cloud_model_input = cx.new(|cx| {
+                    FluentTextInput::new("gpt-4o-mini-tts", "Remote TTS model", false, cx)
+                });
                 OnboardingWindow {
                     state: st,
                     frameless,
@@ -186,6 +249,13 @@ impl OnboardingWindow {
                     cloud_key_input,
                     cloud_model_input,
                     tts_engine: init_tts,
+                    selected_tts_runtime_id: init_tts_rt,
+                    selected_tts_model_id: init_tts_model,
+                    pending_tts_runtime_pick: Arc::new(Mutex::new(None)),
+                    pending_tts_model_pick: Arc::new(Mutex::new(None)),
+                    tts_cloud_url_input,
+                    tts_cloud_key_input,
+                    tts_cloud_model_input,
                 }
             })
         })
@@ -335,6 +405,140 @@ impl OnboardingWindow {
         );
         s.notify_ui();
     }
+
+    fn sync_tts_defaults(&mut self, engine: TtsBackendTab) {
+        self.tts_engine = engine;
+        let s = self.state.lock();
+        let rt_opts = s.tts_profile_runtime_options(engine);
+        self.selected_tts_runtime_id = rt_opts
+            .iter()
+            .find(|(_, _, _, ok)| *ok)
+            .or_else(|| rt_opts.first())
+            .map(|(id, _, _, _)| id.clone())
+            .unwrap_or_default();
+        let matching: Vec<_> = s
+            .registry
+            .list(Some(st_core::ModelKind::Tts))
+            .into_iter()
+            .filter(|m| ob_tts_for_model(&m.spec, engine))
+            .collect();
+        self.selected_tts_model_id = matching
+            .iter()
+            .find(|m| m.state.is_ready())
+            .or_else(|| matching.first())
+            .map(|m| m.spec.id.clone())
+            .unwrap_or_else(|| engine.default_model_id().into());
+    }
+
+    fn save_local_tts_profile(&self) {
+        let mut s = self.state.lock();
+        let engine = self.tts_engine;
+        let rt_opts = s.tts_profile_runtime_options(engine);
+        let device = rt_opts
+            .iter()
+            .find(|(id, _, _, _)| id == &self.selected_tts_runtime_id)
+            .map(|(_, _, d, _)| d.clone())
+            .unwrap_or(ComputeDevice::Cpu);
+        let model_id = if matches!(engine, TtsBackendTab::Kokoro | TtsBackendTab::Piper)
+            && !self.selected_tts_model_id.is_empty()
+        {
+            self.selected_tts_model_id.clone()
+        } else {
+            engine.default_model_id().to_string()
+        };
+        let rt_id = if self.selected_tts_runtime_id.is_empty() {
+            TtsProfile::inferred_runtime_pack_id(engine, &device)
+        } else {
+            self.selected_tts_runtime_id.clone()
+        };
+        let existing = s
+            .profiles
+            .tts_profiles
+            .iter()
+            .find(|p| p.engine == engine)
+            .map(|p| p.id.clone());
+        let pid = if let Some(pid) = existing {
+            if let Some(p) = s.profiles.tts_profiles.iter_mut().find(|p| p.id == pid) {
+                p.model_id = model_id;
+                p.runtime_pack_id = rt_id;
+                p.compute_device = device;
+            }
+            pid
+        } else {
+            let pid = format!("tts-onboard-{}", engine.engine_id());
+            let mut prof = TtsProfile::from_engine(
+                pid.clone(),
+                format!("Default {}", engine.short_tag()),
+                engine,
+            );
+            prof.model_id = model_id;
+            prof.runtime_pack_id = rt_id;
+            prof.compute_device = device;
+            s.profiles.add_tts_profile(prof);
+            pid
+        };
+        let _ = s.profiles.set_active_tts(&pid);
+        s.settings_selected_tts_profile_id = pid;
+        s.settings_tts_tab = engine;
+        s.sync_active_tts_to_config();
+        s.save_all();
+        s.notify_ui();
+    }
+
+    fn save_cloud_tts_profile(&self, cx: &App) {
+        let url = self.tts_cloud_url_input.read(cx).value().trim().to_string();
+        let key = self.tts_cloud_key_input.read(cx).value().trim().to_string();
+        let model = self
+            .tts_cloud_model_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if url.is_empty() || model.is_empty() {
+            let mut s = self.state.lock();
+            s.set_notice(
+                InfoSeverity::Warning,
+                "Enter both a Base URL and a Model name for Cloud TTS.",
+            );
+            return;
+        }
+        let mut s = self.state.lock();
+        let is_el = url.to_lowercase().contains("elevenlabs");
+        let provider = if is_el { "elevenlabs" } else { "openai_tts" };
+        let pid = "tts-onboard-cloud".to_string();
+        if let Some(p) = s.profiles.tts_profiles.iter_mut().find(|p| p.id == pid) {
+            p.base_url = url.clone();
+            p.api_key = key;
+            p.name = format!("Cloud TTS · {model}");
+            p.settings.cloud_provider = provider.into();
+            p.settings.cloud_base_url = url;
+            p.settings.cloud_model = model;
+            p.runtime_pack_id = "cloud-api".into();
+        } else {
+            let mut prof = TtsProfile::from_engine(
+                pid.clone(),
+                format!("Cloud TTS · {model}"),
+                TtsBackendTab::Cloud,
+            );
+            prof.base_url = url.clone();
+            prof.api_key = key;
+            prof.settings.cloud_provider = provider.into();
+            prof.settings.cloud_base_url = url;
+            prof.settings.cloud_model = model;
+            prof.runtime_pack_id = "cloud-api".into();
+            s.profiles.add_tts_profile(prof);
+        }
+        let _ = s.profiles.set_active_tts(&pid);
+        s.settings_selected_tts_profile_id = pid;
+        s.settings_tts_tab = TtsBackendTab::Cloud;
+        s.sync_active_tts_to_config();
+        s.save_all();
+        s.set_notice(
+            InfoSeverity::Success,
+            "Cloud TTS profile saved and set active.",
+        );
+        s.notify_ui();
+    }
 }
 
 impl Render for OnboardingWindow {
@@ -344,6 +548,12 @@ impl Render for OnboardingWindow {
         }
         if let Some(mdl_id) = self.pending_model_pick.lock().take() {
             self.selected_model_id = mdl_id;
+        }
+        if let Some(rt_id) = self.pending_tts_runtime_pick.lock().take() {
+            self.selected_tts_runtime_id = rt_id;
+        }
+        if let Some(mdl_id) = self.pending_tts_model_pick.lock().take() {
+            self.selected_tts_model_id = mdl_id;
         }
         struct ObSnap {
             base_dir: std::path::PathBuf,
@@ -385,10 +595,19 @@ impl Render for OnboardingWindow {
             out_dev_lbl: String,
             out_dev_opts: Vec<DropdownOption>,
             active_tts_label: String,
+            system_voice: String,
+            pocket_model: String,
+            pocket_voice: String,
             pocket_ready: bool,
             kokoro_ready: bool,
             piper_ready: bool,
             cloud_tts_ready: bool,
+            tts_rt_options: Vec<(String, String, ComputeDevice, bool)>,
+            sel_tts_pack_info: Option<st_models::RuntimePackInfo>,
+            sel_tts_pack_prog: Option<st_models::RuntimeInstallProgress>,
+            tts_model_entries: Vec<st_models::ModelWithStatus>,
+            sel_tts_model_entry: Option<st_models::ModelWithStatus>,
+            sel_tts_model_prog: Option<st_models::DownloadProgress>,
             runtimes_dir: String,
             rt_dir_path: std::path::PathBuf,
         }
@@ -469,12 +688,18 @@ impl Render for OnboardingWindow {
                 .any(|p| p.id == "pocket-tts" && p.ready);
             let kokoro_ready = onnx_tts_rt
                 && s.registry
-                    .get("kokoro-82m-onnx")
-                    .is_some_and(|m| m.state.is_ready());
+                    .list(Some(st_core::ModelKind::Tts))
+                    .into_iter()
+                    .any(|m| {
+                        m.spec.runtime == st_core::ModelRuntime::OnnxKokoroTts && m.state.is_ready()
+                    });
             let piper_ready = onnx_tts_rt
                 && s.registry
-                    .get("piper-en-us-lessac")
-                    .is_some_and(|m| m.state.is_ready());
+                    .list(Some(st_core::ModelKind::Tts))
+                    .into_iter()
+                    .any(|m| {
+                        m.spec.runtime == st_core::ModelRuntime::OnnxPiperTts && m.state.is_ready()
+                    });
             let cloud_tts_ready = s
                 .profiles
                 .tts_profiles
@@ -490,6 +715,31 @@ impl Render for OnboardingWindow {
                     .cloud_api_keys
                     .get("elevenlabs_api_key")
                     .is_some_and(|k| !k.trim().is_empty());
+            let tts_rt_opts = s.tts_profile_runtime_options(self.tts_engine);
+            let sel_tts_pack_info = s
+                .runtime_packs
+                .iter()
+                .find(|p| p.id == self.selected_tts_runtime_id)
+                .cloned();
+            let sel_tts_pack_prog = s
+                .runtime_installs
+                .get(&self.selected_tts_runtime_id)
+                .cloned();
+            let mut tts_models: Vec<_> = s
+                .registry
+                .list(Some(st_core::ModelKind::Tts))
+                .into_iter()
+                .filter(|m| ob_tts_for_model(&m.spec, self.tts_engine))
+                .collect();
+            tts_models.sort_by_key(|m| if m.state.is_ready() { 0 } else { 1 });
+            let sel_tts_model_entry = tts_models
+                .iter()
+                .find(|m| m.spec.id == self.selected_tts_model_id)
+                .cloned()
+                .or_else(|| tts_models.first().cloned());
+            let sel_tts_model_prog = sel_tts_model_entry
+                .as_ref()
+                .and_then(|m| s.active_downloads.get(&m.spec.id).cloned());
 
             ObSnap {
                 base_dir: s.paths.base_dir.clone(),
@@ -547,10 +797,19 @@ impl Render for OnboardingWindow {
                     .active_tts()
                     .map(|p| p.dropdown_label())
                     .unwrap_or_else(|| "System Voice".into()),
+                system_voice: s.config.tts_studio.system_voice.clone(),
+                pocket_model: s.config.tts_studio.pocket_model.clone(),
+                pocket_voice: s.config.tts_studio.pocket_voice.clone(),
                 pocket_ready,
                 kokoro_ready,
                 piper_ready,
                 cloud_tts_ready,
+                tts_rt_options: tts_rt_opts,
+                sel_tts_pack_info,
+                sel_tts_pack_prog,
+                tts_model_entries: tts_models,
+                sel_tts_model_entry,
+                sel_tts_model_prog,
                 runtimes_dir: s.paths.runtimes_dir.display().to_string(),
                 rt_dir_path: s.paths.runtimes_dir.clone(),
             }
@@ -568,6 +827,9 @@ impl Render for OnboardingWindow {
                 &self.cloud_url_input,
                 &self.cloud_key_input,
                 &self.cloud_model_input,
+                &self.tts_cloud_url_input,
+                &self.tts_cloud_key_input,
+                &self.tts_cloud_model_input,
             ] {
                 inp.update(cx, |i, cx| i.set_theme(t, cx));
             }
@@ -1101,10 +1363,21 @@ impl Render for OnboardingWindow {
                     out_dev_lbl: &snap.out_dev_lbl,
                     out_dev_opts: &snap.out_dev_opts,
                     active_tts_label: &snap.active_tts_label,
+                    system_voice: &snap.system_voice,
+                    pocket_model: &snap.pocket_model,
+                    pocket_voice: &snap.pocket_voice,
                     pocket_ready: snap.pocket_ready,
                     kokoro_ready: snap.kokoro_ready,
                     piper_ready: snap.piper_ready,
                     cloud_tts_ready: snap.cloud_tts_ready,
+                    tts_rt_options: &snap.tts_rt_options,
+                    sel_tts_pack_info: &snap.sel_tts_pack_info,
+                    sel_tts_pack_prog: &snap.sel_tts_pack_prog,
+                    tts_model_entries: &snap.tts_model_entries,
+                    sel_tts_model_entry: &snap.sel_tts_model_entry,
+                    sel_tts_model_prog: &snap.sel_tts_model_prog,
+                    runtimes_dir: &snap.runtimes_dir,
+                    rt_dir_path: &snap.rt_dir_path,
                 },
                 cx,
             ),
@@ -1263,6 +1536,70 @@ impl Render for OnboardingWindow {
                                 5,
                                 cx,
                             )),
+                    )
+                    // Notice directing user to Full Settings for deeper profile customization
+                    .child(
+                        group_box(t)
+                            .debug_selector(|| "ob-ready-settings-notice".into())
+                            .border_color(t.accent)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(260.0))
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(9.0))
+                                    .child(
+                                        div()
+                                            .pt(px(2.0))
+                                            .child(fluent_icon("sliders", 15.0, t.accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(3.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(t.text_primary)
+                                                    .child("Customize your profiles further in Settings"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .line_height(px(16.0))
+                                                    .text_color(t.text_secondary)
+                                                    .child("Onboarding configures quick defaults. Open Full Settings to fine-tune per-profile Speaker Diarization, Voice Preprocessing, Translation APIs & prompts, TTS voices & speeds, Subtitle Overlay styling, Custom Tasks, and Themes."),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                fluent_btn(t, false)
+                                    .id("ob-ready-open-settings")
+                                    .debug_selector(|| "ob-ready-open-settings".into())
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .on_click(cx.listener(|this, _, win, _| {
+                                        let mut s = this.state.lock();
+                                        s.config.onboarding_completed = true;
+                                        s.save_all();
+                                        let _ = s.ui_tx.send(UiEvent::OpenSettingsSection(
+                                            SettingsSection::SpeechAsr,
+                                        ));
+                                        let _ = s.ui_tx.send(UiEvent::ShowMainWindow);
+                                        drop(s);
+                                        win.remove_window();
+                                    }))
+                                    .child(fluent_icon("settings", 13.0, t.text_primary))
+                                    .child("Open Full Settings"),
+                            ),
                     )
             }
         };
