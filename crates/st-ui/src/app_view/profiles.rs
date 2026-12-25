@@ -86,14 +86,19 @@ impl SpeechTranslateApp {
             s.tokio_rt.clone()
         };
         let state = self.state.clone();
-        let (template, method, onnx_layout) = {
+        let (template, method, target_tts, onnx_layout) = {
             let s = self.state.lock();
             let layout = s
                 .registry
                 .spec(&s.model_template)
                 .filter(|spec| spec.runtime.is_onnx_asr())
                 .cloned();
-            (s.model_template.clone(), s.settings_asr_tab, layout)
+            (
+                s.model_template.clone(),
+                s.settings_asr_tab,
+                s.custom_model_target_tts,
+                layout,
+            )
         };
         let requested_url = raw.clone();
         let name_inp = self.custom_model_name_input.clone();
@@ -122,28 +127,44 @@ impl SpeechTranslateApp {
                                 "https://huggingface.co/api/models/{repo_id}?blobs=true&revision={revision}"
                             );
                             let mut size_note = String::new();
+                            let mut paired_json: Option<String> = None;
                             if let Ok(resp) = client.get(&api).send().await {
                                 if let Ok(json) = resp.json::<serde_json::Value>().await {
-                                    if let Some(bytes) = json
-                                        .get("siblings")
-                                        .and_then(|v| v.as_array())
-                                        .and_then(|arr| {
-                                            arr.iter().find(|s| {
+                                    if let Some(arr) = json.get("siblings").and_then(|v| v.as_array())
+                                    {
+                                        if let Some(bytes) = arr
+                                            .iter()
+                                            .find(|s| {
                                                 s.get("rfilename").and_then(|x| x.as_str())
                                                     == Some(file.as_str())
                                             })
-                                        })
-                                        .and_then(|s| s.get("size").and_then(|x| x.as_u64()))
-                                    {
-                                        let mb = bytes as f64 / (1024.0 * 1024.0);
-                                        size_note = format!(" ({mb:.1} MB)");
+                                            .and_then(|s| s.get("size").and_then(|x| x.as_u64()))
+                                        {
+                                            let mb = bytes as f64 / (1024.0 * 1024.0);
+                                            size_note = format!(" ({mb:.1} MB)");
+                                        }
+                                        if target_tts == Some(st_core::TtsBackendTab::Piper)
+                                            && file.ends_with(".onnx")
+                                        {
+                                            let candidate = format!("{file}.json");
+                                            if arr.iter().any(|s| {
+                                                s.get("rfilename").and_then(|x| x.as_str())
+                                                    == Some(candidate.as_str())
+                                            }) {
+                                                paired_json = Some(candidate);
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            let files_out = match paired_json {
+                                Some(cfg) => format!("{file}, {cfg}"),
+                                None => file,
+                            };
                             let note = format!(
                                 "Exact HuggingFace file from {repo_id}@{revision}{size_note}"
                             );
-                            Ok((disp, file, original_url, note))
+                            Ok((disp, files_out, original_url, note))
                         }
                         st_models::ParsedModelUrl::HuggingFaceRepo {
                             repo_id,
@@ -258,13 +279,25 @@ impl SpeechTranslateApp {
 
             let _ = weak.update(cx, |this, cx| {
                 {
-                    let s=state.lock();
-                    if !s.custom_model_modal_open || s.model_template!=template || method!=s.settings_asr_tab || requested_url!=this.custom_model_url_input.read(cx).value().trim(){return;}
+                    let s = state.lock();
+                    if !s.custom_model_modal_open
+                        || s.model_template != template
+                        || s.custom_model_target_tts != target_tts
+                        || (target_tts.is_none() && method != s.settings_asr_tab)
+                        || requested_url != this.custom_model_url_input.read(cx).value().trim()
+                    {
+                        return;
+                    }
                 }
                 match fetched {
                 Ok((disp, files, docs, note)) => {
                     name_inp.update(cx, |i, cx| i.set_value(disp, cx));
-                    let use_template=method.engine().is_some() && matches!(st_models::parse_model_source_url(&requested_url),st_models::ParsedModelUrl::HuggingFaceRepo{..});
+                    let use_template = target_tts.is_none()
+                        && method.engine().is_some()
+                        && matches!(
+                            st_models::parse_model_source_url(&requested_url),
+                            st_models::ParsedModelUrl::HuggingFaceRepo { .. }
+                        );
                     file_inp.update(cx, |i, cx| i.set_value(if use_template {String::new()}else{files}, cx));
                     docs_inp.update(cx, |i, cx| i.set_value(docs, cx));
                     notes_inp.update(cx, |i, cx| i.set_value(note.clone(), cx));

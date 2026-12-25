@@ -161,6 +161,7 @@ impl Render for SpeechTranslateApp {
                 &self.runtime_url_input,
                 &self.settings_search_input,
                 &self.model_search_input,
+                &self.tts_model_search_input,
                 &self.model_lang_search_input,
                 &self.hub_search_input,
                 &self.history_search_input,

@@ -725,6 +725,12 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         TtsS2s,
+        "tts-models",
+        "TTS Models & Weights",
+        "Download, manage, or add custom Kokoro-ONNX and Piper-TTS voice models.",
+    ),
+    Item(
+        TtsS2s,
         "voice-engine",
         "Speech engine and voice",
         "Preview system, Edge, Piper, Kokoro, Pocket TTS or cloud voices.",
@@ -900,6 +906,16 @@ pub fn results(
                                 st_core::AsrBackendTab::WhisperCpp,
                                 cx,
                             );
+                        }
+                    }
+                    if section == Section::TtsS2s && key == "tts-models" {
+                        let mut s = this.state.lock();
+                        if !matches!(
+                            s.settings_tts_tab,
+                            st_core::TtsBackendTab::Kokoro | st_core::TtsBackendTab::Piper
+                        ) {
+                            s.settings_tts_tab = st_core::TtsBackendTab::Kokoro;
+                            s.tts_models_table_page = 0;
                         }
                     }
                     if section == Section::HallucinationFilters {

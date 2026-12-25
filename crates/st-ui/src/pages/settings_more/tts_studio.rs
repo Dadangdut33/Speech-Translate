@@ -1,8 +1,10 @@
 mod engines;
+mod models;
 mod pocket;
 mod preview;
 
 use engines::{EngineContext, render_engine_body};
+use models::render_tts_models_card;
 pub(in crate::pages) use preview::sync_preview_text;
 
 use super::preview_button_for;
@@ -106,14 +108,20 @@ pub fn render_tts_studio_settings(
             .any(|p| p.id == "onnx-gpu" && p.ready);
         let kokoro_ok = s
             .registry
-            .get("kokoro-82m-onnx")
-            .map(|m| m.state.is_ready())
-            .unwrap_or(false);
+            .list_matching(|spec| {
+                spec.kind == st_core::ModelKind::Tts
+                    && spec.runtime == st_core::ModelRuntime::OnnxKokoroTts
+            })
+            .iter()
+            .any(|m| m.state.is_ready());
         let piper_ok = s
             .registry
-            .get("piper-en-us-lessac")
-            .map(|m| m.state.is_ready())
-            .unwrap_or(false);
+            .list_matching(|spec| {
+                spec.kind == st_core::ModelKind::Tts
+                    && spec.runtime == st_core::ModelRuntime::OnnxPiperTts
+            })
+            .iter()
+            .any(|m| m.state.is_ready());
         let outs: Vec<String> = s
             .audio_devices
             .iter()
@@ -164,9 +172,13 @@ pub fn render_tts_studio_settings(
         pivot_tab(t, target.label(), tab == target)
             .id(SharedString::from(format!("ttstab-{}", target.engine_id())))
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.tts_model_search_input
+                    .update(cx, |i, cx| i.set_value("", cx));
                 let anim_cfg = {
                     let mut s = this.state.lock();
                     s.settings_tts_tab = target;
+                    s.tts_models_table_page = 0;
+                    s.tts_model_lang_filter = "all".into();
                     if let Some(first) = s
                         .profiles
                         .tts_profiles
@@ -202,8 +214,6 @@ pub fn render_tts_studio_settings(
 
     let cache_dir = paths.cache_dir.join("tts");
     let cache_dir_open = cache_dir.clone();
-    let rt_dir = paths.runtimes_dir.join("onnx");
-    let mdl_dir = paths.models_dir.join("tts");
 
     let mut out_opts = vec![DropdownOption::with_icon(
         "__default__",
@@ -362,11 +372,14 @@ pub fn render_tts_studio_settings(
             piper_ready,
             has_el_key,
             has_oai_key,
-            rt_dir,
-            mdl_dir,
         },
         cx,
     );
+    let bound_model_id = selected_prof_opt
+        .as_ref()
+        .map(|p| p.model_id.as_str())
+        .unwrap_or(tab.default_model_id());
+    let models_card = render_tts_models_card(app, t, tab, has_tab_profile, bound_model_id, cx);
 
     div()
         .flex()
@@ -889,7 +902,9 @@ pub fn render_tts_studio_settings(
                     )
                 })
         })
-        // Selected engine's model & voice settings (directly above Voice Preview)
+        // Local TTS Models & Weights downloader (Kokoro-ONNX & Piper-TTS — matching STT)
+        .when_some(models_card, |d, card| d.child(card))
+        // Selected engine's voice & synthesis parameters (directly above Voice Preview)
         .child(voice_body)
         // Consistent Voice Preview anchored at the very bottom beneath the active tab's voice settings
         .child(shared_preview_card)

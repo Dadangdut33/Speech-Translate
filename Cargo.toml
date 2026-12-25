@@ -22,7 +22,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # Async & concurrency
-tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
+tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
 tokio-util = "0.7"
 async-trait = "0.1"
 futures = "0.3"

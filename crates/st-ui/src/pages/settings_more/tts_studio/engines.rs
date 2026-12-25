@@ -1,3 +1,4 @@
+use super::models::{model_id_for_kokoro_variant, model_id_for_piper_voice};
 use super::mutate_selected_tts;
 use super::pocket::pocket_controls;
 use crate::app_view::SpeechTranslateApp;
@@ -6,7 +7,6 @@ use crate::dropdown_window::{
 };
 use crate::fluent::*;
 use gpui::*;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(super) struct EngineContext<'a> {
@@ -17,8 +17,6 @@ pub(super) struct EngineContext<'a> {
     pub piper_ready: bool,
     pub has_el_key: bool,
     pub has_oai_key: bool,
-    pub rt_dir: PathBuf,
-    pub mdl_dir: PathBuf,
 }
 
 pub(super) fn render_engine_body(
@@ -35,12 +33,7 @@ pub(super) fn render_engine_body(
         piper_ready,
         has_el_key,
         has_oai_key,
-        rt_dir,
-        mdl_dir,
     } = ctx;
-    let rt_dir_open = rt_dir.clone();
-    let mdl_dir_open = mdl_dir.clone();
-    let mdl_dir_piper = mdl_dir.clone();
     let (runtime_body, voice_body): (Option<Div>, Div) = match engine {
         "pocket" => {
             let (rt, vc) = pocket_controls(app, t, &tts, cx);
@@ -242,124 +235,146 @@ pub(super) fn render_engine_body(
                     true,
                     cx,
                 ));
-            let voice_sec = div()
+            let voice_sec = group_box(t)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(setting_card(
-                    t,
-                    "cpu",
-                    "Piper-TTS Local Neural Voices (ONNX)",
-                    format!(
-                        "Lightweight offline VITS neural voices stored in {}. Each voice needs an `.onnx` + `.onnx.json` pair.",
-                        mdl_dir.display()
-                    ),
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Piper Voice & Synthesis"),
+                )
+                .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(badge(
-                            if piper_ready { t.success_bg } else { t.bg_control },
-                            if piper_ready { t.success } else { t.text_muted },
-                            if piper_ready { "Installed" } else { "Not downloaded" },
-                        ))
-                        .child(
-                            fluent_btn(t, false)
-                                .id("tts-piper-open-dir")
-                                .h(px(26.0))
-                                .on_click(move |_, _, _| {
-                                    let _ = std::fs::create_dir_all(&mdl_dir_piper);
-                                    let _ = open::that(&mdl_dir_piper);
-                                })
-                                .child("Open folder"),
-                        ),
-                ))
-                .child(
-                    group_box(t)
-                        .flex()
-                        .flex_col()
                         .gap(px(10.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Piper voice model:"))
-                                .child(
-                                    combo_trigger(t, tts.piper_voice_model.clone(), false)
-                                        .id("tts-piper-voice-cb")
-                                        .flex_1()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                                cx.stop_propagation();
-                                                let st = this.state.clone();
-                                                let st_cb = st.clone();
-                                                DropdownPopupWindow::open(
-                                                    st,
-                                                    DropdownRequest {
-                                                        screen_origin: popup_anchor_below_click(win, ev.position, 300.0),
-                                                        width: 300.0,
-                                                        max_height: 260.0,
-                                                        searchable: true,
-                                                        options: piper_opts.clone(),
-                                                        on_select: Arc::new(move |val| {
-                                                            let mut s = st_cb.lock();
-                                                            mutate_selected_tts(&mut s, |tts| {
-                                                                tts.piper_voice_model = val;
-                                                            });
-                                                            s.save_all();
-                                                        }),
-                                                    },
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
+                                .w(px(140.0))
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Piper voice model:"),
+                        )
+                        .child(
+                            combo_trigger(t, tts.piper_voice_model.clone(), false)
+                                .id("tts-piper-voice-cb")
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    300.0,
+                                                ),
+                                                width: 300.0,
+                                                max_height: 260.0,
+                                                searchable: true,
+                                                options: piper_opts.clone(),
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    let matched_mid =
+                                                        model_id_for_piper_voice(&val);
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.piper_voice_model = val;
+                                                    });
+                                                    if let Some(mid) = matched_mid {
+                                                        let sel_id = s
+                                                            .settings_selected_tts_profile_id
+                                                            .clone();
+                                                        if let Some(p) = s
+                                                            .profiles
+                                                            .tts_profiles
+                                                            .iter_mut()
+                                                            .find(|x| x.id == sel_id)
+                                                        {
+                                                            p.model_id = mid.to_string();
+                                                        }
+                                                    }
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
                                 ),
-                        )
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Length scale (pace):"))
-                                .child(fluent_slider(
-                                    "tts-piper-len-sl",
-                                    t,
-                                    ((tts.piper_length_scale - 0.5) / 1.5).clamp(0.0, 1.0),
-                                    cx.listener(|this, v: &f32, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let l = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
-                                        mutate_selected_tts(&mut s, |tts| {
-                                            tts.piper_length_scale = l;
-                                        });
-                                        s.mark_save_dirty();
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}", tts.piper_length_scale))),
+                                .w(px(140.0))
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Length scale (pace):"),
                         )
+                        .child(fluent_slider(
+                            "tts-piper-len-sl",
+                            t,
+                            ((tts.piper_length_scale - 0.5) / 1.5).clamp(0.0, 1.0),
+                            cx.listener(|this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                let l = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                mutate_selected_tts(&mut s, |tts| {
+                                    tts.piper_length_scale = l;
+                                });
+                                s.mark_save_dirty();
+                                cx.notify();
+                            }),
+                        ))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().w(px(140.0)).text_xs().text_color(t.text_secondary).child("Noise scale (prosody):"))
-                                .child(fluent_slider(
-                                    "tts-piper-noise-sl",
-                                    t,
-                                    tts.piper_noise_scale.clamp(0.0, 1.0),
-                                    cx.listener(|this, v: &f32, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let n = (*v * 100.0).round() / 100.0;
-                                        mutate_selected_tts(&mut s, |tts| {
-                                            tts.piper_noise_scale = n;
-                                        });
-                                        s.mark_save_dirty();
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(div().w(px(44.0)).text_xs().text_color(t.text_primary).child(format!("{:.2}", tts.piper_noise_scale))),
+                                .w(px(44.0))
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .child(format!("{:.2}", tts.piper_length_scale)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(140.0))
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Noise scale (prosody):"),
+                        )
+                        .child(fluent_slider(
+                            "tts-piper-noise-sl",
+                            t,
+                            tts.piper_noise_scale.clamp(0.0, 1.0),
+                            cx.listener(|this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                let n = (*v * 100.0).round() / 100.0;
+                                mutate_selected_tts(&mut s, |tts| {
+                                    tts.piper_noise_scale = n;
+                                });
+                                s.mark_save_dirty();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .w(px(44.0))
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .child(format!("{:.2}", tts.piper_noise_scale)),
                         ),
                 );
             (Some(rt_sec), voice_sec)
@@ -796,327 +811,243 @@ pub(super) fn render_engine_body(
                     true,
                     cx,
                 ));
-            let voice_sec = div()
+            let voice_sec = group_box(t)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
                 .child(
-                    group_box(t)
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Kokoro Voice & Synthesis"),
+                )
+                .child(
+                    div()
                         .flex()
-                        .flex_col()
-                        .gap(px(8.0))
+                        .items_center()
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child("Local ONNX Runtime & Kokoro Weights"),
-                                )
-                                .child(badge(
-                                    if kokoro_ready && onnx_ready {
-                                        t.success_bg
-                                    } else {
-                                        t.bg_control
-                                    },
-                                    if kokoro_ready && onnx_ready {
-                                        t.success
-                                    } else {
-                                        t.text_muted
-                                    },
-                                    if kokoro_ready {
-                                        "Weights Ready"
-                                    } else {
-                                        "Not Downloaded"
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
+                                .w(px(140.0))
                                 .text_xs()
-                                .child(
-                                    div()
-                                        .text_color(t.text_secondary)
-                                        .child(format!("Runtime folder: {}", rt_dir.display())),
-                                )
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id("tts-open-rt")
-                                        .h(px(26.0))
-                                        .on_click(move |_, _, _| {
-                                            let _ = open::that(&rt_dir_open);
-                                        })
-                                        .child("Open folder"),
-                                ),
+                                .text_color(t.text_secondary)
+                                .child("Kokoro model variant:"),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_xs()
-                                .child(
-                                    div()
-                                        .text_color(t.text_secondary)
-                                        .child(format!("Model folder: {}", mdl_dir.display())),
-                                )
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id("tts-open-mdl")
-                                        .h(px(26.0))
-                                        .on_click(move |_, _, _| {
-                                            let _ = open::that(&mdl_dir_open);
-                                        })
-                                        .child("Open folder"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(140.0))
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child("Kokoro model variant:"),
-                                )
-                                .child(
-                                    combo_trigger(t, tts.kokoro_variant.clone(), false)
-                                        .id("tts-variant-cb")
-                                        .flex_1()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, ev: &MouseDownEvent, win, cx| {
-                                                    cx.stop_propagation();
-                                                    let cur = this
-                                                        .state
-                                                        .lock()
-                                                        .config
-                                                        .tts_studio
-                                                        .kokoro_variant
-                                                        .clone();
-                                                    let opts = [
-                                                    "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)",
-                                                    "Kokoro v1.0 (FP16 · Balanced) (~169 MB)",
-                                                    "Kokoro v1.0 (INT8 · Compact) (~88 MB)",
-                                                ]
-                                                .into_iter()
-                                                .map(|v| DropdownOption::simple(v, v, cur == v))
-                                                .collect();
-                                                    let st = this.state.clone();
-                                                    let st_cb = st.clone();
-                                                    DropdownPopupWindow::open(
-                                                        st,
-                                                        DropdownRequest {
-                                                            screen_origin: popup_anchor_below_click(
-                                                                win,
-                                                                ev.position,
-                                                                320.0,
-                                                            ),
-                                                            width: 320.0,
-                                                            max_height: 160.0,
-                                                            searchable: false,
-                                                            options: opts,
-                                                            on_select: Arc::new(move |val| {
-                                                                let mut s = st_cb.lock();
-                                                                mutate_selected_tts(
-                                                                    &mut s,
-                                                                    |tts| {
-                                                                        tts.kokoro_variant = val;
-                                                                    },
-                                                                );
-                                                                s.save_all();
-                                                            }),
-                                                        },
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
+                            combo_trigger(t, tts.kokoro_variant.clone(), false)
+                                .id("tts-variant-cb")
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let cur = this
+                                            .state
+                                            .lock()
+                                            .config
+                                            .tts_studio
+                                            .kokoro_variant
+                                            .clone();
+                                        let opts = [
+                                            "Kokoro v1.0 (FP32 · Full Quality) (~310 MB)",
+                                            "Kokoro v1.0 (FP16 · Balanced) (~169 MB)",
+                                            "Kokoro v1.0 (INT8 · Compact) (~88 MB)",
+                                        ]
+                                        .into_iter()
+                                        .map(|v| DropdownOption::simple(v, v, cur == v))
+                                        .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    320.0,
+                                                ),
+                                                width: 320.0,
+                                                max_height: 160.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    let matched_mid =
+                                                        model_id_for_kokoro_variant(&val);
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.kokoro_variant = val;
+                                                    });
+                                                    if let Some(mid) = matched_mid {
+                                                        let sel_id = s
+                                                            .settings_selected_tts_profile_id
+                                                            .clone();
+                                                        if let Some(p) = s
+                                                            .profiles
+                                                            .tts_profiles
+                                                            .iter_mut()
+                                                            .find(|x| x.id == sel_id)
+                                                        {
+                                                            p.model_id = mid.to_string();
+                                                        }
+                                                    }
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
                                 ),
                         ),
                 )
                 .child(
-                    group_box(t)
+                    div()
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .gap(px(10.0))
                         .child(
                             div()
+                                .w(px(140.0))
                                 .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child("Kokoro Voice & Synthesis"),
+                                .text_color(t.text_secondary)
+                                .child("Kokoro voice:"),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(140.0))
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child("Kokoro voice:"),
-                                )
-                                .child(
-                                    combo_trigger(t, tts.default_voice.clone(), false)
-                                        .id("tts-voice-cb")
-                                        .flex_1()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, ev: &MouseDownEvent, win, cx| {
-                                                    cx.stop_propagation();
-                                                    let st = this.state.clone();
-                                                    let st_cb = st.clone();
-                                                    DropdownPopupWindow::open(
-                                                        st,
-                                                        DropdownRequest {
-                                                            screen_origin: popup_anchor_below_click(
-                                                                win,
-                                                                ev.position,
-                                                                300.0,
-                                                            ),
-                                                            width: 300.0,
-                                                            max_height: 280.0,
-                                                            searchable: true,
-                                                            options: voice_opts.clone(),
-                                                            on_select: Arc::new(move |val| {
-                                                                let mut s = st_cb.lock();
-                                                                mutate_selected_tts(
-                                                                    &mut s,
-                                                                    |tts| {
-                                                                        tts.default_voice = val;
-                                                                    },
-                                                                );
-                                                                s.save_all();
-                                                            }),
-                                                        },
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(140.0))
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child("Phonemizer language:"),
-                                )
-                                .child(
-                                    combo_trigger(t, tts.phonemizer_lang.clone(), false)
-                                        .id("tts-phon-cb")
-                                        .flex_1()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, ev: &MouseDownEvent, win, cx| {
-                                                    cx.stop_propagation();
-                                                    let cur = this
-                                                        .state
-                                                        .lock()
-                                                        .config
-                                                        .tts_studio
-                                                        .phonemizer_lang
-                                                        .clone();
-                                                    let opts = [
-                                                        "Automatic (match text and voice)",
-                                                        "English (US)",
-                                                        "English (UK)",
-                                                        "Japanese",
-                                                        "Chinese (Mandarin)",
-                                                        "Spanish",
-                                                        "French",
-                                                    ]
-                                                    .into_iter()
-                                                    .map(|v| DropdownOption::simple(v, v, cur == v))
-                                                    .collect();
-                                                    let st = this.state.clone();
-                                                    let st_cb = st.clone();
-                                                    DropdownPopupWindow::open(
-                                                        st,
-                                                        DropdownRequest {
-                                                            screen_origin: popup_anchor_below_click(
-                                                                win,
-                                                                ev.position,
-                                                                280.0,
-                                                            ),
-                                                            width: 280.0,
-                                                            max_height: 240.0,
-                                                            searchable: false,
-                                                            options: opts,
-                                                            on_select: Arc::new(move |val| {
-                                                                let mut s = st_cb.lock();
-                                                                mutate_selected_tts(
-                                                                    &mut s,
-                                                                    |tts| {
-                                                                        tts.phonemizer_lang = val;
-                                                                    },
-                                                                );
-                                                                s.save_all();
-                                                            }),
-                                                        },
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(140.0))
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child("Speaking speed:"),
-                                )
-                                .child(fluent_slider(
-                                    "tts-kokoro-spd-sl",
-                                    t,
-                                    ((tts.speaking_speed - 0.5) / 1.5).clamp(0.0, 1.0),
-                                    cx.listener(|this, v: &f32, _, cx| {
-                                        let mut s = this.state.lock();
-                                        let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
-                                        mutate_selected_tts(&mut s, |tts| {
-                                            tts.speaking_speed = spd;
-                                        });
-                                        s.config.s2s.speed = spd;
-                                        s.mark_save_dirty();
-                                        cx.notify();
+                            combo_trigger(t, tts.default_voice.clone(), false)
+                                .id("tts-voice-cb")
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    300.0,
+                                                ),
+                                                width: 300.0,
+                                                max_height: 280.0,
+                                                searchable: true,
+                                                options: voice_opts.clone(),
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.default_voice = val;
+                                                    });
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
                                     }),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(44.0))
-                                        .text_xs()
-                                        .text_color(t.text_primary)
-                                        .child(format!("{:.2}x", tts.speaking_speed)),
                                 ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(140.0))
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Phonemizer language:"),
+                        )
+                        .child(
+                            combo_trigger(t, tts.phonemizer_lang.clone(), false)
+                                .id("tts-phon-cb")
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                        cx.stop_propagation();
+                                        let cur = this
+                                            .state
+                                            .lock()
+                                            .config
+                                            .tts_studio
+                                            .phonemizer_lang
+                                            .clone();
+                                        let opts = [
+                                            "Automatic (match text and voice)",
+                                            "English (US)",
+                                            "English (UK)",
+                                            "Japanese",
+                                            "Chinese (Mandarin)",
+                                            "Spanish",
+                                            "French",
+                                        ]
+                                        .into_iter()
+                                        .map(|v| DropdownOption::simple(v, v, cur == v))
+                                        .collect();
+                                        let st = this.state.clone();
+                                        let st_cb = st.clone();
+                                        DropdownPopupWindow::open(
+                                            st,
+                                            DropdownRequest {
+                                                screen_origin: popup_anchor_below_click(
+                                                    win,
+                                                    ev.position,
+                                                    280.0,
+                                                ),
+                                                width: 280.0,
+                                                max_height: 240.0,
+                                                searchable: false,
+                                                options: opts,
+                                                on_select: Arc::new(move |val| {
+                                                    let mut s = st_cb.lock();
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.phonemizer_lang = val;
+                                                    });
+                                                    s.save_all();
+                                                }),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(140.0))
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Speaking speed:"),
+                        )
+                        .child(fluent_slider(
+                            "tts-kokoro-spd-sl",
+                            t,
+                            ((tts.speaking_speed - 0.5) / 1.5).clamp(0.0, 1.0),
+                            cx.listener(|this, v: &f32, _, cx| {
+                                let mut s = this.state.lock();
+                                let spd = ((0.5 + *v * 1.5) * 20.0).round() / 20.0;
+                                mutate_selected_tts(&mut s, |tts| {
+                                    tts.speaking_speed = spd;
+                                });
+                                s.config.s2s.speed = spd;
+                                s.mark_save_dirty();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .w(px(44.0))
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .child(format!("{:.2}x", tts.speaking_speed)),
                         ),
                 );
             (Some(rt_sec), voice_sec)

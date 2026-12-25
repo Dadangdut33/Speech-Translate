@@ -471,6 +471,8 @@ impl SpeechTranslateApp {
         }
         let model_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search models or repositories…", false, cx));
+        let tts_model_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Search TTS models or repositories…", false, cx));
         cx.observe(&settings_search_input, |this, _, cx| {
             this.settings_scroll_handle
                 .set_offset(point(px(0.), px(0.)));
@@ -482,6 +484,15 @@ impl SpeechTranslateApp {
             if this.model_search_query != query {
                 this.model_search_query = query;
                 this.state.lock().models_table_page = 0;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&tts_model_search_input, |this, input, cx| {
+            let query = input.read(cx).value().trim().to_lowercase();
+            if this.tts_model_search_query != query {
+                this.tts_model_search_query = query;
+                this.state.lock().tts_models_table_page = 0;
                 cx.notify();
             }
         })
@@ -814,7 +825,9 @@ impl SpeechTranslateApp {
                                             }
                                         }
                                         UiEvent::QuitApp => {
-                                            if st_ev.lock().defer_quit_for_editor() {
+                                            if !st_ev.lock().quitting
+                                                && st_ev.lock().defer_quit_for_editor()
+                                            {
                                                 return;
                                             }
                                             let h = st_ev.lock().main_window_handle;
@@ -934,6 +947,8 @@ impl SpeechTranslateApp {
             settings_dialog_scroll: ScrollHandle::new(),
             model_search_input,
             model_search_query: String::new(),
+            tts_model_search_input,
+            tts_model_search_query: String::new(),
             model_list_anchor: ScrollAnchor::for_handle(settings_scroll_handle.clone()),
             recommend_gpu: false,
             recommendations_open: false,

@@ -161,13 +161,17 @@ pub(in crate::pages) fn switch_asr_tab(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ModelAction {
+pub(in crate::pages) enum ModelAction {
     Download,
     DeleteWeights,
     RemoveCustom,
 }
 
-pub(super) fn confirm_model_action(app: &SpeechTranslateApp, model_id: &str, action: ModelAction) {
+pub(in crate::pages) fn confirm_model_action(
+    app: &SpeechTranslateApp,
+    model_id: &str,
+    action: ModelAction,
+) {
     let mut s = app.state.lock();
     let Some(spec) = s.registry.spec(model_id) else {
         return;

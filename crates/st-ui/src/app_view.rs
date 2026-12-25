@@ -116,6 +116,8 @@ pub struct SpeechTranslateApp {
     pub settings_dialog_scroll: ScrollHandle,
     pub model_search_input: Entity<FluentTextInput>,
     pub model_search_query: String,
+    pub tts_model_search_input: Entity<FluentTextInput>,
+    pub tts_model_search_query: String,
     pub model_list_anchor: ScrollAnchor,
     pub recommend_gpu: bool,
     pub recommendations_open: bool,

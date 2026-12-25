@@ -3,8 +3,7 @@ use preprocessing::render_preprocessing_and_diarization;
 
 mod actions;
 
-pub(in crate::pages) use actions::switch_asr_tab;
-use actions::{ModelAction, confirm_model_action};
+pub(in crate::pages) use actions::{ModelAction, confirm_model_action, switch_asr_tab};
 pub(crate) use actions::{download_model, read_cached_listings, refresh_listing};
 
 use super::super::settings_search::Locate;
@@ -28,7 +27,7 @@ use std::sync::Arc;
 // SPEECH & ASR (Images #11, #12, #13): Provider Tabs + 3-Step Stepper +
 // Compute Toggle + Per-Engine Profiles + Models Table + Inference Params
 // ---------------------------------------------------------------------------
-fn model_language_summary(
+pub(in crate::pages) fn model_language_summary(
     spec: &st_core::ModelSpec,
     cache: &st_core::LanguageCache,
 ) -> (String, String) {
@@ -639,6 +638,7 @@ pub(super) fn render_speech_asr(
                                             i.set_value(spec_for_edit.description.clone(), cx)
                                         });
                                         let mut s = this.state.lock();
+                                        s.custom_model_target_tts = None;
                                         s.model_template=spec_for_edit.tags.iter().find_map(|t|t.strip_prefix("template:")).unwrap_or(tab.default_model()).to_string();
                                         s.editing_custom_model_id = Some(mid_edit.clone());
                                         s.custom_model_modal_open = true;
@@ -1838,6 +1838,7 @@ pub(super) fn render_speech_asr(
                                             this.custom_model_docs_input.update(cx, |i, cx| i.set_value("", cx));
                                             this.custom_model_notes_input.update(cx, |i, cx| i.set_value("", cx));
                                             let mut s = this.state.lock();
+                                            s.custom_model_target_tts = None;
                                             s.editing_custom_model_id = None;
                                             s.model_template=tab.default_model().into();
                                             s.custom_model_modal_open = true;

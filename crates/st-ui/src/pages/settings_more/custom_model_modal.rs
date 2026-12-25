@@ -18,29 +18,56 @@ pub fn render_custom_model_modal(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (tab, base, options) = {
+    let (target_tts, asr_tab, target_label, base, options) = {
         let s = app.state.lock();
-        let tab = s.settings_asr_tab;
-        let mut templates = s.registry.templates(tab);
-        let base = templates
-            .find(|spec| spec.id == s.model_template)
-            .or_else(|| s.registry.templates(tab).next())
-            .cloned();
-        let opts = s
-            .registry
-            .templates(tab)
-            .map(|spec| {
-                DropdownOption::simple(
-                    spec.id.clone(),
-                    spec.display_name.clone(),
-                    spec.id == s.model_template,
-                )
-            })
-            .collect::<Vec<_>>();
-        (tab, base, opts)
+        let target_tts = s.custom_model_target_tts;
+        let asr_tab = s.settings_asr_tab;
+        if let Some(tts_tab) = target_tts {
+            let base = s
+                .registry
+                .tts_templates(tts_tab)
+                .find(|spec| spec.id == s.model_template)
+                .or_else(|| s.registry.tts_templates(tts_tab).next())
+                .cloned();
+            let opts = s
+                .registry
+                .tts_templates(tts_tab)
+                .map(|spec| {
+                    DropdownOption::simple(
+                        spec.id.clone(),
+                        spec.display_name.clone(),
+                        spec.id == s.model_template,
+                    )
+                })
+                .collect::<Vec<_>>();
+            (Some(tts_tab), asr_tab, tts_tab.label(), base, opts)
+        } else {
+            let base = s
+                .registry
+                .templates(asr_tab)
+                .find(|spec| spec.id == s.model_template)
+                .or_else(|| s.registry.templates(asr_tab).next())
+                .cloned();
+            let opts = s
+                .registry
+                .templates(asr_tab)
+                .map(|spec| {
+                    DropdownOption::simple(
+                        spec.id.clone(),
+                        spec.display_name.clone(),
+                        spec.id == s.model_template,
+                    )
+                })
+                .collect::<Vec<_>>();
+            (None, asr_tab, asr_tab.label(), base, opts)
+        }
     };
     let Some(base) = base else {
-        return div().child("Choose a local speech method first.");
+        return div().child(if target_tts.is_some() {
+            "Choose a local TTS engine first."
+        } else {
+            "Choose a local speech method first."
+        });
     };
     let folder = matches!(base.runtime, ModelRuntime::RustAsr(_)) || base.runtime.is_onnx_asr();
     let state = app.state.clone();
@@ -66,7 +93,7 @@ pub fn render_custom_model_modal(
         .is_empty();
 
     div().flex().flex_col().gap_3().text_color(t.text_primary)
-        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(format!("{} model · {}",if is_editing{"Edit"}else{"Add"},tab.label())))
+        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(format!("{} model · {}",if is_editing{"Edit"}else{"Add"},target_label)))
         .child(div().text_xs().text_color(t.text_secondary).child("Choose the architecture your weights use. A repository inherits its template’s filenames unless you specify them below."))
         .child(combo_trigger(t,base.display_name.clone(),false).id("model-template").w_full().on_mouse_down(MouseButton::Left,
             cx.listener(move|this,ev:&MouseDownEvent,win,cx|{
@@ -108,7 +135,7 @@ pub fn render_custom_model_modal(
                 let (send,receive)=tokio::sync::oneshot::channel();
                 std::thread::spawn(move||{
                     let dialog=rfd::FileDialog::new();
-                    let path=if folder {dialog.pick_folder()}else if tab==AsrBackendTab::WhisperCpp{dialog.add_filter("GGML",&["bin"]).pick_file()}else{dialog.add_filter("ONNX",&["onnx"]).pick_file()};
+                    let path=if folder {dialog.pick_folder()}else if target_tts.is_none() && asr_tab==AsrBackendTab::WhisperCpp{dialog.add_filter("GGML",&["bin"]).pick_file()}else{dialog.add_filter("ONNX",&["onnx"]).pick_file()};
                     let _=send.send(path);
                 });
                 cx.spawn(async move|weak,cx|{
@@ -128,6 +155,8 @@ pub fn render_custom_model_modal(
         .child(prx_row(t, "Weight file(s):", app.custom_model_file_input.clone()))
         .when(base.runtime.is_onnx_asr(),|d|d.child(div().text_xs().text_color(t.text_secondary)
             .child("Use a Sherpa ONNX export matching the template. Include tokens.txt and one file per graph. Leave blank for the template filenames.")))
+        .when(base.runtime == ModelRuntime::OnnxPiperTts,|d|d.child(div().text_xs().text_color(t.text_secondary)
+            .child("For Piper Hugging Face checkpoints, include both the .onnx and .onnx.json files separated by a comma, or paste the .onnx file URL and click Fetch info.")))
         .child(prx_row(t, "Original / Docs URL:", app.custom_model_docs_input.clone()))
         .child(prx_row(t, "Notes:", app.custom_model_notes_input.clone()))
         .when(!fetch_status.is_empty(), |d| {
@@ -144,6 +173,7 @@ pub fn render_custom_model_modal(
                         .on_click(cx.listener(|this, _, _, cx| {
                             let mut s = this.state.lock();
                             s.custom_model_modal_open = false;
+                            s.custom_model_target_tts = None;
                             s.editing_custom_model_id = None;
                             drop(s);
                             cx.notify();
@@ -184,7 +214,14 @@ pub fn render_custom_model_modal(
                             let model=task.await.unwrap_or_else(|_|Err("Could not validate the model files.".into()));
                             let _=weak.update(cx,|this,cx|{
                             let mut s = this.state.lock();
-                            if !s.custom_model_modal_open || s.editing_custom_model_id!=editing || s.model_template!=template || s.settings_asr_tab!=tab {return;}
+                            if !s.custom_model_modal_open
+                                || s.editing_custom_model_id != editing
+                                || s.model_template != template
+                                || s.custom_model_target_tts != target_tts
+                                || (target_tts.is_none() && s.settings_asr_tab != asr_tab)
+                            {
+                                return;
+                            }
                             let result = model.and_then(|mut spec| {
                                 if let Some(id) = s.editing_custom_model_id.clone() {
                                     spec.id = id;
@@ -197,15 +234,24 @@ pub fn render_custom_model_modal(
                             match result {
                                 Ok(()) => {
                                     s.custom_model_modal_open = false;
+                                    s.custom_model_target_tts = None;
                                     s.editing_custom_model_id = None;
-                                    s.models_table_page = 0;
-                                    s.set_notice(InfoSeverity::Success, format!("Saved {name} in {}.", tab.label()));
+                                    if target_tts.is_some() {
+                                        s.tts_models_table_page = 0;
+                                    } else {
+                                        s.models_table_page = 0;
+                                    }
+                                    s.set_notice(InfoSeverity::Success, format!("Saved {name} in {target_label}."));
                                 }
                                 Err(error) => s.custom_model_fetch_status = error,
                             }
                             drop(s);
                             if saved {
-                                this.model_search_input.update(cx, |i, cx| i.set_value(name, cx));
+                                if target_tts.is_some() {
+                                    this.tts_model_search_input.update(cx, |i, cx| i.set_value(name, cx));
+                                } else {
+                                    this.model_search_input.update(cx, |i, cx| i.set_value(name, cx));
+                                }
                             }
                             cx.notify();
                             });

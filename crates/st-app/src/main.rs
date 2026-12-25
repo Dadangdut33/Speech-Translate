@@ -109,11 +109,13 @@ fn main() -> anyhow::Result<()> {
     }
 
     let state = AppState::init(tokio_rt.handle().clone());
+    install_shutdown_signal_handler(&tokio_rt, state.clone());
+    let state_for_cleanup = state.clone();
 
     let cache_dir = state.lock().paths.cache_dir.clone();
 
     // Initialize native cross-platform System Tray icon + menu
-    let _tray_guard = init_system_tray(state.lock().ui_tx.clone(), &cache_dir);
+    let tray_guard = init_system_tray(state.lock().ui_tx.clone(), &cache_dir);
 
     gpui_platform::application()
         .with_assets(FluentAssets)
@@ -235,7 +237,123 @@ fn main() -> anyhow::Result<()> {
             cx.activate(true);
         });
 
+    drop(tray_guard);
+    {
+        let mut s = state_for_cleanup.lock();
+        s.quitting = true;
+        s.flush_dirty_save();
+    }
+    st_asr::stop_whisper_server();
+    tokio_rt.shutdown_timeout(Duration::from_millis(500));
+    tracing::info!("Speech Translate exited cleanly.");
+
     Ok(())
+}
+
+fn install_shutdown_signal_handler(
+    tokio_rt: &tokio::runtime::Runtime,
+    state: std::sync::Arc<parking_lot::Mutex<AppState>>,
+) {
+    let _guard = tokio_rt.enter();
+
+    #[cfg(windows)]
+    {
+        let mut ctrl_c = match tokio::signal::windows::ctrl_c() {
+            Ok(sig) => sig,
+            Err(err) => {
+                tracing::warn!("Could not register Ctrl+C signal handler: {err}");
+                return;
+            }
+        };
+        let mut ctrl_break = tokio::signal::windows::ctrl_break().ok();
+        let mut ctrl_close = tokio::signal::windows::ctrl_close().ok();
+
+        tokio_rt.spawn(async move {
+            let reason = tokio::select! {
+                _ = ctrl_c.recv() => "Ctrl+C",
+                _ = async {
+                    match ctrl_break.as_mut() {
+                        Some(sig) => {
+                            sig.recv().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => "Ctrl+Break",
+                _ = async {
+                    match ctrl_close.as_mut() {
+                        Some(sig) => {
+                            sig.recv().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => "console close",
+            };
+            trigger_graceful_shutdown(&state, reason);
+
+            tokio::select! {
+                _ = ctrl_c.recv() => {
+                    tracing::warn!("Second Ctrl+C received — exiting immediately.");
+                    std::process::exit(0);
+                }
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                    tracing::warn!("Graceful shutdown timed out after 3s — exiting cleanly.");
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigint = match signal(SignalKind::interrupt()) {
+            Ok(sig) => sig,
+            Err(err) => {
+                tracing::warn!("Could not register SIGINT handler: {err}");
+                return;
+            }
+        };
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+
+        tokio_rt.spawn(async move {
+            let reason = tokio::select! {
+                _ = sigint.recv() => "SIGINT (Ctrl+C)",
+                _ = async {
+                    match sigterm.as_mut() {
+                        Some(sig) => {
+                            sig.recv().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => "SIGTERM",
+            };
+            trigger_graceful_shutdown(&state, reason);
+
+            tokio::select! {
+                _ = sigint.recv() => {
+                    tracing::warn!("Second SIGINT received — exiting immediately.");
+                    std::process::exit(0);
+                }
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                    tracing::warn!("Graceful shutdown timed out after 3s — exiting cleanly.");
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+}
+
+fn trigger_graceful_shutdown(state: &std::sync::Arc<parking_lot::Mutex<AppState>>, reason: &str) {
+    tracing::info!("Received {reason} — shutting down gracefully...");
+    let ui_tx = {
+        let mut s = state.lock();
+        s.quitting = true;
+        s.flush_dirty_save();
+        s.save_all();
+        s.ui_tx.clone()
+    };
+    st_asr::stop_whisper_server();
+    let _ = ui_tx.send(UiEvent::QuitApp);
 }
 
 fn init_system_tray(

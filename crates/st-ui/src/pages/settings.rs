@@ -14,7 +14,9 @@ use hotkeys::render_hotkeys;
 use ipc::render_ipc;
 use overlays::render_overlays;
 use speech_asr::render_speech_asr;
-pub(super) use speech_asr::switch_asr_tab;
+pub(super) use speech_asr::{
+    ModelAction, confirm_model_action, model_language_summary, switch_asr_tab,
+};
 pub(crate) use speech_asr::{download_model, read_cached_listings, refresh_listing};
 pub(crate) use storage::StorageChart;
 use storage::render_storage;

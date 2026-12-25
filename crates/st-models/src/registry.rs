@@ -174,6 +174,18 @@ impl ModelRegistry {
         })
     }
 
+    pub fn tts_templates(&self, tab: st_core::TtsBackendTab) -> impl Iterator<Item = &ModelSpec> {
+        self.builtins.iter().filter(move |spec| {
+            spec.kind == ModelKind::Tts
+                && !spec.tags.iter().any(|t| t == "hf-discovered")
+                && match &spec.runtime {
+                    st_core::ModelRuntime::OnnxKokoroTts => tab == st_core::TtsBackendTab::Kokoro,
+                    st_core::ModelRuntime::OnnxPiperTts => tab == st_core::TtsBackendTab::Piper,
+                    _ => false,
+                }
+        })
+    }
+
     pub fn spec(&self, id: &str) -> Option<&ModelSpec> {
         // Profile pickers query individual IDs. Avoid probing every installed model
         // (including unrelated model directories) for each lookup.

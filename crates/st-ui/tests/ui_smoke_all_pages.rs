@@ -1578,3 +1578,150 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
     assert!(ob.debug_bounds("ob-ready-settings-notice").is_some());
     assert!(ob.debug_bounds("ob-ready-open-settings").is_some());
 }
+
+#[gpui::test]
+fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
+    let tmp = TempTestDir::new("tts-models-parity");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio test runtime");
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    state.lock().config.animations.enabled = false;
+
+    // Verify curated TTS templates and expanded catalog entries exist
+    {
+        let s = state.lock();
+        let kokoro_tpls: Vec<_> = s
+            .registry
+            .tts_templates(st_core::TtsBackendTab::Kokoro)
+            .map(|m| m.id.clone())
+            .collect();
+        let piper_tpls: Vec<_> = s
+            .registry
+            .tts_templates(st_core::TtsBackendTab::Piper)
+            .map(|m| m.id.clone())
+            .collect();
+        assert!(kokoro_tpls.contains(&"kokoro-82m-onnx".to_string()));
+        assert!(kokoro_tpls.contains(&"kokoro-82m-onnx-fp16".to_string()));
+        assert!(kokoro_tpls.contains(&"kokoro-82m-onnx-fp32".to_string()));
+        assert!(piper_tpls.contains(&"piper-en-us-lessac".to_string()));
+        assert!(piper_tpls.contains(&"piper-en-amy".to_string()));
+        assert!(piper_tpls.len() >= 8);
+        assert_eq!(
+            s.registry
+                .tts_templates(st_core::TtsBackendTab::System)
+                .count(),
+            0
+        );
+    }
+
+    let (app_view, vcx) =
+        cx.add_window_view(|_, cx| SpeechTranslateApp::new_headless(Arc::clone(&state), cx));
+    vcx.refresh().expect("initial render");
+
+    // Open Settings -> TTS / S2S on Kokoro tab
+    app_view.update(vcx, |app, cx| {
+        app.state.lock().settings_tts_tab = st_core::TtsBackendTab::Kokoro;
+        app.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
+    });
+    vcx.refresh().expect("render Kokoro TTS settings");
+
+    assert!(vcx.debug_bounds("tts-models-card").is_some());
+    assert!(vcx.debug_bounds("tts-hf-search").is_some());
+    assert!(vcx.debug_bounds("tts-add-custom-modal").is_some());
+    assert!(vcx.debug_bounds("tts-scope-filter").is_some());
+    assert!(vcx.debug_bounds("tts-lang-filter").is_some());
+    assert!(vcx.debug_bounds("tts-m-dl-kokoro-82m-onnx").is_some());
+
+    let scroll_to = |vcx: &mut gpui::VisualTestContext,
+                     app_view: &gpui::Entity<SpeechTranslateApp>,
+                     sel: &'static str| {
+        let bounds = vcx
+            .debug_bounds(sel)
+            .unwrap_or_else(|| panic!("missing `{sel}`"));
+        app_view.update(vcx, |app, cx| {
+            let vp = app.settings_scroll_handle.bounds();
+            let y = app.settings_scroll_handle.offset().y + vp.origin.y - bounds.origin.y
+                + gpui::px(48.0);
+            app.settings_scroll_handle
+                .set_offset(gpui::point(gpui::px(0.0), y.min(gpui::px(0.0))));
+            cx.notify();
+        });
+        vcx.refresh().expect("scroll refresh");
+        vcx.debug_bounds(sel)
+            .unwrap_or_else(|| panic!("missing `{sel}` after scroll"))
+            .center()
+    };
+
+    // Open Add Custom Model modal for Kokoro and verify Escape dismisses cleanly
+    let add_btn = scroll_to(vcx, &app_view, "tts-add-custom-modal");
+    vcx.simulate_click(add_btn, Default::default());
+    vcx.refresh().expect("render Kokoro Add Custom Model modal");
+    {
+        let s = state.lock();
+        assert!(s.custom_model_modal_open);
+        assert_eq!(
+            s.custom_model_target_tts,
+            Some(st_core::TtsBackendTab::Kokoro)
+        );
+    }
+    vcx.simulate_keystrokes("escape");
+    vcx.refresh().expect("dismiss Kokoro modal");
+    {
+        let s = state.lock();
+        assert!(!s.custom_model_modal_open);
+        assert_eq!(s.custom_model_target_tts, None);
+    }
+
+    // Clicking Get opens confirmation dialog
+    let get_btn = scroll_to(vcx, &app_view, "tts-m-dl-kokoro-82m-onnx");
+    vcx.simulate_click(get_btn, Default::default());
+    vcx.refresh().expect("render download confirmation");
+    assert!(state.lock().pending_confirm.is_some());
+    vcx.simulate_keystrokes("escape");
+    vcx.refresh().expect("dismiss confirm");
+    assert!(state.lock().pending_confirm.is_none());
+
+    // Switch to Piper tab and verify Piper voices & All scope + Custom Modal
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        s.settings_tts_tab = st_core::TtsBackendTab::Piper;
+        s.tts_model_list_scope = st_ui::state::ModelListScope::All;
+        s.tts_models_table_page = 0;
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh().expect("render Piper TTS settings");
+    assert!(vcx.debug_bounds("tts-models-card").is_some());
+    assert!(vcx.debug_bounds("tts-m-dl-piper-en-us-lessac").is_some());
+    assert!(vcx.debug_bounds("tts-m-dl-piper-zh-huayan").is_some());
+
+    // Open Add Custom Model modal for Piper
+    let add_piper = scroll_to(vcx, &app_view, "tts-add-custom-modal");
+    vcx.simulate_click(add_piper, Default::default());
+    vcx.refresh().expect("render Piper Add Custom Model modal");
+    {
+        let s = state.lock();
+        assert!(s.custom_model_modal_open);
+        assert_eq!(
+            s.custom_model_target_tts,
+            Some(st_core::TtsBackendTab::Piper)
+        );
+    }
+    vcx.simulate_keystrokes("escape");
+    vcx.refresh().expect("dismiss Piper modal");
+
+    // Verify System & Cloud tabs hide Models & Weights card cleanly
+    for tab in [
+        st_core::TtsBackendTab::System,
+        st_core::TtsBackendTab::Cloud,
+    ] {
+        app_view.update(vcx, |app, cx| {
+            app.state.lock().settings_tts_tab = tab;
+            cx.notify();
+        });
+        vcx.refresh().expect("render non-local TTS tab");
+        assert!(vcx.debug_bounds("tts-models-card").is_none());
+    }
+}

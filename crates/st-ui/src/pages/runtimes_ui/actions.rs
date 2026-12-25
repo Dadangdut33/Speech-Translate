@@ -212,6 +212,7 @@ pub fn dismiss(app: &mut SpeechTranslateApp, cx: &mut Context<SpeechTranslateApp
         .update(cx, |input, cx| input.set_value("", cx));
     let mut s = app.state.lock();
     s.custom_model_modal_open = false;
+    s.custom_model_target_tts = None;
     s.editing_custom_model_id = None;
     drop(s);
     cx.notify();
