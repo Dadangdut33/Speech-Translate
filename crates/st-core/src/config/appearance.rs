@@ -10,6 +10,92 @@ pub enum ThemeMode {
     System,
 }
 
+/// Cross-platform OS window backdrop material.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowBackdrop {
+    Opaque,
+    #[default]
+    Mica,
+    MicaAlt,
+    Acrylic,
+    Transparent,
+}
+
+impl WindowBackdrop {
+    pub const ALL: [Self; 5] = [
+        Self::Opaque,
+        Self::Mica,
+        Self::MicaAlt,
+        Self::Acrylic,
+        Self::Transparent,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Opaque => "Opaque",
+            Self::Mica => "Mica",
+            Self::MicaAlt => "Mica Alt",
+            Self::Acrylic => "Acrylic",
+            Self::Transparent => "Transparent",
+        }
+    }
+
+    pub fn platform_note(self) -> &'static str {
+        match self {
+            Self::Opaque => "Solid Fluent surface across Windows, macOS, and Linux.",
+            Self::Mica => {
+                "Windows 11 native DWM Mica (maps to AppKit Vibrancy on macOS & compositor blur on Linux)."
+            }
+            Self::MicaAlt => {
+                "Windows 11 native DWM Mica Alt / Tabbed (maps to Vibrancy on macOS & blur on Linux)."
+            }
+            Self::Acrylic => {
+                "Frosted translucent Acrylic blur on Windows, Vibrancy on macOS, and compositor blur on Linux."
+            }
+            Self::Transparent => {
+                "Per-pixel alpha transparent surface across Windows DirectComposition, macOS, and Linux."
+            }
+        }
+    }
+}
+
+/// Frame-rate pacing policy for smooth scrolling and driven UI motion.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaxFpsPolicy {
+    #[default]
+    FollowMonitor,
+    Custom(u32),
+    Uncapped,
+}
+
+/// Smooth mouse-wheel scroll easing curve.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SmoothScrollCurve {
+    #[default]
+    Quadratic,
+    Cosine,
+    Linear,
+    Constant,
+    NoSmooth,
+}
+
+impl SmoothScrollCurve {
+    pub const ALL: [Self; 4] = [Self::Quadratic, Self::Cosine, Self::Linear, Self::Constant];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Quadratic => "Quadratic",
+            Self::Cosine => "Cosine",
+            Self::Linear => "Linear",
+            Self::Constant => "Constant",
+            Self::NoSmooth => "Instant",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayMode {
@@ -67,6 +153,14 @@ pub struct AnimationConfig {
     pub popup_motion: bool,
     #[serde(default = "default_true_cfg")]
     pub micro_interactions: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub max_fps: MaxFpsPolicy,
+    #[serde(default = "default_true_cfg")]
+    pub smooth_scrolling: bool,
+    #[serde(default)]
+    pub smooth_scroll_mode: SmoothScrollCurve,
 }
 
 impl Default for AnimationConfig {
@@ -79,13 +173,17 @@ impl Default for AnimationConfig {
             sidebar_motion: true,
             popup_motion: true,
             micro_interactions: true,
+            reduce_motion: false,
+            max_fps: MaxFpsPolicy::FollowMonitor,
+            smooth_scrolling: true,
+            smooth_scroll_mode: SmoothScrollCurve::Quadratic,
         }
     }
 }
 
 impl AnimationConfig {
     pub fn duration_ms(&self, base_ms: f32) -> f32 {
-        if !self.enabled || self.preset == AnimationPreset::Off {
+        if !self.enabled || self.reduce_motion || self.preset == AnimationPreset::Off {
             0.0
         } else {
             (base_ms * self.preset.speed_multiplier()).max(16.0)

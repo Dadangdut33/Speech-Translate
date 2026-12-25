@@ -44,6 +44,9 @@ fn default_split_ratio() -> f32 {
 fn default_auto_dir() -> String {
     "auto".into()
 }
+fn default_theme_skin() -> String {
+    "default".into()
+}
 fn default_win_width() -> f32 {
     1240.0
 }
@@ -103,11 +106,23 @@ pub struct AppConfig {
     pub confirm_transcription: bool,
     pub config_version: u32,
     pub theme: ThemeMode,
+    /// Built-in Fluent skin palette family (`"default"`, `"nord"`, `"solarized"`, `"ocean"`,
+    /// `"gold"`, `"catppuccin"`, `"dracula"`, `"gruvbox"`, `"monochrome"`, or explicit skin id).
+    #[serde(default = "default_theme_skin")]
+    pub theme_skin: String,
     /// Empty follows the platform UI font.
     #[serde(default)]
     pub ui_font_family: String,
     pub accent_color_hex: String,
-    pub enable_mica_backdrop: bool,
+    /// When `true`, overrides the active skin's default accent color with `accent_color_hex`.
+    #[serde(default)]
+    pub use_custom_accent: bool,
+    /// Cross-platform OS window backdrop material (`Opaque`, `Mica`, `MicaAlt`, `Acrylic`, `Transparent`).
+    #[serde(default)]
+    pub window_backdrop: WindowBackdrop,
+    /// Use the client-drawn frameless Fluent window shell (title bar + caption controls).
+    #[serde(default = "default_true_cfg")]
+    pub custom_window_frame: bool,
     #[serde(default = "default_true_cfg")]
     pub check_updates_on_start: bool,
     #[serde(default = "default_true_cfg")]
@@ -240,9 +255,12 @@ impl Default for AppConfig {
             video_preview: Default::default(),
             confirm_transcription: true,
             theme: ThemeMode::Dark,
+            theme_skin: "default".into(),
             ui_font_family: String::new(),
             accent_color_hex: "#22D3EE".into(),
-            enable_mica_backdrop: true,
+            use_custom_accent: false,
+            window_backdrop: WindowBackdrop::Mica,
+            custom_window_frame: true,
             check_updates_on_start: true,
             close_to_tray: true,
             minimize_to_tray: false,

@@ -12,12 +12,12 @@ pub mod transcript;
 pub use config::{
     AdminConfig, AnimationConfig, AnimationPreset, AppConfig, AppPaths, AudioCaptureMode,
     AudioConfig, BootstrapConfig, DiarizationConfig, FUNDING_YML, IpcConfig, LlmProviderConfig,
-    LoggingConfig, NmtOfflineSettings, OverlayAppearance, OverlayConfig, OverlayMode,
+    LoggingConfig, MaxFpsPolicy, NmtOfflineSettings, OverlayAppearance, OverlayConfig, OverlayMode,
     OverlayStyleKey, PerformancePolicy, ProxyCollection, ProxySettings, RuntimeResolutionMode,
-    S2sConfig, S2sSpeakSource, ShortcutConfig, SoundActionConfig, SoundFeedbackConfig,
-    SubtitleTextAlign, SystemIntegrationConfig, TextProcessingConfig, ThemeMode, TranslatorConfig,
-    TranslatorKind, TtsStudioSettings, VadConfig, WebTranslatorsParams, apply_text_processing,
-    default_sound_actions,
+    S2sConfig, S2sSpeakSource, ShortcutConfig, SmoothScrollCurve, SoundActionConfig,
+    SoundFeedbackConfig, SubtitleTextAlign, SystemIntegrationConfig, TextProcessingConfig,
+    ThemeMode, TranslatorConfig, TranslatorKind, TtsStudioSettings, VadConfig,
+    WebTranslatorsParams, WindowBackdrop, apply_text_processing, default_sound_actions,
 };
 pub use custom_tasks::{
     AfterCaptureWorkflow, CustomTask, CustomTaskStep, HotkeyTaskEntry, OverlayToolbarAction,

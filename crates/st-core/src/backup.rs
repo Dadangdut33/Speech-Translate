@@ -190,9 +190,12 @@ pub fn export_backup(
             BackupSection::GeneralAppearance => {
                 for key in [
                     "theme",
+                    "theme_skin",
                     "ui_font_family",
                     "accent_color_hex",
-                    "enable_mica_backdrop",
+                    "use_custom_accent",
+                    "window_backdrop",
+                    "custom_window_frame",
                     "close_to_tray",
                     "minimize_to_tray",
                     "notify_on_minimize_to_tray",

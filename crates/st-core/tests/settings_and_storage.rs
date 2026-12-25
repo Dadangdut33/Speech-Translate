@@ -318,3 +318,44 @@ fn performance_defaults_to_30_minutes_and_respects_asr_unloading() {
     policy.idle_timeout_mins = 0;
     assert_eq!(policy.asr_idle_timeout(), None);
 }
+
+#[test]
+fn appearance_and_animation_settings_defaults_and_round_trip() {
+    use st_core::{AnimationPreset, MaxFpsPolicy, SmoothScrollCurve, WindowBackdrop};
+
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.theme_skin, "default");
+    assert!(!cfg.use_custom_accent);
+    assert!(cfg.custom_window_frame);
+    assert_eq!(cfg.window_backdrop, WindowBackdrop::Mica);
+    assert!(!cfg.animations.reduce_motion);
+    assert_eq!(cfg.animations.max_fps, MaxFpsPolicy::FollowMonitor);
+    assert!(cfg.animations.smooth_scrolling);
+    assert_eq!(
+        cfg.animations.smooth_scroll_mode,
+        SmoothScrollCurve::Quadratic
+    );
+
+    cfg.window_backdrop = WindowBackdrop::Acrylic;
+    cfg.theme_skin = "catppuccin".into();
+    cfg.use_custom_accent = true;
+    cfg.accent_color_hex = "#6366F1".into();
+    cfg.custom_window_frame = false;
+    cfg.animations.reduce_motion = true;
+    cfg.animations.max_fps = MaxFpsPolicy::Custom(144);
+    cfg.animations.smooth_scroll_mode = SmoothScrollCurve::Cosine;
+    assert_eq!(cfg.animations.duration_ms(200.0), 0.0);
+
+    let saved: AppConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+    assert_eq!(saved.window_backdrop, WindowBackdrop::Acrylic);
+    assert_eq!(saved.theme_skin, "catppuccin");
+    assert!(saved.use_custom_accent);
+    assert!(!saved.custom_window_frame);
+    assert!(saved.animations.reduce_motion);
+    assert_eq!(saved.animations.max_fps, MaxFpsPolicy::Custom(144));
+    assert_eq!(
+        saved.animations.smooth_scroll_mode,
+        SmoothScrollCurve::Cosine
+    );
+    assert_eq!(saved.animations.preset, AnimationPreset::Standard);
+}
