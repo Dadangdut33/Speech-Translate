@@ -3,7 +3,7 @@ use crate::dropdown_window::{
 };
 use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::{AppState, InfoSeverity};
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
@@ -17,6 +17,8 @@ use std::sync::Arc;
 /// loading into the Subtitle Editor, or deleting the session from SQLite.
 pub struct HistorySessionWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
     session_id: String,
     search_input: Entity<FluentTextInput>,
     scroll_handle: ScrollHandle,
@@ -37,52 +39,54 @@ impl HistorySessionWindow {
         state.lock().history_modal_session_id = Some(session_id.clone());
 
         let bounds = Bounds::centered(None, size(px(860.0), px(640.0)), cx);
+        let (opts, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    "History Session Details",
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(640.0), px(460.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
+        };
         let st = Arc::clone(&state);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("History Session Details".into()),
-                    ..Default::default()
-                }),
-                show: true,
-                focus: true,
-                ..Default::default()
-            },
-            move |window, cx| {
-                st.lock().history_session_win = Some(window.window_handle());
-                let (is_dark, mica) = {
-                    let s = st.lock();
-                    (
-                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
-                        s.config.enable_mica_backdrop,
-                    )
-                };
-                apply_fluent_window_backdrop(window, is_dark, mica);
+        cx.open_window(opts, move |window, cx| {
+            st.lock().history_session_win = Some(window.window_handle());
+            let t = {
+                let s = st.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
 
-                cx.new(|cx| {
-                    crate::platform::guard_window_input(window, cx);
-                    let st_drop = Arc::clone(&st);
-                    cx.on_release(move |_, _| {
-                        let mut s = st_drop.lock();
-                        s.history_session_win = None;
-                        s.history_modal_session_id = None;
-                    })
+            cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                     .detach();
-
-                    let search_input = cx.new(|cx| {
-                        FluentTextInput::new("", "Search inside this session...", false, cx)
-                    });
-                    HistorySessionWindow {
-                        state: st,
-                        session_id,
-                        search_input,
-                        scroll_handle: ScrollHandle::new(),
-                        confirm_delete: false,
-                    }
+                let st_drop = Arc::clone(&st);
+                cx.on_release(move |_, _| {
+                    let mut s = st_drop.lock();
+                    s.history_session_win = None;
+                    s.history_modal_session_id = None;
                 })
-            },
-        )
+                .detach();
+
+                let search_input = cx
+                    .new(|cx| FluentTextInput::new("", "Search inside this session...", false, cx));
+                HistorySessionWindow {
+                    state: st,
+                    frameless,
+                    last_theme_sync: None,
+                    session_id,
+                    search_input,
+                    scroll_handle: ScrollHandle::new(),
+                    confirm_delete: false,
+                }
+            })
+        })
         .detach();
     }
 }
@@ -119,40 +123,32 @@ fn kind_meta(kind: &str) -> (&'static str, &'static str) {
 
 impl Render for HistorySessionWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica, session_opt, entries) = {
+        let (t, sync_key, session_opt, entries) = {
             let s = self.state.lock();
+            let t = resolve_app_theme(&s.config, window);
+            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
             let grouped = s.grouped_history_sessions();
             let found = grouped
                 .into_iter()
                 .find(|(sess, _)| sess.id == self.session_id);
             match found {
-                Some((sess, ents)) => (
-                    s.config.theme,
-                    s.config.enable_mica_backdrop,
-                    Some(sess),
-                    ents,
-                ),
-                None => (
-                    s.config.theme,
-                    s.config.enable_mica_backdrop,
-                    None,
-                    Vec::new(),
-                ),
+                Some((sess, ents)) => (t, k, Some(sess), ents),
+                None => (t, k, None, Vec::new()),
             }
         };
 
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
-        self.search_input.update(cx, |inp, _| {
-            inp.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-        });
+        apply_app_window_backdrop(window, t);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            self.search_input.update(cx, |inp, cx| inp.set_theme(t, cx));
+        }
 
         let Some(sess) = session_opt else {
-            return div()
+            let body = div()
                 .id("hsw-missing")
                 .size_full()
                 .font_family(crate::fluent::interface_font(cx))
-                .bg(t.bg_window)
+                .bg(secondary_body_bg(t, self.frameless, window))
                 .p(px(24.0))
                 .flex()
                 .flex_col()
@@ -171,6 +167,14 @@ impl Render for HistorySessionWindow {
                         .on_click(|_, win, _| win.remove_window())
                         .child("Close"),
                 );
+            return wrap_secondary_window(
+                t,
+                window,
+                self.frameless,
+                "history",
+                "History Session Details",
+                body,
+            );
         };
 
         let q = self.search_input.read(cx).value().trim().to_lowercase();
@@ -332,11 +336,12 @@ impl Render for HistorySessionWindow {
         let sess_exp = sess.clone();
         let has_tl = !tl_all.trim().is_empty();
 
-        div()
+        let body = div()
             .id("hsw-root")
             .relative()
-            .size_full().font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .p(px(16.0))
             .flex()
@@ -709,6 +714,14 @@ impl Render for HistorySessionWindow {
                                 ),
                         ),
                 )
-            })
+            });
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "history",
+            "History Session Details",
+            body,
+        )
     }
 }

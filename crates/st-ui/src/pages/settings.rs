@@ -41,6 +41,7 @@ pub fn render_settings_page(
     let sec_p = app.animator.settings_enter.value();
     let sec_slide = (1.0 - sec_p) * 6.0;
 
+    let nav_scroll = app.settings_nav_scroll_handle.clone();
     let sidebar_inner = div()
         .id("settings-nav-scroll")
         .track_scroll(&app.settings_nav_scroll_handle)
@@ -51,6 +52,19 @@ pub fn render_settings_page(
         .flex_col()
         .gap(px(2.0))
         .overflow_y_scroll()
+        .on_scroll(move |ev, win, cx| {
+            handle_fluent_scroll_event(
+                "st-settings-nav",
+                &nav_scroll,
+                ev,
+                win,
+                cx,
+                t,
+                None,
+                false,
+                true,
+            );
+        })
         .child(
             div()
                 .flex_shrink_0()
@@ -241,7 +255,7 @@ pub fn render_settings_page(
         .w(px(sb_w))
         .h_full()
         .flex_shrink_0()
-        .bg(t.bg_window)
+        .bg(t.chrome_bg())
         .border_r_1()
         .border_color(t.border_subtle)
         .child(sidebar_inner)
@@ -284,6 +298,7 @@ pub fn render_settings_page(
         }
     };
 
+    let body_scroll = app.settings_scroll_handle.clone();
     div()
         .size_full()
         .flex()
@@ -301,6 +316,19 @@ pub fn render_settings_page(
                         .track_scroll(&app.settings_scroll_handle)
                         .size_full()
                         .overflow_scroll()
+                        .on_scroll(move |ev, win, cx| {
+                            handle_fluent_scroll_event(
+                                "st-settings-body",
+                                &body_scroll,
+                                ev,
+                                win,
+                                cx,
+                                t,
+                                None,
+                                true,
+                                true,
+                            );
+                        })
                         .opacity(0.4 + 0.6 * sec_p)
                         .pt(px(16.0 + sec_slide))
                         .pl(px(16.0))

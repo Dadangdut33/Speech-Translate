@@ -5,7 +5,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::{AppState, InfoSeverity, SettingsSection, UiEvent};
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
@@ -22,6 +22,8 @@ use tokio_util::sync::CancellationToken;
 /// model download, audio/language selection, hotkey opt-in, and overlay/TTS setup in-place.
 pub struct OnboardingWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
     step: usize,
     scroll_handle: ScrollHandle,
     backend: AsrBackendTab,
@@ -89,100 +91,99 @@ impl OnboardingWindow {
             state.lock().onboarding_win = None;
         }
         let bounds = Bounds::centered(None, size(px(880.0), px(650.0)), cx);
+        let (opts, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    "Speech Translate — Setup & Onboarding",
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(680.0), px(520.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
+        };
         let st = Arc::clone(&state);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Speech Translate — Setup & Onboarding".into()),
-                    ..Default::default()
-                }),
-                show: true,
-                focus: true,
-                ..Default::default()
-            },
-            move |window, cx| {
-                st.lock().onboarding_win = Some(window.window_handle());
-                let (is_dark, mica, init_backend, init_rt, init_model, init_tts) = {
-                    let s = st.lock();
-                    let active = s.profiles.active_asr();
-                    let backend = active
-                        .map(|p| p.backend)
-                        .unwrap_or(AsrBackendTab::WhisperCpp);
-                    let rt_opts = s.asr_profile_runtime_options(backend);
-                    let init_rt = active
-                        .map(|p| p.runtime_pack_id.clone())
-                        .filter(|id| !id.trim().is_empty())
-                        .or_else(|| {
-                            rt_opts
-                                .iter()
-                                .find(|(_, _, _, ok)| *ok)
-                                .or_else(|| rt_opts.first())
-                                .map(|(id, _, _, _)| id.clone())
-                        })
-                        .unwrap_or_default();
-                    let init_model = active
-                        .map(|p| p.model_id.clone())
-                        .filter(|id| !id.is_empty())
-                        .unwrap_or_else(|| backend.default_model().into());
-                    let init_tts = s
-                        .profiles
-                        .active_tts()
-                        .map(|p| p.engine)
-                        .unwrap_or(TtsBackendTab::System);
-                    (
-                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
-                        s.config.enable_mica_backdrop,
-                        backend,
-                        init_rt,
-                        init_model,
-                        init_tts,
-                    )
-                };
-                apply_fluent_window_backdrop(window, is_dark, mica);
-                cx.new(|cx| {
-                    crate::platform::guard_window_input(window, cx);
-                    let st_drop = Arc::clone(&st);
-                    cx.on_release(move |_, _| {
-                        st_drop.lock().onboarding_win = None;
+        cx.open_window(opts, move |window, cx| {
+            st.lock().onboarding_win = Some(window.window_handle());
+            let (t, init_backend, init_rt, init_model, init_tts) = {
+                let s = st.lock();
+                let active = s.profiles.active_asr();
+                let backend = active
+                    .map(|p| p.backend)
+                    .unwrap_or(AsrBackendTab::WhisperCpp);
+                let rt_opts = s.asr_profile_runtime_options(backend);
+                let init_rt = active
+                    .map(|p| p.runtime_pack_id.clone())
+                    .filter(|id| !id.trim().is_empty())
+                    .or_else(|| {
+                        rt_opts
+                            .iter()
+                            .find(|(_, _, _, ok)| *ok)
+                            .or_else(|| rt_opts.first())
+                            .map(|(id, _, _, _)| id.clone())
                     })
+                    .unwrap_or_default();
+                let init_model = active
+                    .map(|p| p.model_id.clone())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| backend.default_model().into());
+                let init_tts = s
+                    .profiles
+                    .active_tts()
+                    .map(|p| p.engine)
+                    .unwrap_or(TtsBackendTab::System);
+                (
+                    resolve_app_theme(&s.config, window),
+                    backend,
+                    init_rt,
+                    init_model,
+                    init_tts,
+                )
+            };
+            apply_app_window_backdrop(window, t);
+            cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                     .detach();
-                    let cloud_url_input = cx.new(|cx| {
-                        FluentTextInput::new(
-                            "https://api.groq.com/openai/v1",
-                            "https://api.openai.com/v1",
-                            false,
-                            cx,
-                        )
-                    });
-                    let cloud_key_input = cx.new(|cx| {
-                        FluentTextInput::new("", "API Key (optional for local)", true, cx)
-                    });
-                    let cloud_model_input = cx.new(|cx| {
-                        FluentTextInput::new(
-                            "whisper-large-v3-turbo",
-                            "Remote model name",
-                            false,
-                            cx,
-                        )
-                    });
-                    OnboardingWindow {
-                        state: st,
-                        step: 0,
-                        scroll_handle: ScrollHandle::new(),
-                        backend: init_backend,
-                        selected_runtime_id: init_rt,
-                        selected_model_id: init_model,
-                        pending_runtime_pick: Arc::new(Mutex::new(None)),
-                        pending_model_pick: Arc::new(Mutex::new(None)),
-                        cloud_url_input,
-                        cloud_key_input,
-                        cloud_model_input,
-                        tts_engine: init_tts,
-                    }
+                let st_drop = Arc::clone(&st);
+                cx.on_release(move |_, _| {
+                    st_drop.lock().onboarding_win = None;
                 })
-            },
-        )
+                .detach();
+                let cloud_url_input = cx.new(|cx| {
+                    FluentTextInput::new(
+                        "https://api.groq.com/openai/v1",
+                        "https://api.openai.com/v1",
+                        false,
+                        cx,
+                    )
+                });
+                let cloud_key_input =
+                    cx.new(|cx| FluentTextInput::new("", "API Key (optional for local)", true, cx));
+                let cloud_model_input = cx.new(|cx| {
+                    FluentTextInput::new("whisper-large-v3-turbo", "Remote model name", false, cx)
+                });
+                OnboardingWindow {
+                    state: st,
+                    frameless,
+                    last_theme_sync: None,
+                    step: 0,
+                    scroll_handle: ScrollHandle::new(),
+                    backend: init_backend,
+                    selected_runtime_id: init_rt,
+                    selected_model_id: init_model,
+                    pending_runtime_pick: Arc::new(Mutex::new(None)),
+                    pending_model_pick: Arc::new(Mutex::new(None)),
+                    cloud_url_input,
+                    cloud_key_input,
+                    cloud_model_input,
+                    tts_engine: init_tts,
+                }
+            })
+        })
         .detach();
     }
 
@@ -338,8 +339,6 @@ impl Render for OnboardingWindow {
             self.selected_model_id = mdl_id;
         }
         let (
-            theme_mode,
-            mica,
             whisper_ready,
             onnx_ready,
             trit_ready,
@@ -442,8 +441,6 @@ impl Render for OnboardingWindow {
                 ));
             }
             (
-                s.config.theme,
-                s.config.enable_mica_backdrop,
                 s.whisper_runtime_ready(),
                 s.runtime_packs
                     .iter()
@@ -487,8 +484,23 @@ impl Render for OnboardingWindow {
                 s.paths.runtimes_dir.clone(),
             )
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
+        let (t, sync_key) = {
+            let s = self.state.lock();
+            let t = resolve_app_theme(&s.config, window);
+            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
+            (t, k)
+        };
+        apply_app_window_backdrop(window, t);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for inp in [
+                &self.cloud_url_input,
+                &self.cloud_key_input,
+                &self.cloud_model_input,
+            ] {
+                inp.update(cx, |i, cx| i.set_theme(t, cx));
+            }
+        }
 
         let cur = self.step;
         let feature_card = |icon: &'static str, title: &'static str, desc: &'static str| {
@@ -1427,11 +1439,11 @@ impl Render for OnboardingWindow {
         let is_first = cur == 0;
         let is_last = cur == ONBOARD_STEPS.len() - 1;
 
-        div()
+        let body = div()
             .id("ob-root")
             .size_full()
             .font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .p(px(22.0))
             .flex()
@@ -1570,6 +1582,14 @@ impl Render for OnboardingWindow {
                                     }),
                             ),
                     ),
-            )
+            );
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "sparkles",
+            "Speech Translate — Setup & Onboarding",
+            body,
+        )
     }
 }

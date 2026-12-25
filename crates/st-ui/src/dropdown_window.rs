@@ -351,6 +351,7 @@ pub struct DropdownPopupWindow {
     highlighted_idx: usize,
     hovered_idx: Option<usize>,
     last_query: String,
+    last_theme_sync: Option<ThemeSyncKey>,
     on_select: Arc<dyn Fn(String) + 'static>,
     focus_handle: FocusHandle,
     had_focus: bool,
@@ -617,6 +618,8 @@ impl DropdownPopupWindow {
                     }
                 })
                 .detach();
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
 
                 DropdownPopupWindow {
                     state: st,
@@ -629,6 +632,7 @@ impl DropdownPopupWindow {
                     highlighted_idx: initial_sel,
                     hovered_idx: None,
                     last_query: String::new(),
+                    last_theme_sync: None,
                     on_select,
                     focus_handle: fh,
                     had_focus: false,
@@ -647,18 +651,16 @@ impl DropdownPopupWindow {
 impl Render for DropdownPopupWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = (&self.physical_rect, &self.applied_physical_pos);
-        let (theme_mode, anim_enabled, dur_ms) = {
-            let s = self.state.lock();
-            (
-                s.config.theme,
-                s.config.animations.enabled && s.config.animations.popup_motion,
-                s.config.animations.duration_ms(135.0),
-            )
-        };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        self.search_input.update(cx, |inp, _| {
-            inp.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-        });
+        let cfg = self.state.lock().config.clone();
+        let t = resolve_app_theme(&cfg, window);
+        let anim_enabled =
+            cfg.animations.enabled && !cfg.animations.reduce_motion && cfg.animations.popup_motion;
+        let dur_ms = cfg.animations.duration_ms(135.0);
+        let sync_key = ThemeSyncKey::from_config(&cfg, t.is_dark);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            self.search_input.update(cx, |inp, cx| inp.set_theme(t, cx));
+        }
 
         // Smooth Fluent unfold/appear animation (cubic ease-out)
         let anim_p = if !anim_enabled {

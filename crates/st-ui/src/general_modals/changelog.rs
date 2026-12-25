@@ -1,5 +1,5 @@
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::AppState;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -41,6 +41,7 @@ static CHANGELOG_RELEASES: std::sync::LazyLock<Vec<ReleaseEntry>> =
 /// Single-instance Release Timeline & Changelog modal modeled after Screen Translate.
 pub struct ChangelogWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
     scroll_handle: ScrollHandle,
 }
 
@@ -62,54 +63,55 @@ impl ChangelogWindow {
             state.lock().changelog_win = None;
         }
         let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+        let (opts, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    "Changelog — Speech Translate",
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(520.0), px(400.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
+        };
         let st = Arc::clone(&state);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Changelog — Speech Translate".into()),
-                    ..Default::default()
-                }),
-                show: true,
-                focus: true,
-                ..Default::default()
-            },
-            move |window, cx| {
-                st.lock().changelog_win = Some(window.window_handle());
-                let (is_dark, mica) = {
-                    let s = st.lock();
-                    (
-                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
-                        s.config.enable_mica_backdrop,
-                    )
-                };
-                apply_fluent_window_backdrop(window, is_dark, mica);
-                cx.new(|cx| {
-                    crate::platform::guard_window_input(window, cx);
-                    let st_drop = Arc::clone(&st);
-                    cx.on_release(move |_, _| {
-                        st_drop.lock().changelog_win = None;
-                    })
+        cx.open_window(opts, move |window, cx| {
+            st.lock().changelog_win = Some(window.window_handle());
+            let t = {
+                let s = st.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
+            cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                     .detach();
-                    ChangelogWindow {
-                        state: st,
-                        scroll_handle: ScrollHandle::new(),
-                    }
+                let st_drop = Arc::clone(&st);
+                cx.on_release(move |_, _| {
+                    st_drop.lock().changelog_win = None;
                 })
-            },
-        )
+                .detach();
+                ChangelogWindow {
+                    state: st,
+                    frameless,
+                    scroll_handle: ScrollHandle::new(),
+                }
+            })
+        })
         .detach();
     }
 }
 
 impl Render for ChangelogWindow {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica) = {
+        let t = {
             let s = self.state.lock();
-            (s.config.theme, s.config.enable_mica_backdrop)
+            resolve_app_theme(&s.config, window)
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
+        apply_app_window_backdrop(window, t);
 
         let mut timeline = div().flex().flex_col().gap(px(14.0)).pr(px(14.0));
         for rel in CHANGELOG_RELEASES.iter() {
@@ -233,10 +235,11 @@ impl Render for ChangelogWindow {
             );
         }
 
-        div()
+        let body = div()
             .id("chg-root")
-            .size_full().font_family(crate::fluent::interface_font(_cx))
-            .bg(t.bg_window)
+            .size_full()
+            .font_family(crate::fluent::interface_font(_cx))
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .p(px(20.0))
             .flex()
@@ -311,6 +314,14 @@ impl Render for ChangelogWindow {
                             .child(fluent_icon("check", 13.0, t.accent_text))
                             .child("Close"),
                     ),
-            )
+            );
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "terminal",
+            "Changelog — Speech Translate",
+            body,
+        )
     }
 }

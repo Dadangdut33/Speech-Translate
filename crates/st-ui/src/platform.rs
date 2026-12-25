@@ -125,59 +125,21 @@ pub fn apply_window_app_icon(window: &Window) {
     }
 }
 
-/// Apply Windows 11 native Fluent dark titlebar, Mica backdrop, and the Speech Translate window icon.
-/// Cached per `(WindowId, is_dark, enable_mica)` so `SendMessageW(WM_SETICON)` and DWM calls NEVER fire on every render frame.
-pub fn apply_fluent_window_backdrop(window: &Window, is_dark: bool, enable_mica: bool) {
+/// Apply the Speech Translate OS window icon once per `WindowId` and synchronize the native
+/// cross-platform Fluent window backdrop (`Mica`, `MicaAlt`, `Acrylic`, `Transparent`, `Opaque`)
+/// plus Windows 11 DWM immersive dark mode via `gpui_fluent_widgets::apply_window_backdrop`.
+pub fn apply_app_window_backdrop(window: &Window, t: crate::fluent::FluentTheme) {
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::HashSet;
     thread_local! {
-        static APPLIED_BACKDROP: RefCell<HashMap<gpui::WindowId, (bool, bool)>> =
-            RefCell::new(HashMap::new());
+        static ICON_APPLIED: RefCell<HashSet<gpui::WindowId>> = RefCell::new(HashSet::new());
     }
     let wid = window.window_handle().window_id();
-    let changed = APPLIED_BACKDROP.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.get(&wid) == Some(&(is_dark, enable_mica)) {
-            false
-        } else {
-            map.insert(wid, (is_dark, enable_mica));
-            true
-        }
-    });
-    if !changed {
-        return;
+    let needs_icon = ICON_APPLIED.with(|c| c.borrow_mut().insert(wid));
+    if needs_icon {
+        apply_window_app_icon(window);
     }
-
-    apply_window_app_icon(window);
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-        let Some(hwnd) = win32_hwnd(window) else {
-            return;
-        };
-        let dark_val: i32 = if is_dark { 1 } else { 0 };
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                20,
-                &dark_val as *const _ as *const _,
-                std::mem::size_of::<i32>() as u32,
-            );
-            if enable_mica {
-                let backdrop: i32 = 2;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    38,
-                    &backdrop as *const _ as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (window, is_dark, enable_mica);
-    }
+    gpui_fluent_widgets::apply_window_backdrop(window, t);
 }
 
 /// Disables or restores Windows DWM drop shadow, rounded frame, and outer border color for frameless

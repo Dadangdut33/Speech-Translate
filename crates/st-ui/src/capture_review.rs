@@ -429,9 +429,8 @@ impl CaptureReviewWindow {
 
 impl Render for CaptureReviewWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = crate::fluent::theme_from_mode(self.state.lock().config.theme);
-        let mica = self.state.lock().config.enable_mica_backdrop;
-        crate::platform::apply_fluent_window_backdrop(window, t.is_dark, mica);
+        let t = resolve_app_theme(&self.state.lock().config, window);
+        crate::platform::apply_app_window_backdrop(window, t);
         let mode = self.mode;
         let (body, reason) = {
             let s = self.state.lock();

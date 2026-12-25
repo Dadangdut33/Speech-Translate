@@ -1,5 +1,5 @@
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::AppState;
 use gpui::*;
 use parking_lot::Mutex;
@@ -41,6 +41,7 @@ const REPO_URL: &str = "https://github.com/Dadangdut33/Speech-Translate";
 /// Dedicated Contributors & Commits modal window matching Screen Translate (Images #1 & #2).
 pub struct RepoActivityWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
     tab: ActivityTab,
     payload: Arc<Mutex<ActivityPayload>>,
     scroll_handle: ScrollHandle,
@@ -64,27 +65,34 @@ impl RepoActivityWindow {
         }
 
         let bounds = Bounds::centered(None, size(px(740.0), px(520.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Contributors & Commits - Speech Translate".into()),
-                appears_transparent: false,
-                ..Default::default()
-            }),
-            focus: true,
-            show: true,
-            is_resizable: true,
-            ..Default::default()
+        let (options, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    "Contributors & Commits — Speech Translate",
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(540.0), px(400.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
         };
 
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
-            let is_dark = st.lock().config.theme != st_core::ThemeMode::Light;
-            apply_fluent_window_backdrop(window, is_dark, false);
+            let t = {
+                let s = st.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
             st.lock().repo_activity_win = Some(window.window_handle());
 
             cx.new(|cx| {
                 crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_: &mut RepoActivityWindow, _| {
                     st_drop.lock().repo_activity_win = None;
@@ -99,6 +107,7 @@ impl RepoActivityWindow {
                 }));
                 let mut view = RepoActivityWindow {
                     state: st,
+                    frameless,
                     tab: ActivityTab::Contributors,
                     payload,
                     scroll_handle: ScrollHandle::new(),
@@ -261,9 +270,12 @@ impl RepoActivityWindow {
 }
 
 impl Render for RepoActivityWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme_mode = self.state.lock().config.theme;
-        let t = crate::fluent::theme_from_mode(theme_mode);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = {
+            let s = self.state.lock();
+            resolve_app_theme(&s.config, window)
+        };
+        apply_app_window_backdrop(window, t);
         let data = self.payload.lock().clone();
 
         let table_header = match self.tab {
@@ -421,10 +433,10 @@ impl Render for RepoActivityWindow {
             }
         }
 
-        div()
+        let body = div()
             .size_full()
             .font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+            .bg(secondary_body_bg(t, self.frameless, window))
             .p(px(16.0))
             .flex()
             .flex_col()
@@ -540,6 +552,14 @@ impl Render for RepoActivityWindow {
                             })
                             .child("Close"),
                     ),
-            )
+            );
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "github",
+            "Contributors & Commits — Speech Translate",
+            body,
+        )
     }
 }

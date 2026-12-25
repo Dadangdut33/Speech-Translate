@@ -3,7 +3,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::{AppState, InfoSeverity};
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
@@ -17,6 +17,8 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------
 pub struct HotkeyTaskEditorWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
     is_new: bool,
     draft: Arc<Mutex<HotkeyTaskEntry>>,
     active_tab: u8,
@@ -79,27 +81,34 @@ impl HotkeyTaskEditorWindow {
         };
 
         let bounds = Bounds::centered(None, size(px(720.0), px(580.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            }),
-            show: true,
-            focus: true,
-            is_movable: true,
-            is_resizable: true,
-            ..Default::default()
+        let (options, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    title,
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(580.0), px(460.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
         };
 
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
-            let is_dark = st.lock().config.theme != st_core::ThemeMode::Light;
-            apply_fluent_window_backdrop(window, is_dark, false);
+            let t = {
+                let s = st.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
             st.lock().hotkey_editor_win = Some(window.window_handle());
 
             cx.new(|cx| {
                 crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().hotkey_editor_win = None;
@@ -133,6 +142,8 @@ impl HotkeyTaskEditorWindow {
 
                 HotkeyTaskEditorWindow {
                     state: st,
+                    frameless,
+                    last_theme_sync: None,
                     is_new,
                     draft: Arc::new(Mutex::new(initial)),
                     active_tab: 0,
@@ -150,23 +161,24 @@ impl HotkeyTaskEditorWindow {
 
 impl Render for HotkeyTaskEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica, asr_profiles, tl_profiles, custom_tasks) = {
+        let (t, sync_key, asr_profiles, tl_profiles, custom_tasks) = {
             let s = self.state.lock();
+            let t = resolve_app_theme(&s.config, window);
+            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
             (
-                s.config.theme,
-                s.config.enable_mica_backdrop,
+                t,
+                k,
                 s.profiles.asr_profiles.clone(),
                 s.profiles.translator_profiles.clone(),
                 s.custom_tasks.clone(),
             )
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
-
-        for inp in [&self.desc_input, &self.hotkey_input, &self.ipc_input] {
-            inp.update(cx, |i, _| {
-                i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-            });
+        apply_app_window_backdrop(window, t);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for inp in [&self.desc_input, &self.hotkey_input, &self.ipc_input] {
+                inp.update(cx, |i, cx| i.set_theme(t, cx));
+            }
         }
 
         let d = self.draft.lock().clone();
@@ -999,12 +1011,17 @@ impl Render for HotkeyTaskEditorWindow {
             }
         };
 
-        div()
+        let win_title = if self.is_new {
+            "Add Hotkey Task — Speech Translate".to_string()
+        } else {
+            format!("Task settings for {} — Speech Translate", d.id)
+        };
+        let body = div()
             .id("hke-root")
             .track_focus(&self.focus_handle)
             .size_full()
             .font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .flex()
             .flex_col()
@@ -1140,6 +1157,7 @@ impl Render for HotkeyTaskEditorWindow {
                                     .child(if self.is_new { "Add" } else { "Apply" }),
                             ),
                     ),
-            )
+            );
+        wrap_secondary_window(t, window, self.frameless, "keyboard", win_title, body)
     }
 }

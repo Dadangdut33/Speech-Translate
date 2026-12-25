@@ -132,18 +132,18 @@ impl OverlayContextMenuWindow {
 }
 
 impl Render for OverlayContextMenuWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let slot = self.slot;
         let style_key = slot.style_key();
-        let (theme_mode, ov, mode) = {
+        let (cfg, ov, mode) = {
             let s = self.state.lock();
             (
-                s.config.theme,
+                s.config.clone(),
                 s.config.overlay.appearance_for(style_key),
                 s.config.overlay_mode,
             )
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
+        let t = resolve_app_theme(&cfg, window);
 
         let item = |id: &'static str,
                     checked: Option<bool>,

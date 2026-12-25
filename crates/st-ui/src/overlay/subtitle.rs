@@ -390,7 +390,8 @@ impl Render for SubtitleOverlayWindow {
                 s.live_transcript.speakers.clone(),
             )
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
+        let t = resolve_app_theme(&self.state.lock().config, window);
+        let _ = theme_mode;
 
         // Only update OS window flags when they actually changed
         let cur_flags = (overlay_cfg.always_on_top, overlay_cfg.click_through);

@@ -1,6 +1,6 @@
 use super::custom_task_editor::CustomTaskEditorWindow;
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::AppState;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -12,6 +12,7 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------
 pub struct CustomTasksManagerWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
     selected_id: Option<String>,
     scroll_handle: ScrollHandle,
 }
@@ -36,27 +37,34 @@ impl CustomTasksManagerWindow {
 
         let initial_sel = state.lock().custom_tasks.first().map(|t| t.id.clone());
         let bounds = Bounds::centered(None, size(px(580.0), px(460.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Custom Tasks (Hotkeys & Overlay Toolbar) - Speech Translate".into()),
-                ..Default::default()
-            }),
-            show: true,
-            focus: true,
-            is_movable: true,
-            is_resizable: true,
-            ..Default::default()
+        let (options, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    "Custom Tasks (Hotkeys & Overlay Toolbar) — Speech Translate",
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(460.0), px(360.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
         };
 
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
-            let is_dark = st.lock().config.theme != st_core::ThemeMode::Light;
-            apply_fluent_window_backdrop(window, is_dark, false);
+            let t = {
+                let s = st.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
             st.lock().custom_tasks_win = Some(window.window_handle());
 
             cx.new(|cx| {
                 crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().custom_tasks_win = None;
@@ -65,6 +73,7 @@ impl CustomTasksManagerWindow {
 
                 CustomTasksManagerWindow {
                     state: st,
+                    frameless,
                     selected_id: initial_sel,
                     scroll_handle: ScrollHandle::new(),
                 }
@@ -76,16 +85,11 @@ impl CustomTasksManagerWindow {
 
 impl Render for CustomTasksManagerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica, tasks) = {
+        let (t, tasks) = {
             let s = self.state.lock();
-            (
-                s.config.theme,
-                s.config.enable_mica_backdrop,
-                s.custom_tasks.clone(),
-            )
+            (resolve_app_theme(&s.config, window), s.custom_tasks.clone())
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
+        apply_app_window_backdrop(window, t);
 
         if self
             .selected_id
@@ -192,9 +196,10 @@ impl Render for CustomTasksManagerWindow {
             }
         }
 
-        div()
-            .size_full().font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+        let body = div()
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .p(px(18.0))
             .flex()
@@ -318,6 +323,14 @@ impl Render for CustomTasksManagerWindow {
                             .on_click(|_, win, _| win.remove_window())
                             .child("Done"),
                     ),
-            )
+            );
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "sliders",
+            "Custom Tasks — Speech Translate",
+            body,
+        )
     }
 }

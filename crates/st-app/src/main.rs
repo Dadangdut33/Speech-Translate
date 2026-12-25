@@ -118,12 +118,12 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application()
         .with_assets(FluentAssets)
         .run(move |cx: &mut App| {
-            let (win_bounds, init_w, init_h) = {
+            let (win_bounds, win_opts) = {
                 let s = state.lock();
                 let cfg = &s.config;
                 let iw = cfg.initial_window_width.clamp(760.0, 3840.0);
                 let ih = cfg.initial_window_height.clamp(520.0, 2160.0);
-                if cfg.remember_window_size {
+                let wb = if cfg.remember_window_size {
                     let w = cfg.last_window_width.unwrap_or(iw).clamp(760.0, 3840.0);
                     let h = cfg.last_window_height.unwrap_or(ih).clamp(520.0, 2160.0);
                     let base = if let (Some(x), Some(y)) = (cfg.last_window_x, cfg.last_window_y) {
@@ -131,104 +131,93 @@ fn main() -> anyhow::Result<()> {
                     } else {
                         Bounds::centered(None, size(px(w), px(h)), cx)
                     };
-                    let wb = if cfg.last_window_fullscreen {
+                    if cfg.last_window_fullscreen {
                         WindowBounds::Fullscreen(base)
                     } else if cfg.last_window_maximized {
                         WindowBounds::Maximized(base)
                     } else {
                         WindowBounds::Windowed(base)
-                    };
-                    (wb, w, h)
+                    }
                 } else {
-                    (
-                        WindowBounds::Windowed(Bounds::centered(None, size(px(iw), px(ih)), cx)),
-                        iw,
-                        ih,
-                    )
-                }
+                    WindowBounds::Windowed(Bounds::centered(None, size(px(iw), px(ih)), cx))
+                };
+                let opts = st_ui::fluent::app_window_options(
+                    cfg,
+                    format!("Speech Translate v{}", st_ui::VERSION),
+                    wb,
+                    Some(size(px(760.0), px(520.0))),
+                    !start_minimized,
+                    !start_minimized,
+                );
+                (wb, opts)
             };
-            let _ = (init_w, init_h);
+            let _ = win_bounds;
             let state_for_win = state.clone();
             tracing::info!("Opening main Speech Translate v2 window...");
             cx.spawn(async move |cx| {
-                let res = cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(win_bounds),
-                        titlebar: Some(TitlebarOptions {
-                            title: Some(format!("Speech Translate v{}", st_ui::VERSION).into()),
-                            ..Default::default()
-                        }),
-                        show: !start_minimized,
-                        focus: !start_minimized,
-                        ..Default::default()
-                    },
-                    move |window, cx| {
-                        let st_close = state_for_win.clone();
-                        window.on_window_should_close(cx, move |win, app_cx| {
-                            // Persist main window size, position, maximized, and fullscreen state
-                            {
-                                let mut s = st_close.lock();
-                                if s.config.remember_window_size {
-                                    let is_max = win.is_maximized();
-                                    let is_fs = win.is_fullscreen();
-                                    s.config.last_window_maximized = is_max;
-                                    s.config.last_window_fullscreen = is_fs;
-                                    if !is_max && !is_fs {
-                                        if let Some((x, y, w, h)) =
-                                            st_ui::platform::get_window_screen_rect_logical(win)
-                                        {
-                                            if w >= 600.0 && h >= 420.0 {
-                                                s.config.last_window_x = Some(x);
-                                                s.config.last_window_y = Some(y);
-                                                s.config.last_window_width = Some(w);
-                                                s.config.last_window_height = Some(h);
-                                            }
+                let res = cx.open_window(win_opts, move |window, cx| {
+                    let st_close = state_for_win.clone();
+                    window.on_window_should_close(cx, move |win, app_cx| {
+                        // Persist main window size, position, maximized, and fullscreen state
+                        {
+                            let mut s = st_close.lock();
+                            if s.config.remember_window_size {
+                                let is_max = win.is_maximized();
+                                let is_fs = win.is_fullscreen();
+                                s.config.last_window_maximized = is_max;
+                                s.config.last_window_fullscreen = is_fs;
+                                if !is_max && !is_fs {
+                                    if let Some((x, y, w, h)) =
+                                        st_ui::platform::get_window_screen_rect_logical(win)
+                                    {
+                                        if w >= 600.0 && h >= 420.0 {
+                                            s.config.last_window_x = Some(x);
+                                            s.config.last_window_y = Some(y);
+                                            s.config.last_window_width = Some(w);
+                                            s.config.last_window_height = Some(h);
                                         }
                                     }
-                                    s.save_all();
                                 }
+                                s.save_all();
                             }
-                            let (close_to_tray, quitting) = {
-                                let s = st_close.lock();
-                                (s.config.close_to_tray, s.quitting)
-                            };
-                            if !close_to_tray
-                                && !quitting
-                                && st_close.lock().defer_quit_for_editor()
-                            {
-                                return false;
-                            }
-                            if close_to_tray && !quitting {
-                                let should_open_pip = {
-                                    let mut s = st_close.lock();
-                                    if s.config.notify_on_minimize_to_tray {
-                                        s.set_notice(
-                                            st_ui::state::InfoSeverity::Info,
-                                            "Speech Translate is still running in the system tray.",
-                                        );
-                                    }
-                                    s.auto_pip_action(true) == Some(true)
-                                };
-                                st_ui::platform::hide_window_to_tray(win);
-                                if should_open_pip {
-                                    st_ui::quick_control_window::QuickControlWindow::open(
-                                        st_close.clone(),
-                                        app_cx,
+                        }
+                        let (close_to_tray, quitting) = {
+                            let s = st_close.lock();
+                            (s.config.close_to_tray, s.quitting)
+                        };
+                        if !close_to_tray && !quitting && st_close.lock().defer_quit_for_editor() {
+                            return false;
+                        }
+                        if close_to_tray && !quitting {
+                            let should_open_pip = {
+                                let mut s = st_close.lock();
+                                if s.config.notify_on_minimize_to_tray {
+                                    s.set_notice(
+                                        st_ui::state::InfoSeverity::Info,
+                                        "Speech Translate is still running in the system tray.",
                                     );
                                 }
-                                false
-                            } else {
-                                st_asr::stop_whisper_server();
-                                true
+                                s.auto_pip_action(true) == Some(true)
+                            };
+                            st_ui::platform::hide_window_to_tray(win);
+                            if should_open_pip {
+                                st_ui::quick_control_window::QuickControlWindow::open(
+                                    st_close.clone(),
+                                    app_cx,
+                                );
                             }
-                        });
-                        state_for_win.lock().main_window_handle = Some(window.window_handle());
-                        cx.new(|cx| {
-                            st_ui::platform::guard_window_input(window, cx);
-                            SpeechTranslateApp::new(state_for_win, cx)
-                        })
-                    },
-                );
+                            false
+                        } else {
+                            st_asr::stop_whisper_server();
+                            true
+                        }
+                    });
+                    state_for_win.lock().main_window_handle = Some(window.window_handle());
+                    cx.new(|cx| {
+                        st_ui::platform::guard_window_input(window, cx);
+                        SpeechTranslateApp::new_in_window(state_for_win, window, cx)
+                    })
+                });
                 match res.await {
                     Ok(_) => {
                         tracing::info!("Main window opened successfully.");

@@ -2,7 +2,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::{AppState, InfoSeverity};
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
@@ -238,6 +238,8 @@ fn merged_catalog(effective: &[LanguageEntry]) -> Vec<LanguageEntry> {
 /// without duplicating an enabled-pills strip above the checkbox grid.
 pub struct LangPickerWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
     target: LangTarget,
     filter: LangPickerFilter,
     custom_open: bool,
@@ -285,77 +287,91 @@ impl LangPickerWindow {
         let st = Arc::clone(&state);
         let target_for_state = target.clone();
         let title = format!("Customize languages — {}", target.label());
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                }),
-                show: true,
-                focus: true,
-                ..Default::default()
-            },
-            move |window, cx| {
-                {
-                    let mut s = st.lock();
-                    s.lang_picker_win = Some(window.window_handle());
-                    s.lang_picker_target = Some(target_for_state);
-                    s.notify_ui();
-                }
-                let (is_dark, mica) = {
-                    let s = st.lock();
-                    (
-                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
-                        s.config.enable_mica_backdrop,
-                    )
-                };
-                apply_fluent_window_backdrop(window, is_dark, mica);
-                cx.new(|cx| {
-                    crate::platform::guard_window_input(window, cx);
-                    let st_drop = Arc::clone(&st);
-                    cx.on_release(move |_, _| {
-                        let mut s = st_drop.lock();
-                        s.lang_picker_win = None;
-                        s.lang_picker_target = None;
-                        s.notify_ui();
-                    })
+        let (opts, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    title,
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(560.0), px(420.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
+        };
+        cx.open_window(opts, move |window, cx| {
+            {
+                let mut s = st.lock();
+                s.lang_picker_win = Some(window.window_handle());
+                s.lang_picker_target = Some(target_for_state);
+                s.notify_ui();
+            }
+            let t = {
+                let s = st.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
+            cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                     .detach();
-                    let search_input = cx
-                        .new(|cx| FluentTextInput::new("", "Filter by name or code...", false, cx));
-                    let custom_code_input =
-                        cx.new(|cx| FluentTextInput::new("", "e.g. jp, zh-HANS", false, cx));
-                    let custom_name_input =
-                        cx.new(|cx| FluentTextInput::new("", "Display name (optional)", false, cx));
-                    let focus_handle = cx.focus_handle();
-                    window.focus(&focus_handle, cx);
-                    LangPickerWindow {
-                        state: st,
-                        target,
-                        filter: LangPickerFilter::All,
-                        custom_open: false,
-                        search_input,
-                        custom_code_input,
-                        custom_name_input,
-                        scroll_handle: ScrollHandle::new(),
-                        focus_handle,
-                    }
+                let st_drop = Arc::clone(&st);
+                cx.on_release(move |_, _| {
+                    let mut s = st_drop.lock();
+                    s.lang_picker_win = None;
+                    s.lang_picker_target = None;
+                    s.notify_ui();
                 })
-            },
-        )
+                .detach();
+                let search_input =
+                    cx.new(|cx| FluentTextInput::new("", "Filter by name or code...", false, cx));
+                let custom_code_input =
+                    cx.new(|cx| FluentTextInput::new("", "e.g. jp, zh-HANS", false, cx));
+                let custom_name_input =
+                    cx.new(|cx| FluentTextInput::new("", "Display name (optional)", false, cx));
+                let focus_handle = cx.focus_handle();
+                window.focus(&focus_handle, cx);
+                LangPickerWindow {
+                    state: st,
+                    frameless,
+                    last_theme_sync: None,
+                    target,
+                    filter: LangPickerFilter::All,
+                    custom_open: false,
+                    search_input,
+                    custom_code_input,
+                    custom_name_input,
+                    scroll_handle: ScrollHandle::new(),
+                    focus_handle,
+                }
+            })
+        })
         .detach();
     }
 }
 
 impl Render for LangPickerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica, effective, is_manual) = {
+        let (t, sync_key, effective, is_manual) = {
             let s = self.state.lock();
             let (eff, man) = self.target.load_effective(&s);
-            (s.config.theme, s.config.enable_mica_backdrop, eff, man)
+            let t = resolve_app_theme(&s.config, window);
+            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
+            (t, k, eff, man)
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
+        apply_app_window_backdrop(window, t);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for inp in [
+                &self.search_input,
+                &self.custom_code_input,
+                &self.custom_name_input,
+            ] {
+                inp.update(cx, |i, cx| i.set_theme(t, cx));
+            }
+        }
 
         let prefix = self.target.prefix();
         let catalog = merged_catalog(&effective);
@@ -484,13 +500,13 @@ impl Render for LangPickerWindow {
             }
         };
 
-        div()
+        let body = div()
             .id("lp-root")
             .debug_selector(|| "lang-picker-modal".into())
             .track_focus(&self.focus_handle)
             .size_full()
             .font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .p(px(20.0))
             .flex()
@@ -824,6 +840,14 @@ impl Render for LangPickerWindow {
                             .child(fluent_icon("check", 12.0, t.accent_text))
                             .child("Done"),
                     ),
-            )
+            );
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "globe",
+            format!("Customize languages — {}", self.target.label()),
+            body,
+        )
     }
 }

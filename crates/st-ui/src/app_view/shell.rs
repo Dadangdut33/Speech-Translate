@@ -7,8 +7,7 @@ impl Render for SpeechTranslateApp {
         let has_settings_dialog =
             self.runtime_dialog.is_some() || self.state.lock().custom_model_modal_open;
         let (
-            theme_mode,
-            mica,
+            app_cfg,
             notice,
             pending_confirm,
             tl_test_out,
@@ -16,15 +15,13 @@ impl Render for SpeechTranslateApp {
             is_recording,
             active_asr_label,
             deepl_status,
-            anim_cfg,
         ) = {
             let mut s = self.state.lock();
             if s.notice.as_ref().map(|n| n.is_expired()).unwrap_or(false) {
                 s.notice = None;
             }
             (
-                s.config.theme,
-                s.config.enable_mica_backdrop,
+                s.config.clone(),
                 s.notice.clone(),
                 s.pending_confirm.clone(),
                 s.tl_test_output.clone(),
@@ -35,9 +32,9 @@ impl Render for SpeechTranslateApp {
                     .map(|a| a.dropdown_label())
                     .unwrap_or_else(|| "No ASR profile".into()),
                 s.deepl_quota_status.clone(),
-                s.config.animations.clone(),
             )
         };
+        let anim_cfg = app_cfg.animations.clone();
         set_current_tab_anim_progress(self.animator.tab_enter.value());
         if self.tl_test_output_input.read(cx).value() != tl_test_out {
             self.tl_test_output_input
@@ -114,64 +111,67 @@ impl Render for SpeechTranslateApp {
         let page_p = self.animator.page_enter.value();
         let page_slide_y = (1.0 - page_p) * 8.0;
 
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
+        let t = resolve_app_theme(&app_cfg, window);
+        apply_app_window_backdrop(window, t);
 
-        // Keep input entities in sync with active theme
-        for input in [
-            &self.s2s_test_input,
-            &self.asr_prof_name_input,
-            &self.asr_prof_url_input,
-            &self.asr_prof_key_input,
-            &self.asr_prof_remote_model_input,
-            &self.tl_prof_name_input,
-            &self.tl_prof_url_input,
-            &self.tl_prof_key_input,
-            &self.tl_prof_model_input,
-            &self.tl_prof_prompt_input,
-            &self.tts_prof_name_input,
-            &self.tts_prof_url_input,
-            &self.tts_prof_key_input,
-            &self.hal_pack_name_input,
-            &self.hal_rule_lang_input,
-            &self.hal_rule_pattern_input,
-            &self.tb_item_label_input,
-            &self.tb_item_bg_input,
-            &self.task_name_input,
-            &self.task_desc_input,
-            &self.task_hotkey_input,
-            &self.task_cmd_input,
-            &self.dropdown_search_input,
-            &self.tl_test_input,
-            &self.tl_test_output_input,
-            &self.key_override_search_input,
-            &self.key_override_value_input,
-            &self.proxy_col_name_input,
-            &self.proxy_http_input,
-            &self.proxy_https_input,
-            &self.proxy_no_proxy_input,
-            &self.custom_model_url_input,
-            &self.custom_model_name_input,
-            &self.custom_model_file_input,
-            &self.custom_model_docs_input,
-            &self.custom_model_notes_input,
-            &self.hal_tag_input,
-            &self.hal_rule_search_input,
-            &self.runtime_url_input,
-            &self.settings_search_input,
-            &self.model_search_input,
-            &self.model_lang_search_input,
-            &self.hub_search_input,
-            &self.history_search_input,
-            &self.speaker_rename_input,
-            &self.tp_newline_repl_input,
-            &self.main_max_rows_input,
-            &self.main_max_words_input,
-            &self.perf_idle_timeout_input,
-        ] {
-            input.update(cx, |inp, _| {
-                inp.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-            });
+        // Keep input entities in sync with active theme, skin, accent, motion, and scroll
+        // only when settings actually change (prevents unnecessary per-frame redraws).
+        let sync_key = ThemeSyncKey::from_config(&app_cfg, t.is_dark);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for input in [
+                &self.s2s_test_input,
+                &self.asr_prof_name_input,
+                &self.asr_prof_url_input,
+                &self.asr_prof_key_input,
+                &self.asr_prof_remote_model_input,
+                &self.tl_prof_name_input,
+                &self.tl_prof_url_input,
+                &self.tl_prof_key_input,
+                &self.tl_prof_model_input,
+                &self.tl_prof_prompt_input,
+                &self.tts_prof_name_input,
+                &self.tts_prof_url_input,
+                &self.tts_prof_key_input,
+                &self.hal_pack_name_input,
+                &self.hal_rule_lang_input,
+                &self.hal_rule_pattern_input,
+                &self.tb_item_label_input,
+                &self.tb_item_bg_input,
+                &self.task_name_input,
+                &self.task_desc_input,
+                &self.task_hotkey_input,
+                &self.task_cmd_input,
+                &self.dropdown_search_input,
+                &self.tl_test_input,
+                &self.tl_test_output_input,
+                &self.key_override_search_input,
+                &self.key_override_value_input,
+                &self.proxy_col_name_input,
+                &self.proxy_http_input,
+                &self.proxy_https_input,
+                &self.proxy_no_proxy_input,
+                &self.custom_model_url_input,
+                &self.custom_model_name_input,
+                &self.custom_model_file_input,
+                &self.custom_model_docs_input,
+                &self.custom_model_notes_input,
+                &self.hal_tag_input,
+                &self.hal_rule_search_input,
+                &self.runtime_url_input,
+                &self.settings_search_input,
+                &self.model_search_input,
+                &self.model_lang_search_input,
+                &self.hub_search_input,
+                &self.history_search_input,
+                &self.speaker_rename_input,
+                &self.tp_newline_repl_input,
+                &self.main_max_rows_input,
+                &self.main_max_words_input,
+                &self.perf_idle_timeout_input,
+            ] {
+                input.update(cx, |inp, cx| inp.set_theme(t, cx));
+            }
         }
 
         let page_content = match self.active_page {
@@ -197,12 +197,447 @@ impl Render for SpeechTranslateApp {
         let review = pages::batch::review_modal(self, t, cx);
         let is_settings = self.active_page == NavPage::Settings;
         let show_top_pill = self.active_page.top_slot_index().is_some();
+        let is_max = window.is_maximized();
+        let chrome_bg = t.chrome_bg();
+        let canvas_bg = t.canvas_bg();
+
+        let nav_sidebar = div()
+            .w(px(rail_w))
+            .h_full()
+            .px(px(6.0))
+            .py(px(8.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    // Hamburger collapse/expand toggle
+                    .child(with_fluent_tooltip(
+                        div()
+                            .id("nav-hamburger")
+                            .h(px(34.0))
+                            .px(if !show_rail_labels { px(0.0) } else { px(10.0) })
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(show_rail_labels, |d| d.justify_start().gap(px(10.0)))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgba(0xffffff0a)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.nav_collapsed = !this.nav_collapsed;
+                                let cfg = this.state.lock().config.animations.clone();
+                                this.animator
+                                    .set_main_rail_collapsed(this.nav_collapsed, &cfg);
+                                cx.notify();
+                            }))
+                            .child(fluent_icon("menu", 16.0, t.text_secondary))
+                            .when(show_rail_labels, |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .whitespace_nowrap()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Speech Translate"),
+                                )
+                            }),
+                        t,
+                        if self.nav_collapsed {
+                            "Expand Navigation"
+                        } else {
+                            "Collapse Navigation"
+                        },
+                        false,
+                    ))
+                    .when(show_rail_labels, |d| d.child(section_label(t, "Pages")))
+                    // Top 6 pages wrapper — sliding 3px cyan pill painted AFTER items so it is never obscured!
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(self.render_nav_item(
+                                t,
+                                NavPage::Transcribe,
+                                "mic",
+                                "Transcribe",
+                                false,
+                                show_rail_labels,
+                                cx,
+                            ))
+                            .child(self.render_nav_item(
+                                t,
+                                NavPage::Tools,
+                                "layout",
+                                "Tools",
+                                false,
+                                show_rail_labels,
+                                cx,
+                            ))
+                            .child(self.render_nav_item(
+                                t,
+                                NavPage::BatchFiles,
+                                "batch",
+                                "Hub",
+                                false,
+                                show_rail_labels,
+                                cx,
+                            ))
+                            .child(self.render_nav_item(
+                                t,
+                                NavPage::SpeechToSpeech,
+                                "headphones",
+                                "Speech-to-Speech",
+                                false,
+                                show_rail_labels,
+                                cx,
+                            ))
+                            .child(self.render_nav_item(
+                                t,
+                                NavPage::History,
+                                "history",
+                                "History",
+                                false,
+                                show_rail_labels,
+                                cx,
+                            ))
+                            .child(self.render_nav_item(
+                                t,
+                                NavPage::Log,
+                                "terminal",
+                                "Log",
+                                false,
+                                show_rail_labels,
+                                cx,
+                            ))
+                            .when(show_top_pill, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(1.0))
+                                        .top(px(nav_pill_y + 9.0))
+                                        .w(px(3.0))
+                                        .h(px(16.0))
+                                        .rounded(px(999.0))
+                                        .bg(t.accent),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .mt(px(5.0))
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(t.border_subtle)
+                            .children(
+                                [
+                                    (
+                                        "editor",
+                                        "Subtitle Editor",
+                                        UiEvent::OpenSubtitleEditor,
+                                        editor_open,
+                                    ),
+                                    (
+                                        "gauge",
+                                        "Quick Control",
+                                        UiEvent::ToggleQuickControl,
+                                        quick_open,
+                                    ),
+                                    (
+                                        "overlay",
+                                        "Floating Subtitles",
+                                        UiEvent::ToggleOverlay,
+                                        subtitles_open,
+                                    ),
+                                ]
+                                .into_iter()
+                                .map(
+                                    |(icon, label, event, open)| {
+                                        let color = if open { t.accent } else { t.text_secondary };
+                                        let button = div()
+                                            .id(label)
+                                            .relative()
+                                            .h(px(34.))
+                                            .w_full()
+                                            .rounded(px(5.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .when(open, |d| {
+                                                d.bg(t.bg_control).child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(px(1.))
+                                                        .w(px(3.))
+                                                        .h(px(16.))
+                                                        .top(px(9.))
+                                                        .rounded_full()
+                                                        .bg(t.accent),
+                                                )
+                                            })
+                                            .hover(move |d| d.bg(t.bg_control_hover))
+                                            .on_click(cx.listener(move |this, _, _, _| {
+                                                let _ = this.state.lock().ui_tx.send(event.clone());
+                                            }))
+                                            .child(fluent_icon(icon, 16., color))
+                                            .when(show_rail_labels, |d| {
+                                                d.justify_start().px(px(10.)).gap(px(10.)).child(
+                                                    div()
+                                                        .text_xs()
+                                                        .whitespace_nowrap()
+                                                        .text_color(color)
+                                                        .child(label),
+                                                )
+                                            });
+                                        with_fluent_tooltip(
+                                            button,
+                                            t,
+                                            format!(
+                                                "{label} · {}",
+                                                if open { "Open" } else { "Closed" }
+                                            ),
+                                            false,
+                                        )
+                                    },
+                                ),
+                            ),
+                    ),
+            )
+            // Bottom-pinned About & Settings
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(t.border_subtle)
+                    .child(self.render_nav_item(
+                        t,
+                        NavPage::About,
+                        "info",
+                        "About",
+                        true,
+                        show_rail_labels,
+                        cx,
+                    ))
+                    .child(self.render_nav_item(
+                        t,
+                        NavPage::Settings,
+                        "settings",
+                        "Settings",
+                        true,
+                        show_rail_labels,
+                        cx,
+                    )),
+            );
+
+        let workspace_pane = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(if is_settings {
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .opacity(0.35 + 0.65 * page_p)
+                    .pt(px(page_slide_y))
+                    .overflow_hidden()
+                    .child(page_content)
+            } else {
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .opacity(0.35 + 0.65 * page_p)
+                    .pt(px(14.0 + page_slide_y))
+                    .px(px(14.0))
+                    .pb(px(14.0))
+                    .overflow_hidden()
+                    .child(page_content)
+            })
+            // Floating notification toast: sits ABOVE all page content, max_w(420px), zero layout shift!
+            .when_some(notice, |d, n| {
+                let (accent_col, border_col, icon_name) = match n.severity {
+                    InfoSeverity::Info => (t.accent, t.accent, "info"),
+                    InfoSeverity::Success => (t.success, t.success_border, "check"),
+                    InfoSeverity::Warning => (t.warning, t.warning, "help"),
+                    InfoSeverity::Error => (t.danger, t.danger, "clear"),
+                };
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .right(px(20.0))
+                        .max_w(px(420.0))
+                        .min_w(px(220.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(t.bg_popup)
+                        .border_1()
+                        .border_color(border_col)
+                        .shadow_lg()
+                        .flex()
+                        .items_start()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .mt(px(1.0))
+                                .child(fluent_icon(icon_name, 14.0, accent_col)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_xs()
+                                .line_height(px(16.0))
+                                .text_color(t.text_primary)
+                                .child(n.message),
+                        )
+                        .child(
+                            div()
+                                .id("dismiss-notice")
+                                .flex_shrink_0()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(t.bg_control_hover))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.lock().notice = None;
+                                    cx.notify();
+                                }))
+                                .child(fluent_icon("clear", 12.0, t.text_muted)),
+                        ),
+                )
+            });
+
+        let status_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.0))
+            .text_color(t.text_muted)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .id("status-hw-jump")
+                            .cursor_pointer()
+                            .text_color(t.text_secondary)
+                            .hover(move |s| s.text_color(t.accent))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate_to_settings_section(SettingsSection::Performance, cx);
+                            }))
+                            .child(pill_text),
+                    )
+                    .when(!deepl_status.starts_with("Not checked"), |d| {
+                        d.child(
+                            div()
+                                .text_color(t.text_muted)
+                                .child(format!("·  {deepl_status}")),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .when(is_recording, |d| {
+                        d.child(
+                            div()
+                                .text_color(t.danger)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("LIVE CAPTURE"),
+                        )
+                    })
+                    .child(active_asr_label),
+            );
+
+        let shell_body = if self.frameless_window {
+            let title_bar = fluent_frameless_title_bar(
+                t,
+                is_max,
+                FluentTitleBarConfig::new("Speech Translate")
+                    .with_icon("waveform")
+                    .with_subtitle(format!("v{}", crate::VERSION))
+                    .with_height(32.0),
+                None,
+                None,
+            );
+            fluent_frameless_window(
+                t,
+                is_max,
+                title_bar,
+                Some(nav_sidebar.into_any_element()),
+                workspace_pane,
+                Some(status_row.into_any_element()),
+            )
+            .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .bg(chrome_bg)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .child(nav_sidebar)
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .h_full()
+                                .min_w(px(0.0))
+                                .mr(px(8.0))
+                                .mt(px(4.0))
+                                .rounded(px(8.0))
+                                .bg(canvas_bg)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .overflow_hidden()
+                                .child(workspace_pane),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(24.0))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .child(status_row),
+                )
+                .into_any_element()
+        };
 
         div()
             .relative()
             .size_full()
             .font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
             .text_color(t.text_primary)
             .flex()
             .flex_col()
@@ -218,11 +653,13 @@ impl Render for SpeechTranslateApp {
                     }
                 }),
             )
-            // Global drag tracking for Transcribe split-pane resizer, Fluent sliders, and Fluent scrollbars
+            // Global drag tracking for Transcribe split-pane resizer, Fluent sliders, textboxes, and Fluent scrollbars
             // Slider callbacks can be listeners on this same view. Dispatch outside its lease.
             .on_mouse_move(|ev, window, cx| {
-                if !handle_scrollbar_drag_move(ev, window) {
-                    handle_slider_drag_move(ev, window, cx);
+                if !handle_scrollbar_drag_move(ev, window)
+                    && !handle_slider_drag_move(ev, window, cx)
+                {
+                    handle_textbox_resize_move(ev, window, cx);
                 }
             })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -243,6 +680,7 @@ impl Render for SpeechTranslateApp {
                 cx.listener(|this, _, _, cx| {
                     this.columns.release();
                     end_scrollbar_drag();
+                    end_textbox_resize();
                     let slider_ended = end_slider_drag();
                     let flushed = this.state.lock().flush_dirty_save();
                     if this.dragging_split {
@@ -325,422 +763,7 @@ impl Render for SpeechTranslateApp {
                     }
                 }
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    // Left Animated Collapsible Navigation Rail
-                    .child(
-                        div()
-                            .w(px(rail_w))
-                            .h_full()
-                            .bg(t.bg_window)
-                            .px(px(6.0))
-                            .py(px(8.0))
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    // Hamburger collapse/expand toggle
-                                    .child(with_fluent_tooltip(
-                                        div()
-                                            .id("nav-hamburger")
-                                            .h(px(34.0))
-                                            .px(if !show_rail_labels { px(0.0) } else { px(10.0) })
-                                            .rounded(px(5.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(show_rail_labels, |d| {
-                                                d.justify_start().gap(px(10.0))
-                                            })
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(rgba(0xffffff0a)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.nav_collapsed = !this.nav_collapsed;
-                                                let cfg =
-                                                    this.state.lock().config.animations.clone();
-                                                this.animator.set_main_rail_collapsed(
-                                                    this.nav_collapsed,
-                                                    &cfg,
-                                                );
-                                                cx.notify();
-                                            }))
-                                            .child(fluent_icon("menu", 16.0, t.text_secondary))
-                                            .when(show_rail_labels, |d| {
-                                                d.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .whitespace_nowrap()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(t.text_primary)
-                                                        .child("Speech Translate"),
-                                                )
-                                            }),
-                                        t,
-                                        if self.nav_collapsed {
-                                            "Expand Navigation"
-                                        } else {
-                                            "Collapse Navigation"
-                                        },
-                                        false,
-                                    ))
-                                    .when(show_rail_labels, |d| d.child(section_label(t, "Pages")))
-                                    // Top 6 pages wrapper — sliding 3px cyan pill painted AFTER items so it is never obscured!
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(self.render_nav_item(
-                                                t,
-                                                NavPage::Transcribe,
-                                                "mic",
-                                                "Transcribe",
-                                                false,
-                                                show_rail_labels,
-                                                cx,
-                                            ))
-                                            .child(self.render_nav_item(
-                                                t,
-                                                NavPage::Tools,
-                                                "layout",
-                                                "Tools",
-                                                false,
-                                                show_rail_labels,
-                                                cx,
-                                            ))
-                                            .child(self.render_nav_item(
-                                                t,
-                                                NavPage::BatchFiles,
-                                                "batch",
-                                                "Hub",
-                                                false,
-                                                show_rail_labels,
-                                                cx,
-                                            ))
-                                            .child(self.render_nav_item(
-                                                t,
-                                                NavPage::SpeechToSpeech,
-                                                "headphones",
-                                                "Speech-to-Speech",
-                                                false,
-                                                show_rail_labels,
-                                                cx,
-                                            ))
-                                            .child(self.render_nav_item(
-                                                t,
-                                                NavPage::History,
-                                                "history",
-                                                "History",
-                                                false,
-                                                show_rail_labels,
-                                                cx,
-                                            ))
-                                            .child(self.render_nav_item(
-                                                t,
-                                                NavPage::Log,
-                                                "terminal",
-                                                "Log",
-                                                false,
-                                                show_rail_labels,
-                                                cx,
-                                            ))
-                                            .when(show_top_pill, |d| {
-                                                d.child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(1.0))
-                                                        .top(px(nav_pill_y + 9.0))
-                                                        .w(px(3.0))
-                                                        .h(px(16.0))
-                                                        .rounded(px(999.0))
-                                                        .bg(t.accent),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .mt(px(5.0))
-                                            .pt(px(6.0))
-                                            .border_t_1()
-                                            .border_color(t.border_subtle)
-                                            .children(
-                                                [
-                                                    (
-                                                        "editor",
-                                                        "Subtitle Editor",
-                                                        UiEvent::OpenSubtitleEditor,
-                                                        editor_open,
-                                                    ),
-                                                    (
-                                                        "gauge",
-                                                        "Quick Control",
-                                                        UiEvent::ToggleQuickControl,
-                                                        quick_open,
-                                                    ),
-                                                    (
-                                                        "overlay",
-                                                        "Floating Subtitles",
-                                                        UiEvent::ToggleOverlay,
-                                                        subtitles_open,
-                                                    ),
-                                                ]
-                                                .into_iter()
-                                                .map(|(icon, label, event, open)| {
-                                                    let color = if open {
-                                                        t.accent
-                                                    } else {
-                                                        t.text_secondary
-                                                    };
-                                                    let button = div()
-                                                        .id(label)
-                                                        .relative()
-                                                        .h(px(34.))
-                                                        .w_full()
-                                                        .rounded(px(5.))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .cursor_pointer()
-                                                        .when(open, |d| {
-                                                            d.bg(t.bg_control).child(
-                                                                div()
-                                                                    .absolute()
-                                                                    .left(px(1.))
-                                                                    .w(px(3.))
-                                                                    .h(px(16.))
-                                                                    .top(px(9.))
-                                                                    .rounded_full()
-                                                                    .bg(t.accent),
-                                                            )
-                                                        })
-                                                        .hover(move |d| d.bg(t.bg_control_hover))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, _| {
-                                                                let _ = this
-                                                                    .state
-                                                                    .lock()
-                                                                    .ui_tx
-                                                                    .send(event.clone());
-                                                            },
-                                                        ))
-                                                        .child(fluent_icon(icon, 16., color))
-                                                        .when(show_rail_labels, |d| {
-                                                            d.justify_start()
-                                                                .px(px(10.))
-                                                                .gap(px(10.))
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .whitespace_nowrap()
-                                                                        .text_color(color)
-                                                                        .child(label),
-                                                                )
-                                                        });
-                                                    with_fluent_tooltip(
-                                                        button,
-                                                        t,
-                                                        format!(
-                                                            "{label} · {}",
-                                                            if open { "Open" } else { "Closed" }
-                                                        ),
-                                                        false,
-                                                    )
-                                                }),
-                                            ),
-                                    ),
-                            )
-                            // Bottom-pinned About & Settings
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .pt(px(6.0))
-                                    .border_t_1()
-                                    .border_color(t.border_subtle)
-                                    .child(self.render_nav_item(
-                                        t,
-                                        NavPage::About,
-                                        "info",
-                                        "About",
-                                        true,
-                                        show_rail_labels,
-                                        cx,
-                                    ))
-                                    .child(self.render_nav_item(
-                                        t,
-                                        NavPage::Settings,
-                                        "settings",
-                                        "Settings",
-                                        true,
-                                        show_rail_labels,
-                                        cx,
-                                    )),
-                            ),
-                    )
-                    // Main rounded workspace surface with floating non-reflowing toast overlay
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .h_full()
-                            .min_w(px(0.0))
-                            .mr(px(8.0))
-                            .mt(px(4.0))
-                            .rounded(px(8.0))
-                            .bg(t.bg_canvas)
-                            .border_1()
-                            .border_color(t.border_subtle)
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .child(if is_settings {
-                                div()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .opacity(0.35 + 0.65 * page_p)
-                                    .pt(px(page_slide_y))
-                                    .overflow_hidden()
-                                    .child(page_content)
-                            } else {
-                                div()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .opacity(0.35 + 0.65 * page_p)
-                                    .pt(px(14.0 + page_slide_y))
-                                    .px(px(14.0))
-                                    .pb(px(14.0))
-                                    .overflow_hidden()
-                                    .child(page_content)
-                            })
-                            // Floating notification toast: sits ABOVE all page content, max_w(420px), zero layout shift!
-                            .when_some(notice, |d, n| {
-                                let (accent_col, border_col, icon_name) = match n.severity {
-                                    InfoSeverity::Info => (t.accent, t.accent, "info"),
-                                    InfoSeverity::Success => (t.success, t.success_border, "check"),
-                                    InfoSeverity::Warning => (t.warning, t.warning, "help"),
-                                    InfoSeverity::Error => (t.danger, t.danger, "clear"),
-                                };
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(12.0))
-                                        .right(px(20.0))
-                                        .max_w(px(420.0))
-                                        .min_w(px(220.0))
-                                        .px(px(12.0))
-                                        .py(px(8.0))
-                                        .rounded(px(8.0))
-                                        .bg(t.bg_popup)
-                                        .border_1()
-                                        .border_color(border_col)
-                                        .shadow_lg()
-                                        .flex()
-                                        .items_start()
-                                        .gap(px(10.0))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .mt(px(1.0))
-                                                .child(fluent_icon(icon_name, 14.0, accent_col)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .text_xs()
-                                                .line_height(px(16.0))
-                                                .text_color(t.text_primary)
-                                                .child(n.message),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("dismiss-notice")
-                                                .flex_shrink_0()
-                                                .w(px(20.0))
-                                                .h(px(20.0))
-                                                .rounded(px(4.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .hover(move |s| s.bg(t.bg_control_hover))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.state.lock().notice = None;
-                                                    cx.notify();
-                                                }))
-                                                .child(fluent_icon("clear", 12.0, t.text_muted)),
-                                        ),
-                                )
-                            }),
-                    ),
-            )
-            // Subtle bottom status bar
-            .child(
-                div()
-                    .h(px(24.0))
-                    .px(px(14.0))
-                    .bg(t.bg_window)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(11.0))
-                    .text_color(t.text_muted)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .id("status-hw-jump")
-                                    .cursor_pointer()
-                                    .text_color(t.text_secondary)
-                                    .hover(move |s| s.text_color(t.accent))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.navigate_to_settings_section(
-                                            SettingsSection::Performance,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(pill_text),
-                            )
-                            .when(!deepl_status.starts_with("Not checked"), |d| {
-                                d.child(
-                                    div()
-                                        .text_color(t.text_muted)
-                                        .child(format!("·  {deepl_status}")),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .when(is_recording, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(t.danger)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("LIVE CAPTURE"),
-                                )
-                            })
-                            .child(active_asr_label),
-                    ),
-            )
+            .child(shell_body)
             .when_some(review, |d, modal| d.child(modal))
             .when(has_settings_dialog, |d| {
                 d.child(pages::runtimes_ui::settings_dialog(self, t, cx))

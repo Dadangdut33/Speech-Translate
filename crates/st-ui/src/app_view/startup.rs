@@ -751,9 +751,12 @@ impl SpeechTranslateApp {
             let _ = (ipc_cfg, rt, sub_rx, ui_rx);
         }
 
+        let frameless_window = state.lock().config.custom_window_frame;
         let app = Self {
             recorder_focus: cx.focus_handle(),
             state,
+            frameless_window,
+            last_theme_sync: None,
             active_page: NavPage::Transcribe,
             nav_collapsed: true,
             settings_sidebar_collapsed: false,

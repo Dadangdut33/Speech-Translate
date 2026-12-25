@@ -17,7 +17,9 @@ pub fn to_fw_anim_config(cfg: &AnimationConfig) -> gpui_fluent_widgets::Animatio
         nav_indicator_slide: cfg.nav_indicator_slide,
         sidebar_motion: cfg.sidebar_motion,
         popup_motion: cfg.popup_motion,
-        reduce_motion: !cfg.enabled || cfg.preset == st_core::AnimationPreset::Off,
+        reduce_motion: cfg.reduce_motion
+            || !cfg.enabled
+            || cfg.preset == st_core::AnimationPreset::Off,
     }
 }
 

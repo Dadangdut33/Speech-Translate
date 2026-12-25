@@ -16,10 +16,10 @@ use crate::editor_window::SubtitleEditorWindow;
 use crate::fluent::*;
 use crate::overlay::SubtitleOverlayWindow;
 use crate::pages;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::quick_control_window::QuickControlWindow;
 use crate::state::{AppState, InfoSeverity, NavPage, OpenDropdown, SettingsSection, UiEvent};
-use crate::text_input::FluentTextInput;
+use crate::text_input::{FluentTextInput, end_textbox_resize, handle_textbox_resize_move};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
@@ -51,6 +51,8 @@ use tokio_util::sync::CancellationToken;
 pub struct SpeechTranslateApp {
     pub(crate) recorder_focus: FocusHandle,
     pub state: Arc<Mutex<AppState>>,
+    pub(crate) frameless_window: bool,
+    pub(crate) last_theme_sync: Option<ThemeSyncKey>,
     pub active_page: NavPage,
     pub nav_collapsed: bool,
     pub settings_sidebar_collapsed: bool,
@@ -151,6 +153,20 @@ pub struct SpeechTranslateApp {
 
 impl SpeechTranslateApp {
     pub fn new(state: Arc<Mutex<AppState>>, cx: &mut Context<Self>) -> Self {
+        Self::new_with_services(state, true, cx)
+    }
+
+    /// Desktop constructor bound to a live GPUI window so `ThemeMode::System` tracks OS dark/light
+    /// switches automatically.
+    pub fn new_in_window(
+        state: Arc<Mutex<AppState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe_window_appearance(window, |_, _, cx| {
+            cx.notify();
+        })
+        .detach();
         Self::new_with_services(state, true, cx)
     }
 

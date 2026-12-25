@@ -1302,3 +1302,92 @@ fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(state.lock().lang_picker_win.is_none());
 }
+
+#[gpui::test]
+fn fluent_window_skins_backdrops_and_animations_settings_no_panic(cx: &mut TestAppContext) {
+    use st_core::{MaxFpsPolicy, SmoothScrollCurve, WindowBackdrop};
+
+    let tmp = TempTestDir::new("fluent-integration");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    state.lock().config.animations.enabled = false;
+
+    // Exercise both custom frameless window shell (default true) and native OS frame fallback (false)
+    for custom_frame in [true, false] {
+        state.lock().config.custom_window_frame = custom_frame;
+        let state_for_app = Arc::clone(&state);
+        let (app_view, vcx) =
+            cx.add_window_view(|_win, cx| SpeechTranslateApp::new_headless(state_for_app, cx));
+
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::Appearance, cx);
+        });
+
+        // Sweep ThemeMode (including Follow System), skins, custom accent, and all 5 OS backdrops
+        for mode in [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light] {
+            for skin in ["default", "nord", "catppuccin", "dracula", "monochrome"] {
+                for backdrop in WindowBackdrop::ALL {
+                    {
+                        let mut s = state.lock();
+                        s.config.theme = mode;
+                        s.config.theme_skin = skin.into();
+                        s.config.use_custom_accent = skin == "nord";
+                        s.config.accent_color_hex = "#6366F1".into();
+                        s.config.window_backdrop = backdrop;
+                    }
+                    app_view.update(vcx, |_, cx| cx.notify());
+                    vcx.refresh()
+                        .expect("render Appearance with skin + backdrop");
+                }
+            }
+        }
+
+        // Sweep Animations section with reduce_motion, MaxFps variants, and SmoothScroll curves
+        app_view.update(vcx, |app, cx| {
+            app.navigate_to_settings_section(SettingsSection::Animations, cx);
+        });
+        for (reduce, fps, curve) in [
+            (
+                false,
+                MaxFpsPolicy::FollowMonitor,
+                SmoothScrollCurve::Quadratic,
+            ),
+            (true, MaxFpsPolicy::Custom(120), SmoothScrollCurve::Cosine),
+            (false, MaxFpsPolicy::Uncapped, SmoothScrollCurve::NoSmooth),
+        ] {
+            {
+                let mut s = state.lock();
+                s.config.animations.reduce_motion = reduce;
+                s.config.animations.max_fps = fps;
+                s.config.animations.smooth_scrolling = curve != SmoothScrollCurve::NoSmooth;
+                s.config.animations.smooth_scroll_mode = curve;
+            }
+            app_view.update(vcx, |_, cx| cx.notify());
+            vcx.refresh()
+                .expect("render Animations with motion + smooth scroll");
+        }
+
+        // Verify Settings Search indexes the new Appearance and Animations entries
+        for (query, expected_selector) in [
+            ("backdrop", "result-window-backdrop"),
+            ("skin", "result-theme-skin"),
+            ("frame rate", "result-max-frame-rate"),
+            ("smooth scrolling", "result-smooth-scrolling"),
+            ("reduce motion", "result-reduce-motion"),
+        ] {
+            app_view.update(vcx, |app, cx| {
+                app.settings_search_input
+                    .update(cx, |inp, cx| inp.set_value(query, cx));
+                cx.notify();
+            });
+            vcx.refresh().expect("render settings search results");
+            assert!(
+                vcx.debug_bounds(expected_selector).is_some(),
+                "expected settings search hit `{expected_selector}` for query `{query}`"
+            );
+        }
+    }
+}

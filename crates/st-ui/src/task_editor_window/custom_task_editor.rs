@@ -4,7 +4,7 @@ use crate::dropdown_window::{
     trigger_bounds_tracker,
 };
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::{AppState, UiEvent};
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
@@ -18,6 +18,8 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------
 pub struct CustomTaskEditorWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
     is_new: bool,
     draft: Arc<Mutex<CustomTask>>,
     pending_input_sync: Arc<Mutex<bool>>,
@@ -75,28 +77,28 @@ impl CustomTaskEditorWindow {
             format!("Edit Custom Task — {} - Speech Translate", initial.name)
         };
 
+        let cfg = state.lock().config.clone();
+        let frameless = cfg.custom_window_frame;
         let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            }),
-            show: true,
-            focus: true,
-            is_movable: true,
-            is_resizable: true,
-            ..Default::default()
-        };
+        let options = app_window_options(
+            &cfg,
+            title,
+            WindowBounds::Windowed(bounds),
+            Some(size(px(640.0), px(440.0))),
+            true,
+            true,
+        );
 
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
-            let is_dark = st.lock().config.theme != st_core::ThemeMode::Light;
-            apply_fluent_window_backdrop(window, is_dark, false);
+            let t = resolve_app_theme(&st.lock().config, window);
+            apply_app_window_backdrop(window, t);
             st.lock().task_editor_win = Some(window.window_handle());
 
             cx.new(|cx| {
                 crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().task_editor_win = None;
@@ -130,6 +132,8 @@ impl CustomTaskEditorWindow {
 
                 CustomTaskEditorWindow {
                     state: st,
+                    frameless,
+                    last_theme_sync: None,
                     is_new,
                     draft: Arc::new(Mutex::new(initial)),
                     pending_input_sync: Arc::new(Mutex::new(false)),
@@ -158,22 +162,23 @@ impl CustomTaskEditorWindow {
 
 impl Render for CustomTaskEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica, asr_profiles, tl_profiles) = {
+        let (cfg, asr_profiles, tl_profiles) = {
             let s = self.state.lock();
             (
-                s.config.theme,
-                s.config.enable_mica_backdrop,
+                s.config.clone(),
                 s.profiles.asr_profiles.clone(),
                 s.profiles.translator_profiles.clone(),
             )
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
+        let t = resolve_app_theme(&cfg, window);
+        apply_app_window_backdrop(window, t);
 
-        for inp in [&self.name_input, &self.desc_input, &self.step_cmd_input] {
-            inp.update(cx, |i, _| {
-                i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-            });
+        let sync_key = ThemeSyncKey::from_config(&cfg, t.is_dark);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for inp in [&self.name_input, &self.desc_input, &self.step_cmd_input] {
+                inp.update(cx, |i, cx| i.set_theme(t, cx));
+            }
         }
 
         if *self.pending_input_sync.lock() {
@@ -517,9 +522,18 @@ impl Render for CustomTaskEditorWindow {
                 )
         };
 
-        div()
-            .size_full().font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+        let win_title = if self.is_new {
+            "New Custom Task".to_string()
+        } else if d.name.trim().is_empty() {
+            "Edit Custom Task".to_string()
+        } else {
+            format!("Edit Custom Task — {}", d.name)
+        };
+
+        let body = div()
+            .size_full()
+            .font_family(crate::fluent::interface_font(cx))
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .p(px(16.0))
             .flex()
@@ -1052,6 +1066,7 @@ impl Render for CustomTaskEditorWindow {
                                     .child("Save Task"),
                             ),
                     ),
-            )
+            );
+        wrap_secondary_window(t, window, self.frameless, "wand", win_title, body)
     }
 }

@@ -77,6 +77,12 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         Animations,
+        "max-frame-rate",
+        "Max Frame Rate",
+        "Cap frame pacing for smooth scrolling and driven UI transitions (Follow Monitor, 60-240 FPS, or Uncapped).",
+    ),
+    Item(
+        Animations,
         "motion-speed-preset",
         "Motion Speed Preset",
         "Adjust transition curve duration across the entire desktop workspace.",
@@ -89,6 +95,12 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         Animations,
+        "reduce-motion",
+        "Reduce Motion",
+        "Minimize transition movement and disable wheel easing while keeping instant updates.",
+    ),
+    Item(
+        Animations,
         "sidebar-collapse-expand-motion",
         "Sidebar Collapse & Expand Motion",
         "Smoothly interpolate main navigation rail and Settings sidebar width.",
@@ -97,7 +109,25 @@ const ITEMS: &[Item] = &[
         Animations,
         "sliding-active-nav-indicator",
         "Sliding Active Nav Indicator",
-        "Smoothly glide the cyan active bar between navigation items.",
+        "Smoothly glide the active bar between navigation items.",
+    ),
+    Item(
+        Animations,
+        "smooth-scrolling",
+        "Smooth Scrolling",
+        "Ease discrete mouse-wheel scrolling across frames with selectable curve modes.",
+    ),
+    Item(
+        Appearance,
+        "custom-accent-color",
+        "Custom Accent Color",
+        "Override the active skin's accent color across buttons, focus rings, and active pills.",
+    ),
+    Item(
+        Appearance,
+        "custom-window-frame",
+        "Custom Fluent Window Frame",
+        "Use integrated borderless Fluent title bars and native caption controls.",
     ),
     Item(
         Appearance,
@@ -109,14 +139,19 @@ const ITEMS: &[Item] = &[
         Appearance,
         "theme-mode",
         "Theme Mode",
-        "Choose between Dark Charcoal, Light Fluent, or System theme.",
+        "Choose between Dark Charcoal, Light Fluent, or Follow System theme.",
     ),
-    #[cfg(windows)]
     Item(
         Appearance,
-        "windows-11-mica-backdrop",
-        "Windows 11 Mica Backdrop",
-        "Apply native DWM Mica material on Windows 11 builds >= 22621.",
+        "theme-skin",
+        "Theme Skin Palette",
+        "Choose a surface and accent palette (Default, Nord, Solarized, Catppuccin, Dracula, Gruvbox, Monochrome).",
+    ),
+    Item(
+        Appearance,
+        "window-backdrop",
+        "Window Backdrop Material",
+        "Choose Opaque, Mica, Mica Alt, Acrylic, or Transparent OS window backdrop material.",
     ),
     Item(
         AudioVad,
@@ -778,6 +813,19 @@ pub fn results(
             "close-to-system-tray" => Some(toggle(cfg.close_to_tray)),
             "filters" => Some(toggle(cfg.enable_hallucination_filter)),
             "enable-ui-animations" => Some(toggle(cfg.animations.enabled)),
+            "reduce-motion" => Some(toggle(cfg.animations.reduce_motion)),
+            "smooth-scrolling" => Some(if cfg.animations.smooth_scrolling {
+                cfg.animations.smooth_scroll_mode.label().to_string()
+            } else {
+                toggle(false)
+            }),
+            "window-backdrop" => Some(cfg.window_backdrop.label().to_string()),
+            "custom-window-frame" => Some(toggle(cfg.custom_window_frame)),
+            "custom-accent-color" => Some(if cfg.use_custom_accent {
+                cfg.accent_color_hex.clone()
+            } else {
+                "Skin default".to_string()
+            }),
             "administrator-mode" => Some(
                 match crate::platform::windows_elevation() {
                     Some(true) => "Elevated",

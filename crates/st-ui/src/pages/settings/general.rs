@@ -7,7 +7,7 @@ use crate::fluent::*;
 use crate::state::InfoSeverity;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use st_core::ThemeMode;
+use st_core::{ThemeMode, WindowBackdrop};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -480,6 +480,106 @@ pub(super) fn render_appearance(
         ThemeMode::Light => "Light Fluent",
         ThemeMode::System => "Follow System",
     };
+    let theme_sub = match cfg.theme {
+        ThemeMode::System => format!(
+            "Follows your OS light/dark setting automatically (currently {}).",
+            if t.is_dark { "Dark" } else { "Light" }
+        ),
+        _ => "Choose between Dark Charcoal, Light Fluent, or Follow System.".to_string(),
+    };
+
+    let active_skin_key = skin_family_key(&cfg.theme_skin);
+    let active_skin_name = resolve_skin_set(&cfg.theme_skin, t.is_dark).skin().name;
+    let mut skin_pills = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(6.0))
+        .max_w(px(470.0));
+    for &(key, label) in SKIN_FAMILIES {
+        let active = active_skin_key == key;
+        let preview_skin = resolve_skin_set(key, t.is_dark).skin();
+        skin_pills = skin_pills.child(
+            fluent_btn(t, active)
+                .id(SharedString::from(format!("app-skin-{key}")))
+                .h(px(26.0))
+                .px(px(9.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.theme_skin = key.to_string();
+                    s.save_all();
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(10.0))
+                        .rounded(px(999.0))
+                        .bg(preview_skin.accent)
+                        .border_1()
+                        .border_color(if active {
+                            t.accent_text
+                        } else {
+                            t.border_control
+                        }),
+                )
+                .child(label),
+        );
+    }
+
+    let cur_accent_hex = cfg.accent_color_hex.trim().to_uppercase();
+    let mut accent_controls = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(6.0));
+    for &(hex, label) in ACCENT_SWATCHES {
+        let swatch_color = parse_hex_color(hex, t.accent);
+        let selected = cfg.use_custom_accent && cur_accent_hex == hex;
+        accent_controls = accent_controls.child(
+            div()
+                .id(SharedString::from(format!("app-accent-{label}")))
+                .size(px(22.0))
+                .rounded(px(999.0))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_2()
+                .border_color(if selected {
+                    t.text_primary
+                } else {
+                    t.border_control
+                })
+                .bg(swatch_color)
+                .tooltip(move |_, cx| FluentTooltip::new(format!("{label} ({hex})"), t, false, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.config.accent_color_hex = hex.to_string();
+                    s.config.use_custom_accent = true;
+                    s.save_all();
+                    cx.notify();
+                }))
+                .when(selected, |el| {
+                    el.child(div().size(px(6.0)).rounded(px(999.0)).bg(t.accent_text))
+                }),
+        );
+    }
+    accent_controls = accent_controls.child(
+        div()
+            .id("app-custom-accent-sw")
+            .pl(px(4.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let mut s = this.state.lock();
+                s.config.use_custom_accent = !s.config.use_custom_accent;
+                s.save_all();
+                cx.notify();
+            }))
+            .child(fluent_switch(t, cfg.use_custom_accent)),
+    );
+
+    let resolved_backdrop = cfg.window_backdrop;
     div()
         .flex()
         .flex_col()
@@ -495,7 +595,7 @@ pub(super) fn render_appearance(
                 t,
                 "sliders",
                 "Theme Mode",
-                "Choose between Dark Charcoal, Light Fluent, or System theme.",
+                theme_sub,
                 combo_trigger(t, theme_lbl, false)
                     .id("app-theme-cb")
                     .w(px(160.0))
@@ -544,6 +644,7 @@ pub(super) fn render_appearance(
                                             _ => ThemeMode::Dark,
                                         };
                                         s.save_all();
+                                        s.notify_ui();
                                     }),
                                 },
                                 cx,
@@ -552,6 +653,122 @@ pub(super) fn render_appearance(
                     ),
             )
             .locate(app, t, "theme-mode"),
+        )
+        .child(
+            setting_card(
+                t,
+                "sparkles",
+                "Theme Skin Palette",
+                format!(
+                    "Surface and accent color theme across all windows (active: {active_skin_name})."
+                ),
+                skin_pills,
+            )
+            .locate(app, t, "theme-skin"),
+        )
+        .child(
+            setting_card(
+                t,
+                "sliders",
+                "Custom Accent Color",
+                if cfg.use_custom_accent {
+                    format!(
+                        "Overriding skin accent with {} across buttons, focus rings, and active pills.",
+                        cfg.accent_color_hex
+                    )
+                } else {
+                    "Using the active skin's default accent color. Enable or pick a swatch to override."
+                        .to_string()
+                },
+                accent_controls,
+            )
+            .locate(app, t, "custom-accent-color"),
+        )
+        .child(
+            setting_card(
+                t,
+                "overlay",
+                "Window Backdrop Material",
+                resolved_backdrop.platform_note(),
+                combo_trigger(t, resolved_backdrop.label(), false)
+                    .id("app-backdrop-cb")
+                    .w(px(170.0))
+                    .h(px(28.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            let cur = this.state.lock().config.window_backdrop;
+                            let opts = WindowBackdrop::ALL
+                                .into_iter()
+                                .map(|b| {
+                                    let key = match b {
+                                        WindowBackdrop::Opaque => "opaque",
+                                        WindowBackdrop::Mica => "mica",
+                                        WindowBackdrop::MicaAlt => "mica_alt",
+                                        WindowBackdrop::Acrylic => "acrylic",
+                                        WindowBackdrop::Transparent => "transparent",
+                                    };
+                                    DropdownOption::with_sub(
+                                        key,
+                                        b.label(),
+                                        b.platform_note(),
+                                        cur == b,
+                                    )
+                                })
+                                .collect();
+                            let st = this.state.clone();
+                            let st_cb = st.clone();
+                            DropdownPopupWindow::open(
+                                st,
+                                DropdownRequest {
+                                    screen_origin: popup_anchor_below_click(
+                                        win,
+                                        ev.position,
+                                        340.0,
+                                    ),
+                                    width: 340.0,
+                                    max_height: 290.0,
+                                    searchable: false,
+                                    options: opts,
+                                    on_select: Arc::new(move |val| {
+                                        let next = match val.as_str() {
+                                            "opaque" => WindowBackdrop::Opaque,
+                                            "mica_alt" => WindowBackdrop::MicaAlt,
+                                            "acrylic" => WindowBackdrop::Acrylic,
+                                            "transparent" => WindowBackdrop::Transparent,
+                                            _ => WindowBackdrop::Mica,
+                                        };
+                                        let mut s = st_cb.lock();
+                                        s.config.window_backdrop = next;
+                                        s.save_all();
+                                        s.notify_ui();
+                                    }),
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+            )
+            .locate(app, t, "window-backdrop"),
+        )
+        .child(
+            setting_card(
+                t,
+                "layout",
+                "Custom Fluent Window Frame",
+                "Use integrated borderless Fluent title bars and native caption controls (relaunch to apply frame style changes).",
+                div()
+                    .id("app-custom-frame-sw")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.lock();
+                        s.config.custom_window_frame = !s.config.custom_window_frame;
+                        s.save_all();
+                        cx.notify();
+                    }))
+                    .child(fluent_switch(t, cfg.custom_window_frame)),
+            )
+            .locate(app, t, "custom-window-frame"),
         )
         .child(
             setting_card(
@@ -613,24 +830,4 @@ pub(super) fn render_appearance(
             )
             .locate(app, t, "interface-font"),
         )
-        .when(cfg!(windows), |d| {
-            d.child(
-                setting_card(
-                    t,
-                    "overlay",
-                    "Windows 11 Mica Backdrop",
-                    "Apply native DWM Mica material on Windows 11 builds >= 22621.",
-                    div()
-                        .id("app-mica-btn")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            s.config.enable_mica_backdrop = !s.config.enable_mica_backdrop;
-                            s.save_all();
-                            cx.notify();
-                        }))
-                        .child(fluent_switch(t, cfg.enable_mica_backdrop)),
-                )
-                .locate(app, t, "windows-11-mica-backdrop"),
-            )
-        })
 }

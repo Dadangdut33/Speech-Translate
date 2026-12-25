@@ -3,7 +3,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::AppState;
 use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
@@ -17,6 +17,8 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------
 pub struct ToolbarItemEditorWindow {
     state: Arc<Mutex<AppState>>,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
     item_id: String,
     active_tab: u8,
     label_input: Entity<FluentTextInput>,
@@ -47,24 +49,33 @@ impl ToolbarItemEditorWindow {
         };
 
         let bounds = Bounds::centered(None, size(px(620.0), px(420.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(format!("Edit Toolbar Item — {}", item.label).into()),
-                ..Default::default()
-            }),
-            show: true,
-            focus: true,
-            is_movable: true,
-            is_resizable: true,
-            ..Default::default()
+        let (options, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    format!("Edit Toolbar Item — {}", item.label),
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(480.0), px(340.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
         };
 
         let st = Arc::clone(&state);
         cx.open_window(options, move |window, cx| {
+            let t = {
+                let s = st.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
             st.lock().toolbar_editor_win = Some(window.window_handle());
             cx.new(|cx| {
                 crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
                     st_drop.lock().toolbar_editor_win = None;
@@ -93,6 +104,8 @@ impl ToolbarItemEditorWindow {
 
                 ToolbarItemEditorWindow {
                     state: st,
+                    frameless,
+                    last_theme_sync: None,
                     item_id,
                     active_tab: 0,
                     label_input,
@@ -107,11 +120,13 @@ impl ToolbarItemEditorWindow {
 
 impl Render for ToolbarItemEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, mica, item_opt, custom_tasks) = {
+        let (t, sync_key, item_opt, custom_tasks) = {
             let s = self.state.lock();
+            let t = resolve_app_theme(&s.config, window);
+            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
             (
-                s.config.theme,
-                s.config.enable_mica_backdrop,
+                t,
+                k,
                 s.overlay_toolbar
                     .iter()
                     .find(|i| i.id == self.item_id)
@@ -119,17 +134,25 @@ impl Render for ToolbarItemEditorWindow {
                 s.custom_tasks.clone(),
             )
         };
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
-
-        for inp in [&self.label_input, &self.bg_input, &self.fg_input] {
-            inp.update(cx, |i, _| {
-                i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-            });
+        apply_app_window_backdrop(window, t);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for inp in [&self.label_input, &self.bg_input, &self.fg_input] {
+                inp.update(cx, |i, cx| i.set_theme(t, cx));
+            }
         }
 
         let Some(item) = item_opt else {
-            return div().size_full().bg(t.bg_window);
+            return wrap_secondary_window(
+                t,
+                window,
+                self.frameless,
+                "layout",
+                "Edit Toolbar Item",
+                div()
+                    .size_full()
+                    .bg(secondary_body_bg(t, self.frameless, window)),
+            );
         };
 
         let nav_tab = |idx: u8, label: &str, cx: &mut Context<Self>| {
@@ -389,10 +412,11 @@ impl Render for ToolbarItemEditorWindow {
             }
         };
 
-        div()
+        let win_title = format!("Edit Toolbar Item — {}", item.label);
+        let body = div()
             .size_full()
             .font_family(crate::fluent::interface_font(cx))
-            .bg(t.bg_window)
+            .bg(secondary_body_bg(t, self.frameless, window))
             .text_color(t.text_primary)
             .flex()
             .flex_col()
@@ -458,6 +482,7 @@ impl Render for ToolbarItemEditorWindow {
                             }))
                             .child("Save Item"),
                     ),
-            )
+            );
+        wrap_secondary_window(t, window, self.frameless, "layout", win_title, body)
     }
 }

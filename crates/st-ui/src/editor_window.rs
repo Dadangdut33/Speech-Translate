@@ -2,7 +2,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
-use crate::platform::apply_fluent_window_backdrop;
+use crate::platform::apply_app_window_backdrop;
 use crate::state::{AppState, InfoSeverity};
 use crate::text_input::{FluentTextInput, TextInputEvent};
 use gpui::prelude::FluentBuilder;
@@ -89,6 +89,8 @@ pub struct SubtitleEditorWindow {
     shift_input: Entity<FluentTextInput>,
     video: video::Preview,
     delivery: Delivery,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
     _subs: Vec<Subscription>,
 }
 
@@ -113,320 +115,323 @@ impl SubtitleEditorWindow {
         }
 
         let bounds = Bounds::centered(None, size(px(1380.0), px(840.0)), cx);
+        let (opts, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    "Speech Translate — Subtitle Editor",
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(900.0), px(580.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
+        };
         let state_clone = Arc::clone(&state);
 
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Speech Translate — Subtitle Editor".into()),
-                    ..Default::default()
-                }),
-                show: true,
-                focus: true,
-                ..Default::default()
-            },
-            move |window, cx| {
-                {
-                    let mut s = state_clone.lock();
-                    s.editor_win = Some(window.window_handle());
+        cx.open_window(opts, move |window, cx| {
+            {
+                let mut s = state_clone.lock();
+                s.editor_win = Some(window.window_handle());
+                s.notify_ui();
+            }
+            let t = {
+                let s = state_clone.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
+            AppState::check_editor_freshness(&state_clone);
+
+            cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let close = state_clone.clone();
+                window.on_window_should_close(cx, move |_, _| {
+                    let mut s = close.lock();
+                    if s.editor.saving {
+                        return false;
+                    }
+                    if !s.editor.dirty() {
+                        return true;
+                    }
+                    s.editor.close_requested = true;
+                    false
+                });
+                let st_close = Arc::clone(&state_clone);
+                cx.on_release(move |_, _| {
+                    let mut s = st_close.lock();
+                    s.editor_win = None;
                     s.notify_ui();
-                }
-                let (is_dark, mica) = {
+                    s.editor.opening_project = None;
+                    s.editor.home = true;
+                    s.editor.clock = None;
+                    s.editor.player.pause();
+                })
+                .detach();
+                let (t0, tl0) = {
                     let s = state_clone.lock();
+                    let idx = s.editor.selected_index.unwrap_or(0);
+                    let seg = s.editor.transcript.segments.get(idx);
                     (
-                        crate::fluent::theme_from_mode(s.config.theme).is_dark,
-                        s.config.enable_mica_backdrop,
+                        seg.map(|x| x.text.clone()).unwrap_or_default(),
+                        seg.and_then(|x| x.translated_text.clone())
+                            .unwrap_or_default(),
                     )
                 };
-                apply_fluent_window_backdrop(window, is_dark, mica);
-                AppState::check_editor_freshness(&state_clone);
 
-                cx.new(|cx| {
-                    crate::platform::guard_window_input(window, cx);
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    let close = state_clone.clone();
-                    window.on_window_should_close(cx, move |_, _| {
-                        let mut s = close.lock();
-                        if s.editor.saving {
-                            return false;
+                let text_input = cx.new(|cx| {
+                    FluentTextInput::new_multiline(t0, "Subtitle text...", 56., false, cx)
+                });
+                let tl_input = cx.new(|cx| {
+                    FluentTextInput::new_multiline(
+                        tl0,
+                        "Translated subtitle text...",
+                        56.,
+                        false,
+                        cx,
+                    )
+                });
+
+                let duration_input =
+                    cx.new(|cx| FluentTextInput::new("", "00:00:00.000", false, cx));
+                let hub_search = cx.new(|cx| {
+                    FluentTextInput::new(
+                        "",
+                        "Search projects by title, tag, language, or engine...",
+                        false,
+                        cx,
+                    )
+                });
+                let mut subs = Vec::new();
+                subs.push(cx.subscribe(
+                    &hub_search,
+                    |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                        if matches!(ev, TextInputEvent::Changed(_)) {
+                            a.hub_page = 0;
+                            cx.notify();
                         }
-                        if !s.editor.dirty() {
-                            return true;
+                    },
+                ));
+                subs.push(cx.subscribe_in(
+                    &duration_input,
+                    window,
+                    |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, w, cx| {
+                        if let TextInputEvent::Submit(value) = ev {
+                            a.set_duration(value, cx);
+                            w.focus(&a.focus, cx);
                         }
-                        s.editor.close_requested = true;
-                        false
-                    });
-                    let st_close = Arc::clone(&state_clone);
-                    cx.on_release(move |_, _| {
-                        let mut s = st_close.lock();
-                        s.editor_win = None;
-                        s.notify_ui();
-                        s.editor.opening_project = None;
-                        s.editor.home = true;
-                        s.editor.clock = None;
-                        s.editor.player.pause();
-                    })
-                    .detach();
-                    let (t0, tl0) = {
-                        let s = state_clone.lock();
-                        let idx = s.editor.selected_index.unwrap_or(0);
-                        let seg = s.editor.transcript.segments.get(idx);
-                        (
-                            seg.map(|x| x.text.clone()).unwrap_or_default(),
-                            seg.and_then(|x| x.translated_text.clone())
-                                .unwrap_or_default(),
-                        )
-                    };
-
-                    let text_input = cx.new(|cx| {
-                        FluentTextInput::new_multiline(t0, "Subtitle text...", 56., false, cx)
-                    });
-                    let tl_input = cx.new(|cx| {
-                        FluentTextInput::new_multiline(
-                            tl0,
-                            "Translated subtitle text...",
-                            56.,
-                            false,
-                            cx,
-                        )
-                    });
-
-                    let duration_input =
-                        cx.new(|cx| FluentTextInput::new("", "00:00:00.000", false, cx));
-                    let hub_search = cx.new(|cx| {
-                        FluentTextInput::new(
-                            "",
-                            "Search projects by title, tag, language, or engine...",
-                            false,
-                            cx,
-                        )
-                    });
-                    let mut subs = Vec::new();
+                    },
+                ));
+                subs.push(cx.on_blur(
+                    &duration_input.read(cx).focus_handle(cx),
+                    window,
+                    |a: &mut SubtitleEditorWindow, _, cx| {
+                        if a.editing_duration {
+                            let value = a.duration_input.read(cx).value().to_owned();
+                            a.set_duration(&value, cx);
+                        }
+                    },
+                ));
+                for (input, translated) in [(&text_input, false), (&tl_input, true)] {
                     subs.push(cx.subscribe(
-                        &hub_search,
-                        |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
-                            if matches!(ev, TextInputEvent::Changed(_)) {
-                                a.hub_page = 0;
-                                cx.notify();
+                        input,
+                        move |this: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                            let TextInputEvent::Changed(v) = ev else {
+                                return;
+                            };
+                            if this.confirm.is_some() {
+                                return;
                             }
-                        },
-                    ));
-                    subs.push(cx.subscribe_in(
-                        &duration_input,
-                        window,
-                        |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, w, cx| {
-                            if let TextInputEvent::Submit(value) = ev {
-                                a.set_duration(value, cx);
-                                w.focus(&a.focus, cx);
-                            }
-                        },
-                    ));
-                    subs.push(cx.on_blur(
-                        &duration_input.read(cx).focus_handle(cx),
-                        window,
-                        |a: &mut SubtitleEditorWindow, _, cx| {
-                            if a.editing_duration {
-                                let value = a.duration_input.read(cx).value().to_owned();
-                                a.set_duration(&value, cx);
-                            }
-                        },
-                    ));
-                    for (input, translated) in [(&text_input, false), (&tl_input, true)] {
-                        subs.push(cx.subscribe(
-                            input,
-                            move |this: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
-                                let TextInputEvent::Changed(v) = ev else {
-                                    return;
-                                };
-                                if this.confirm.is_some() {
-                                    return;
+                            let mut s = this.state.lock();
+                            let ed = &mut s.editor;
+                            let Some(i) = ed
+                                .selected_index
+                                .filter(|&i| i < ed.transcript.segments.len())
+                            else {
+                                return;
+                            };
+                            let key = (i, translated, ed.revision);
+                            let locked = {
+                                let seg = &ed.transcript.segments[i];
+                                if translated {
+                                    seg.translation_locked
+                                } else {
+                                    seg.text_locked
                                 }
-                                let mut s = this.state.lock();
-                                let ed = &mut s.editor;
-                                let Some(i) = ed
-                                    .selected_index
-                                    .filter(|&i| i < ed.transcript.segments.len())
-                                else {
-                                    return;
-                                };
-                                let key = (i, translated, ed.revision);
-                                let locked = {
+                            };
+                            if locked {
+                                let restore = {
                                     let seg = &ed.transcript.segments[i];
                                     if translated {
-                                        seg.translation_locked
+                                        seg.translated_text.clone().unwrap_or_default()
                                     } else {
-                                        seg.text_locked
+                                        seg.text.clone()
                                     }
                                 };
-                                if locked {
-                                    let restore = {
-                                        let seg = &ed.transcript.segments[i];
-                                        if translated {
-                                            seg.translated_text.clone().unwrap_or_default()
-                                        } else {
-                                            seg.text.clone()
-                                        }
-                                    };
-                                    ed.message = if translated {
-                                        "Translation is locked. Click the lock icon to edit.".into()
-                                    } else {
-                                        "Transcribed text is locked. Click the lock icon to edit."
-                                            .into()
-                                    };
-                                    ed.changed();
-                                    drop(s);
-                                    let target = if translated {
-                                        this.tl_input.clone()
-                                    } else {
-                                        this.text_input.clone()
-                                    };
-                                    target.update(cx, |inp, cx| inp.set_value(restore, cx));
-                                    cx.notify();
-                                    return;
-                                }
-                                if this.typing != Some(key) {
-                                    ed.push_undo();
-                                    this.typing = Some(key);
-                                }
-                                let seg = &mut ed.transcript.segments[i];
-                                if translated {
-                                    seg.translated_text = (!v.trim().is_empty()).then(|| v.clone());
+                                ed.message = if translated {
+                                    "Translation is locked. Click the lock icon to edit.".into()
                                 } else {
-                                    seg.text = v.clone();
-                                }
+                                    "Transcribed text is locked. Click the lock icon to edit."
+                                        .into()
+                                };
+                                ed.changed();
                                 drop(s);
+                                let target = if translated {
+                                    this.tl_input.clone()
+                                } else {
+                                    this.text_input.clone()
+                                };
+                                target.update(cx, |inp, cx| inp.set_value(restore, cx));
                                 cx.notify();
-                            },
-                        ));
-                    }
-
-                    // Poll more frequently only for active original-rate playback.
-                    cx.spawn(async move |weak, cx| {
-                        let mut interval = 50;
-                        loop {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(interval))
-                                .await;
-                            let ok = weak
-                                .update(cx, |this, cx| {
-                                    this.poll_prompts(cx);
-                                    let request = this.track_request.lock().take();
-                                    if let Some((lane, action)) = request {
-                                        this.track_action(lane, &action, cx);
-                                    }
-                                    let mut hub_changed = false;
-                                    if let Some(next_filter) = this.hub_filter_req.lock().take() {
-                                        this.hub_filter = next_filter;
-                                        this.hub_page = 0;
-                                        hub_changed = true;
-                                    }
-                                    if let Some(next_sort) = this.hub_sort_req.lock().take() {
-                                        this.hub_sort = next_sort;
-                                        this.hub_page = 0;
-                                        hub_changed = true;
-                                    }
-                                    let (running, changed, repaint) = {
-                                        let mut s = this.state.lock();
-                                        let ed = &mut s.editor;
-                                        let playing = ed.clock.is_some();
-                                        ed.tick(std::time::Instant::now());
-                                        let busy = ed.opening_project.is_some()
-                                            || ed.audio_request.is_some()
-                                            || ed.importing
-                                            || this.video.loading_label().is_some();
-                                        (
-                                            playing,
-                                            ed.revision != this.revision,
-                                            (busy && s.config.animations.enabled)
-                                                || s.config.video_preview != this.video.settings,
-                                        )
-                                    };
-                                    interval = if running
-                                        && this.video.settings.rate
-                                            == st_core::config::PreviewRate::Original
-                                    {
-                                        8
-                                    } else {
-                                        50
-                                    };
-                                    if running && this.drag_mode.is_none() {
-                                        this.follow_playhead();
-                                    }
-                                    if changed {
-                                        this.refresh_inputs(cx);
-                                    }
-                                    let loaded = this.recent_images.ready_count();
-                                    let previews_changed = this.recent_ready != loaded;
-                                    this.recent_ready = loaded;
-                                    if running
-                                        || hub_changed
-                                        || previews_changed
-                                        || changed
-                                        || repaint
-                                        || this.video.pending()
-                                        || this.delivery.needs_refresh()
-                                    {
-                                        cx.notify();
-                                    }
-                                })
-                                .is_ok();
-                            if !ok {
-                                break;
+                                return;
                             }
-                        }
-                    })
-                    .detach();
+                            if this.typing != Some(key) {
+                                ed.push_undo();
+                                this.typing = Some(key);
+                            }
+                            let seg = &mut ed.transcript.segments[i];
+                            if translated {
+                                seg.translated_text = (!v.trim().is_empty()).then(|| v.clone());
+                            } else {
+                                seg.text = v.clone();
+                            }
+                            drop(s);
+                            cx.notify();
+                        },
+                    ));
+                }
 
-                    SubtitleEditorWindow {
-                        state: state_clone,
-                        text_input,
-                        tl_input,
-                        hub_search,
-                        hub_filter: crate::state::MediaHubFilter::All,
-                        hub_sort: crate::state::MediaHubSort::LastOpened,
-                        hub_page: 0,
-                        hub_filter_req: Default::default(),
-                        hub_sort_req: Default::default(),
-                        recent_scroll: ScrollHandle::new(),
-                        recent_images: Default::default(),
-                        recent_ready: 0,
-                        cue_scroll: ScrollHandle::new(),
-                        panel_scroll: ScrollHandle::new(),
-                        drag_pending: false,
-                        lane_scroll: ScrollHandle::new(),
-                        timeline_scroll: ScrollHandle::new(),
-                        timeline_bounds: Arc::new(Mutex::new(None)),
-                        columns: Default::default(),
-                        drag_mode: None,
-                        snap_enabled: true,
-                        snap_guide_ms: None,
-                        focus,
-                        confirm: None,
-                        typing: None,
-                        lane: Lane::Subtitle,
-                        track_request: Default::default(),
-                        panel: Panel::Edit,
-                        previous_panel: Panel::Edit,
-                        preview_width: 520.0,
-                        timeline_height: 238.0,
-                        resizing: None,
-                        revision: u64::MAX,
-                        cue_page: 0,
-                        track_input: cx.new(|cx| FluentTextInput::new("", "Track name", false, cx)),
-                        editing_duration: false,
-                        duration_scrub: None,
-                        duration_input,
-                        shift_input: cx
-                            .new(|cx| FluentTextInput::new("250", "Offset in ms", false, cx)),
-                        video: video::Preview::default(),
-                        delivery: Delivery::default(),
-                        _subs: subs,
+                // Poll more frequently only for active original-rate playback.
+                cx.spawn(async move |weak, cx| {
+                    let mut interval = 50;
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(interval))
+                            .await;
+                        let ok = weak
+                            .update(cx, |this, cx| {
+                                this.poll_prompts(cx);
+                                let request = this.track_request.lock().take();
+                                if let Some((lane, action)) = request {
+                                    this.track_action(lane, &action, cx);
+                                }
+                                let mut hub_changed = false;
+                                if let Some(next_filter) = this.hub_filter_req.lock().take() {
+                                    this.hub_filter = next_filter;
+                                    this.hub_page = 0;
+                                    hub_changed = true;
+                                }
+                                if let Some(next_sort) = this.hub_sort_req.lock().take() {
+                                    this.hub_sort = next_sort;
+                                    this.hub_page = 0;
+                                    hub_changed = true;
+                                }
+                                let (running, changed, repaint) = {
+                                    let mut s = this.state.lock();
+                                    let ed = &mut s.editor;
+                                    let playing = ed.clock.is_some();
+                                    ed.tick(std::time::Instant::now());
+                                    let busy = ed.opening_project.is_some()
+                                        || ed.audio_request.is_some()
+                                        || ed.importing
+                                        || this.video.loading_label().is_some();
+                                    (
+                                        playing,
+                                        ed.revision != this.revision,
+                                        (busy && s.config.animations.enabled)
+                                            || s.config.video_preview != this.video.settings,
+                                    )
+                                };
+                                interval = if running
+                                    && this.video.settings.rate
+                                        == st_core::config::PreviewRate::Original
+                                {
+                                    8
+                                } else {
+                                    50
+                                };
+                                if running && this.drag_mode.is_none() {
+                                    this.follow_playhead();
+                                }
+                                if changed {
+                                    this.refresh_inputs(cx);
+                                }
+                                let loaded = this.recent_images.ready_count();
+                                let previews_changed = this.recent_ready != loaded;
+                                this.recent_ready = loaded;
+                                if running
+                                    || hub_changed
+                                    || previews_changed
+                                    || changed
+                                    || repaint
+                                    || this.video.pending()
+                                    || this.delivery.needs_refresh()
+                                {
+                                    cx.notify();
+                                }
+                            })
+                            .is_ok();
+                        if !ok {
+                            break;
+                        }
                     }
                 })
-            },
-        )
+                .detach();
+
+                SubtitleEditorWindow {
+                    state: state_clone,
+                    text_input,
+                    tl_input,
+                    hub_search,
+                    hub_filter: crate::state::MediaHubFilter::All,
+                    hub_sort: crate::state::MediaHubSort::LastOpened,
+                    hub_page: 0,
+                    hub_filter_req: Default::default(),
+                    hub_sort_req: Default::default(),
+                    recent_scroll: ScrollHandle::new(),
+                    recent_images: Default::default(),
+                    recent_ready: 0,
+                    cue_scroll: ScrollHandle::new(),
+                    panel_scroll: ScrollHandle::new(),
+                    drag_pending: false,
+                    lane_scroll: ScrollHandle::new(),
+                    timeline_scroll: ScrollHandle::new(),
+                    timeline_bounds: Arc::new(Mutex::new(None)),
+                    columns: Default::default(),
+                    drag_mode: None,
+                    snap_enabled: true,
+                    snap_guide_ms: None,
+                    focus,
+                    confirm: None,
+                    typing: None,
+                    lane: Lane::Subtitle,
+                    track_request: Default::default(),
+                    panel: Panel::Edit,
+                    previous_panel: Panel::Edit,
+                    preview_width: 520.0,
+                    timeline_height: 238.0,
+                    resizing: None,
+                    revision: u64::MAX,
+                    cue_page: 0,
+                    track_input: cx.new(|cx| FluentTextInput::new("", "Track name", false, cx)),
+                    editing_duration: false,
+                    duration_scrub: None,
+                    duration_input,
+                    shift_input: cx
+                        .new(|cx| FluentTextInput::new("250", "Offset in ms", false, cx)),
+                    video: video::Preview::default(),
+                    delivery: Delivery::default(),
+                    frameless,
+                    last_theme_sync: None,
+                    _subs: subs,
+                }
+            })
+        })
         .detach();
     }
 }
@@ -440,8 +445,6 @@ impl crate::columns::ColumnOwner for SubtitleEditorWindow {
 impl Render for SubtitleEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (
-            theme_mode,
-            mica,
             transcript,
             media_name,
             peaks,
@@ -458,8 +461,6 @@ impl Render for SubtitleEditorWindow {
             let s = self.state.lock();
             let pos = s.editor.playhead_ms;
             (
-                s.config.theme,
-                s.config.enable_mica_backdrop,
                 s.editor.transcript.clone(),
                 s.editor.media_filename.clone(),
                 s.editor.waveform_peaks.clone(),
@@ -481,24 +482,25 @@ impl Render for SubtitleEditorWindow {
         if self.text_input.read(cx).focus_handle(cx).is_focused(window) {
             self.lane = Lane::Subtitle;
         }
-        let t = crate::fluent::theme_from_mode(theme_mode);
-        apply_fluent_window_backdrop(window, t.is_dark, mica);
-        self.text_input.update(cx, |i, _| {
-            i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-        });
-        self.tl_input.update(cx, |i, _| {
-            i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-        });
-
-        for input in [
-            &self.duration_input,
-            &self.track_input,
-            &self.shift_input,
-            &self.hub_search,
-        ] {
-            input.update(cx, |i, _| {
-                i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme_mode))
-            });
+        let (t, sync_key) = {
+            let s = self.state.lock();
+            let t = resolve_app_theme(&s.config, window);
+            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
+            (t, k)
+        };
+        apply_app_window_backdrop(window, t);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for input in [
+                &self.text_input,
+                &self.tl_input,
+                &self.duration_input,
+                &self.track_input,
+                &self.shift_input,
+                &self.hub_search,
+            ] {
+                input.update(cx, |i, cx| i.set_theme(t, cx));
+            }
         }
         let (home, opening, preview, busy, animated) = {
             let s = self.state.lock();
@@ -518,15 +520,22 @@ impl Render for SubtitleEditorWindow {
             )
         };
         if opening {
-            return div()
+            let body = div()
                 .size_full()
                 .font_family(crate::fluent::interface_font(cx))
-                .bg(t.bg_window)
+                .bg(secondary_body_bg(t, self.frameless, window))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(video::loading(t, "Opening subtitle project…", animated))
-                .into_any_element();
+                .child(video::loading(t, "Opening subtitle project…", animated));
+            return wrap_secondary_window(
+                t,
+                window,
+                self.frameless,
+                "editor",
+                "Speech Translate — Subtitle Editor",
+                body,
+            );
         }
         let source = transcript
             .media_path
@@ -540,10 +549,17 @@ impl Render for SubtitleEditorWindow {
             cx.notify();
         }
         if home {
-            return self
+            let body = self
                 .home_page(t, cx)
-                .font_family(crate::fluent::interface_font(cx))
-                .into_any_element();
+                .font_family(crate::fluent::interface_font(cx));
+            return wrap_secondary_window(
+                t,
+                window,
+                self.frameless,
+                "editor",
+                "Speech Translate — Subtitle Editor",
+                body,
+            );
         }
         if self.confirm.is_some() && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
@@ -1053,7 +1069,7 @@ impl Render for SubtitleEditorWindow {
         .w(px(track_min_w))
         .h_full();
 
-        div()
+        let body = div()
             .id("nle-root")
             .relative()
             .track_focus(&self.focus)
@@ -1642,8 +1658,15 @@ impl Render for SubtitleEditorWindow {
             .when_some(self.video.menu, |el,pos|el.child(self.preview_controls(t,pos,window.viewport_size(),false,cx)))
             .when_some(self.confirm.clone(), |d, c| {
                 d.child(self.confirm_sheet(t, c, cx))
-            })
-            .into_any_element()
+            });
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "editor",
+            "Speech Translate — Subtitle Editor",
+            body,
+        )
     }
 }
 

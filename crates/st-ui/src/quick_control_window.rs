@@ -194,7 +194,8 @@ impl Render for QuickControlWindow {
             self.last_topmost = Some(topmost);
         }
 
-        let t = crate::fluent::theme_from_mode(theme_mode);
+        let t = resolve_app_theme(&self.state.lock().config, window);
+        let _ = theme_mode;
         let [mic_guard, spk_guard, both_guard] = self.state.lock().capture_guards();
         let is_active = is_recording || is_monitoring;
         if !is_active && capture_mode == AudioCaptureMode::Both {

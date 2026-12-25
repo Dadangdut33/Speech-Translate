@@ -25,6 +25,7 @@ pub(crate) struct Review {
     pub(super) locked_counts: (usize, usize),
     pub(super) model: Arc<Mutex<String>>,
     pub(super) translator: Arc<Mutex<String>>,
+    pub(super) last_theme_sync: Option<ThemeSyncKey>,
 }
 
 impl Review {
@@ -137,6 +138,7 @@ pub(super) fn make_review(
         target: Arc::new(Mutex::new(options.target.clone())),
         output: Arc::new(Mutex::new(options.output.clone())),
         options,
+        last_theme_sync: None,
     }
 }
 
@@ -241,17 +243,23 @@ pub(crate) fn review_modal(
             }
         }
     }
+    let sync_key = {
+        let s = app.state.lock();
+        ThemeSyncKey::from_config(&s.config, t.is_dark)
+    };
+    if let Some(r) = app.review.as_mut() {
+        if r.last_theme_sync.as_ref() != Some(&sync_key) {
+            r.last_theme_sync = Some(sync_key);
+            for input in [&r.title, &r.tags] {
+                input.update(cx, |i, cx| i.set_theme(t, cx));
+            }
+        }
+    }
     let r = app.review.as_ref()?;
-    let theme = app.state.lock().config.theme;
     let editing_import = app.import_queue.active.is_some() && app.import_queue.multiple;
     let duplicate = app.import_queue.duplicate(&app.state.lock());
     let checking = !editing_import && app.import_queue.checking();
     let blocked = duplicate.is_some() && !r.allow_duplicate;
-    for input in [&r.title, &r.tags] {
-        input.update(cx, |i, _| {
-            i.set_theme_mode(crate::fluent::to_fw_theme_mode(theme))
-        });
-    }
     let ext = r
         .path
         .extension()
