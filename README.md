@@ -15,6 +15,9 @@
     <a href="https://github.com/Dadangdut33/Speech-Translate/network/members"><img alt="GitHub forks" src="https://img.shields.io/github/forks/Dadangdut33/Speech-Translate?style=social"></a>
 </p>
 
+> [!NOTE]
+> This project is currently being rewritten to V2 which will change many things and add more feature. To see the progress you can check the [v2 branch](https://github.com/Dadangdut33/Speech-Translate/tree/v2) or the [v2 progress tracker](https://github.com/Dadangdut33/Speech-Translate/issues/101)
+
 Speech Translate is a practical application that combines OpenAI's Whisper ASR model with free translation APIs. It serves as a versatile tool for both real-time / live speech-to-text and speech translation, allowing the user to seamlessly convert spoken language into written text. Additionally, it has the option to import and transcribe audio / video files effortlessly.
 
 Speech Translate aims to expand whisper ability by combining it with some translation APIs while also providing a simple and easy to use interface to create a more practical application. This application is also open source, so you can contribute to this project if you want to.
