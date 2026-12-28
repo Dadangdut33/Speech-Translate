@@ -24,26 +24,22 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
 </p>
 
 <details>
-  <summary>Choosing a speech model for live capture or batch processing</summary>
-  <p align="center">
-    <img src="preview/recommendations-live.png" width="800" alt="Live capture recommendations with CPU and GPU choices, runtime readiness and memory budgets"><br />
-    Live capture reserves capacity for other apps. Recheck load after opening the apps you plan to use.<br /><br />
-    <img src="preview/recommendations-batch.png" width="800" alt="Batch processing recommendations with a larger memory budget for files"><br />
-    Batch processing allows larger models. The largest model that fits can still be slow on CPU.
-  </p>
-</details>
-
-<details>
   <summary>Preview - Usage</summary>
   <p align="center">
+    <video src="https://github.com/user-attachments/assets/6a4d8fcb-efcd-477b-ada1-034b8e46768f" width="700"></video><br />
+    New Dictation Feature<br /><br />
+    <img src="preview/quick-control.png" width="700" alt="quick control"><br />
+    A small floating quick control window that can help when main window is minimized<br /><br />
+    <img src="preview/live-preview.png" width="700" alt="live preview"><br />
+    Live preview of the transcription feature with separate result window and speaker diarization enabled<br /><br />
     <img src="preview/s2s.png" width="700" alt="Speech-to-Speech and TTS"><br />
     Speech-to-Speech &amp; TTS routing and voice test<br /><br />
     <img src="preview/batch.png" width="700" alt="Media Hub and Batch Process"><br />
     Media Hub &amp; Batch Process<br /><br />
     <img src="preview/tools.png" width="700" alt="Window Tools and Subtitle Overlays"><br />
-    Window Tools &amp; floating Subtitle Overlays<br /><br />
-    <img src="preview/editor-hub.png" width="700" alt="Subtitle Editor Hub"><br />
-    Subtitle Editor Hub with search, filter, sort, and pagination
+    Window Tools<br /><br />
+    <img src="preview/video-editor-example.png" width="700" alt="video-editor-example"><br />
+    Video editor example (this is taken from history, hence why no video preview is shown)
   </p>
 </details>
 
@@ -59,7 +55,9 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
     <img src="preview/settings-tts.png" width="700" alt="Settings - TTS / S2S"><br />
     TTS / S2S — engine voice settings directly above the unified Voice Preview<br /><br />
     <img src="preview/settings-backup.png" width="700" alt="Settings - Backup and Import"><br />
-    Backup &amp; Import — selective JSON export/restore and SQLite database integrity
+    Backup &amp; Import — selective JSON export/restore and SQLite database integrity<br /><br />
+    <img src="preview/recommendations-live.png" width="800" alt="Live capture recommendations with CPU and GPU choices, runtime readiness and memory budgets"><br />
+    Helper for choosing models / recommendations.
   </p>
 </details>
 
