@@ -28,6 +28,9 @@ pub struct TtsListing {
     sizes: BTreeMap<String, BTreeMap<String, u64>>,
     #[serde(default)]
     languages: BTreeMap<String, Vec<String>>,
+    /// Per-repo or per-model voice / speaker names discovered from Hugging Face metadata.
+    #[serde(default)]
+    voices: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     discovered: Vec<TtsDiscoveredModel>,
 }
@@ -44,6 +47,8 @@ pub struct TtsDiscoveredModel {
     pub size_mb: u32,
     #[serde(default)]
     pub languages: Vec<String>,
+    #[serde(default)]
+    pub speakers: Vec<String>,
     #[serde(default)]
     pub original_url: Option<String>,
     #[serde(default)]
@@ -207,6 +212,22 @@ pub(crate) fn parse_piper_voices_json(
             format!("Piper VITS • {lang_name} {region} ({speaker_lbl} · {quality})")
         };
         let num_speakers = entry["num_speakers"].as_u64().unwrap_or(1);
+        let speakers: Vec<String> = if num_speakers > 1 {
+            if let Some(smap) = entry["speaker_id_map"].as_object() {
+                let mut pairs: Vec<(i64, String)> = smap
+                    .iter()
+                    .filter_map(|(k, v)| Some((v.as_i64()?, k.clone())))
+                    .collect();
+                pairs.sort_by_key(|(id, _)| *id);
+                pairs.into_iter().map(|(_, name)| name).collect()
+            } else {
+                (0..num_speakers.min(256))
+                    .map(|i| format!("Speaker {i}"))
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
         let description = if num_speakers > 1 {
             format!("Official Piper VITS voice ({quality}, {num_speakers} speakers)")
         } else {
@@ -223,6 +244,7 @@ pub(crate) fn parse_piper_voices_json(
             files,
             size_mb,
             languages: lang_family.into_iter().collect(),
+            speakers,
             original_url: Some(format!(
                 "https://huggingface.co/rhasspy/piper-voices/blob/main/{onnx}"
             )),
@@ -265,6 +287,7 @@ pub(crate) fn parse_kokoro_official_files(
                 "es".into(),
                 "fr".into(),
             ],
+            speakers: Vec::new(),
             original_url: Some(format!(
                 "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/main/{rfilename}"
             )),
@@ -329,6 +352,7 @@ fn parse_kokoro_community_repo(
             files: vec![best_file],
             size_mb,
             languages: langs,
+            speakers: Vec::new(),
             original_url: Some(format!("https://huggingface.co/{repo_id}")),
             extra_tags: vec!["kokoro".into()],
             likes,
@@ -352,16 +376,16 @@ fn parse_piper_community_repo(
     let (onnx_file, onnx_sz) = sizes
         .iter()
         .find(|(name, sz)| {
-            name.to_ascii_lowercase().ends_with(".onnx") && safe_rel_path(name) && **sz >= 5_000_000
+            name.to_ascii_lowercase().ends_with(".onnx")
+                && safe_rel_path(name)
+                && **sz >= 5_000_000
+                && sizes.contains_key(&format!("{name}.json"))
         })
         .map(|(n, &s)| (n.clone(), s))?;
-    let mut files = vec![onnx_file.clone()];
-    let mut total = onnx_sz;
     let paired = format!("{onnx_file}.json");
-    if let Some(&cfg_sz) = sizes.get(&paired) {
-        files.push(paired);
-        total = total.saturating_add(cfg_sz);
-    }
+    let cfg_sz = sizes.get(&paired).copied().unwrap_or(0);
+    let files = vec![onnx_file.clone(), paired];
+    let total = onnx_sz.saturating_add(cfg_sz);
     let quant = infer_quant_from_name(&onnx_file);
     let langs = card_languages(json);
     let leaf = repo_id.rsplit('/').next().unwrap_or(repo_id);
@@ -379,6 +403,7 @@ fn parse_piper_community_repo(
             files,
             size_mb,
             languages: langs,
+            speakers: Vec::new(),
             original_url: Some(format!("https://huggingface.co/{repo_id}")),
             extra_tags: vec!["piper".into()],
             likes,
@@ -412,6 +437,7 @@ pub(crate) fn parse_pocket_official_files(
             files: vec![rfilename.clone()],
             size_mb,
             languages: vec![lang_code],
+            speakers: Vec::new(),
             original_url: Some(format!(
                 "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/tree/main/languages/{lang_id}"
             )),
@@ -423,16 +449,82 @@ pub(crate) fn parse_pocket_official_files(
     out
 }
 
+fn is_incompatible_pocket_repo(repo_id: &str) -> bool {
+    let lower = repo_id.to_ascii_lowercase();
+    lower == "kyutai/pocket-tts"
+        || [
+            "onnx",
+            "coreml",
+            "gguf",
+            "mlx",
+            "litert",
+            "tflite",
+            "executorch",
+            "webgpu",
+            "tensorrt",
+        ]
+        .iter()
+        .any(|bad| lower.contains(bad))
+}
+
+fn is_pocket_audio_voice(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    (l.ends_with(".wav")
+        || l.ends_with(".mp3")
+        || l.ends_with(".flac")
+        || l.ends_with(".safetensors"))
+        && safe_rel_path(name)
+}
+
+fn discover_pocket_repo_voices(repo_id: &str, sizes: &BTreeMap<String, u64>) -> Vec<String> {
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
+    for (name, &sz) in sizes {
+        if !is_pocket_audio_voice(name) {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        // Never treat large model weights as voice prompt files!
+        if lower.ends_with(".safetensors") && sz >= 5_000_000 {
+            continue;
+        }
+        if lower.starts_with("voices/") || lower.starts_with("samples/voices/") {
+            primary.push(format!("hf://{repo_id}/{name}"));
+        } else if !name.contains('/')
+            && (lower.starts_with("reference.")
+                || lower.starts_with("prompt.")
+                || lower.starts_with("voice."))
+        {
+            secondary.push(format!("hf://{repo_id}/{name}"));
+        } else if lower.starts_with("samples/prompt") {
+            secondary.push(format!("hf://{repo_id}/{name}"));
+        }
+    }
+    primary.sort();
+    secondary.sort();
+    let mut out = if !primary.is_empty() {
+        primary
+    } else {
+        secondary
+    };
+    out.truncate(32);
+    out
+}
+
 fn parse_pocket_community_repo(
     repo_id: &str,
     json: &Value,
     likes: u32,
-) -> Option<(BTreeMap<String, u64>, Vec<String>, TtsDiscoveredModel)> {
+) -> Option<(
+    BTreeMap<String, u64>,
+    Vec<String>,
+    Vec<String>,
+    Vec<TtsDiscoveredModel>,
+)> {
     if repo_id.split('/').count() != 2 || !repo_id.split('/').all(segment) {
         return None;
     }
-    let lower = repo_id.to_ascii_lowercase();
-    if lower.contains("onnx") || lower.contains("coreml") {
+    if is_incompatible_pocket_repo(repo_id) {
         return None;
     }
     let siblings = json["siblings"].as_array()?;
@@ -440,46 +532,134 @@ fn parse_pocket_community_repo(
         .iter()
         .filter_map(|f| Some((f["rfilename"].as_str()?.to_owned(), f["size"].as_u64()?)))
         .collect::<BTreeMap<_, _>>();
-    let yaml_file = sizes.keys().find(|name| {
-        let l = name.to_ascii_lowercase();
-        (l.ends_with(".yaml") || l.ends_with(".yml")) && safe_rel_path(name)
-    })?;
-    let weight_file = sizes
+    // Collect root-level model YAML configs (skip CI / hidden folders).
+    let mut yaml_files: Vec<String> = sizes
+        .keys()
+        .filter(|name| {
+            let l = name.to_ascii_lowercase();
+            (l.ends_with(".yaml") || l.ends_with(".yml"))
+                && !name.contains('/')
+                && !l.starts_with("docker")
+                && !l.starts_with("mkdocs")
+                && safe_rel_path(name)
+        })
+        .cloned()
+        .collect();
+    if yaml_files.is_empty() {
+        return None;
+    }
+    // Require at least one real safetensors checkpoint (>= 5 MB); pocket-tts Rust CLI does not load .pt files.
+    let weight_candidates: Vec<(String, u64)> = sizes
         .iter()
-        .find(|(name, sz)| {
-            name.to_ascii_lowercase().ends_with(".safetensors")
-                && !name.to_ascii_lowercase().contains("embedding")
+        .filter(|(name, sz)| {
+            let l = name.to_ascii_lowercase();
+            l.ends_with(".safetensors")
+                && !l.contains("embedding")
                 && safe_rel_path(name)
                 && **sz >= 5_000_000
         })
-        .map(|(n, &s)| (n.clone(), s));
-    let mut files = vec![yaml_file.clone()];
-    let mut total = sizes.get(yaml_file).copied().unwrap_or(0);
-    if let Some((wf, wsz)) = weight_file {
-        files.push(wf);
-        total = total.saturating_add(wsz);
+        .map(|(n, &s)| (n.clone(), s))
+        .collect();
+    if weight_candidates.is_empty() {
+        return None;
     }
+    // Prefer faster / 6-layer / default YAML first so the primary ID stays stable.
+    yaml_files.sort_by_key(|name| {
+        let l = name.to_ascii_lowercase();
+        let rank = if l.contains("24l") || l.contains("slow") {
+            2
+        } else if l == "config.yaml" || l == "model.yaml" || l.contains("6l") || l.contains("fast")
+        {
+            0
+        } else {
+            1
+        };
+        (rank, name.clone())
+    });
+    let tokenizer_file = sizes
+        .iter()
+        .find(|(name, _)| {
+            let l = name.to_ascii_lowercase();
+            !name.contains('/')
+                && l.ends_with(".model")
+                && (l.contains("tokenizer") || l.contains("bpe") || l.contains("spm"))
+                && safe_rel_path(name)
+        })
+        .map(|(n, &s)| (n.clone(), s));
+
     let langs = card_languages(json);
+    let voices = discover_pocket_repo_voices(repo_id, &sizes);
     let leaf = repo_id.rsplit('/').next().unwrap_or(repo_id);
-    let size_mb = u32::try_from(total.div_ceil(1_000_000)).unwrap_or(0);
-    Some((
-        sizes,
-        langs.clone(),
-        TtsDiscoveredModel {
-            id: format!("pocket-hf-{}", slugify(repo_id)),
+    let multi_yaml = yaml_files.len() > 1;
+    let mut models = Vec::new();
+
+    for (idx, yaml_file) in yaml_files.iter().enumerate() {
+        let stem = Path::new(yaml_file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("config");
+        let stem_lower = stem.to_ascii_lowercase();
+        // Match the weight file that corresponds to this YAML (e.g. japanese_24l.yaml -> japanese_24l/model.safetensors).
+        let matched_weight = weight_candidates
+            .iter()
+            .find(|(w, _)| {
+                let wl = w.to_ascii_lowercase();
+                if stem_lower.contains("24l") {
+                    wl.contains("24l")
+                } else if stem_lower.contains("6l") {
+                    wl.contains("6l")
+                } else if stem_lower.contains("fast") {
+                    wl.contains("fast")
+                } else if stem_lower.contains("slow") {
+                    wl.contains("slow")
+                } else {
+                    wl.starts_with(&format!("{stem_lower}/"))
+                        || !wl.contains("24l") && !wl.contains("slow")
+                }
+            })
+            .or_else(|| weight_candidates.first())
+            .cloned();
+
+        let mut files = vec![yaml_file.clone()];
+        let mut total = sizes.get(yaml_file).copied().unwrap_or(0);
+        if let Some((wf, wsz)) = matched_weight {
+            files.push(wf);
+            total = total.saturating_add(wsz);
+        }
+        if let Some((ref tf, tsz)) = tokenizer_file {
+            files.push(tf.clone());
+            total = total.saturating_add(tsz);
+        }
+        let id = if idx == 0 {
+            format!("pocket-hf-{}", slugify(repo_id))
+        } else {
+            format!("pocket-hf-{}-{}", slugify(repo_id), slugify(stem))
+        };
+        let display_name = if multi_yaml && idx > 0 {
+            format!("Pocket TTS · {leaf} ({stem})")
+        } else {
+            format!("Pocket TTS · {leaf}")
+        };
+        let size_mb = u32::try_from(total.div_ceil(1_000_000)).unwrap_or(0);
+        models.push(TtsDiscoveredModel {
+            id,
             repo_id: repo_id.to_owned(),
-            display_name: format!("Pocket TTS · {leaf}"),
-            description: format!("Community Pocket TTS config & weights from {repo_id}."),
+            display_name,
+            description: format!(
+                "Community Pocket TTS config ({yaml_file}) & weights from {repo_id}."
+            ),
             runtime: ModelRuntime::PocketTts,
             quantization: Quantization::Fp32,
             files,
             size_mb,
-            languages: langs,
+            languages: langs.clone(),
+            speakers: voices.clone(),
             original_url: Some(format!("https://huggingface.co/{repo_id}")),
             extra_tags: vec!["pocket".into()],
             likes,
-        },
-    ))
+        });
+    }
+    Some((sizes, langs, voices, models))
 }
 
 pub async fn refresh_tts(
@@ -636,6 +816,17 @@ pub async fn refresh_tts(
 
             while let Some(res) = fetch.next().await {
                 if let Some((repo, files, langs, models)) = res {
+                    let repo_voices: Vec<String> = files
+                        .keys()
+                        .filter_map(|f| {
+                            let rest = f.strip_prefix("voices/")?;
+                            let stem = rest.strip_suffix(".bin")?;
+                            (!stem.contains('/') && segment(stem)).then(|| stem.to_string())
+                        })
+                        .collect();
+                    if !repo_voices.is_empty() {
+                        listing.voices.insert(repo.clone(), repo_voices);
+                    }
                     if !files.is_empty() {
                         listing.sizes.insert(repo.clone(), files);
                     }
@@ -666,11 +857,7 @@ pub async fn refresh_tts(
                     if id.split('/').count() != 2 || !id.split('/').all(segment) {
                         continue;
                     }
-                    let lower = id.to_ascii_lowercase();
-                    if lower == "kyutai/pocket-tts"
-                        || lower.contains("onnx")
-                        || lower.contains("coreml")
-                    {
+                    if is_incompatible_pocket_repo(id) {
                         continue;
                     }
                     let likes = item["likes"].as_u64().unwrap_or(0) as u32;
@@ -707,16 +894,20 @@ pub async fn refresh_tts(
                                 })
                                 .collect::<BTreeMap<_, _>>();
                             let models = parse_pocket_official_files(&files);
-                            return Some((repo, files, Vec::new(), models));
+                            return Some((repo, files, Vec::new(), Vec::new(), models));
                         }
-                        parse_pocket_community_repo(&repo, &json, likes)
-                            .map(|(sizes, langs, model)| (repo, sizes, langs, vec![model]))
+                        parse_pocket_community_repo(&repo, &json, likes).map(
+                            |(sizes, langs, voices, models)| (repo, sizes, langs, voices, models),
+                        )
                     }
                 })
                 .buffer_unordered(8);
 
             while let Some(res) = fetch.next().await {
-                if let Some((repo, files, langs, models)) = res {
+                if let Some((repo, files, langs, repo_voices, models)) = res {
+                    if !repo_voices.is_empty() {
+                        listing.voices.insert(repo.clone(), repo_voices);
+                    }
                     if !files.is_empty() {
                         listing.sizes.insert(repo.clone(), files);
                     }
@@ -749,6 +940,9 @@ impl TtsListing {
         }
         for (repo, langs) in old.languages {
             self.languages.entry(repo).or_insert(langs);
+        }
+        for (k, v) in old.voices {
+            self.voices.entry(k).or_insert(v);
         }
         if self.discovered.is_empty() {
             self.discovered = old.discovered;
@@ -830,6 +1024,16 @@ impl TtsListing {
             models.push(spec);
         }
 
+        for (key, voices) in &self.voices {
+            if !voices.is_empty() {
+                reg.set_tts_voices(key.clone(), voices.clone());
+            }
+        }
+        for item in &self.discovered {
+            if !item.speakers.is_empty() {
+                reg.set_tts_voices(item.id.clone(), item.speakers.clone());
+            }
+        }
         for mut spec in models {
             if let ModelSource::HuggingFace { repo_id, files, .. } = &spec.source {
                 if let Some(sizes) = self.sizes.get(repo_id)
@@ -894,6 +1098,7 @@ mod tests {
             timestamp: 100,
             sizes: BTreeMap::from([("rhasspy/piper-voices".into(), sizes)]),
             languages: BTreeMap::new(),
+            voices: BTreeMap::new(),
             discovered,
         };
         listing.apply(&mut reg, TtsBackendTab::Piper);
@@ -928,6 +1133,7 @@ mod tests {
                 kokoro_files.clone(),
             )]),
             languages: BTreeMap::new(),
+            voices: BTreeMap::new(),
             discovered: parse_kokoro_official_files(&kokoro_files),
         };
         kokoro_listing.apply(&mut reg, TtsBackendTab::Kokoro);
@@ -954,6 +1160,7 @@ mod tests {
                 pocket_files.clone(),
             )]),
             languages: BTreeMap::new(),
+            voices: BTreeMap::new(),
             discovered: parse_pocket_official_files(&pocket_files),
         };
         pocket_listing.apply(&mut reg, TtsBackendTab::Pocket);
@@ -969,5 +1176,60 @@ mod tests {
         );
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pocket_community_repo_discovers_multi_yaml_tokenizer_and_voices_and_skips_incompatible() {
+        let ja_json = serde_json::json!({
+            "cardData": { "language": ["ja"] },
+            "siblings": [
+                { "rfilename": "japanese.yaml", "size": 3200 },
+                { "rfilename": "japanese/model.safetensors", "size": 219_000_000 },
+                { "rfilename": "japanese_24l.yaml", "size": 3400 },
+                { "rfilename": "japanese_24l/model.safetensors", "size": 1_300_000_000u64 },
+                { "rfilename": "tokenizer.model", "size": 98_000 },
+                { "rfilename": "voices/female_01.wav", "size": 400_000 },
+                { "rfilename": "voices/male_01.wav", "size": 420_000 }
+            ]
+        });
+        let (_sizes, langs, voices, models) =
+            parse_pocket_community_repo("takuma104/pocket-tts-ja", &ja_json, 42).unwrap();
+        assert_eq!(langs, ["ja"]);
+        assert_eq!(
+            voices,
+            [
+                "hf://takuma104/pocket-tts-ja/voices/female_01.wav",
+                "hf://takuma104/pocket-tts-ja/voices/male_01.wav"
+            ]
+        );
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "pocket-hf-takuma104-pocket-tts-ja");
+        assert!(models[0].files.contains(&"japanese.yaml".to_string()));
+        assert!(
+            models[0]
+                .files
+                .contains(&"japanese/model.safetensors".to_string())
+        );
+        assert!(models[0].files.contains(&"tokenizer.model".to_string()));
+        assert_eq!(
+            models[1].id,
+            "pocket-hf-takuma104-pocket-tts-ja-japanese_24l"
+        );
+        assert!(
+            models[1]
+                .files
+                .contains(&"japanese_24l/model.safetensors".to_string())
+        );
+
+        // Incompatible runtimes & .pt-only repos are rejected
+        assert!(parse_pocket_community_repo("cstr/pocket-tts-GGUF", &ja_json, 9).is_none());
+        assert!(parse_pocket_community_repo("mlx-community/pocket-tts", &ja_json, 7).is_none());
+        let pt_only = serde_json::json!({
+            "siblings": [
+                { "rfilename": "config.yaml", "size": 3000 },
+                { "rfilename": "checkpoint.pt", "size": 300_000_000 }
+            ]
+        });
+        assert!(parse_pocket_community_repo("someone/pocket-tts-pt", &pt_only, 1).is_none());
     }
 }

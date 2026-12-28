@@ -1,4 +1,4 @@
-use super::tts_studio::selected_tts_profile_snapshot;
+use super::tts_studio::{effective_preview_lang, selected_tts_profile_snapshot};
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -408,7 +408,7 @@ pub(in crate::pages) fn preview_button_for(
     use_selected: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> (Stateful<Div>, bool) {
-    let (tts, s2s, prof_key, pocket, previewing) = {
+    let (tts, s2s, prof_key, pocket, kokoro, piper, previewing) = {
         let s = app.state.lock();
         let prof = if use_selected {
             selected_tts_profile_snapshot(&s)
@@ -426,17 +426,38 @@ pub(in crate::pages) fn preview_button_for(
                 fb
             });
         let p_key = prof.as_ref().map(|p| p.api_key.clone()).unwrap_or_default();
+        let tab = prof.as_ref().map(|p| p.engine).unwrap_or_else(|| {
+            match eff_tts.active_engine.as_str() {
+                "system" => st_core::TtsBackendTab::System,
+                "pocket" => st_core::TtsBackendTab::Pocket,
+                "piper" => st_core::TtsBackendTab::Piper,
+                "cloud" => st_core::TtsBackendTab::Cloud,
+                _ => st_core::TtsBackendTab::Kokoro,
+            }
+        });
+        let preview_lang_override = effective_preview_lang(&s, tab, prof.as_ref());
+        let kokoro_engine =
+            crate::pages::s2s::kokoro_tts_for(&s, &eff_tts, prof.as_ref()).map(|mut k| {
+                if let Some(lang) = preview_lang_override {
+                    k.phonemizer_lang = lang;
+                }
+                Arc::new(k)
+            });
         (
             eff_tts.clone(),
             s.config.s2s.clone(),
             p_key,
-            crate::pages::s2s::pocket_tts_for(&s, &eff_tts).map(Arc::new),
+            crate::pages::s2s::pocket_tts_for(&s, &eff_tts, prof.as_ref()).map(Arc::new),
+            kokoro_engine,
+            crate::pages::s2s::piper_tts_for(&s, &eff_tts, prof.as_ref()).map(Arc::new),
             s.voice_preview_running,
         )
     };
     let engine = tts.active_engine.as_str();
     let provider = match engine {
         "pocket" => "Pocket TTS",
+        "kokoro" => "Kokoro-ONNX",
+        "piper" => "Piper-TTS",
         "cloud" if tts.cloud_provider == "elevenlabs" => "elevenlabs",
         "cloud" => "openai",
         "system" => "system",
@@ -457,8 +478,26 @@ pub(in crate::pages) fn preview_button_for(
     let preview_guard = match provider {
         _ if previewing => ActionGuard::disabled("Wait for the current preview to finish"),
         "Pocket TTS" if pocket.as_ref().is_none_or(|p| p.validate().is_err()) => {
-            ActionGuard::disabled("Set up Pocket TTS and choose a matching voice first")
+            ActionGuard::disabled("Install Pocket TTS runtime and choose a matching voice first")
         }
+        "Kokoro-ONNX" => match kokoro.as_ref().map(|k| k.validate()) {
+            Some(Ok(())) => ActionGuard::check(
+                !app.s2s_test_input.read(cx).value().trim().is_empty(),
+                "Preview with Kokoro-ONNX",
+                "Enter a preview sentence first",
+            ),
+            Some(Err(err)) => ActionGuard::disabled(err.to_string()),
+            None => ActionGuard::disabled("Select a Kokoro-ONNX model first"),
+        },
+        "Piper-TTS" => match piper.as_ref().map(|p| p.validate()) {
+            Some(Ok(())) => ActionGuard::check(
+                !app.s2s_test_input.read(cx).value().trim().is_empty(),
+                "Preview with Piper-TTS",
+                "Enter a preview sentence first",
+            ),
+            Some(Err(err)) => ActionGuard::disabled(err.to_string()),
+            None => ActionGuard::disabled("Select a Piper-TTS voice model first"),
+        },
         "unavailable" => {
             ActionGuard::disabled("This engine has no synthesis backend in this build")
         }
@@ -488,7 +527,9 @@ pub(in crate::pages) fn preview_button_for(
         tts.cloud_voice.clone()
     };
     let preview_model = tts.cloud_model.clone();
-    let speed = if primary || pocket.is_some() {
+    let speed = if provider == "Kokoro-ONNX" {
+        tts.speaking_speed
+    } else if primary || pocket.is_some() {
         s2s.speed
     } else {
         tts.speaking_speed
@@ -504,16 +545,20 @@ pub(in crate::pages) fn preview_button_for(
             cx.listener(move |this, _, _, cx| {
                 let phrase = this.s2s_test_input.read(cx).value().to_string();
                 let st = this.state.clone();
-                let rt = {
+                let (rt, my_gen) = {
                     let mut s = st.lock();
                     if s.voice_preview_running {
                         return;
                     }
+                    s.voice_preview.player.stop();
+                    s.voice_preview.generation = s.voice_preview.generation.wrapping_add(1);
+                    let next_gen = s.voice_preview.generation;
+                    s.voice_preview.label = provider.to_string();
                     s.voice_preview_running = true;
                     s.last_s2s_spoken = Some(phrase.clone());
-                    s.last_s2s_status = format!("Previewing {provider}...");
+                    s.last_s2s_status = format!("Synthesizing {provider}...");
                     s.notify_ui();
-                    s.tokio_rt.clone()
+                    (s.tokio_rt.clone(), next_gen)
                 };
                 let (key, voice, model, out_dev) = (
                     preview_key.clone(),
@@ -523,27 +568,82 @@ pub(in crate::pages) fn preview_button_for(
                 );
                 let eng_label = provider;
                 let pocket = pocket.clone();
+                let kokoro = kokoro.clone();
+                let piper = piper.clone();
                 rt.spawn(async move {
-                    let result = if let Some(pocket) = pocket {
-                        pocket.speak(&phrase, speed, out_dev).await
+                    let synth_res = if let Some(pocket) = pocket {
+                        pocket.synthesize_with_speed(&phrase, speed).await
+                    } else if let Some(kokoro) = kokoro {
+                        kokoro.synthesize(&phrase, speed).await
+                    } else if let Some(piper) = piper {
+                        piper.synthesize(&phrase, speed).await
                     } else {
-                        st_tts::preview_voice(
-                            provider, &key, &phrase, &voice, &model, speed, out_dev,
+                        st_tts::synthesize_preview_audio(
+                            provider, &key, &phrase, &voice, &model, speed,
                         )
                         .await
                     };
-                    let mut s = st.lock();
-                    s.voice_preview_running = false;
-                    match result {
-                        Ok(()) => {
-                            s.last_s2s_status = "Preview finished".into();
-                            s.set_notice(
-                                InfoSeverity::Success,
-                                format!("Voice preview finished ({eng_label})."),
-                            );
-                            s.notify_ui();
+
+                    if st.lock().voice_preview.generation != my_gen {
+                        return;
+                    }
+
+                    match synth_res {
+                        Ok(audio) if audio.pcm_mono.is_empty() => {
+                            let mut s = st.lock();
+                            if s.voice_preview.generation == my_gen {
+                                s.voice_preview_running = false;
+                                s.last_s2s_status = "Preview produced no audio".into();
+                                s.notify_ui();
+                            }
+                        }
+                        Ok(audio) => {
+                            let dur_ms = ((audio.pcm_mono.len() as u128 * 1000)
+                                / audio.sample_rate.max(1) as u128)
+                                as u64;
+                            let load_res = tokio::task::spawn_blocking(move || {
+                                let mut player = st_audio::AudioPlayer::new();
+                                player.load_pcm(
+                                    &audio.pcm_mono,
+                                    audio.sample_rate,
+                                    out_dev.as_deref(),
+                                )?;
+                                player.play();
+                                Ok::<_, String>(player)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r);
+
+                            let mut s = st.lock();
+                            if s.voice_preview.generation != my_gen {
+                                return;
+                            }
+                            s.voice_preview_running = false;
+                            match load_res {
+                                Ok(player) => {
+                                    s.voice_preview.player = player;
+                                    s.voice_preview.duration_ms = dur_ms;
+                                    s.voice_preview.label = eng_label.to_string();
+                                    s.last_s2s_status = format!("Playing {eng_label}");
+                                    s.notify_ui();
+                                }
+                                Err(e) => {
+                                    s.last_s2s_status = "Playback failed".into();
+                                    s.set_notice(
+                                        InfoSeverity::Error,
+                                        format!("Voice preview playback failed ({eng_label}): {e}"),
+                                    );
+                                    s.notify_ui();
+                                }
+                            }
                         }
                         Err(e) => {
+                            let mut s = st.lock();
+                            if s.voice_preview.generation != my_gen {
+                                return;
+                            }
+                            s.voice_preview_running = false;
                             s.last_s2s_status = "Preview failed".into();
                             s.set_notice(
                                 InfoSeverity::Error,
@@ -558,4 +658,209 @@ pub(in crate::pages) fn preview_button_for(
         ),
         ready,
     )
+}
+
+fn format_preview_mmss(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins}:{secs:02}")
+}
+
+fn format_preview_remaining(rem_ms: u64) -> String {
+    if rem_ms < 60_000 {
+        format!("{:.1}s left", rem_ms as f64 / 1000.0)
+    } else {
+        let total_secs = rem_ms.div_ceil(1000);
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        format!("{mins}m {secs:02}s left")
+    }
+}
+
+pub(in crate::pages) fn render_voice_preview_transport(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let (synthesizing, has_audio, is_playing, pos_ms, dur_ms) = {
+        let s = app.state.lock();
+        let vp = &s.voice_preview;
+        let dur = if vp.duration_ms > 0 {
+            vp.duration_ms
+        } else {
+            vp.player.duration_ms()
+        };
+        (
+            s.voice_preview_running,
+            vp.player.has_audio(),
+            vp.player.is_playing(),
+            vp.player.position_ms(),
+            dur,
+        )
+    };
+
+    let clamped_pos = pos_ms.min(dur_ms);
+    let rem_ms = dur_ms.saturating_sub(clamped_pos);
+    let progress = if has_audio && dur_ms > 0 {
+        (clamped_pos as f32 / dur_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let can_play_pause = has_audio && !synthesizing;
+    let can_stop = has_audio || synthesizing;
+
+    let readout = if synthesizing {
+        "Synthesizing audio…".to_string()
+    } else if has_audio && is_playing {
+        format!(
+            "{} / {} · {}",
+            format_preview_mmss(clamped_pos),
+            format_preview_mmss(dur_ms),
+            format_preview_remaining(rem_ms),
+        )
+    } else if has_audio && dur_ms > 0 && clamped_pos >= dur_ms {
+        format!(
+            "{} / {} · Finished",
+            format_preview_mmss(dur_ms),
+            format_preview_mmss(dur_ms),
+        )
+    } else if has_audio && clamped_pos > 0 {
+        format!(
+            "{} / {} · Paused ({})",
+            format_preview_mmss(clamped_pos),
+            format_preview_mmss(dur_ms),
+            format_preview_remaining(rem_ms),
+        )
+    } else if has_audio {
+        format!("0:00 / {} · Stopped", format_preview_mmss(dur_ms))
+    } else {
+        "0:00 / 0:00".to_string()
+    };
+
+    div()
+        .debug_selector(|| "tts-preview-transport".into())
+        .w_full()
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .bg(t.bg_input)
+        .border_1()
+        .border_color(t.border_subtle)
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            guarded_icon_btn(
+                t,
+                "tts-preview-play-pause",
+                if is_playing { "pause" } else { "play" },
+                is_playing,
+                ActionGuard::check(
+                    can_play_pause,
+                    if is_playing {
+                        "Pause voice preview"
+                    } else if has_audio && dur_ms > 0 && clamped_pos >= dur_ms {
+                        "Replay voice preview from start"
+                    } else if has_audio && clamped_pos > 0 {
+                        "Resume voice preview"
+                    } else {
+                        "Play voice preview"
+                    },
+                    if synthesizing {
+                        "Synthesizing preview audio…"
+                    } else {
+                        "Click Test voice to generate a preview first"
+                    },
+                ),
+                cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    if s.voice_preview.player.is_playing() {
+                        s.voice_preview.player.pause();
+                        s.last_s2s_status = "Preview paused".into();
+                    } else if s.voice_preview.player.has_audio() {
+                        s.voice_preview.player.play();
+                        let lbl = s.voice_preview.label.clone();
+                        s.last_s2s_status = if lbl.is_empty() {
+                            "Playing preview".into()
+                        } else {
+                            format!("Playing {lbl}")
+                        };
+                    }
+                    s.notify_ui();
+                    drop(s);
+                    cx.notify();
+                }),
+            )
+            .debug_selector(|| "tts-preview-play-pause".into())
+            .w(px(26.0))
+            .h(px(26.0)),
+        )
+        .child(
+            guarded_icon_btn(
+                t,
+                "tts-preview-stop",
+                "stop",
+                false,
+                ActionGuard::check(
+                    can_stop,
+                    if synthesizing {
+                        "Cancel preview synthesis"
+                    } else {
+                        "Stop and rewind voice preview"
+                    },
+                    "Nothing playing",
+                ),
+                cx.listener(|this, _, _, cx| {
+                    let mut s = this.state.lock();
+                    s.voice_preview.generation = s.voice_preview.generation.wrapping_add(1);
+                    s.voice_preview_running = false;
+                    s.voice_preview.player.stop();
+                    s.last_s2s_status = "Preview stopped".into();
+                    s.notify_ui();
+                    drop(s);
+                    cx.notify();
+                }),
+            )
+            .debug_selector(|| "tts-preview-stop".into())
+            .w(px(26.0))
+            .h(px(26.0)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(100.0))
+                .debug_selector(|| "tts-preview-seekbar".into())
+                .child(fluent_slider(
+                    "tts-preview-seek-sl",
+                    t,
+                    progress,
+                    cx.listener(move |this, v: &f32, _, cx| {
+                        let s = this.state.lock();
+                        let dur = if s.voice_preview.duration_ms > 0 {
+                            s.voice_preview.duration_ms
+                        } else {
+                            s.voice_preview.player.duration_ms()
+                        };
+                        if s.voice_preview.player.has_audio() && dur > 0 {
+                            let target = ((*v).clamp(0.0, 1.0) * dur as f32).round() as u64;
+                            s.voice_preview.player.seek_ms(target);
+                            s.notify_ui();
+                        }
+                        drop(s);
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(if is_playing || synthesizing {
+                    t.accent
+                } else {
+                    t.text_muted
+                })
+                .child(readout),
+        )
 }

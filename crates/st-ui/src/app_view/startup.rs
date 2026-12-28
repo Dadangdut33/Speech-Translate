@@ -499,6 +499,13 @@ impl SpeechTranslateApp {
         .detach();
         let model_lang_search_input =
             cx.new(|cx| FluentTextInput::new("", "Filter languages...", false, cx));
+        let tts_model_lang_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Filter languages...", false, cx));
+        cx.observe(&tts_model_lang_search_input, |this, _, cx| {
+            this.state.lock().tts_model_lang_page = 0;
+            cx.notify();
+        })
+        .detach();
         let hub_search_input = cx
             .new(|cx| FluentTextInput::new("", "Search title, file, tags, language...", false, cx));
         let history_search_input = cx.new(|cx| {
@@ -627,6 +634,7 @@ impl SpeechTranslateApp {
                 let state_for_ev = Arc::clone(&state);
                 cx.spawn(async move |weak, cx| {
                     let mut tick_count: u32 = 0;
+                    let mut was_preview_playing = false;
                     loop {
                         cx.background_executor().timer(Duration::from_millis(80)).await;
                         tick_count = tick_count.wrapping_add(1);
@@ -731,6 +739,19 @@ impl SpeechTranslateApp {
                                     && this.state.lock().settings_section == SettingsSection::IpcBridge
                                     && tick_count % 10 == 0;
 
+                                let is_preview_playing = {
+                                    let mut s = this.state.lock();
+                                    let now_playing = s.voice_preview.player.is_playing();
+                                    if was_preview_playing && !now_playing {
+                                        dirty = true;
+                                        if !s.voice_preview_running {
+                                            s.last_s2s_status = "Preview finished".into();
+                                        }
+                                    }
+                                    was_preview_playing = now_playing;
+                                    now_playing
+                                };
+
                                 let active_stream = {
                                     let s = this.state.lock();
                                     s.is_recording
@@ -738,6 +759,8 @@ impl SpeechTranslateApp {
                                         || !s.active_downloads.is_empty()
                                         || s.batch_running
                                         || s.updater.downloading
+                                        || s.voice_preview_running
+                                        || is_preview_playing
                                         || perf_visible
                                         || ipc_visible
                                 };
@@ -954,6 +977,7 @@ impl SpeechTranslateApp {
             recommendations_open: false,
             recommendations_scroll: ScrollHandle::new(),
             model_lang_search_input,
+            tts_model_lang_search_input,
             thumbnails: Default::default(),
             review: None,
             import_queue: Default::default(),
@@ -986,6 +1010,17 @@ impl SpeechTranslateApp {
         if start_services {
             pages::settings::read_cached_listings(&app);
             pages::settings_more::read_cached_tts_listings(&app);
+            let st_voices = app.state.clone();
+            let rt_voices = st_voices.lock().tokio_rt.clone();
+            rt_voices.spawn(async move {
+                if let Ok(voices) = tokio::task::spawn_blocking(st_tts::list_system_voices).await
+                    && !voices.is_empty()
+                {
+                    let mut s = st_voices.lock();
+                    s.system_tts_voices = voices;
+                    s.notify_ui();
+                }
+            });
         }
         if start_services && check_upd_on_start {
             app.check_for_updates(false);

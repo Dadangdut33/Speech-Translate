@@ -181,7 +181,7 @@ mod warm_server {
             }
             if probe
                 .get(&health_url)
-                .timeout(Duration::from_millis(500))
+                .timeout(Duration::from_millis(1500))
                 .send()
                 .await
                 .is_ok_and(|response| response.status().is_success())
@@ -265,35 +265,66 @@ mod warm_server {
         // Run the test executable itself as a short-lived local HTTP fixture.
         // It has no model, user data, or external network dependencies.
         fn mock_whisper_process(port: u16) {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut reader = BufReader::new(&mut stream);
-                let mut request = String::new();
-                reader.read_line(&mut request).unwrap();
-                let mut length = 0;
-                for line in reader.by_ref().lines() {
-                    let line = line.unwrap().to_lowercase();
-                    if line.is_empty() {
+            let mut listener = None;
+            for _ in 0..10 {
+                match std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    Ok(l) => {
+                        listener = Some(l);
                         break;
                     }
-                    if let Some(n) = line.strip_prefix("content-length: ") {
-                        length = n.parse::<usize>().unwrap();
+                    Err(_) => std::thread::sleep(Duration::from_millis(25)),
+                }
+            }
+            let Some(listener) = listener else {
+                // Transient Windows CI port contention: exit with a distinct code so the test can retry.
+                std::process::exit(99);
+            };
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut length = 0usize;
+                let mut headers_ok = true;
+                for line in reader.by_ref().lines() {
+                    let Ok(line) = line else {
+                        headers_ok = false;
+                        break;
+                    };
+                    let lower = line.to_ascii_lowercase();
+                    if lower.is_empty() {
+                        break;
+                    }
+                    if let Some(n) = lower.strip_prefix("content-length:") {
+                        if let Ok(parsed) = n.trim().parse::<usize>() {
+                            length = parsed;
+                        }
                     }
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
+                if !headers_ok {
+                    continue;
+                }
+                if length > 0 && reader.read_exact(&mut vec![0; length]).is_err() {
+                    continue;
+                }
                 let body = if request.starts_with("POST /inference ") {
                     r#"{"text":"hello"}"#
                 } else {
                     "ready"
                 };
-                write!(
+                let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
-                )
-                .unwrap();
+                );
+                let _ = stream.flush();
             }
         }
 
@@ -318,13 +349,31 @@ mod warm_server {
                 cpu_threads: 1,
             };
             let warmup = async {
-                let server = acquire(key.clone(), "CPU", |port| {
-                    Command::new(&exe)
-                        .args(["--exact", "whisper_cpp::warm_server::tests::warmup_and_first_utterance_share_one_process"])
-                        .env("ST_TEST_WHISPER_PORT", port.to_string())
-                        .stdout(Stdio::null()).spawn()
-                }).await.unwrap();
-                server.port
+                let mut last_err = String::new();
+                for _ in 0..3 {
+                    match acquire(key.clone(), "CPU", |port| {
+                        Command::new(&exe)
+                            .args([
+                                "--exact",
+                                "whisper_cpp::warm_server::tests::warmup_and_first_utterance_share_one_process",
+                                "--test-threads=1",
+                            ])
+                            .env("ST_TEST_WHISPER_PORT", port.to_string())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                    })
+                    .await
+                    {
+                        Ok(server) => return server.port,
+                        Err(err) if err.contains("99") => {
+                            last_err = err;
+                            continue;
+                        }
+                        Err(err) => panic!("acquire failed: {err}"),
+                    }
+                }
+                panic!("acquire failed after retries: {last_err}");
             };
             let recognition = async {
                 let server = acquire(key.clone(), "CPU", |_| panic!("duplicate launch"))

@@ -64,7 +64,7 @@ symphonia = { version = "0.5", features = ["all"] }
 
 # Native AI runtimes (optional features for fast dev iteration & flexible packaging)
 whisper-rs = { version = "0.16", default-features = false }
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "cuda", "coreml"] }
 
 # IPC, Hotkeys, Dialogs, Tray & CLI
 interprocess = { version = "2.4", features = ["tokio"] }

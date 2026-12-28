@@ -1749,7 +1749,251 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("escape");
     vcx.refresh().expect("dismiss Pocket modal");
 
-    // Verify System & Cloud tabs hide Models & Weights card cleanly
+    // Verify dynamic Piper multi-speaker selector strictly follows the selected profile's model:
+    // Without a Piper profile, no model is falsely bound and the speaker selector stays hidden.
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        s.settings_tts_tab = st_core::TtsBackendTab::Piper;
+        s.registry.set_tts_voices(
+            "piper-en-us-lessac".to_string(),
+            vec!["speaker_a".to_string(), "speaker_b".to_string()],
+        );
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh().expect("render Piper without profile");
+    assert!(vcx.debug_bounds("tts-piper-speaker-cb").is_none());
+    assert!(vcx.debug_bounds("tts-languages-card").is_some());
+    assert!(vcx.debug_bounds("tts-model-lang-edit-btn").is_none());
+
+    // After creating a Piper profile bound to piper-en-us-lessac, selected model, speaker picker,
+    // per-profile languages, and voice preview transport all render cleanly.
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        let mut prof = st_core::TtsProfile::from_engine(
+            "tts-piper-profile-1".into(),
+            "Piper Lessac".into(),
+            st_core::TtsBackendTab::Piper,
+        );
+        prof.model_id = "piper-en-us-lessac".into();
+        s.profiles.add_tts_profile(prof);
+        s.settings_selected_tts_profile_id = "tts-piper-profile-1".into();
+        s.sync_active_tts_to_config();
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh()
+        .expect("render dynamic multi-speaker Piper with profile");
+    assert!(vcx.debug_bounds("tts-prof-selected-model").is_some());
+    assert!(vcx.debug_bounds("tts-piper-speaker-cb").is_some());
+    assert!(vcx.debug_bounds("tts-languages-card").is_some());
+    assert!(vcx.debug_bounds("tts-model-lang-edit-btn").is_some());
+    assert!(vcx.debug_bounds("tts-preview-transport").is_some());
+    assert!(vcx.debug_bounds("tts-preview-play-pause").is_some());
+    assert!(vcx.debug_bounds("tts-preview-stop").is_some());
+    assert!(vcx.debug_bounds("tts-preview-seekbar").is_some());
+    // Single-language Piper voice hides the dropdown and shows the read-only language pill
+    assert!(vcx.debug_bounds("tts-preview-lang-cb").is_none());
+    assert!(vcx.debug_bounds("tts-preview-lang-badge").is_some());
+
+    // Community single-language Pocket model (e.g. pocket-tts-ja with Online metadata JA)
+    // automatically shows the Japanese pill and switches the preview text preset to Japanese.
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        let mut ja_spec = s
+            .registry
+            .spec("pocket-english")
+            .expect("pocket-english spec")
+            .clone();
+        ja_spec.id = "pocket-hf-community-pocket-tts-ja".into();
+        ja_spec.display_name = "Pocket TTS · pocket-tts-ja".into();
+        ja_spec.source = st_core::ModelSource::HuggingFace {
+            repo_id: "community/pocket-tts-ja".into(),
+            revision: "main".into(),
+            files: vec!["config.yaml".into()],
+        };
+        ja_spec.languages = vec!["ja".into()];
+        ja_spec.tags.clear();
+        s.registry
+            .add_custom_model(ja_spec)
+            .expect("add pocket-tts-ja model");
+        let mut ja_prof = st_core::TtsProfile::from_engine(
+            "tts-pocket-ja".into(),
+            "Pocket TTS".into(),
+            st_core::TtsBackendTab::Pocket,
+        );
+        ja_prof.model_id = "pocket-hf-community-pocket-tts-ja".into();
+        s.profiles.add_tts_profile(ja_prof);
+        s.settings_tts_tab = st_core::TtsBackendTab::Pocket;
+        s.settings_selected_tts_profile_id = "tts-pocket-ja".into();
+        let _ = s.profiles.set_active_tts("tts-pocket-ja");
+        s.sync_active_tts_to_config();
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh()
+        .expect("render single-language Japanese Pocket community model");
+    assert!(vcx.debug_bounds("tts-preview-lang-cb").is_none());
+    assert!(vcx.debug_bounds("tts-preview-lang-badge").is_some());
+    app_view.update(vcx, |app, cx| {
+        assert!(
+            app.s2s_test_input
+                .read(cx)
+                .value()
+                .starts_with("こんにちは"),
+            "single-language Japanese model must auto-use Japanese preset, got: {}",
+            app.s2s_test_input.read(cx).value()
+        );
+        let mut s = app.state.lock();
+        s.settings_tts_tab = st_core::TtsBackendTab::Piper;
+        s.settings_selected_tts_profile_id = "tts-piper-profile-1".into();
+        let _ = s.profiles.set_active_tts("tts-piper-profile-1");
+        s.sync_active_tts_to_config();
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh().expect("restore Piper profile 1");
+
+    // Per-profile manual language override on Piper profile 1 does not leak to Piper profile 2
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        let mut prof2 = st_core::TtsProfile::from_engine(
+            "tts-piper-profile-2".into(),
+            "Piper Thorsten".into(),
+            st_core::TtsBackendTab::Piper,
+        );
+        prof2.model_id = "piper-de-thorsten".into();
+        s.profiles.add_tts_profile(prof2);
+        s.lang_cache.set_manual_model_languages(
+            "tts-profile:tts-piper-profile-1",
+            vec![
+                st_core::LanguageEntry {
+                    code: "ja".into(),
+                    name: "Japanese".into(),
+                },
+                st_core::LanguageEntry {
+                    code: "en".into(),
+                    name: "English".into(),
+                },
+            ],
+        );
+        let p1 = s
+            .profiles
+            .tts_profiles
+            .iter()
+            .find(|p| p.id == "tts-piper-profile-1")
+            .cloned();
+        let p2 = s
+            .profiles
+            .tts_profiles
+            .iter()
+            .find(|p| p.id == "tts-piper-profile-2")
+            .cloned();
+        let (langs1, manual1) = st_ui::pages::settings_more::effective_languages_for_tts_profile(
+            &s,
+            st_core::TtsBackendTab::Piper,
+            p1.as_ref(),
+        );
+        let (langs2, manual2) = st_ui::pages::settings_more::effective_languages_for_tts_profile(
+            &s,
+            st_core::TtsBackendTab::Piper,
+            p2.as_ref(),
+        );
+        assert!(manual1);
+        assert!(langs1.iter().any(|l| l.code == "ja"));
+        assert!(!manual2);
+        assert!(langs2.iter().any(|l| l.code == "de"));
+        assert!(!langs2.iter().any(|l| l.code == "ja"));
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh()
+        .expect("render Piper profile 1 with 2 languages");
+    // Now that profile 1 has 2 languages (ja + en), the preview language picker appears
+    assert!(vcx.debug_bounds("tts-preview-lang-cb").is_some());
+
+    // Choosing Japanese in the Voice Preview language picker switches the preview text preset to Japanese
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        s.tts_preview_lang = "ja".into();
+        s.force_tts_preview_preset_sync = true;
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh().expect("apply Japanese preview preset");
+    app_view.update(vcx, |app, cx| {
+        assert!(
+            app.s2s_test_input
+                .read(cx)
+                .value()
+                .starts_with("こんにちは"),
+            "preview text must switch to Japanese preset, got: {}",
+            app.s2s_test_input.read(cx).value()
+        );
+    });
+
+    // Open per-profile TTS language picker window via Customize languages button
+    let edit_langs_btn = scroll_to(vcx, &app_view, "tts-model-lang-edit-btn");
+    vcx.simulate_click(edit_langs_btn, Default::default());
+    vcx.run_until_parked();
+    let lp_win = state
+        .lock()
+        .lang_picker_win
+        .expect("TTS per-profile Customize languages must open LangPickerWindow");
+    {
+        let mut picker_cx = gpui::VisualTestContext::from_window(lp_win, vcx);
+        picker_cx.refresh().expect("render TTS LangPickerWindow");
+        assert!(picker_cx.debug_bounds("lang-picker-modal").is_some());
+        picker_cx.simulate_keystrokes("escape");
+    }
+    vcx.run_until_parked();
+    assert!(state.lock().lang_picker_win.is_none());
+
+    // Multilingual Kokoro profile shows preview language picker and follows French selection
+    app_view.update(vcx, |app, cx| {
+        let mut s = app.state.lock();
+        let kokoro_prof = st_core::TtsProfile::from_engine(
+            "tts-kokoro-multi".into(),
+            "Kokoro Multi".into(),
+            st_core::TtsBackendTab::Kokoro,
+        );
+        s.profiles.add_tts_profile(kokoro_prof);
+        s.settings_tts_tab = st_core::TtsBackendTab::Kokoro;
+        s.settings_selected_tts_profile_id = "tts-kokoro-multi".into();
+        let _ = s.profiles.set_active_tts("tts-kokoro-multi");
+        s.sync_active_tts_to_config();
+        s.tts_preview_lang = "fr".into();
+        s.force_tts_preview_preset_sync = true;
+        drop(s);
+        cx.notify();
+    });
+    vcx.refresh()
+        .expect("render multilingual Kokoro with French preview");
+    assert!(vcx.debug_bounds("tts-preview-lang-cb").is_some());
+    app_view.update(vcx, |app, cx| {
+        assert!(
+            app.s2s_test_input.read(cx).value().starts_with("Bonjour"),
+            "preview text must switch to French preset, got: {}",
+            app.s2s_test_input.read(cx).value()
+        );
+    });
+
+    // Verify S2S Studio also renders the Voice Preview language picker & seekbar transport
+    app_view.update(vcx, |app, cx| {
+        app.navigate_to_page(NavPage::SpeechToSpeech, cx);
+    });
+    vcx.refresh().expect("render Speech-to-Speech Studio");
+    assert!(vcx.debug_bounds("tts-preview-lang-cb").is_some());
+    assert!(vcx.debug_bounds("tts-preview-transport").is_some());
+    assert!(vcx.debug_bounds("tts-preview-play-pause").is_some());
+    assert!(vcx.debug_bounds("tts-preview-stop").is_some());
+    assert!(vcx.debug_bounds("tts-preview-seekbar").is_some());
+
+    // Return to Settings -> TTS / S2S and verify System & Cloud tabs hide Models & Weights
+    // while still showing the Languages table and Voice Preview transport (and Cloud shows lang picker).
+    app_view.update(vcx, |app, cx| {
+        app.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
+    });
     for tab in [
         st_core::TtsBackendTab::System,
         st_core::TtsBackendTab::Cloud,
@@ -1760,5 +2004,10 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
         });
         vcx.refresh().expect("render non-local TTS tab");
         assert!(vcx.debug_bounds("tts-models-card").is_none());
+        assert!(vcx.debug_bounds("tts-languages-card").is_some());
+        assert!(vcx.debug_bounds("tts-preview-transport").is_some());
+        if tab == st_core::TtsBackendTab::Cloud {
+            assert!(vcx.debug_bounds("tts-preview-lang-cb").is_some());
+        }
     }
 }

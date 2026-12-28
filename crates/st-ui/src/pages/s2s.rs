@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub(crate) fn pocket_tts_for(
     s: &AppState,
     t: &st_core::TtsStudioSettings,
+    profile_opt: Option<&st_core::TtsProfile>,
 ) -> Option<st_tts::pocket::PocketTts> {
     if t.active_engine != "pocket" {
         return None;
@@ -25,9 +26,8 @@ pub(crate) fn pocket_tts_for(
         .find(|pack| pack.id == "pocket-tts" && pack.ready)
         .and_then(|pack| pack.primary_file.as_deref())
         .map(std::path::PathBuf::from);
-    let config_path = s
-        .profiles
-        .active_tts()
+    let config_path = profile_opt
+        .or_else(|| s.profiles.active_tts())
         .filter(|p| p.engine == st_core::TtsBackendTab::Pocket)
         .and_then(|p| s.registry.spec(&p.model_id))
         .filter(|spec| {
@@ -66,12 +66,111 @@ pub(crate) fn pocket_tts_for(
             .config
             .proxy
             .first_proxy_url(&s.config.proxy.asr_downloads),
+        hf_mirror: (!s.config.huggingface_mirror.trim().is_empty())
+            .then(|| s.config.huggingface_mirror.clone()),
         config_path,
+    })
+}
+
+pub(crate) fn kokoro_tts_for(
+    s: &AppState,
+    t: &st_core::TtsStudioSettings,
+    profile_opt: Option<&st_core::TtsProfile>,
+) -> Option<st_tts::kokoro::KokoroTts> {
+    if t.active_engine != "kokoro" {
+        return None;
+    }
+    let prefer_gpu = profile_opt
+        .map(|p| {
+            p.runtime_pack_id == "onnx-gpu"
+                || !matches!(p.compute_device, st_core::ComputeDevice::Cpu)
+        })
+        .unwrap_or(!matches!(t.compute_device, st_core::ComputeDevice::Cpu));
+    let onnx_dylib = st_models::find_managed_onnx_dylib(
+        &s.paths.runtimes_dir,
+        s.config.runtime_resolution_mode,
+        prefer_gpu,
+    )
+    .map(|(path, _)| path);
+    let model_id = profile_opt
+        .map(|p| p.model_id.as_str())
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or(st_core::TtsBackendTab::Kokoro.default_model_id());
+    let spec = s.registry.spec(model_id).or_else(|| {
+        s.registry
+            .list_matching(|m| {
+                m.kind == st_core::ModelKind::Tts
+                    && m.runtime == st_core::ModelRuntime::OnnxKokoroTts
+            })
+            .into_iter()
+            .find(|m| m.state.is_ready())
+            .and_then(|m| s.registry.spec(&m.spec.id))
+    });
+    let model_path = spec
+        .and_then(|sp| s.registry.primary_file_for(sp))
+        .filter(|p| p.is_file());
+    let voice_repo_id = spec.and_then(|sp| match &sp.source {
+        st_core::ModelSource::HuggingFace { repo_id, .. } => Some(repo_id.clone()),
+        _ => None,
+    });
+    Some(st_tts::kokoro::KokoroTts {
+        onnx_dylib,
+        model_path,
+        voices_cache_dir: s.paths.models_dir.join("tts").join("kokoro-voices"),
+        voice_repo_id,
+        hf_mirror: s.config.huggingface_mirror.clone(),
+        proxy: s
+            .config
+            .proxy
+            .first_proxy_url(&s.config.proxy.asr_downloads),
+        voice: t.default_voice.clone(),
+        phonemizer_lang: t.phonemizer_lang.clone(),
+        prefer_gpu,
+    })
+}
+
+pub(crate) fn piper_tts_for(
+    s: &AppState,
+    t: &st_core::TtsStudioSettings,
+    profile_opt: Option<&st_core::TtsProfile>,
+) -> Option<st_tts::piper::PiperTts> {
+    if t.active_engine != "piper" {
+        return None;
+    }
+    let prefer_gpu = profile_opt
+        .map(|p| {
+            p.runtime_pack_id == "onnx-gpu"
+                || !matches!(p.compute_device, st_core::ComputeDevice::Cpu)
+        })
+        .unwrap_or(!matches!(t.compute_device, st_core::ComputeDevice::Cpu));
+    let onnx_dylib = st_models::find_managed_onnx_dylib(
+        &s.paths.runtimes_dir,
+        s.config.runtime_resolution_mode,
+        prefer_gpu,
+    )
+    .map(|(path, _)| path);
+    let model_id = profile_opt
+        .map(|p| p.model_id.as_str())
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or(st_core::TtsBackendTab::Piper.default_model_id());
+    let spec = s.registry.spec(model_id);
+    let model_path = spec
+        .and_then(|sp| s.registry.primary_file_for(sp))
+        .filter(|p| p.is_file());
+    Some(st_tts::piper::PiperTts {
+        onnx_dylib,
+        model_path,
+        speaker: (!t.piper_speaker.trim().is_empty()).then(|| t.piper_speaker.clone()),
+        length_scale: t.piper_length_scale,
+        noise_scale: t.piper_noise_scale,
+        prefer_gpu,
     })
 }
 
 pub(crate) enum SpeechOutput {
     Pocket(st_tts::pocket::PocketTts),
+    Kokoro(st_tts::kokoro::KokoroTts),
+    Piper(st_tts::piper::PiperTts),
     System {
         voice: String,
     },
@@ -81,7 +180,6 @@ pub(crate) enum SpeechOutput {
         model: String,
         voice: String,
     },
-    Profile(Box<st_core::ModelSpec>, String, Option<String>),
 }
 
 impl SpeechOutput {
@@ -89,7 +187,9 @@ impl SpeechOutput {
         let profile = s.profiles.active_tts()?;
         let settings = profile.to_studio_settings();
         match profile.engine {
-            st_core::TtsBackendTab::Pocket => pocket_tts_for(s, &settings).map(Self::Pocket),
+            st_core::TtsBackendTab::Pocket => {
+                pocket_tts_for(s, &settings, Some(profile)).map(Self::Pocket)
+            }
             st_core::TtsBackendTab::System => Some(Self::System {
                 voice: settings.system_voice,
             }),
@@ -126,13 +226,11 @@ impl SpeechOutput {
                     voice,
                 })
             }
-            st_core::TtsBackendTab::Kokoro | st_core::TtsBackendTab::Piper => {
-                let spec = s.registry.spec(&profile.model_id)?.clone();
-                Some(Self::Profile(
-                    Box::new(spec),
-                    profile.active_voice().to_string(),
-                    (!profile.api_key.trim().is_empty()).then(|| profile.api_key.clone()),
-                ))
+            st_core::TtsBackendTab::Kokoro => {
+                kokoro_tts_for(s, &settings, Some(profile)).map(Self::Kokoro)
+            }
+            st_core::TtsBackendTab::Piper => {
+                piper_tts_for(s, &settings, Some(profile)).map(Self::Piper)
             }
         }
     }
@@ -140,9 +238,10 @@ impl SpeechOutput {
     pub(crate) fn voice(&self) -> &str {
         match self {
             Self::Pocket(engine) => &engine.voice,
+            Self::Kokoro(engine) => &engine.voice,
+            Self::Piper(engine) => engine.speaker.as_deref().unwrap_or("Piper"),
             Self::System { voice } => voice,
             Self::Cloud { voice, .. } => voice,
-            Self::Profile(_, voice, _) => voice,
         }
     }
 
@@ -154,6 +253,8 @@ impl SpeechOutput {
     ) -> Result<(), st_tts::TtsError> {
         match self {
             Self::Pocket(engine) => engine.speak(text, speed, output).await,
+            Self::Kokoro(engine) => engine.speak(text, speed, output).await,
+            Self::Piper(engine) => engine.speak(text, speed, output).await,
             Self::System { voice } => {
                 st_tts::preview_voice("system", "", text, voice, "", speed, output).await
             }
@@ -163,10 +264,6 @@ impl SpeechOutput {
                 model,
                 voice,
             } => st_tts::preview_voice(provider, key, text, voice, model, speed, output).await,
-            Self::Profile(spec, voice, key) => {
-                st_tts::speak_to_device(spec, key.as_deref(), text, Some(voice), speed, output)
-                    .await
-            }
         }
     }
 }
@@ -181,6 +278,7 @@ pub fn render_s2s_studio(
     let (
         s2s_cfg,
         tts_studio,
+        active_prof_opt,
         active_tts_label,
         tts_prof_opts,
         outputs,
@@ -197,9 +295,10 @@ pub fn render_s2s_studio(
             .filter(|d| d.kind == AudioDeviceKind::Output)
             .map(|d| d.name.clone())
             .collect();
-        let active_prof = s.profiles.active_tts();
-        let active_id = active_prof.map(|p| p.id.as_str()).unwrap_or("");
+        let active_prof = s.profiles.active_tts().cloned();
+        let active_id = active_prof.as_ref().map(|p| p.id.as_str()).unwrap_or("");
         let prof_lbl = active_prof
+            .as_ref()
             .map(|p| p.dropdown_label())
             .unwrap_or_else(|| "No TTS profile — open Settings".into());
         let opts: Vec<DropdownOption> = if s.profiles.tts_profiles.is_empty() {
@@ -220,6 +319,7 @@ pub fn render_s2s_studio(
         (
             s.config.s2s.clone(),
             s.active_tts_settings(),
+            active_prof,
             prof_lbl,
             opts,
             outs,
@@ -231,7 +331,30 @@ pub fn render_s2s_studio(
         )
     };
 
-    super::settings_more::sync_preview_text(app, &tts_studio, cx);
+    let active_tab = active_prof_opt
+        .as_ref()
+        .map(|p| p.engine)
+        .unwrap_or_else(|| match tts_studio.active_engine.as_str() {
+            "system" => st_core::TtsBackendTab::System,
+            "pocket" => st_core::TtsBackendTab::Pocket,
+            "piper" => st_core::TtsBackendTab::Piper,
+            "cloud" => st_core::TtsBackendTab::Cloud,
+            _ => st_core::TtsBackendTab::Kokoro,
+        });
+    super::settings_more::sync_preview_text(
+        app,
+        &tts_studio,
+        active_tab,
+        active_prof_opt.as_ref(),
+        cx,
+    );
+    let s2s_preview_lang_picker = super::settings_more::render_voice_preview_lang_picker(
+        app,
+        t,
+        active_tab,
+        active_prof_opt.as_ref(),
+        cx,
+    );
     let (preview, tts_ready) = super::settings_more::preview_button_for(app, t, true, false, cx);
     let voice = match tts_studio.active_engine.as_str() {
         "pocket" => &tts_studio.pocket_voice,
@@ -545,6 +668,7 @@ pub fn render_s2s_studio(
                                                                 );
                                                             } else if s.profiles.set_active_tts(&val).is_ok() {
                                                                 s.settings_selected_tts_profile_id = val;
+                                                                s.tts_preview_lang = "auto".into();
                                                                 if let Some(eng) = s.profiles.active_tts().map(|p| p.engine) {
                                                                     s.settings_tts_tab = eng;
                                                                 }
@@ -712,13 +836,23 @@ pub fn render_s2s_studio(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().flex_1().child(app.s2s_test_input.clone()))
+                        .flex_wrap()
+                        .when_some(s2s_preview_lang_picker, |row, picker| row.child(picker))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .child(app.s2s_test_input.clone()),
+                        )
                         .child(
                             preview
                             .child(fluent_icon("speaker", 13.0, t.accent_text))
                             .child("Speak Test"),
                         ),
-                ),
+                )
+                .child(super::settings_more::render_voice_preview_transport(
+                    app, t, cx,
+                )),
         )
 }
 

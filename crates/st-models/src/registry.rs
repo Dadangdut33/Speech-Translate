@@ -74,6 +74,8 @@ pub struct ModelRegistry {
     overlay: UserModelOverlay,
     user_file: PathBuf,
     models_dir: PathBuf,
+    /// Dynamically discovered TTS voices/speakers keyed by model ID or Hugging Face repo ID.
+    tts_voices: BTreeMap<String, Vec<String>>,
 }
 
 impl ModelRegistry {
@@ -91,6 +93,7 @@ impl ModelRegistry {
             overlay,
             user_file,
             models_dir,
+            tts_voices: BTreeMap::new(),
         }
     }
 
@@ -185,6 +188,24 @@ impl ModelRegistry {
                     _ => false,
                 }
         })
+    }
+
+    pub fn set_tts_voices(&mut self, key: String, voices: Vec<String>) {
+        if !voices.is_empty() {
+            self.tts_voices.insert(key, voices);
+        }
+    }
+
+    pub fn discovered_tts_voices(&self, spec: &ModelSpec) -> Option<&[String]> {
+        if let Some(v) = self.tts_voices.get(&spec.id) {
+            return Some(v.as_slice());
+        }
+        if let ModelSource::HuggingFace { repo_id, .. } = &spec.source
+            && let Some(v) = self.tts_voices.get(repo_id)
+        {
+            return Some(v.as_slice());
+        }
+        None
     }
 
     pub fn pocket_lang_key(spec: &ModelSpec) -> Option<&str> {

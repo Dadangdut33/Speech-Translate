@@ -1,16 +1,20 @@
 mod actions;
 mod engines;
+mod languages;
 mod models;
 mod pocket;
 mod preview;
 
 pub(crate) use actions::{read_cached_tts_listings, refresh_tts_listing};
 use engines::{EngineContext, render_engine_body};
+pub use languages::effective_languages_for_tts_profile;
 use models::render_tts_models_card;
-pub(in crate::pages) use preview::sync_preview_text;
+pub(in crate::pages) use preview::{
+    effective_preview_lang, render_voice_preview_lang_picker, sync_preview_text,
+};
 
-use super::preview_button_for;
 use super::proxy::prx_row;
+use super::{preview_button_for, render_voice_preview_transport};
 use crate::app_view::SpeechTranslateApp;
 use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
@@ -55,6 +59,14 @@ pub fn render_tts_studio_settings(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
+    let reload_tts_inputs = {
+        let mut s = app.state.lock();
+        std::mem::take(&mut s.pending_tts_profile_inputs_reload)
+    };
+    if reload_tts_inputs {
+        app.load_selected_settings_profiles_into_inputs(cx);
+    }
+
     let (
         tab,
         tab_profiles,
@@ -108,22 +120,40 @@ pub fn render_tts_studio_settings(
             .runtime_packs
             .iter()
             .any(|p| p.id == "onnx-gpu" && p.ready);
+        let kokoro_sel_id = sel_opt
+            .as_ref()
+            .filter(|p| p.engine == st_core::TtsBackendTab::Kokoro && !p.model_id.trim().is_empty())
+            .map(|p| p.model_id.as_str())
+            .unwrap_or(st_core::TtsBackendTab::Kokoro.default_model_id());
         let kokoro_ok = s
             .registry
-            .list_matching(|spec| {
-                spec.kind == st_core::ModelKind::Tts
-                    && spec.runtime == st_core::ModelRuntime::OnnxKokoroTts
-            })
-            .iter()
-            .any(|m| m.state.is_ready());
+            .get(kokoro_sel_id)
+            .map(|m| m.state.is_ready())
+            .unwrap_or(false)
+            || s.registry
+                .list_matching(|spec| {
+                    spec.kind == st_core::ModelKind::Tts
+                        && spec.runtime == st_core::ModelRuntime::OnnxKokoroTts
+                })
+                .iter()
+                .any(|m| m.state.is_ready());
+        let piper_sel_id = sel_opt
+            .as_ref()
+            .filter(|p| p.engine == st_core::TtsBackendTab::Piper && !p.model_id.trim().is_empty())
+            .map(|p| p.model_id.as_str())
+            .unwrap_or(st_core::TtsBackendTab::Piper.default_model_id());
         let piper_ok = s
             .registry
-            .list_matching(|spec| {
-                spec.kind == st_core::ModelKind::Tts
-                    && spec.runtime == st_core::ModelRuntime::OnnxPiperTts
-            })
-            .iter()
-            .any(|m| m.state.is_ready());
+            .get(piper_sel_id)
+            .map(|m| m.state.is_ready())
+            .unwrap_or(false)
+            || s.registry
+                .list_matching(|spec| {
+                    spec.kind == st_core::ModelKind::Tts
+                        && spec.runtime == st_core::ModelRuntime::OnnxPiperTts
+                })
+                .iter()
+                .any(|m| m.state.is_ready());
         let outs: Vec<String> = s
             .audio_devices
             .iter()
@@ -177,11 +207,15 @@ pub fn render_tts_studio_settings(
                 refresh_tts_listing(this, target, false);
                 this.tts_model_search_input
                     .update(cx, |i, cx| i.set_value("", cx));
+                this.tts_model_lang_search_input
+                    .update(cx, |i, cx| i.set_value("", cx));
                 let anim_cfg = {
                     let mut s = this.state.lock();
                     s.settings_tts_tab = target;
                     s.tts_models_table_page = 0;
+                    s.tts_model_lang_page = 0;
                     s.tts_model_lang_filter = "all".into();
+                    s.tts_preview_lang = "auto".into();
                     if let Some(first) = s
                         .profiles
                         .tts_profiles
@@ -241,7 +275,9 @@ pub fn render_tts_studio_settings(
     let engine = tab.engine_id();
 
     // Engine-specific body card(s)
-    sync_preview_text(app, &tts, cx);
+    sync_preview_text(app, &tts, tab, selected_prof_opt.as_ref(), cx);
+    let preview_lang_picker =
+        render_voice_preview_lang_picker(app, t, tab, selected_prof_opt.as_ref(), cx);
     let (preview_btn, preview_ready) = preview_button_for(app, t, true, true, cx);
     let active_target_label = selected_prof_opt
         .as_ref()
@@ -261,6 +297,63 @@ pub fn render_tts_studio_settings(
             ),
             _ => format!("Kokoro-ONNX · {}", tts.default_voice),
         });
+    let bound_model_id = selected_prof_opt
+        .as_ref()
+        .map(|p| p.model_id.as_str())
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or("");
+    let (bound_model_label, bound_model_ready) = {
+        let s = app.state.lock();
+        let found = if !bound_model_id.is_empty() {
+            s.registry.get(bound_model_id)
+        } else if has_tab_profile && tab == st_core::TtsBackendTab::Pocket {
+            s.registry.get(&format!("pocket-{}", tts.pocket_model))
+        } else {
+            None
+        };
+        match found {
+            Some(m) => (m.spec.display_name.clone(), m.state.is_ready()),
+            None if !bound_model_id.is_empty() => (bound_model_id.to_string(), false),
+            None => (String::new(), false),
+        }
+    };
+    let (vp_running, vp_playing, vp_rem_ms) = {
+        let s = app.state.lock();
+        let dur = if s.voice_preview.duration_ms > 0 {
+            s.voice_preview.duration_ms
+        } else {
+            s.voice_preview.player.duration_ms()
+        };
+        let pos = s.voice_preview.player.position_ms().min(dur);
+        (
+            s.voice_preview_running,
+            s.voice_preview.player.is_playing(),
+            dur.saturating_sub(pos),
+        )
+    };
+    let preview_badge_bg = if vp_running || vp_playing {
+        rgba(0x22d3ee22)
+    } else if preview_ready {
+        t.success_bg
+    } else {
+        t.bg_control
+    };
+    let preview_badge_fg = if vp_running || vp_playing {
+        t.accent
+    } else if preview_ready {
+        t.success
+    } else {
+        t.text_muted
+    };
+    let preview_badge_label = if vp_running {
+        "Synthesizing…".to_string()
+    } else if vp_playing {
+        format!("Playing · {:.1}s left", vp_rem_ms as f64 / 1000.0)
+    } else if preview_ready {
+        "Ready to test".to_string()
+    } else {
+        "Unavailable".to_string()
+    };
     let preview_note: Option<&'static str> = match engine {
         "pocket" => {
             if st_models::inspect_runtime_packs_with_mode(
@@ -281,8 +374,23 @@ pub fn render_tts_studio_settings(
         "cloud" if tts.cloud_provider != "elevenlabs" && !has_oai_key => {
             Some("Add your OpenAI API key in this profile or global keys before testing.")
         }
-        "kokoro" | "piper" => {
-            Some("Synthesis backend for this engine is not yet enabled in this build.")
+        "kokoro" => {
+            if !onnx_ready {
+                Some("Install ONNX Runtime above before testing Kokoro-ONNX.")
+            } else if !bound_model_ready && !kokoro_ready {
+                Some("Download a Kokoro-ONNX model in Models & Weights above before testing.")
+            } else {
+                None
+            }
+        }
+        "piper" => {
+            if !onnx_ready {
+                Some("Install ONNX Runtime above before testing Piper-TTS.")
+            } else if !bound_model_ready {
+                Some("Download the selected Piper voice in Models & Weights above before testing.")
+            } else {
+                None
+            }
         }
         _ => None,
     };
@@ -313,21 +421,9 @@ pub fn render_tts_studio_settings(
                         .child(badge(t.bg_control, t.text_secondary, active_target_label)),
                 )
                 .child(badge(
-                    if preview_ready {
-                        t.success_bg
-                    } else {
-                        t.bg_control
-                    },
-                    if preview_ready {
-                        t.success
-                    } else {
-                        t.text_muted
-                    },
-                    if preview_ready {
-                        "Ready to test"
-                    } else {
-                        "Unavailable"
-                    },
+                    preview_badge_bg,
+                    preview_badge_fg,
+                    preview_badge_label,
                 )),
         )
         .child(
@@ -336,10 +432,12 @@ pub fn render_tts_studio_settings(
                 .items_center()
                 .gap(px(8.0))
                 .w_full()
+                .flex_wrap()
+                .when_some(preview_lang_picker, |row, picker| row.child(picker))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.))
+                        .min_w(px(180.))
                         .child(app.s2s_test_input.clone()),
                 )
                 .child(
@@ -354,13 +452,14 @@ pub fn render_tts_studio_settings(
                                 t.text_muted
                             },
                         ))
-                        .child(if app.state.lock().voice_preview_running {
-                            "Previewing…"
+                        .child(if vp_running {
+                            "Synthesizing…"
                         } else {
                             "Test voice"
                         }),
                 ),
         )
+        .child(render_voice_preview_transport(app, t, cx))
         .when_some(preview_note, |d, note| {
             d.child(div().text_xs().text_color(t.text_muted).child(note))
         });
@@ -370,6 +469,9 @@ pub fn render_tts_studio_settings(
         EngineContext {
             engine,
             tts: &tts,
+            selected_prof: selected_prof_opt.as_ref(),
+            has_tab_profile,
+            bound_model_id,
             onnx_ready,
             kokoro_ready,
             piper_ready,
@@ -378,11 +480,9 @@ pub fn render_tts_studio_settings(
         },
         cx,
     );
-    let bound_model_id = selected_prof_opt
-        .as_ref()
-        .map(|p| p.model_id.as_str())
-        .unwrap_or(tab.default_model_id());
     let models_card = render_tts_models_card(app, t, tab, has_tab_profile, bound_model_id, cx);
+    let languages_card =
+        languages::render_tts_languages_card(app, t, tab, selected_prof_opt.as_ref(), cx);
 
     div()
         .flex()
@@ -664,9 +764,14 @@ pub fn render_tts_studio_settings(
                                                             let mut s = st_cb.lock();
                                                             s.settings_selected_tts_profile_id =
                                                                 pid.clone();
+                                                            s.tts_model_lang_page = 0;
+                                                            s.tts_preview_lang = "auto".into();
+                                                            s.pending_tts_profile_inputs_reload =
+                                                                true;
                                                             let _ = s.profiles.set_active_tts(&pid);
                                                             s.sync_active_tts_to_config();
                                                             s.save_all();
+                                                            s.notify_ui();
                                                         }),
                                                     },
                                                     cx,
@@ -883,6 +988,61 @@ pub fn render_tts_studio_settings(
                                 )
                             })
                     })
+                    .when(
+                        matches!(
+                            tab,
+                            st_core::TtsBackendTab::Pocket
+                                | st_core::TtsBackendTab::Kokoro
+                                | st_core::TtsBackendTab::Piper
+                        ),
+                        |d| {
+                            let has_model = !bound_model_label.is_empty();
+                            let disp = if has_model {
+                                bound_model_label.clone()
+                            } else {
+                                "No model selected — choose one in Models & Weights below".into()
+                            };
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .w(px(110.0))
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(t.text_secondary)
+                                            .child("Selected model:"),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "tts-prof-selected-model".into())
+                                            .px(px(10.0))
+                                            .py(px(5.0))
+                                            .rounded(px(5.0))
+                                            .bg(t.bg_input)
+                                            .border_1()
+                                            .border_color(t.border_subtle)
+                                            .text_xs()
+                                            .text_color(if has_model {
+                                                t.text_primary
+                                            } else {
+                                                t.text_muted
+                                            })
+                                            .child(disp),
+                                    )
+                                    .child(if !has_model {
+                                        badge(t.bg_control, t.text_muted, "Unselected")
+                                    } else if bound_model_ready {
+                                        badge(t.success_bg, t.success, "Installed")
+                                    } else {
+                                        badge(rgba(0xf59e0b24), t.warning, "Not downloaded")
+                                    }),
+                            )
+                        },
+                    )
                     .when(tab == st_core::TtsBackendTab::Cloud, |d| {
                         d.child(prx_row(t, "Base URL:", app.tts_prof_url_input.clone()))
                             .child(prx_row(t, "API Key:", app.tts_prof_key_input.clone()))
@@ -905,8 +1065,10 @@ pub fn render_tts_studio_settings(
                     )
                 })
         })
-        // Local TTS Models & Weights downloader (Kokoro-ONNX & Piper-TTS — matching STT)
+        // Local TTS Models & Weights downloader (Pocket, Kokoro-ONNX & Piper-TTS — matching STT)
         .when_some(models_card, |d, card| d.child(card))
+        // Per-profile supported languages table (matching STT)
+        .child(languages_card)
         // Selected engine's voice & synthesis parameters (directly above Voice Preview)
         .child(voice_body)
         // Consistent Voice Preview anchored at the very bottom beneath the active tab's voice settings

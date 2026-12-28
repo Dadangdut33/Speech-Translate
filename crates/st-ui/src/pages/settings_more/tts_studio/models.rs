@@ -22,36 +22,11 @@ fn tts_model_search_url(tab: TtsBackendTab) -> Option<&'static str> {
     }
 }
 
-pub(super) fn model_id_for_kokoro_variant(variant: &str) -> Option<&'static str> {
-    if variant.contains("FP32") {
-        Some("kokoro-82m-onnx-fp32")
-    } else if variant.contains("FP16") {
-        Some("kokoro-82m-onnx-fp16")
-    } else if variant.contains("INT8") {
-        Some("kokoro-82m-onnx")
-    } else {
-        None
-    }
-}
-
-pub(super) fn model_id_for_piper_voice(voice: &str) -> Option<&'static str> {
-    match voice {
-        "en_US-lessac-medium" => Some("piper-en-us-lessac"),
-        "en_US-amy-medium" => Some("piper-en-amy"),
-        "en_GB-alan-medium" => Some("piper-en-gb-alan"),
-        "de_DE-thorsten-medium" => Some("piper-de-thorsten"),
-        "fr_FR-siwis-medium" => Some("piper-fr-siwis"),
-        "es_ES-davefx-medium" => Some("piper-es-davefx"),
-        "ru_RU-dmitri-medium" => Some("piper-ru-dmitri"),
-        "zh_CN-huayan-medium" => Some("piper-zh-huayan"),
-        _ => None,
-    }
-}
-
-fn sync_profile_from_selected_model(
+pub(super) fn sync_profile_from_selected_model(
     profile: &mut st_core::TtsProfile,
     tab: TtsBackendTab,
     spec: &st_core::ModelSpec,
+    discovered_voices: Option<&[String]>,
 ) {
     let model_id = &spec.id;
     profile.model_id = model_id.clone();
@@ -67,16 +42,29 @@ fn sync_profile_from_selected_model(
                     profile.voice = next_voice;
                 }
                 profile.settings.pocket_model = lang.to_string();
+            } else if let Some(first_repo_voice) = discovered_voices.and_then(|v| v.first()) {
+                profile.settings.pocket_voice = first_repo_voice.clone();
+                profile.voice = st_tts::pocket::voice_display_label(first_repo_voice);
+            } else if st_tts::pocket::predefined_voice_audio_url(&profile.settings.pocket_voice)
+                .is_none()
+                && !profile.settings.pocket_voice.starts_with("hf://")
+                && !profile.settings.pocket_voice.starts_with("http")
+            {
+                profile.settings.pocket_voice = "alba".into();
+                profile.voice = "alba".into();
             }
         }
         TtsBackendTab::Kokoro => {
-            if let Some(variant) = match model_id.as_str() {
-                "kokoro-82m-onnx" => Some("Kokoro v1.0 (INT8 · Compact) (~88 MB)"),
-                "kokoro-82m-onnx-fp16" => Some("Kokoro v1.0 (FP16 · Balanced) (~169 MB)"),
-                "kokoro-82m-onnx-fp32" => Some("Kokoro v1.0 (FP32 · Full Quality) (~310 MB)"),
-                _ => None,
-            } {
-                profile.settings.kokoro_variant = variant.to_string();
+            profile.settings.kokoro_variant = spec.display_name.clone();
+            let valid_voices =
+                st_tts::kokoro::voices_for_kokoro_model(discovered_voices, &spec.languages, None);
+            let cur_id = st_tts::kokoro::kokoro_voice_id(&profile.settings.default_voice);
+            if !valid_voices.iter().any(|v| v == cur_id)
+                && let Some(first) = valid_voices.first()
+            {
+                let lbl = st_tts::kokoro::kokoro_voice_label(first);
+                profile.settings.default_voice = lbl.clone();
+                profile.voice = lbl;
             }
         }
         TtsBackendTab::Piper => {
@@ -84,21 +72,26 @@ fn sync_profile_from_selected_model(
                 .tags
                 .iter()
                 .find_map(|tag| tag.strip_prefix("piper-voice:"));
-            let voice = voice_from_tag.or(match model_id.as_str() {
-                "piper-en-us-lessac" => Some("en_US-lessac-medium"),
-                "piper-en-amy" => Some("en_US-amy-medium"),
-                "piper-en-gb-alan" => Some("en_GB-alan-medium"),
-                "piper-de-thorsten" => Some("de_DE-thorsten-medium"),
-                "piper-fr-siwis" => Some("fr_FR-siwis-medium"),
-                "piper-es-davefx" => Some("es_ES-davefx-medium"),
-                "piper-ru-dmitri" => Some("ru_RU-dmitri-medium"),
-                "piper-zh-huayan" => Some("zh_CN-huayan-medium"),
-                _ => None,
-            });
-            if let Some(voice) = voice {
-                profile.settings.piper_voice_model = voice.to_string();
-                profile.voice = voice.to_string();
-            }
+            let voice = voice_from_tag
+                .map(|v| v.to_string())
+                .or_else(|| {
+                    match model_id.as_str() {
+                        "piper-en-us-lessac" => Some("en_US-lessac-medium"),
+                        "piper-en-amy" => Some("en_US-amy-medium"),
+                        "piper-en-gb-alan" => Some("en_GB-alan-medium"),
+                        "piper-de-thorsten" => Some("de_DE-thorsten-medium"),
+                        "piper-fr-siwis" => Some("fr_FR-siwis-medium"),
+                        "piper-es-davefx" => Some("es_ES-davefx-medium"),
+                        "piper-ru-dmitri" => Some("ru_RU-dmitri-medium"),
+                        "piper-zh-huayan" => Some("zh_CN-huayan-medium"),
+                        _ => None,
+                    }
+                    .map(str::to_string)
+                })
+                .unwrap_or_else(|| spec.display_name.clone());
+            profile.settings.piper_voice_model = voice.clone();
+            profile.settings.piper_speaker.clear();
+            profile.voice = voice;
         }
         _ => {}
     }
@@ -288,7 +281,7 @@ pub(super) fn render_tts_models_card(
     for item in &matches[m_start..m_end] {
         let spec = &item.spec;
         let mid = spec.id.clone();
-        let is_bound = bound_model_id == spec.id;
+        let is_bound = has_tab_profile && !bound_model_id.is_empty() && bound_model_id == spec.id;
         let dl = downloads.get(&spec.id).cloned();
         let vram_note = if spec.runtime == ModelRuntime::PocketTts {
             "CPU only".to_owned()
@@ -340,6 +333,10 @@ pub(super) fn render_tts_models_card(
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
+                            let discovered = s
+                                .registry
+                                .discovered_tts_voices(&spec_for_use)
+                                .map(|v| v.to_vec());
                             let sel_id = s.settings_selected_tts_profile_id.clone();
                             if let Some(p) = s
                                 .profiles
@@ -347,7 +344,14 @@ pub(super) fn render_tts_models_card(
                                 .iter_mut()
                                 .find(|x| x.id == sel_id && x.engine == tab)
                             {
-                                sync_profile_from_selected_model(p, tab, &spec_for_use);
+                                sync_profile_from_selected_model(
+                                    p,
+                                    tab,
+                                    &spec_for_use,
+                                    discovered.as_deref(),
+                                );
+                                s.tts_model_lang_page = 0;
+                                s.tts_preview_lang = "auto".into();
                                 s.sync_active_tts_to_config();
                                 s.save_all();
                             } else {

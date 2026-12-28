@@ -123,6 +123,7 @@ pub struct SpeechTranslateApp {
     pub recommendations_open: bool,
     pub recommendations_scroll: ScrollHandle,
     pub model_lang_search_input: Entity<FluentTextInput>,
+    pub tts_model_lang_search_input: Entity<FluentTextInput>,
     pub(crate) thumbnails: pages::batch::Thumbnails,
     pub(crate) review: Option<pages::batch::Review>,
     pub(crate) import_queue: pages::batch::ImportQueue,

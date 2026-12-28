@@ -163,6 +163,7 @@ impl Render for SpeechTranslateApp {
                 &self.model_search_input,
                 &self.tts_model_search_input,
                 &self.model_lang_search_input,
+                &self.tts_model_lang_search_input,
                 &self.hub_search_input,
                 &self.history_search_input,
                 &self.speaker_rename_input,
@@ -880,8 +881,11 @@ impl Render for SpeechTranslateApp {
                                                         s.pending_confirm = None;
                                                         let asr=s.settings_selected_asr_profile_id.clone();
                                                         let tl=s.settings_selected_tl_profile_id.clone();
+                                                        let tts=s.settings_selected_tts_profile_id.clone();
                                                         on_ok(&mut s);
-                                                        asr!=s.settings_selected_asr_profile_id || tl!=s.settings_selected_tl_profile_id
+                                                        asr!=s.settings_selected_asr_profile_id
+                                                            || tl!=s.settings_selected_tl_profile_id
+                                                            || tts!=s.settings_selected_tts_profile_id
                                                     };
                                                     if profile_changed {
                                                         this.load_selected_settings_profiles_into_inputs(cx);

@@ -51,7 +51,11 @@ impl LangTarget {
         match self {
             Self::Model { model_id, .. } => {
                 let manual = s.lang_cache.has_manual_model_languages(model_id);
-                let langs = if let Some(spec) = s.registry.spec(model_id) {
+                let langs = if let Some(prof_id) = model_id.strip_prefix("tts-profile:") {
+                    let prof = s.profiles.tts_profiles.iter().find(|p| p.id == prof_id);
+                    let tab = prof.map(|p| p.engine).unwrap_or(s.settings_tts_tab);
+                    crate::pages::settings_more::effective_languages_for_tts_profile(s, tab, prof).0
+                } else if let Some(spec) = s.registry.spec(model_id) {
                     st_core::languages_for_asr_model(spec, &s.lang_cache)
                 } else {
                     vec![LanguageEntry {
@@ -101,6 +105,7 @@ impl LangTarget {
                 s.lang_cache
                     .set_manual_model_languages(model_id.clone(), cleaned);
                 s.model_lang_page = 0;
+                s.tts_model_lang_page = 0;
                 s.save_lang_cache();
                 s.ensure_source_language();
             }
@@ -117,6 +122,7 @@ impl LangTarget {
             Self::Model { model_id, .. } => {
                 s.lang_cache.clear_model_languages(model_id);
                 s.model_lang_page = 0;
+                s.tts_model_lang_page = 0;
                 s.save_lang_cache();
                 s.ensure_source_language();
             }

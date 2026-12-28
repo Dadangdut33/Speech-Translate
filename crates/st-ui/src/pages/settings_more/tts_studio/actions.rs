@@ -301,6 +301,14 @@ async fn predownload_pocket_model(
         let _ = stdin.write_all(b".").await;
     }
 
+    let stderr_task = child.stderr.take().map(|mut err_pipe| {
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut buf = Vec::new();
+            let _ = err_pipe.read_to_end(&mut buf).await;
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
     let mut poll = tokio::time::interval(Duration::from_millis(250));
     let mut cancelled = false;
     let status = loop {
@@ -328,6 +336,11 @@ async fn predownload_pocket_model(
         }
     };
 
+    let stderr_text = match stderr_task {
+        Some(handle) => handle.await.unwrap_or_default(),
+        None => String::new(),
+    };
+
     let mut s = state.lock();
     s.active_downloads.remove(&model_id);
     s.download_cancels.remove(&model_id);
@@ -345,9 +358,7 @@ async fn predownload_pocket_model(
         Some(Ok(st)) => {
             s.set_notice(
                 InfoSeverity::Error,
-                format!(
-                    "Pocket TTS download failed ({st}). Check your internet connection or Hugging Face access."
-                ),
+                st_tts::pocket::format_pocket_failure(st, &stderr_text),
             );
         }
         Some(Err(err)) => {

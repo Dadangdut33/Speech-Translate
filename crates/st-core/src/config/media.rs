@@ -210,6 +210,8 @@ pub struct TtsStudioSettings {
     // Piper-TTS (Local ONNX)
     #[serde(default = "default_piper_voice")]
     pub piper_voice_model: String,
+    #[serde(default)]
+    pub piper_speaker: String,
     #[serde(default = "default_tts_speed")]
     pub piper_length_scale: f32,
     #[serde(default = "default_piper_noise")]
@@ -298,6 +300,7 @@ impl Default for TtsStudioSettings {
             system_rate: 1.0,
             system_pitch: 1.0,
             piper_voice_model: default_piper_voice(),
+            piper_speaker: String::new(),
             piper_length_scale: 1.0,
             piper_noise_scale: default_piper_noise(),
             cloud_provider: default_cloud_tts_provider(),

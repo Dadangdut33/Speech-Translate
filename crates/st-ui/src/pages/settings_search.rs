@@ -731,6 +731,12 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         TtsS2s,
+        "tts-languages",
+        "TTS Languages",
+        "Inspect or customize per-profile supported languages for Text-to-Speech.",
+    ),
+    Item(
+        TtsS2s,
         "voice-engine",
         "Speech engine and voice",
         "Preview system, Edge, Piper, Kokoro, Pocket TTS or cloud voices.",

@@ -31,6 +31,24 @@ use std::sync::atomic::AtomicU64;
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
+pub struct VoicePreviewPlayer {
+    pub player: st_audio::AudioPlayer,
+    pub duration_ms: u64,
+    pub label: String,
+    pub generation: u64,
+}
+
+impl Default for VoicePreviewPlayer {
+    fn default() -> Self {
+        Self {
+            player: st_audio::AudioPlayer::new(),
+            duration_ms: 0,
+            label: String::new(),
+            generation: 0,
+        }
+    }
+}
+
 pub struct AppState {
     pub tokio_rt: tokio::runtime::Handle,
     pub ui_tx: mpsc::UnboundedSender<UiEvent>,
@@ -87,6 +105,10 @@ pub struct AppState {
     pub last_s2s_spoken: Option<String>,
     pub last_s2s_status: String,
     pub voice_preview_running: bool,
+    pub voice_preview: VoicePreviewPlayer,
+    pub tts_preview_lang: String,
+    pub force_tts_preview_preset_sync: bool,
+    pub system_tts_voices: Vec<String>,
     pub history: Vec<HistoryRecord>,
     pub history_sessions: Vec<HistorySession>,
     pub active_history_session_id: Option<String>,
@@ -161,6 +183,7 @@ pub struct AppState {
     pub tts_models_table_page: usize,
     pub tts_model_list_scope: ModelListScope,
     pub tts_model_lang_filter: String,
+    pub tts_model_lang_page: usize,
     pub web_tl_page: usize,
     pub history_page: usize,
     pub audio_dev_page: usize,
@@ -187,6 +210,7 @@ pub struct AppState {
     pub pending_max_rows_input_sync: Option<usize>,
     pub pending_max_words_input_sync: Option<usize>,
     pub pending_tl_test_sample_sync: Option<String>,
+    pub pending_tts_profile_inputs_reload: bool,
     pub tl_lang_override_target: String,
     pub settings_web_provider: String,
     pub web_probe_status: String,
@@ -411,6 +435,10 @@ impl AppState {
             last_s2s_spoken: None,
             last_s2s_status: "Idle".into(),
             voice_preview_running: false,
+            voice_preview: VoicePreviewPlayer::default(),
+            tts_preview_lang: "auto".into(),
+            force_tts_preview_preset_sync: false,
+            system_tts_voices: vec!["OS Default Speech Voice".into()],
             history,
             history_sessions,
             active_history_session_id: None,
@@ -483,6 +511,7 @@ impl AppState {
             tts_models_table_page: 0,
             tts_model_list_scope: ModelListScope::Recommended,
             tts_model_lang_filter: "all".into(),
+            tts_model_lang_page: 0,
             web_tl_page: 0,
             history_page: 0,
             audio_dev_page: 0,
@@ -506,6 +535,7 @@ impl AppState {
             pending_max_rows_input_sync: None,
             pending_max_words_input_sync: None,
             pending_tl_test_sample_sync: None,
+            pending_tts_profile_inputs_reload: false,
             tl_lang_override_target: "web:google".into(),
             settings_web_provider: "google".into(),
             web_probe_status: String::new(),
