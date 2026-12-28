@@ -538,7 +538,7 @@ pub(super) fn render_live_drawer(
                 .child(drawer_toggle_row(
                     "drw-vad",
                     "waveform",
-                    "Silero VAD Chunking",
+                    "Voice activity detection (VAD)",
                     if vad_overridden {
                         "Session override active".into()
                     } else {
@@ -559,11 +559,11 @@ pub(super) fn render_live_drawer(
                 .child(drawer_toggle_row(
                     "drw-align",
                     "word-align",
-                    "Word Alignment",
+                    "Word timestamps",
                     if align_overridden {
                         "Session override active".into()
                     } else {
-                        "Word-level timestamps".into()
+                        "Request timing from the speech model".into()
                     },
                     align_on,
                     align_overridden,

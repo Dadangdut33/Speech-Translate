@@ -1477,6 +1477,56 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
     });
     vcx.refresh().expect("render whisper diarization");
+    assert!(vcx.debug_bounds("asr-helpers").is_some());
+    assert!(vcx.debug_bounds("helper-get-wav2vec2-align-en").is_some());
+    {
+        let mut s = state.lock();
+        s.runtime_packs
+            .iter_mut()
+            .find(|p| p.id == "onnx-cpu")
+            .unwrap()
+            .ready = true;
+        let spec = s.registry.spec("wav2vec2-align-en").unwrap();
+        let dir = s.registry.model_dir_for(spec);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["model_quantized.onnx", "vocab.json"] {
+            std::fs::write(dir.join(name), b"fixture").unwrap();
+        }
+    }
+    app_view.update(vcx, |_, cx| cx.notify());
+    vcx.refresh().unwrap();
+    let control = "helper-use-wav2vec2-align-en";
+    let bounds = vcx.debug_bounds(control).unwrap();
+    app_view.update(vcx, |app, cx| {
+        let scroll = &app.settings_scroll_handle;
+        let y = scroll.offset().y + scroll.bounds().top() - bounds.top() + gpui::px(80.);
+        scroll.set_offset(gpui::point(gpui::px(0.), y.min(gpui::px(0.))));
+        cx.notify();
+    });
+    vcx.refresh().unwrap();
+    let pos = vcx.debug_bounds(control).unwrap().center();
+    vcx.simulate_click(pos, Default::default());
+    vcx.refresh().unwrap();
+    {
+        let s = state.lock();
+        let p = s
+            .profiles
+            .asr_profiles
+            .iter()
+            .find(|p| p.id == "asr-w")
+            .unwrap();
+        assert!(p.helpers.wav2vec2 && p.enable_forced_alignment);
+        assert_eq!(p.model_id, AsrBackendTab::WhisperCpp.default_model());
+        assert!(
+            !s.profiles
+                .asr_profiles
+                .iter()
+                .find(|p| p.id == "asr-o")
+                .unwrap()
+                .helpers
+                .wav2vec2
+        );
+    }
     assert!(vcx.debug_bounds("asr-diar-max-spin").is_some());
     assert!(vcx.debug_bounds("asr-diar-sens-spin").is_some());
     app_view.update(vcx, |app, cx| {
@@ -2110,6 +2160,40 @@ fn sortable_table_columns_and_clickable_multi_language_modal(cx: &mut TestAppCon
     vcx.simulate_click(close_btn, Default::default());
     vcx.refresh().expect("close model languages modal");
     assert!(state.lock().model_langs_modal.is_none());
+
+    // Optional helpers explain the benefit before download and cannot replace the ASR model.
+    assert!(vcx.debug_bounds("model-file-note-silero-vad-v5").is_none());
+    for tab in [AsrBackendTab::WhisperCpp, AsrBackendTab::OnnxLocal] {
+        app_view.update(vcx, |app, cx| {
+            app.model_search_input
+                .update(cx, |input, cx| input.set_value("helper", cx));
+            {
+                let mut s = app.state.lock();
+                s.settings_asr_tab = tab;
+                s.model_list_scope = st_ui::state::ModelListScope::All;
+            }
+            cx.notify();
+        });
+        vcx.refresh().unwrap();
+        for id in [
+            "model-file-note-silero-vad-v5",
+            "model-file-note-wav2vec2-align-en",
+            "model-file-note-pyannote-diarize-v3",
+        ] {
+            assert!(vcx.debug_bounds(id).is_some(), "{tab:?} {id}");
+        }
+        let get = scroll_to(vcx, &app_view, "m-dl-silero-vad-v5");
+        vcx.simulate_click(get, Default::default());
+        vcx.refresh().unwrap();
+        {
+            let s = state.lock();
+            let prompt = &s.pending_confirm.as_ref().unwrap().body;
+            assert!(
+                prompt.contains("background noise") && prompt.contains("Optional speech helpers")
+            );
+        }
+        vcx.simulate_keystrokes("escape");
+    }
 
     // 2. TTS / S2S Models table (Kokoro): sort cycling + clickable multi-language cell modal
     app_view.update(vcx, |app, cx| {

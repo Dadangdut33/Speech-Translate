@@ -314,7 +314,7 @@ impl AppState {
             .any(|p| p.backend == "onnx" && p.ready)
     }
 
-    /// Effective Silero VAD Chunking setting (runtime override wins over saved profile default).
+    /// Effective voice activity detection setting (runtime override wins over saved profile default).
     pub fn effective_vad(&self) -> bool {
         self.runtime_asr_overrides
             .enable_vad

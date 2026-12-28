@@ -2,6 +2,8 @@ mod preprocessing;
 use preprocessing::render_preprocessing_and_diarization;
 
 mod actions;
+mod helper_controls;
+mod model_use;
 
 pub(in crate::pages) use actions::{ModelAction, confirm_model_action, switch_asr_tab};
 pub(crate) use actions::{download_model, read_cached_listings, refresh_listing};
@@ -330,10 +332,10 @@ pub(super) fn render_speech_asr(
             let scope_ok = match model_scope {
                 crate::state::ModelListScope::All => true,
                 crate::state::ModelListScope::Recommended => {
-                    spec.tags.iter().any(|t| t == "recommended")
+                    spec.kind == ModelKind::Asr && (spec.tags.iter().any(|t| t == "recommended")
                         || spec.id == selected_prof.model_id
                         || item.state.is_ready()
-                        || spec.is_user_defined
+                        || spec.is_user_defined)
                 }
                 crate::state::ModelListScope::Installed => item.state.is_ready(),
                 crate::state::ModelListScope::Custom => spec.is_user_defined,
@@ -369,6 +371,9 @@ pub(super) fn render_speech_asr(
             let (lang_short, lang_full) = model_language_summary(spec, &lang_cache);
             spec.id.contains(query)
                 || spec.display_name.to_lowercase().contains(query)
+                || (spec.kind != ModelKind::Asr && ("helper optional".contains(query)
+                    || spec.description.to_lowercase().contains(query)
+                    || spec.kind.label().to_lowercase().contains(query)))
                 || lang_short.to_lowercase().contains(query)
                 || lang_full.to_lowercase().contains(query)
                 || matches!(&spec.source, ModelSource::HuggingFace { repo_id, .. } if repo_id.to_lowercase().contains(query))
@@ -459,11 +464,6 @@ pub(super) fn render_speech_asr(
             "—".to_string()
         };
 
-        let fixed_cpu = matches!(
-            spec.runtime,
-            ModelRuntime::RustAsr(st_core::RustEngine::Qwen)
-        );
-        let mid_use = mid.clone();
         let mid_dl = mid.clone();
         let mid_cancel = mid.clone();
         let mid_del = mid.clone();
@@ -498,31 +498,9 @@ pub(super) fn render_speech_asr(
                 .items_center()
                 .gap(px(8.0))
                 .text_xs()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("m-use-{mid_use}")))
-                        .w(models_cols.width(0)).flex_shrink_0()
-                        .when(spec.kind != ModelKind::Asr, |d|d.text_color(t.text_muted).child("Helper"))
-                        .when(spec.kind == ModelKind::Asr, |d|d.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut s = this.state.lock();
-                            let sel_id = s.settings_selected_asr_profile_id.clone();
-                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel_id && x.backend == tab) {
-                                p.model_id = mid_use.clone();
-                                if fixed_cpu {p.params.device=ComputeDevice::Cpu;}
-                                s.model_lang_page = 0;
-                                s.ensure_source_language();
-                                s.save_all();
-                            } else {
-                                s.set_notice(
-                                    InfoSeverity::Info,
-                                    format!("Click Add under {} profiles first to select a model.", tab.label()),
-                                );
-                            }
-                            cx.notify();
-                        }))
-                        .child(fluent_checkbox(t, has_tab_profile && is_bound, "Use"))),
-                )
+                .child(model_use::cell(
+                    t, spec, tab, has_tab_profile && is_bound, models_cols.width(0), cx,
+                ))
                 .child(
                     models_cols.cell(1)
                         .flex()
@@ -543,6 +521,7 @@ pub(super) fn render_speech_asr(
                                     d.child(badge(rgba(0x22d3ee1f), t.accent, "Custom"))
                                 }),
                         )
+                        .when(spec.kind != ModelKind::Asr, |d| d.child(model_use::file_note(t, spec)))
                         .child(match source_url_opt {
                             Some(url) => {
                                 let url_open = url.clone();
@@ -654,6 +633,10 @@ pub(super) fn render_speech_asr(
                             d.child(
                                 fluent_btn(t, false)
                                     .id(SharedString::from(format!("m-dl-{mid_dl}")))
+                                    .debug_selector({
+                                        let id = format!("m-dl-{mid_dl}");
+                                        move || id.clone()
+                                    })
                                     .h(px(24.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1682,7 +1665,7 @@ pub(super) fn render_speech_asr(
                                             s.save_all();
                                             cx.notify();
                                         }))
-                                        .child(fluent_checkbox(t, selected_prof.enable_vad, "Silero VAD Chunking")),
+                                        .child(fluent_checkbox(t, selected_prof.enable_vad, "Voice activity detection (VAD)")),
                                 )
                                 .when(tab.engine().is_none(), |row|row.child(
                                     div()
@@ -1696,7 +1679,7 @@ pub(super) fn render_speech_asr(
                                             s.save_all();
                                             cx.notify();
                                         }))
-                                        .child(fluent_checkbox(t, selected_prof.enable_forced_alignment, "WhisperX Word Alignment")),
+                                        .child(fluent_checkbox(t, selected_prof.enable_forced_alignment, "Word timestamps")),
                                 ))
                                 .child(
                                     div()
@@ -1714,6 +1697,8 @@ pub(super) fn render_speech_asr(
                                 ),
                         ),
                 )
+                .when(matches!(tab, AsrBackendTab::WhisperCpp | AsrBackendTab::OnnxLocal), |d|
+                    d.child(helper_controls::render(app, t, &selected_prof, &models, cx)))
                 .child(
                     div()
                         .flex()

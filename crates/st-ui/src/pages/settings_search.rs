@@ -528,8 +528,8 @@ const ITEMS: &[Item] = &[
     Item(
         SpeechAsr,
         "speech-controls",
-        "VAD, alignment and diarization",
-        "Change the default transcription options on this profile.",
+        "Voice detection, word timestamps and speaker diarization",
+        "Set profile defaults and optional ONNX speech helpers for Silero VAD, Wav2Vec2 alignment and Pyannote.",
     ),
     #[cfg(windows)]
     Item(

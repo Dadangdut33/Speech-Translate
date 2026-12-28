@@ -6,6 +6,31 @@ mod packs;
 mod tests;
 
 pub(crate) use actions::spawn_runtime_install;
+
+pub(crate) fn install_helper_runtime(app: &SpeechTranslateApp) {
+    let pack = RuntimePackId::OnnxCpu;
+    let (dir, version, installed, size) = {
+        let s = app.state.lock();
+        let info = s.runtime_packs.iter().find(|p| p.id == pack.as_str());
+        (
+            s.paths.runtimes_dir.clone(),
+            s.runtime_versions.get(pack.as_str()).cloned(),
+            info.and_then(|p| p.version.clone()),
+            info.map_or(0, |p| p.approx_size_mb),
+        )
+    };
+    trigger_runtime_install_or_update(
+        app.state.clone(),
+        pack,
+        pack.display_name().into(),
+        dir,
+        version.clone(),
+        installed.clone(),
+        installed.is_some(),
+        version.is_some(),
+        size,
+    );
+}
 pub use actions::{dismiss, settings_dialog};
 pub use directory::render_runtime_directory_card;
 pub use packs::render_runtime_packs_section;

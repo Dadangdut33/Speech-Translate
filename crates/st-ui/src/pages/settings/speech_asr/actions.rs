@@ -185,12 +185,21 @@ pub(in crate::pages) fn confirm_model_action(
             } else {
                 String::new()
             };
-            (
-                "Download model?",
-                format!("Download {name}{size} to your models folder?"),
-                "Download",
-                false,
-            )
+            let prompt = format!("Download {name}{size} to your models folder?");
+            if spec.kind == st_core::ModelKind::Asr {
+                ("Download model?", prompt, "Download", false)
+            } else {
+                (
+                    "Download optional speech helper?",
+                    format!(
+                        "{} {}\n\n{prompt}",
+                        spec.description,
+                        super::model_use::HELPER_HINT
+                    ),
+                    "Download files",
+                    false,
+                )
+            }
         }
         ModelAction::DeleteWeights => (
             "Delete model files?",
