@@ -49,7 +49,7 @@ pub(super) fn render(
         )
     };
 
-    let explanation = "Built-in processing needs no extra models. Helpers use more CPU and memory. Turning one on enables its profile option. Changes apply to the next recording or batch job.";
+    let explanation = "Built-in processing needs no extra models. Helpers use more CPU and memory but might provide more effective results. Turning one on enables its profile option. Changes apply to the next recording or batch job.";
     let mut card = div()
         .debug_selector(|| "asr-helpers".into())
         .flex()
