@@ -1,9 +1,56 @@
-use crate::capture::linear_resample;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// High-fidelity windowed-sinc (Lanczos-4) mono resampler for audio playback.
+/// Reduces high-frequency imaging artifacts introduced by linear interpolation
+/// when upsampling 22.05 kHz / 24 kHz TTS audio to 48 kHz OS output devices.
+pub fn sinc_resample(samples: &[f32], in_sr: u32, out_sr: u32) -> Vec<f32> {
+    if samples.is_empty() || in_sr == out_sr || in_sr == 0 || out_sr == 0 {
+        return samples.to_vec();
+    }
+    let ratio = in_sr as f64 / out_sr as f64;
+    let out_len = ((samples.len() as f64) / ratio).round().max(1.0) as usize;
+    let a: i32 = 4; // 8-tap Lanczos kernel
+    // Low-pass cutoff when downsampling to avoid aliasing; unity cutoff when upsampling.
+    let cutoff = (1.0_f64 / ratio).min(1.0);
+    let support = (a as f64 / cutoff).ceil() as i32;
+    let n = samples.len() as isize;
+    let pi = std::f64::consts::PI;
+
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let center = i as f64 * ratio;
+        let center_idx = center.floor() as isize;
+        let mut acc = 0.0_f64;
+        let mut weight_sum = 0.0_f64;
+        let start = (center_idx - support as isize + 1).max(0);
+        let end = (center_idx + support as isize).min(n - 1);
+        for j in start..=end {
+            let x = (center - j as f64) * cutoff;
+            let w = if x.abs() < 1e-9 {
+                1.0
+            } else if x.abs() < a as f64 {
+                let px = pi * x;
+                let pxa = px / a as f64;
+                (px.sin() / px) * (pxa.sin() / pxa)
+            } else {
+                0.0
+            };
+            acc += samples[j as usize] as f64 * w;
+            weight_sum += w;
+        }
+        let sample = if weight_sum.abs() > 1e-9 {
+            (acc / weight_sum) as f32
+        } else {
+            0.0
+        };
+        out.push(sample.clamp(-1.0, 1.0));
+    }
+    out
+}
 
 /// Lightweight audio playback engine used by both the Subtitle Editor and Speech-to-Speech TTS.
 pub struct AudioPlayer {
@@ -37,6 +84,32 @@ impl AudioPlayer {
         pcm_sample_rate: u32,
         output_device: Option<&str>,
     ) -> Result<(), String> {
+        self.load_with_resampler(
+            pcm,
+            pcm_sample_rate,
+            output_device,
+            crate::capture::linear_resample,
+        )
+    }
+
+    /// Use the higher quality filter for short speech clips. Full-length editor
+    /// tracks keep their lower-cost resampler.
+    pub fn load_speech(
+        &mut self,
+        pcm: &[f32],
+        pcm_sample_rate: u32,
+        output_device: Option<&str>,
+    ) -> Result<(), String> {
+        self.load_with_resampler(pcm, pcm_sample_rate, output_device, sinc_resample)
+    }
+
+    fn load_with_resampler(
+        &mut self,
+        pcm: &[f32],
+        pcm_sample_rate: u32,
+        output_device: Option<&str>,
+        resample: fn(&[f32], u32, u32) -> Vec<f32>,
+    ) -> Result<(), String> {
         let host = cpal::default_host();
         let dev = output_device
             .and_then(|name| host.output_devices().ok()?.find(|d| d.to_string() == name))
@@ -49,7 +122,7 @@ impl AudioPlayer {
         let fmt = cfg.sample_format();
         let stream_cfg: StreamConfig = cfg.into();
 
-        let resampled = linear_resample(pcm, pcm_sample_rate, out_sr);
+        let resampled = resample(pcm, pcm_sample_rate, out_sr);
         *self.samples.lock() = resampled;
         self.cursor.store(0, Ordering::Relaxed);
         self.sample_rate = out_sr;
@@ -71,7 +144,7 @@ impl AudioPlayer {
                         let data = samples_ref.lock();
                         let mut pos = cursor_ref.load(Ordering::Relaxed);
                         for frame in out.chunks_exact_mut(channels) {
-                            let val = data.get(pos).copied().unwrap_or(0.0);
+                            let val = data.get(pos).copied().unwrap_or(0.0).clamp(-1.0, 1.0);
                             if pos < data.len() {
                                 pos += 1;
                             } else {
@@ -241,5 +314,27 @@ mod tests {
         player.clear();
         assert!(!player.has_audio());
         assert_eq!(player.duration_ms(), 0);
+    }
+
+    #[test]
+    fn sinc_resample_preserves_sine_wave_and_duration() {
+        // 100ms of 440 Hz sine wave at 22,050 Hz -> 48,000 Hz
+        let in_sr = 22_050u32;
+        let out_sr = 48_000u32;
+        let n_in = (in_sr / 10) as usize;
+        let pcm: Vec<f32> = (0..n_in)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / in_sr as f32).sin() * 0.8)
+            .collect();
+        let up = sinc_resample(&pcm, in_sr, out_sr);
+        assert!((up.len() as i32 - 4800).abs() <= 2);
+        // Check interior sample closely matches analytic 440 Hz sine wave
+        let mid = 2417usize;
+        let expected =
+            (2.0 * std::f32::consts::PI * 440.0 * mid as f32 / out_sr as f32).sin() * 0.8;
+        assert!(
+            (up[mid] - expected).abs() < 0.01,
+            "expected ~{expected}, got {}",
+            up[mid]
+        );
     }
 }

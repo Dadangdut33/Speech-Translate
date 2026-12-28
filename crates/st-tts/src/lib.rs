@@ -606,7 +606,7 @@ pub async fn preview_voice(
     play_speech(audio, device).await
 }
 
-async fn play_speech(
+pub async fn play_speech(
     audio: SynthesizedAudio,
     output_device: Option<String>,
 ) -> Result<(), TtsError> {
@@ -617,7 +617,7 @@ async fn play_speech(
     tokio::task::spawn_blocking(move || {
         let mut player = st_audio::AudioPlayer::new();
         player
-            .load_pcm(&audio.pcm_mono, audio.sample_rate, output_device.as_deref())
+            .load_speech(&audio.pcm_mono, audio.sample_rate, output_device.as_deref())
             .map_err(TtsError::Synthesis)?;
         player.play();
         std::thread::sleep(std::time::Duration::from_millis(dur_ms + 120));
