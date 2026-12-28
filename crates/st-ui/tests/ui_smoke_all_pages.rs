@@ -277,7 +277,35 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         let open = vcx.debug_bounds("asr-recommendations").unwrap().center();
         vcx.simulate_click(open, Default::default());
         vcx.refresh().expect("render model recommendations");
-        assert!(vcx.debug_bounds("recommendations-dialog").is_some());
+        let dialog = vcx.debug_bounds("recommendations-dialog").unwrap();
+        let primary = vcx.debug_bounds("rec-primary").unwrap();
+        let alternative = vcx.debug_bounds("rec-alternative").unwrap();
+        assert!(
+            primary.right() <= alternative.left(),
+            "{primary:?} {alternative:?}"
+        );
+        assert_eq!(primary.top(), alternative.top());
+        assert_eq!(primary.bottom(), alternative.bottom());
+        let view_model = vcx.debug_bounds("recommend-whisper-small-q5_1").unwrap();
+        let other_model = vcx.debug_bounds("recommend-trit-parakeet").unwrap();
+        assert_eq!(view_model.top(), other_model.top());
+        assert!(dialog.contains(&view_model.center()));
+        assert!(vcx.debug_bounds("rec-cpu-load").is_some());
+        assert!(vcx.debug_bounds("rec-gpu-load").is_some());
+        let (_, _, width, height) = state.lock().main_win_bounds;
+        vcx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(510.)));
+        vcx.refresh().unwrap();
+        let narrow_body = vcx.debug_bounds("rec-body").unwrap();
+        let first = vcx.debug_bounds("rec-primary").unwrap();
+        let second = vcx.debug_bounds("rec-alternative").unwrap();
+        assert!(first.bottom() <= second.top(), "{first:?} {second:?}");
+        assert!(first.right() <= narrow_body.right());
+        assert!(second.right() <= narrow_body.right());
+        let close = vcx.debug_bounds("close-recommendations").unwrap();
+        assert!(close.bottom() <= gpui::px(510.) && close.top() >= narrow_body.bottom());
+        assert!(vcx.debug_bounds("rec-live").unwrap().bottom() <= narrow_body.top());
+        vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        vcx.refresh().unwrap();
         assert!(
             vcx.debug_bounds("recommend-whisper-large-v3-turbo")
                 .is_none()
@@ -287,7 +315,20 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         vcx.simulate_click(toggle, Default::default());
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("recommend-whisper-small-q5_1").is_none());
+        assert!(vcx.debug_bounds("rec-alternative").is_none());
         assert!(vcx.debug_bounds("recommend-trit-parakeet").is_some());
+        // With both the GPU reserved and too little RAM, keep rechecking available.
+        let ram = state.lock().telemetry_snapshot.ram_used_mb;
+        app_view.update(vcx, |_, cx| {
+            let mut s = state.lock();
+            s.telemetry_snapshot.ram_used_mb = s.telemetry_snapshot.ram_total_mb;
+            drop(s);
+            cx.notify();
+        });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("rec-empty").is_some());
+        assert!(vcx.debug_bounds("rec-recheck").is_some());
+        state.lock().telemetry_snapshot.ram_used_mb = ram;
         vcx.simulate_click(toggle, Default::default());
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("recommend-whisper-small-q5_1").is_some());

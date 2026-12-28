@@ -1,13 +1,12 @@
 //! Live and batch recommendations use the local hardware snapshot and catalog.
 use crate::{app_view::SpeechTranslateApp, fluent::*};
 use gpui::*;
-use st_core::AsrBackendTab;
-use st_models::RuntimeAccelerator;
 
 const TRIT: &str = "https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#select-a-model";
 const WHISPER: &str = "https://github.com/ggml-org/whisper.cpp#memory-usage";
 const GPU: &str = "https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#gpu";
 
+mod cards;
 mod guide;
 mod ranking;
 use gpui::prelude::FluentBuilder;
@@ -36,6 +35,8 @@ fn mib(value: u64) -> String {
 
 impl SpeechTranslateApp {
     pub(crate) fn open_asr_recommendations(&mut self, cx: &mut Context<Self>) {
+        let animations = self.state.lock().config.animations.clone();
+        self.animator.trigger_popup_open(&animations);
         self.recommendations_scroll = ScrollHandle::new();
         self.recommend_batch = false;
         self.recommendations_open = true;
@@ -84,7 +85,7 @@ struct Pick {
     candidate: Candidate,
     name: String,
     size: u32,
-    setup: String,
+    ready: bool,
     pack: RuntimePackId,
     proven: bool,
 }
@@ -128,14 +129,6 @@ fn pick(
         let ready = installed(pack)
             || (pack == RuntimePackId::WhisperCpu && st_asr::WHISPER_CPP_ENABLED)
             || matches!(pack,RuntimePackId::Speech(engine) if s.rust_runtimes.contains_key(&engine));
-        let status = if ready {
-            "Ready"
-        } else if pack.has_official_prebuilt() {
-            "Install"
-        } else {
-            "Build or import"
-        };
-        let setup = format!("{} · {status}", pack.display_name());
         let proven = workload.proven(candidate.id, pack);
         if !proven && first.is_some() {
             continue;
@@ -144,7 +137,7 @@ fn pick(
             candidate,
             name: spec.display_name.clone(),
             size: spec.size_mb,
-            setup,
+            ready,
             pack,
             proven,
         };
@@ -198,274 +191,47 @@ pub(super) fn model_labels(
     labels
 }
 
+/// Keep the title, workload selector and close action visible while the
+/// comparison and hardware details scroll as a single document.
 pub fn modal(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> impl IntoElement {
     let batch = app.recommend_batch;
-    let (hw, lang, cpu, gpu, info) = {
+    let (language, cpu, gpu, info) = {
         let s = app.state.lock();
         let (lang, cpu, gpu) = choices(&s, batch);
-        let work = workload(&s, batch);
-        (work.hw.clone(), lang, cpu, gpu, GuideInfo::new(&s, &work))
-    };
-    let free = hw.ram_total_mb.saturating_sub(hw.ram_used_mb);
-    let cpu_label = format!(
-        "CPU · {} · {} threads · {} of {} RAM free",
-        hw.cpu_brand,
-        hw.cpu_cores,
-        mib(free),
-        mib(hw.ram_total_mb)
-    );
-    let gpu_label = match hw.primary_gpu() {
-        None => "GPU · No supported device detected".into(),
-        Some(g) => {
-            let memory = if g.accelerator == RuntimeAccelerator::Metal {
-                "Shared system memory".into()
-            } else {
-                g.vram_total_mb
-                    .zip(g.vram_used_mb)
-                    .map(|(total, used)| {
-                        format!(
-                            "{} of {} VRAM free",
-                            mib(total.saturating_sub(used)),
-                            mib(total)
-                        )
-                    })
-                    .unwrap_or_else(|| "Free VRAM unknown".into())
-            };
-            format!("GPU · {} · {memory}", g.name)
-        }
-    };
-    let note = if batch {
-        "Batch favors accuracy and may take longer than the recording."
-    } else {
-        "Live starts small and reserves at least half of free RAM and VRAM for other apps."
-    };
-    let mut list = div()
-        .id("recommendations-list")
-        .flex_1()
-        .min_w(px(0.))
-        .w_full()
-        .overflow_x_hidden()
-        .h_full()
-        .overflow_y_scroll()
-        .track_scroll(&app.recommendations_scroll)
-        .pr_3()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .text_sm()
-        .text_color(t.text_secondary)
-        .child(
-            div()
-                .flex_shrink_0()
-                .min_w(px(0.))
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_color(t.text_primary).child(cpu_label))
-                .child(div().text_color(t.text_primary).child(gpu_label))
-                .child(div().text_xs().child(note))
-                .child(info.controls(t, batch, cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child(info.pressure.clone()),
-                )
-                .when(!batch, |d| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .text_color(if info.slow {
-                                t.warning
-                            } else {
-                                t.text_secondary
-                            })
-                            .child(info.feedback.clone()),
-                    )
-                }),
-        );
-    let prefer_cpu = match (&cpu, &gpu) {
-        (Some(c), Some(_)) if c.proven => true,
-        (Some(_), Some(g)) if g.proven => false,
-        (Some(c), Some(g)) if batch => c.candidate.tier > g.candidate.tier,
-        (Some(_), Some(_)) => info.prefer_cpu,
-        _ => gpu.is_none(),
-    };
-    let same = matches!((&cpu,&gpu),(Some(a),Some(b)) if a.candidate.id==b.candidate.id);
-    let mut choices = [("GPU", gpu), ("CPU", cpu)];
-    if prefer_cpu {
-        choices.reverse();
-    }
-    if info.checking {
-        choices = [("CPU", None), ("GPU", None)];
-    }
-    let mut count = 0;
-    for (device, pick) in choices {
-        let Some(Pick {
-            candidate,
-            name,
-            size,
-            setup,
-            pack,
-            proven,
-        }) = pick
-        else {
-            continue;
-        };
-        let tab = if matches!(pack, RuntimePackId::Speech(_)) {
-            AsrBackendTab::Trit
+        let language = if lang == "AUTO" {
+            "Auto detect".to_string()
         } else {
-            AsrBackendTab::WhisperCpp
+            s.lang_cache.name_for(&lang)
         };
-        let metric = format!(
-            "{} {} allowance",
-            mib(candidate.mib),
-            if device == "GPU" && pack != RuntimePackId::WhisperMetal {
-                "VRAM"
-            } else {
-                "RAM"
-            }
-        );
-        let rank = if count == 0 {
-            if batch {
-                "Recommended"
-            } else if proven {
-                "Keeping up"
-            } else {
-                "Start here"
-            }
-        } else {
-            "Alternative"
-        };
-        let id = candidate.id;
-        let selector = if same && count > 0 {
-            format!("recommend-{device}-{id}")
-        } else {
-            format!("recommend-{id}")
-        };
-        count += 1;
-        let exact_name = format!(r#""{name}""#);
-        list = list.child(
-            group_box(t)
-                .w_full()
-                .min_w(px(0.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(badge(t.bg_control, t.accent, format!("{rank} · {device}")))
-                                .child(
-                                    div()
-                                        .text_color(t.text_primary)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(name),
-                                ),
-                        )
-                        .child(div().text_xs().child(candidate.reason))
-                        .child(
-                            div()
-                                .text_xs()
-                                .child(format!("{metric} · {size} MB download")),
-                        )
-                        .child(div().text_xs().text_color(t.text_primary).child(setup)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .flex_shrink_0()
-                        .child(
-                            fluent_btn(t, count == 1)
-                                .id(SharedString::from(selector.clone()))
-                                .debug_selector(move || selector.clone())
-                                .child("View model")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.recommendations_open = false;
-                                    this.state.lock().model_list_scope =
-                                        crate::state::ModelListScope::All;
-                                    super::settings::switch_asr_tab(this, tab, cx);
-                                    this.model_search_input.update(cx, |input, cx| {
-                                        input.set_value(exact_name.clone(), cx)
-                                    });
-                                    this.model_list_anchor.scroll_to(window, cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            fluent_btn(t, false)
-                                .id(SharedString::from(format!(
-                                    "recommend-runtime-{}",
-                                    pack.as_str()
-                                )))
-                                .debug_selector(move || {
-                                    format!("recommend-runtime-{}", pack.as_str())
-                                })
-                                .child("View runtime")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.recommendations_open = false;
-                                    {
-                                        let mut s = this.state.lock();
-                                        s.selected_runtime_cards.insert(
-                                            format!("asr-rt:{}", pack.backend()),
-                                            pack.as_str().into(),
-                                        );
-                                        s.expanded_runtime_packs.insert(pack.as_str().into());
-                                    }
-                                    super::settings::switch_asr_tab(this, tab, cx);
-                                })),
-                        ),
-                ),
-        );
-    }
-    if info.checking {
-        list = list.child("Checking CPU, RAM and GPU activity over four samples…");
-    } else {
-        if let Some(reason) = info.block {
-            list = list.child(div().text_xs().child(reason));
-        }
-        if count == 0 {
-            list=list.child("No safe starting point for this load and language. Close a busy app or free memory and recheck.");
-        }
-        list=list.child(div().flex_shrink_0().text_xs().child(
-            "Memory allowances are planning estimates. View the model and runtime to set up a profile. These suggestions never switch your active profile."
+        (language, cpu, gpu, GuideInfo::new(&s, &workload(&s, batch)))
+    };
+    let enter = app.animator.popup_enter.value();
+    let scroll = &app.recommendations_scroll;
+    let list=div().id("recommendations-list")
+        .debug_selector(||"rec-body".into())
+        .size_full().min_w(px(0.)).overflow_x_hidden().overflow_y_scroll()
+        .track_scroll(scroll).px(px(20.)).py(px(16.))
+        .flex().flex_col().gap(px(14.)).text_xs().text_color(t.text_secondary)
+        .child(cards::comparison(t,&info,batch,cpu,gpu,cx))
+        .when_some(info.block.filter(|_|!info.checking),|d,reason|{
+            d.child(guide::notice(t,"info",t.accent,reason))
+        })
+        .child(info.hardware(t,cx))
+        .when(!batch,|d|d.child(info.feedback(t)))
+        .child(div().flex_shrink_0().text_color(t.text_secondary).child(
+            "Memory figures are estimates. Viewing a model or runtime leaves your active profile unchanged."
         ));
-    }
-    let link = |label: &'static str, url: &'static str| {
-        div()
-            .id(label)
-            .text_xs()
-            .text_color(t.accent)
-            .cursor_pointer()
-            .child(label)
-            .on_click(move |_, _, _| {
-                let _ = open::that(url);
-            })
-    };
+
     div()
         .id("recommendations-shade")
         .absolute()
         .inset_0()
         .occlude()
-        .bg(rgba(0x00000088))
+        .bg(rgba(0x00000080))
         .flex()
         .items_center()
         .justify_center()
@@ -481,66 +247,23 @@ pub fn modal(
             div()
                 .id("recommendations-dialog")
                 .debug_selector(|| "recommendations-dialog".into())
-                .w(px(720.))
+                .w(px(820.))
                 .max_w(relative(0.95))
                 .min_w(px(0.))
+                .h(px(728.))
+                .max_h(relative(0.94))
+                .opacity(0.72 + 0.28 * enter)
                 .overflow_hidden()
-                .h(px(690.))
-                .max_h(relative(0.90))
-                .rounded_lg()
+                .rounded(px(10.))
                 .shadow_lg()
-                .bg(t.bg_popup)
+                .bg(t.bg_window)
                 .border_1()
                 .border_color(t.border_control)
-                .p_4()
                 .flex()
                 .flex_col()
-                .gap_3()
                 .text_color(t.text_primary)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(fluent_icon("cpu", 18., t.accent))
-                        .child(div().text_lg().child("Model recommendations"))
-                        .child(div().flex_1())
-                        .child(badge(
-                            t.bg_control,
-                            t.text_secondary,
-                            format!("Language · {lang}"),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(t.border_subtle)
-                        .child(
-                            pivot_tab(t, "Live capture", !batch)
-                                .id("rec-live")
-                                .debug_selector(|| "rec-live".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.recommend_batch = false;
-                                    this.recommendations_scroll = ScrollHandle::new();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            pivot_tab(t, "Batch processing", batch)
-                                .id("rec-batch")
-                                .debug_selector(|| "rec-batch".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.recommend_batch = true;
-                                    this.recommendations_scroll = ScrollHandle::new();
-                                    cx.notify();
-                                })),
-                        ),
-                )
+                .child(header(t, language, batch, &info, cx))
                 .child(
                     div()
                         .flex_1()
@@ -549,30 +272,162 @@ pub fn modal(
                         .w_full()
                         .overflow_hidden()
                         .relative()
-                        .flex()
                         .child(list)
-                        .child(fluent_v_scrollbar(t, &app.recommendations_scroll)),
+                        .child(fluent_v_scrollbar(t, scroll)),
                 )
+                .child(footer(t, cx)),
+        )
+}
+
+fn header(
+    t: FluentTheme,
+    language: String,
+    batch: bool,
+    info: &GuideInfo,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let subtitle = if batch {
+        "Prioritize accuracy when processing files. Larger models can take longer."
+    } else {
+        "Prioritize fast captions and leave at least half of free memory for other apps."
+    };
+    let tab = |id: &'static str,
+               label: &'static str,
+               target: bool,
+               cx: &mut Context<SpeechTranslateApp>| {
+        pivot_tab(t, label, batch == target)
+            .id(id)
+            .debug_selector(move || id.into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.recommend_batch == target {
+                    return;
+                }
+                this.recommend_batch = target;
+                this.recommendations_scroll = ScrollHandle::new();
+                let cfg = this.state.lock().config.animations.clone();
+                this.animator.trigger_tab_switch(&cfg);
+                cx.notify();
+            }))
+    };
+    let title = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(38.))
+                .rounded(px(9.))
+                .bg(t.accent.opacity(0.12))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(fluent_icon("waveform", 22., t.accent)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Model recommendations"),
+                )
+                .child(div().text_xs().text_color(t.text_secondary).child(subtitle)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .max_w(relative(0.28))
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(fluent_icon("globe", 14., t.text_secondary))
+                .child(div().min_w(px(0.)).truncate().child(language)),
+        );
+    div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .px(px(20.))
+        .pt(px(18.))
+        .bg(t.bg_popup)
+        .border_b_1()
+        .border_color(t.border_subtle)
+        .child(title)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap_3()
-                        .flex_wrap()
-                        .child(link("Whisper VRAM", VRAM))
-                        .child(link("Trit benchmarks", TRIT))
-                        .child(link("GPU support", GPU))
-                        .child(link("whisper.cpp memory", WHISPER))
-                        .child(div().flex_1())
-                        .child(
-                            fluent_btn(t, true)
-                                .id("close-recommendations")
-                                .child("Close")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.recommendations_open = false;
-                                    cx.notify();
-                                })),
-                        ),
-                ),
+                        .w(px(300.))
+                        .max_w_full()
+                        .gap_1()
+                        .child(tab("rec-live", "Live capture", false, cx))
+                        .child(tab("rec-batch", "Batch processing", true, cx)),
+                )
+                .child(div().flex_1())
+                .when(!batch, |d| d.child(info.gpu_toggle(t, cx))),
+        )
+}
+
+fn footer(t: FluentTheme, cx: &mut Context<SpeechTranslateApp>) -> Div {
+    let links = [
+        ("Whisper VRAM", VRAM),
+        ("whisper.cpp memory", WHISPER),
+        ("Trit benchmarks", TRIT),
+        ("GPU support", GPU),
+    ];
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px(px(20.))
+        .py(px(12.))
+        .bg(t.bg_popup)
+        .border_t_1()
+        .border_color(t.border_subtle)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_3()
+                .text_xs()
+                .child(fluent_icon("external-link", 13., t.text_secondary))
+                .children(links.map(|(label, url)| {
+                    div()
+                        .id(label)
+                        .cursor_pointer()
+                        .text_color(t.accent)
+                        .hover(move |s| s.text_color(t.accent_hover).underline())
+                        .child(label)
+                        .on_click(move |_, _, cx| cx.open_url(url))
+                })),
+        )
+        .child(
+            fluent_btn(t, false)
+                .id("close-recommendations")
+                .debug_selector(|| "close-recommendations".into())
+                .flex_shrink_0()
+                .w(px(108.))
+                .child("Close")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.recommendations_open = false;
+                    cx.notify();
+                })),
         )
 }
