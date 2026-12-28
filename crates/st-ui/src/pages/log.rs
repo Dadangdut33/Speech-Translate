@@ -29,12 +29,29 @@ struct View {
     last_revision: Option<u64>,
 }
 
-#[derive(Default)]
 pub(crate) struct LogConsole {
+    motion: crate::anim::Tween,
     pub(crate) open: bool,
     automatic: automatic::Automatic,
     popup: View,
     page: View,
+}
+
+impl LogConsole {
+    // A separate tween lets a reopen reverse an exit in progress, even if a
+    // different popup has triggered the shell's shared entrance animation.
+    pub(crate) fn animate(&mut self, cfg: &st_core::AnimationConfig) -> bool {
+        let target = if self.open { 1. } else { 0. };
+        let ms = if cfg.popup_motion {
+            cfg.duration_ms(if self.open { 135. } else { 160. })
+        } else {
+            0.
+        };
+        if self.motion.target() != target || (ms == 0. && self.motion.is_running()) {
+            self.motion.animate_to(target, ms);
+        }
+        self.motion.is_running()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,16 +119,15 @@ pub(crate) fn status_toggle(
                 this.console.dismiss();
             } else {
                 this.console.open = true;
-                let (motion, installing) = {
+                let installing = {
                     let mut s = this.state.lock();
                     s.open_dropdown = None;
-                    (s.config.animations.clone(), s.setup_in_progress())
+                    s.setup_in_progress()
                 };
                 if installing {
                     this.console.popup.tab = Tab::Setup;
                 }
                 this.console.popup.last_revision = None;
-                this.animator.trigger_popup_open(&motion);
                 window.focus(&this.recorder_focus, cx);
             }
             cx.notify();
@@ -127,7 +143,8 @@ pub(crate) fn render_popup(
     let size = window.viewport_size();
     let width = (f32::from(size.width) - 24.).clamp(0., 920.);
     let height = (f32::from(size.height) * 0.46).clamp(210., 460.);
-    let progress = app.animator.popup_enter.value();
+    let progress = app.console.motion.value();
+    let open = app.console.open;
     let bottom = if app.frameless_window { 26. } else { 24. };
     div()
         .id("console-backdrop")
@@ -136,7 +153,8 @@ pub(crate) fn render_popup(
         .left_0()
         .right_0()
         .bottom(px(bottom))
-        .when(!app.console.automatic.opened, |d| {
+        .overflow_hidden()
+        .when(open && !app.console.automatic.opened, |d| {
             d.occlude().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -153,11 +171,11 @@ pub(crate) fn render_popup(
                 .debug_selector(|| "log-console".into())
                 .absolute()
                 .right(px(12.))
-                .bottom(px(6. * progress))
+                .bottom(px(6. - 18. * (1. - progress)))
                 .w(px(width))
                 .h(px(height))
                 .max_h(relative(0.95))
-                .opacity(0.65 + 0.35 * progress)
+                .opacity(progress)
                 .rounded(px(9.))
                 .shadow_lg()
                 .bg(t.bg_popup)
@@ -165,7 +183,8 @@ pub(crate) fn render_popup(
                 .border_color(t.border_control)
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(viewer(app, t, Surface::Popup, cx)),
+                .child(viewer(app, t, Surface::Popup, cx))
+                .when(!open, |d| d.child(div().absolute().inset_0().occlude())),
         )
 }
 
@@ -531,5 +550,33 @@ fn log_body_color(t: FluentTheme, body: &str) -> Rgba {
         t.warning
     } else {
         t.text_secondary
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LogConsole;
+
+    #[test]
+    fn console_exit_reverses_and_respects_motion_preferences() {
+        let mut console = LogConsole::new(0);
+        let mut cfg = st_core::AnimationConfig::default();
+        cfg.popup_motion = false;
+        console.open = true;
+        assert!(!console.animate(&cfg));
+        assert_eq!(console.motion.value(), 1.);
+
+        cfg.popup_motion = true;
+        console.dismiss();
+        assert!(console.animate(&cfg));
+        assert_eq!(console.motion.target(), 0.);
+        console.open = true;
+        console.animate(&cfg);
+        assert_eq!(console.motion.target(), 1.);
+
+        cfg.reduce_motion = true;
+        console.dismiss();
+        assert!(!console.animate(&cfg));
+        assert_eq!(console.motion.value(), 0.);
     }
 }

@@ -107,7 +107,8 @@ impl Render for SpeechTranslateApp {
         }
         // Request next animation frame only while any tween is actively interpolating (0% idle CPU!)
         self.sync_setup_console(&app_cfg, cx);
-        if self.animator.any_running() {
+        let console_moving = self.console.animate(&anim_cfg);
+        if console_moving || self.animator.any_running() {
             window.request_animation_frame();
         }
 
@@ -223,7 +224,8 @@ impl Render for SpeechTranslateApp {
         let review = pages::batch::review_modal(self, t, cx);
         // A foreground dialog owns Escape and pointer input. Keep the console
         // state so an ongoing setup can be shown again after the dialog closes.
-        let show_console = self.console.open
+        let show_console = (self.console.open || console_moving)
+            && app_cfg.status_bar.show_status_bar
             && review.is_none()
             && !has_settings_dialog
             && !self.recommendations_open
@@ -746,7 +748,7 @@ impl Render for SpeechTranslateApp {
             )
             // Global keyboard handling: inline Hotkey Recorder + Escape dismisses modals/dropdowns
             .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                if show_console && ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                if show_console && this.console.open && ev.keystroke.key.eq_ignore_ascii_case("escape") {
                     this.console.dismiss();
                     cx.stop_propagation();
                     cx.notify();

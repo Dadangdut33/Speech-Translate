@@ -17,7 +17,10 @@ impl LogConsole {
                 revision,
                 ..Default::default()
             },
-            ..Default::default()
+            open: false,
+            motion: crate::anim::Tween::settled(0.),
+            popup: Default::default(),
+            page: Default::default(),
         }
     }
 
@@ -62,7 +65,6 @@ impl SpeechTranslateApp {
             console.popup.tab = Tab::Setup;
             console.popup.last_revision = None;
             auto.opened = true;
-            self.animator.trigger_popup_open(&cfg.animations);
         }
         if !auto.opened {
             return;
