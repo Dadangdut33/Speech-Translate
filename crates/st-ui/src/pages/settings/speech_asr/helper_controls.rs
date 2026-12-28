@@ -131,6 +131,30 @@ pub(super) fn render(
                     .text_color(t.text_secondary)
                     .child(model.spec.description.clone()),
             );
+        if id == MMS {
+            let mut languages =
+                st_core::languages_for_asr_model(&model.spec, &app.state.lock().lang_cache);
+            languages.retain(|language| language.code != "auto");
+            let title = model.spec.display_name.clone();
+            description = description.child(
+                div()
+                    .id("helper-mms-languages")
+                    .debug_selector(|| "helper-mms-languages".into())
+                    .cursor_pointer()
+                    .text_color(t.accent)
+                    .hover(move |style| style.text_color(t.accent_hover))
+                    .child(format!("View {} languages", languages.len()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        crate::app_view::open_model_languages_modal(
+                            this,
+                            title.clone(),
+                            "Word timing depends on the script and the recording.".into(),
+                            languages.clone(),
+                            cx,
+                        );
+                    })),
+            );
+        }
         if on && (!ready || !downloaded || !stage_on) {
             description = description.child(div().text_color(t.warning).child(if !stage_on {
                 format!("Paused. Enable {stage} above to use this helper.")

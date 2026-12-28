@@ -158,7 +158,7 @@ pub fn languages_from_model_metadata(data: &serde_json::Value) -> Option<Vec<Lan
                 .or_else(|| {
                     let code = normalized_language_code(tag)?;
                     Some(LanguageEntry {
-                        name: code.to_ascii_uppercase(),
+                        name: super::fallback_language_name(&code),
                         code,
                     })
                 })
@@ -243,7 +243,18 @@ pub fn normalized_language_code(tag: &str) -> Option<String> {
 
 pub fn languages_for_asr_model(spec: &ModelSpec, cache: &LanguageCache) -> Vec<LanguageEntry> {
     if let Some(saved) = cache.cached_model_languages(spec) {
-        return saved.languages.clone();
+        // Older and refreshed model cards can contain only ISO codes.
+        // Resolve those placeholders without changing user-defined labels.
+        let mut languages = saved.languages.clone();
+        if !saved.is_manual() {
+            for entry in &mut languages {
+                if entry.name.eq_ignore_ascii_case(&entry.code) {
+                    entry.name = cache.name_for(&entry.code);
+                }
+            }
+            languages.sort_by(|a, b| (a.code != "auto", &a.name).cmp(&(b.code != "auto", &b.name)));
+        }
+        return languages;
     }
     let mut codes = spec
         .languages

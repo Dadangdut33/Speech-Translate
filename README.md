@@ -23,7 +23,17 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
   <img src="preview/1.png" width="700" alt="Speech Translate Transcribe Window">
 </p>
 
-<details close>
+<details>
+  <summary>Choosing a speech model for live capture or batch processing</summary>
+  <p align="center">
+    <img src="preview/recommendations-live.png" width="800" alt="Live capture recommendations with CPU and GPU choices, runtime readiness and memory budgets"><br />
+    Live capture reserves capacity for other apps. Recheck load after opening the apps you plan to use.<br /><br />
+    <img src="preview/recommendations-batch.png" width="800" alt="Batch processing recommendations with a larger memory budget for files"><br />
+    Batch processing allows larger models. The largest model that fits can still be slow on CPU.
+  </p>
+</details>
+
+<details>
   <summary>Preview - Usage</summary>
   <p align="center">
     <img src="preview/s2s.png" width="700" alt="Speech-to-Speech and TTS"><br />
@@ -37,13 +47,15 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
   </p>
 </details>
 
-<details close>
-  <summary>Preview - Setting</summary>
+<details>
+  <summary>Preview - Settings and supported languages</summary>
   <p align="center">
     <img src="preview/settings-asr.png" width="700" alt="Settings - STT / ASR Runtime and Compute Device"><br />
     STT / ASR — unified Runtime &amp; Compute Device chooser with hardware detection<br /><br />
     <img src="preview/settings-asr-models.png" width="700" alt="Settings - Model Table and Language Inspector"><br />
     Model table with Languages column and upstream language refresh<br /><br />
+    <img src="preview/mms-languages.png" width="800" alt="MMS word alignment language list with a search field for names and codes"><br />
+    Search the MMS language list before downloading the alignment helper.<br /><br />
     <img src="preview/settings-tts.png" width="700" alt="Settings - TTS / S2S"><br />
     TTS / S2S — engine voice settings directly above the unified Voice Preview<br /><br />
     <img src="preview/settings-backup.png" width="700" alt="Settings - Backup and Import"><br />
@@ -79,13 +91,13 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
 # 🚀 Features
 
 - **Real-time capture (Mic, Speaker, or Both)** 🎙️ — Capture microphone input, system audio loopback, or mix both into one transcript. Choose devices directly on the Transcribe page (use headphones when capturing both to avoid echo). On Linux and macOS, pick a monitor or virtual loopback device. Optional confirmation before starting live transcription is enabled by default in **Settings → General**.
-- **Multi-engine local & cloud STT / ASR** — Manage named profiles (`profiles.json`), download models with resume and SHA-256 verification, inspect compatible languages, refresh Hugging Face listings with local caching, filter by scope (`Recommended`, `All`, `Installed`, `Custom`) and language, or register custom exports:
+- **Multi-engine local & cloud STT / ASR** — Manage named profiles (`profiles.json`), resume interrupted downloads and verify SHA-256 when the model includes a checksum, inspect compatible languages, refresh Hugging Face listings with local caching, filter by scope (`Recommended`, `All`, `Installed`, `Custom`) and language, or register custom exports:
   - **`whisper.cpp` (GGML)**: Tiny → Large-v3-Turbo, Distil-Large-v3, and Q4/Q5/Q8 quantized models (CPU / CUDA / Vulkan / Metal).
   - **Sherpa ONNX**: Offline [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) packs for Parakeet TDT (v2 & v3), Canary Flash, SenseVoice, Moonshine, Zipformer, NeMo CTC, and Paraformer (CPU, CUDA 12/13 on Windows & Linux x64, Core ML on macOS; DirectML and OpenVINO GPU via importing a compatible build).
   - **[Trit](runtimes/README.md#trit-and-qwen-asr-cli) & Qwen3-ASR**: Upstream CPU/GPU binaries (explicit `CPU` or `GPU` selection) with Qwen3-ASR 0.6B/1.7B weights and an optional Linux/macOS CPU-only Qwen ASR CLI tab.
   - **[Kyutai STT](runtimes/README.md#kyutai-stt)**: Bundled CPU workers with optional CUDA 12 download (Windows/Linux x64) or Metal (Apple Silicon) for English and English/French checkpoints.
-  - **Cloud & Self-hosted**: Groq, OpenAI, Deepgram, AssemblyAI, and custom OpenAI-compatible endpoints.
-  - **[Optional speech helpers](docs/SPEECH_HELPERS.md)** — Add Silero speech detection, English or multilingual word timing with Wav2Vec2 or MMS, or Pyannote speaker turn detection to individual whisper.cpp and Sherpa ONNX profiles. Built-in processing works without these downloads.
+  - **Cloud & Self-hosted**: Groq, OpenAI, and custom servers implementing the OpenAI audio transcription API.
+  - **[Optional speech helpers](docs/SPEECH_HELPERS.md)** — Add Silero speech detection, English or multilingual word timing with Wav2Vec2 or MMS, or Pyannote speaker turn detection to individual whisper.cpp and Sherpa ONNX profiles. Built-in processing works without these downloads. Under **Optional speech helpers → MMS · Multilingual**, choose **View 129 languages** to search the bundled list by name or code. This list describes word alignment. Your transcription model still determines which speech it can recognize.
   - Manage per-profile hallucination and repetition filters in **Settings → Filters → Profiles**.
 - **Flexible translation** — Free web providers, DeepL (Free/Pro with quota display), Yandex, LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI, Gemini, Claude, Ollama, OpenRouter), and offline ONNX NMT. Hardcoded language tables act strictly as cached defaults; refresh upstream lists per model and translator in Settings.
 - **Speech-to-Speech & TTS** — Route finalized transcripts or translations to speakers or a virtual microphone, with Pocket TTS (local CPU with INT8 option), system voices, and a unified **Voice Preview** card anchored at the bottom directly beneath each tab's voice settings (stays disabled until the chosen engine is ready).
@@ -140,11 +152,13 @@ Use **View runtime** and **View model** to find the suggested downloads, then se
 
 ## From Prebuilt Release / Installer
 
+These instructions apply to v2 packages. If the latest release is still 1.x, use the [v2 source build](#install-from-git-with-cargo) or select a v2 prerelease from the [release list](https://github.com/Dadangdut33/Speech-Translate/releases).
+
 1. Download the [latest published release](https://github.com/Dadangdut33/Speech-Translate/releases/latest).
    - **Windows x64:** Use the setup executable for in-app upgrades, or extract the portable archive.
    - **Linux x64 / macOS Apple Silicon:** Extract the portable archive and keep `speech-translate`, `stctl`, `st-worker`, and `media-tools` together.
 2. Launch `speech-translate`.
-3. Open **Settings → STT / ASR** to install a runtime pack (e.g., `whisper.cpp`, `Sherpa ONNX`, `Trit`, or `Kyutai`) paired with your CPU or GPU, then download a recommended model.
+3. Open **Settings → STT / ASR → Model recommendations** with your usual apps running. Choose **Live capture** for low delay or **Batch processing** for files. **Keep GPU free** limits live suggestions to CPU. Use **View runtime** and **View model** to set up a matching pair, then choose the ready profile under **Available profiles**.
 4. In **About**, select **Check for Updates** to view release notes. Installed Windows builds can download and verify matching SHA-256 installers directly; other platforms and portable builds link to the release page.
 
 ## With pipx or uvx (Release Wheels)
@@ -193,6 +207,8 @@ cargo install --locked --git https://github.com/Dadangdut33/Speech-Translate.git
 speech-translate
 ```
 
+For Kyutai, [build the worker](runtimes/README.md#kyutai-stt) beside the installed desktop executable. The release archives include this worker.
+
 Replace `--branch v2` with a release tag (e.g., `--tag v2.0.0`) to pin a specific version. Make sure `ffmpeg` and `ffprobe` are on `PATH` for video preview, thumbnails, and audio stream selection. Uninstall with `cargo uninstall st-app st-cli st-worker`.
 
 ## From Git (Development)
@@ -200,6 +216,8 @@ Replace `--branch v2` with a release tag (e.g., `--tag v2.0.0`) to pin a specifi
 Clone the repository and follow the [Development](#️-development) steps below if you want to hack on the Rust source or run local builds.
 
 ## Preparing a Release
+
+Review the [v2 release checklist and local replay results](docs/RELEASE_2_0.md) before tagging. The [per-clip CSV](docs/ASR_REPLAY.csv) includes reference phrases, transcripts, timings, and export results for manual comparison.
 
 1. Add a section at the top of [assets/changelog.txt](assets/changelog.txt) with a heading such as `[V2.0.0 Summary]` and one dash-prefixed bullet per user-visible change. Keep `Cargo.toml` workspace version and `Cargo.lock` aligned with the tag.
 2. Push the matching tag (e.g., `v2.0.0`). The [release workflow](.github/workflows/release.yml) builds the Windows installer, portable archives, and platform wheels.

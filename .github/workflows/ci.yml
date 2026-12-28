@@ -43,5 +43,5 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
-      - name: Run unit tests
-        run: cargo test --workspace --lib
+      - name: Run unit, integration and headless UI tests
+        run: cargo test --workspace --locked

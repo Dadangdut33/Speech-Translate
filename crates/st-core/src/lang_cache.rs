@@ -176,12 +176,62 @@ impl LanguageCache {
             .chain(self.by_provider.values().flatten())
             .find(|l| l.code.eq_ignore_ascii_case(code))
             .map(|l| l.name.clone())
-            .unwrap_or_else(|| code.to_uppercase())
+            .unwrap_or_else(|| fallback_language_name(code))
     }
 
     pub fn display_for(&self, code: &str) -> String {
         format!("[{}] {}", code.to_uppercase(), self.name_for(code))
     }
+}
+
+// Labels for model metadata outside the default provider lists. Adding a
+// label here must not advertise the language as a translation target.
+fn fallback_language_name(code: &str) -> String {
+    let name = match code.to_ascii_lowercase().as_str() {
+        "ab" => "Abkhazian",
+        "ak" => "Akan",
+        "av" => "Avaric",
+        "ay" => "Aymara",
+        "bi" => "Bislama",
+        "bm" => "Bambara",
+        "ce" => "Chechen",
+        "cv" => "Chuvash",
+        "dv" => "Dhivehi",
+        "dz" => "Dzongkha",
+        "ee" => "Ewe",
+        "ff" => "Fulah",
+        "fj" => "Fijian",
+        "fy" => "Western Frisian",
+        "gn" => "Guarani",
+        "ia" => "Interlingua",
+        "ig" => "Igbo",
+        "jv" => "Javanese",
+        "ki" => "Kikuyu",
+        "kr" => "Kanuri",
+        "ku" => "Kurdish",
+        "kv" => "Komi",
+        "ky" => "Kyrgyz",
+        "lg" => "Ganda",
+        "mh" => "Marshallese",
+        "ny" => "Chichewa",
+        "om" => "Oromo",
+        "or" => "Odia",
+        "os" => "Ossetic",
+        "qu" => "Quechua",
+        "rn" => "Rundi",
+        "rw" => "Kinyarwanda",
+        "sg" => "Sango",
+        "sh" => "Serbo-Croatian",
+        "sm" => "Samoan",
+        "ti" => "Tigrinya",
+        "ts" => "Tsonga",
+        "wo" => "Wolof",
+        "xh" => "Xhosa",
+        "za" => "Zhuang",
+        "zu" => "Zulu",
+        _ => return code.to_uppercase(),
+    };
+    name.to_owned()
 }
 
 /// Returns the supported languages for a given local/cloud ASR runtime.

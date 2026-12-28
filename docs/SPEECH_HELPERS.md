@@ -21,7 +21,7 @@ Start with built-in processing. If speech is already segmented well and you only
 
 ## How word alignment chooses a language
 
-Enable **MMS · Multilingual** once for each profile that needs it. The app uses the recognizer’s detected language when available, followed by your selected source language. MMS can also align text when the source language is unknown. No separate model download is needed for each language. To see languages listed by the publisher, open **Models & Weights → All models**, search for **MMS**, and click its **Multilingual** cell.
+Enable **MMS · Multilingual** once for each profile that needs it. The app uses the recognizer’s detected language when available, followed by your selected source language. MMS can also align text when the source language is unknown. No separate model download is needed for each language. Click **View 129 languages** under **MMS · Multilingual** in **Optional speech helpers** to search by name or code before downloading. The same list is available from the **Multilingual** cell in **Models & Weights**. The bundled list contains 129 distinct codes from the [ONNX model card](https://huggingface.co/onnx-community/mms-300m-1130-forced-aligner-ONNX). The publisher repeats some codes. The count can change with a metadata refresh or manual override. The recognizer still needs to support the spoken language.
 
 If you also enable **Wav2Vec2 · English**, it gets the first attempt on English. MMS handles other languages and can retry an English cue when Wav2Vec2 cannot align it. The two helpers use more memory together. For English alone, start with Wav2Vec2.
 

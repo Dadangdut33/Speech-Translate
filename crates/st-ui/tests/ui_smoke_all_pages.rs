@@ -1605,6 +1605,54 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         assert!(app.settings_scroll_handle.offset().y < gpui::px(0.));
         assert!(app.settings_scroll_handle.bounds().top() >= header.bottom());
     });
+    // The MMS language list must be available before downloading the helper.
+    {
+        // A cached card may contain only a code until resolved for display.
+        let s = state.lock();
+        let spec = s.registry.spec("mms-align-multilingual").unwrap();
+        let mut cache = s.lang_cache.clone();
+        cache.asr_models.insert(
+            spec.id.clone(),
+            st_core::lang_cache::ModelLanguages {
+                source: st_core::lang_cache::model_language_source(spec).unwrap(),
+                checked: chrono::Utc::now(),
+                languages: vec![st_core::LanguageEntry {
+                    code: "ak".into(),
+                    name: "AK".into(),
+                }],
+            },
+        );
+        assert_eq!(
+            st_core::languages_for_asr_model(spec, &cache)[0].name,
+            "Akan"
+        );
+    }
+    let link = vcx.debug_bounds("helper-mms-languages").unwrap().center();
+    vcx.simulate_click(link, Default::default());
+    vcx.refresh().unwrap();
+    {
+        let s = state.lock();
+        let modal = s.model_langs_modal.as_ref().unwrap();
+        assert!(modal.title.contains("MMS"));
+        assert_eq!(modal.languages.len(), 129);
+        for language in &modal.languages {
+            assert!(
+                !language.name.eq_ignore_ascii_case(&language.code),
+                "{}",
+                language.code
+            );
+        }
+        for code in ["nl", "ja", "sw"] {
+            assert!(modal.languages.iter().any(|lang| lang.code == code));
+        }
+        assert!(modal.languages.iter().all(|lang| lang.code != "auto"));
+    }
+    let close = vcx
+        .debug_bounds("model-langs-modal-close")
+        .unwrap()
+        .center();
+    vcx.simulate_click(close, Default::default());
+    vcx.refresh().unwrap();
     let pos = vcx.debug_bounds(control).unwrap().center();
     vcx.simulate_click(pos, Default::default());
     vcx.refresh().unwrap();
