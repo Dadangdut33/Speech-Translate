@@ -1317,6 +1317,9 @@ fn fluent_window_skins_backdrops_and_animations_settings_no_panic(cx: &mut TestA
     let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
     state.lock().config.animations.enabled = false;
 
+    // Default Settings section must open at General (not STT/ASR)
+    assert_eq!(state.lock().settings_section, SettingsSection::General);
+
     // Exercise both custom frameless window shell (default true) and native OS frame fallback (false)
     for custom_frame in [true, false] {
         state.lock().config.custom_window_frame = custom_frame;
@@ -1327,6 +1330,11 @@ fn fluent_window_skins_backdrops_and_animations_settings_no_panic(cx: &mut TestA
         app_view.update(vcx, |app, cx| {
             app.navigate_to_settings_section(SettingsSection::Appearance, cx);
         });
+        vcx.refresh()
+            .expect("render Appearance with Status Bar controls");
+        assert!(vcx.debug_bounds("status-bar-settings-card").is_some());
+        assert!(vcx.debug_bounds("sb-interval-cb").is_some());
+        assert!(vcx.debug_bounds("sb-format-input").is_some());
 
         // Sweep ThemeMode (including Follow System), skins, custom accent, and all 5 OS backdrops
         for mode in [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light] {
@@ -2010,4 +2018,154 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
             assert!(vcx.debug_bounds("tts-preview-lang-cb").is_some());
         }
     }
+}
+
+#[gpui::test]
+fn sortable_table_columns_and_clickable_multi_language_modal(cx: &mut TestAppContext) {
+    let tmp = TempTestDir::new("table-sort-langs-modal");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    state.lock().config.animations.enabled = false;
+    let state_for_app = Arc::clone(&state);
+    let (app_view, vcx) =
+        cx.add_window_view(|_win, cx| SpeechTranslateApp::new_headless(state_for_app, cx));
+
+    let scroll_to = |vcx: &mut gpui::VisualTestContext,
+                     app_view: &gpui::Entity<SpeechTranslateApp>,
+                     sel: &'static str| {
+        let bounds = vcx
+            .debug_bounds(sel)
+            .unwrap_or_else(|| panic!("missing `{sel}`"));
+        app_view.update(vcx, |app, cx| {
+            let vp = app.settings_scroll_handle.bounds();
+            let y = app.settings_scroll_handle.offset().y + vp.origin.y - bounds.origin.y
+                + gpui::px(48.0);
+            app.settings_scroll_handle
+                .set_offset(gpui::point(gpui::px(0.0), y.min(gpui::px(0.0))));
+            cx.notify();
+        });
+        vcx.refresh().expect("scroll refresh");
+        vcx.debug_bounds(sel)
+            .unwrap_or_else(|| panic!("missing `{sel}` after scroll"))
+            .center()
+    };
+
+    // 1. STT / ASR Models table: sort cycling + clickable multi-language cell modal
+    app_view.update(vcx, |app, cx| {
+        app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
+    });
+    vcx.refresh().expect("render STT settings");
+
+    let sort_model_hdr = scroll_to(vcx, &app_view, "sort-models-1");
+    vcx.simulate_click(sort_model_hdr, Default::default());
+    vcx.refresh().expect("sort STT models asc");
+    assert_eq!(
+        state.lock().table_sorts.get("models").copied(),
+        Some((1, true))
+    );
+
+    vcx.simulate_click(sort_model_hdr, Default::default());
+    vcx.refresh().expect("sort STT models desc");
+    assert_eq!(
+        state.lock().table_sorts.get("models").copied(),
+        Some((1, false))
+    );
+
+    vcx.simulate_click(sort_model_hdr, Default::default());
+    vcx.refresh().expect("clear STT models sort");
+    assert_eq!(state.lock().table_sorts.get("models").copied(), None);
+
+    // Click multilingual Whisper cell to open ModelLanguagesModal
+    let whisper_lang_cell = scroll_to(vcx, &app_view, "m-lang-whisper-tiny-q5_1");
+    vcx.simulate_click(whisper_lang_cell, Default::default());
+    vcx.refresh()
+        .expect("render model languages modal for Whisper");
+    {
+        let s = state.lock();
+        let modal = s
+            .model_langs_modal
+            .as_ref()
+            .expect("multilingual STT model must open ModelLanguagesModal");
+        assert!(
+            modal.languages.len() > 50,
+            "expected Whisper languages list, got {}",
+            modal.languages.len()
+        );
+    }
+    assert!(vcx.debug_bounds("model-langs-modal").is_some());
+    let close_btn = vcx
+        .debug_bounds("model-langs-modal-close")
+        .expect("modal close button")
+        .center();
+    vcx.simulate_click(close_btn, Default::default());
+    vcx.refresh().expect("close model languages modal");
+    assert!(state.lock().model_langs_modal.is_none());
+
+    // 2. TTS / S2S Models table (Kokoro): sort cycling + clickable multi-language cell modal
+    app_view.update(vcx, |app, cx| {
+        app.state.lock().settings_tts_tab = st_core::TtsBackendTab::Kokoro;
+        app.navigate_to_settings_section(SettingsSection::TtsS2s, cx);
+    });
+    vcx.refresh().expect("render TTS Kokoro settings");
+
+    let tts_sort_hdr = scroll_to(vcx, &app_view, "sort-tts-models-4");
+    vcx.simulate_click(tts_sort_hdr, Default::default());
+    vcx.refresh().expect("sort TTS models by size asc");
+    assert_eq!(
+        state.lock().table_sorts.get("tts-models").copied(),
+        Some((4, true))
+    );
+    vcx.simulate_click(tts_sort_hdr, Default::default());
+    vcx.simulate_click(tts_sort_hdr, Default::default());
+    vcx.refresh().expect("clear TTS models sort");
+    assert_eq!(state.lock().table_sorts.get("tts-models").copied(), None);
+
+    let kokoro_lang_cell = scroll_to(vcx, &app_view, "tts-m-lang-kokoro-82m-onnx");
+    vcx.simulate_click(kokoro_lang_cell, Default::default());
+    vcx.refresh()
+        .expect("render model languages modal for Kokoro");
+    {
+        let s = state.lock();
+        let modal = s
+            .model_langs_modal
+            .as_ref()
+            .expect("multilingual Kokoro model must open ModelLanguagesModal");
+        assert!(modal.languages.len() >= 5);
+    }
+    assert!(vcx.debug_bounds("model-langs-modal").is_some());
+    vcx.simulate_keystrokes("escape");
+    vcx.refresh().expect("dismiss modal on Escape");
+    assert!(state.lock().model_langs_modal.is_none());
+
+    // 3. Translation -> Web Translators table: sort by Languages + clickable language count modal
+    app_view.update(vcx, |app, cx| {
+        app.state.lock().settings_tl_tab = st_core::TranslatorTab::WebTranslators;
+        app.navigate_to_settings_section(SettingsSection::Translation, cx);
+    });
+    vcx.refresh().expect("render Web Translators settings");
+
+    let web_sort_hdr = scroll_to(vcx, &app_view, "sort-translators-2");
+    vcx.simulate_click(web_sort_hdr, Default::default());
+    vcx.refresh()
+        .expect("sort Web Translators by language count");
+    assert_eq!(
+        state.lock().table_sorts.get("translators").copied(),
+        Some((2, true))
+    );
+    vcx.simulate_click(web_sort_hdr, Default::default());
+    vcx.simulate_click(web_sort_hdr, Default::default());
+    vcx.refresh().expect("reset Web Translators sort");
+
+    let google_lang_cell = scroll_to(vcx, &app_view, "web-lang-google");
+    vcx.simulate_click(google_lang_cell, Default::default());
+    vcx.refresh()
+        .expect("render model languages modal for Google");
+    assert!(state.lock().model_langs_modal.is_some());
+    assert!(vcx.debug_bounds("model-langs-modal").is_some());
+    vcx.simulate_keystrokes("escape");
+    vcx.refresh().expect("dismiss Google languages modal");
+    assert!(state.lock().model_langs_modal.is_none());
 }

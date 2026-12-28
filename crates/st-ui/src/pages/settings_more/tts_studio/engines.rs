@@ -6,6 +6,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use st_core::{ModelKind, ModelRuntime, TtsBackendTab, TtsProfile};
 use std::sync::Arc;
@@ -505,7 +506,15 @@ pub(super) fn render_engine_body(
                                 .text_color(t.text_primary)
                                 .child(format!("{:.2}", tts.piper_noise_scale)),
                         ),
-                );
+                )
+                .when(!st_tts::phonemizer::espeak_ng_available(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(t.text_muted)
+                            .child("Using built-in offline phonemizer. Install eSpeak NG for broader dictionary pronunciation on rare words."),
+                    )
+                });
             (Some(rt_sec), voice_sec)
         }
         "cloud" => {
@@ -1187,7 +1196,15 @@ pub(super) fn render_engine_body(
                                 .text_color(t.text_primary)
                                 .child(format!("{:.2}x", tts.speaking_speed)),
                         ),
-                );
+                )
+                .when(!st_tts::phonemizer::espeak_ng_available(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(t.text_muted)
+                            .child("Using built-in offline Misaki phonemizer. Match the Kokoro voice accent to the spoken language; install eSpeak NG for broader dictionary coverage."),
+                    )
+                });
             (Some(rt_sec), voice_sec)
         }
     };

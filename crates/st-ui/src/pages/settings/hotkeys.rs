@@ -14,7 +14,7 @@ pub(super) fn render_hotkeys(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (hk, custom_tasks, selected_id, recording_id, page) = {
+    let (hk, custom_tasks, selected_id, recording_id, page, hotkeys_sort) = {
         let mut s = app.state.lock();
         if s.config.shortcuts.entries.is_empty() {
             s.config.shortcuts.entries = st_core::HotkeyTaskEntry::default_entries();
@@ -32,6 +32,7 @@ pub(super) fn render_hotkeys(
             s.selected_hotkey_id.clone(),
             s.recording_hotkey_id.clone(),
             s.hotkeys_page,
+            s.table_sorts.get("hotkeys").copied(),
         )
     };
 
@@ -47,6 +48,38 @@ pub(super) fn render_hotkeys(
     let has_sel = selected_idx.is_some();
     let can_move_up = selected_idx.map(|i| i > 0).unwrap_or(false);
     let can_move_dn = selected_idx.map(|i| i + 1 < total_entries).unwrap_or(false);
+
+    let mut display_entries = entries.clone();
+    if let Some((col, asc)) = hotkeys_sort {
+        let task_label = |e: &st_core::HotkeyTaskEntry| {
+            st_core::resolve_hotkey_task_meta(&e.task_id, &custom_tasks).0
+        };
+        let action_label = |e: &st_core::HotkeyTaskEntry| {
+            if e.description.trim().is_empty() {
+                task_label(e)
+            } else {
+                e.description.clone()
+            }
+        };
+        display_entries.sort_by(|a, b| {
+            let ord = match col {
+                0 => b.enabled.cmp(&a.enabled),
+                1 => crate::columns::cmp_ci(&task_label(a), &task_label(b)),
+                2 => crate::columns::cmp_ci(&action_label(a), &action_label(b)),
+                3 => crate::columns::cmp_ci(&a.effective_ipc_display(), &b.effective_ipc_display()),
+                4 => a
+                    .hotkey
+                    .trim()
+                    .is_empty()
+                    .cmp(&b.hotkey.trim().is_empty())
+                    .then_with(|| crate::columns::cmp_ci(&a.hotkey, &b.hotkey)),
+                5 => a.delay_ms.cmp(&b.delay_ms),
+                _ => std::cmp::Ordering::Equal,
+            };
+            crate::columns::apply_sort_dir(ord, asc)
+                .then_with(|| crate::columns::cmp_ci(&a.id, &b.id))
+        });
+    }
 
     let per_page = 10usize;
     let total_pages = total_entries.div_ceil(per_page).max(1);
@@ -77,7 +110,7 @@ pub(super) fn render_hotkeys(
         ],
     );
     let mut rows = div().flex().flex_col();
-    for (rel_idx, entry) in entries[start_i..end_i].iter().enumerate() {
+    for (rel_idx, entry) in display_entries[start_i..end_i].iter().enumerate() {
         let abs_idx = start_i + rel_idx;
         let original = defaults
             .iter()
@@ -939,7 +972,23 @@ pub(super) fn render_hotkeys(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .children(hotkeys_cols.header(t,cx,["On".into(), "Task".into(), "Action".into(), "IPC Name".into(), "Hotkey".into(), "Delay (ms)".into(), "".into()])),
+                        .children(crate::columns::sortable_header(
+                            &hotkeys_cols,
+                            "hotkeys",
+                            t,
+                            hotkeys_sort,
+                            [
+                                ("On", true),
+                                ("Task", true),
+                                ("Action", true),
+                                ("IPC Name", true),
+                                ("Hotkey", true),
+                                ("Delay (ms)", true),
+                                ("", false),
+                            ],
+                            |s| s.hotkeys_page = 0,
+                            cx,
+                        )),
                 )
                 .child(rows)
                 .when(total_entries > per_page, |d| {

@@ -35,7 +35,32 @@ pub(super) fn render_web_tab(
         // ---- TAB 1: WEB TRANSLATORS (Clean Setting Cards + Real ComboBoxes + Paginated 39-Engine Table) ----
         .when(true, |d| {
             let web_per_page = 10usize;
-            let total_web = FREE_WEB_PROVIDERS.len();
+            let mut providers: Vec<_> = FREE_WEB_PROVIDERS
+                .iter()
+                .map(|prov| {
+                    let langs = languages_for_translator(
+                        &TranslatorKind::WebFree {
+                            provider: prov.id.into(),
+                        },
+                        lang_cache,
+                    );
+                    (prov, langs)
+                })
+                .collect();
+            let web_sort = app.state.lock().table_sorts.get("translators").copied();
+            if let Some((col, asc)) = web_sort {
+                providers.sort_by(|(pa, la), (pb, lb)| {
+                    let ord = match col {
+                        0 => crate::columns::cmp_ci(pa.display_name, pb.display_name),
+                        1 => crate::columns::cmp_ci(pa.region, pb.region),
+                        2 => la.len().cmp(&lb.len()),
+                        _ => std::cmp::Ordering::Equal,
+                    };
+                    crate::columns::apply_sort_dir(ord, asc)
+                        .then_with(|| crate::columns::cmp_ci(pa.display_name, pb.display_name))
+                });
+            }
+            let total_web = providers.len();
             let total_web_pages = total_web.div_ceil(web_per_page).max(1);
             let safe_wp = web_page.min(total_web_pages - 1);
             let w_start = safe_wp * web_per_page;
@@ -43,17 +68,51 @@ pub(super) fn render_web_tab(
 
             let translators_cols=app.columns.table("translators",0,[(0.,155.),(90.,56.),(90.,70.),(140.,130.)]);
             let mut web_rows = div().flex().flex_col();
-            for prov in &FREE_WEB_PROVIDERS[w_start..w_end] {
+            for (prov, prov_langs) in &providers[w_start..w_end] {
                 let pid = format!("web:{}", prov.id);
                 let is_active = active_tl_id == pid;
-                let lang_cnt = languages_for_translator(
-                    &TranslatorKind::WebFree { provider: prov.id.into() },
-                    &lang_cache,
-                )
-                .len();
+                let lang_cnt = prov_langs.len();
+                let concrete_cnt = prov_langs.iter().filter(|l| l.code != "auto").count();
+                let is_multi_lang = concrete_cnt > 1;
                 let pid_use = pid.clone();
                 let pid_test = pid.clone();
                 let disp = prov.display_name;
+                let modal_title = disp.to_string();
+                let modal_sub = format!("Built-in Web Translator · {}", prov.region);
+                let modal_langs = prov_langs.clone();
+                let lang_cell_id = format!("web-lang-{}", prov.id);
+                let lang_dbg_id = lang_cell_id.clone();
+                let lang_cell = div()
+                    .id(SharedString::from(lang_cell_id))
+                    .debug_selector(move || lang_dbg_id.clone())
+                    .w(translators_cols.width(2))
+                    .flex_shrink_0()
+                    .text_color(if is_multi_lang { t.accent } else { t.text_muted })
+                    .when(is_multi_lang, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.text_color(t.accent_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::app_view::open_model_languages_modal(
+                                    this,
+                                    modal_title.clone(),
+                                    modal_sub.clone(),
+                                    modal_langs.clone(),
+                                    cx,
+                                );
+                            }))
+                    })
+                    .child(format!("{lang_cnt} langs"));
+                let lang_el = if is_multi_lang {
+                    with_fluent_tooltip(
+                        lang_cell,
+                        t,
+                        format!("Click to view all {concrete_cnt} supported languages"),
+                        false,
+                    )
+                    .into_any_element()
+                } else {
+                    lang_cell.into_any_element()
+                };
                 web_rows = web_rows.child(
                     div()
                         .px(px(10.0))
@@ -67,7 +126,7 @@ pub(super) fn render_web_tab(
                         .text_xs()
                         .child(translators_cols.cell(0).text_color(t.text_primary).child(disp))
                         .child(div().w(translators_cols.width(1)).flex_shrink_0().text_color(t.text_secondary).child(prov.region))
-                        .child(div().w(translators_cols.width(2)).flex_shrink_0().text_color(t.text_muted).child(format!("{lang_cnt} langs")))
+                        .child(lang_el)
                         .child(
                             div()
                                 .w(translators_cols.width(3)).flex_shrink_0()
@@ -471,7 +530,20 @@ pub(super) fn render_web_tab(
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text_secondary)
-                            .children(translators_cols.header(t,cx,["Engine".into(), "Region".into(), "Languages".into(), "Action".into()])),
+                            .children(crate::columns::sortable_header(
+                                &translators_cols,
+                                "translators",
+                                t,
+                                web_sort,
+                                [
+                                    ("Engine", true),
+                                    ("Region", true),
+                                    ("Languages", true),
+                                    ("Action", false),
+                                ],
+                                |s| s.web_tl_page = 0,
+                                cx,
+                            )),
                     )
                     .child(web_rows)
                     .child(fluent_pagination_bar(

@@ -240,7 +240,7 @@ pub(super) fn render_tts_languages_card(
         .value()
         .trim()
         .to_lowercase();
-    let filtered_langs: Vec<_> = model_langs
+    let mut filtered_langs: Vec<_> = model_langs
         .iter()
         .filter(|l| {
             lang_q.is_empty()
@@ -248,6 +248,21 @@ pub(super) fn render_tts_languages_card(
                 || l.name.to_lowercase().contains(&lang_q)
         })
         .collect();
+    let tts_langs_sort = app.state.lock().table_sorts.get("tts-languages").copied();
+    if let Some((col, asc)) = tts_langs_sort {
+        filtered_langs.sort_by(|a, b| {
+            let ord = match col {
+                0 => crate::columns::cmp_ci(&a.code, &b.code),
+                1 => crate::columns::cmp_ci(&a.name, &b.name),
+                2 => (a.code != "auto")
+                    .cmp(&(b.code != "auto"))
+                    .then_with(|| crate::columns::cmp_ci(&a.name, &b.name)),
+                _ => std::cmp::Ordering::Equal,
+            };
+            crate::columns::apply_sort_dir(ord, asc)
+                .then_with(|| crate::columns::cmp_ci(&a.name, &b.name))
+        });
+    }
     let langs_per_page = 12usize;
     let total_langs = filtered_langs.len();
     let total_lang_pages = total_langs.div_ceil(langs_per_page).max(1);
@@ -453,10 +468,14 @@ pub(super) fn render_tts_languages_card(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .children(languages_cols.header(
+                        .children(crate::columns::sortable_header(
+                            &languages_cols,
+                            "tts-languages",
                             t,
+                            tts_langs_sort,
+                            [("Code", true), ("Language", true), ("Type", true)],
+                            |s| s.tts_model_lang_page = 0,
                             cx,
-                            ["Code".into(), "Language".into(), "Type".into()],
                         )),
                 )
                 .when(total_langs == 0, |d| {

@@ -669,6 +669,7 @@ pub fn render_s2s_studio(
                                                             } else if s.profiles.set_active_tts(&val).is_ok() {
                                                                 s.settings_selected_tts_profile_id = val;
                                                                 s.tts_preview_lang = "auto".into();
+                                                                s.invalidate_voice_preview();
                                                                 if let Some(eng) = s.profiles.active_tts().map(|p| p.engine) {
                                                                     s.settings_tts_tab = eng;
                                                                 }
@@ -851,7 +852,7 @@ pub fn render_s2s_studio(
                         ),
                 )
                 .child(super::settings_more::render_voice_preview_transport(
-                    app, t, cx,
+                    app, t, false, cx,
                 )),
         )
 }

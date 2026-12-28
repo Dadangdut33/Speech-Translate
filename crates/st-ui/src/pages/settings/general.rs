@@ -830,4 +830,5 @@ pub(super) fn render_appearance(
             )
             .locate(app, t, "interface-font"),
         )
+        .child(super::status_bar::render_status_bar_card(app, t, cx))
 }

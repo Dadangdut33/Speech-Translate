@@ -35,6 +35,7 @@ pub struct VoicePreviewPlayer {
     pub player: st_audio::AudioPlayer,
     pub duration_ms: u64,
     pub label: String,
+    pub signature: String,
     pub generation: u64,
 }
 
@@ -44,6 +45,7 @@ impl Default for VoicePreviewPlayer {
             player: st_audio::AudioPlayer::new(),
             duration_ms: 0,
             label: String::new(),
+            signature: String::new(),
             generation: 0,
         }
     }
@@ -188,6 +190,10 @@ pub struct AppState {
     pub history_page: usize,
     pub audio_dev_page: usize,
     pub hotkeys_page: usize,
+    /// Active `(column_index, ascending)` sort state per table ID.
+    pub table_sorts: BTreeMap<&'static str, (usize, bool)>,
+    /// Modal displaying all supported languages for a clicked model or translator row.
+    pub model_langs_modal: Option<ModelLanguagesModal>,
     pub ipc_debug: st_ipc::SharedIpcDebug,
     pub overlay_preview_yt_override: Option<bool>,
     pub pending_confirm: Option<PendingConfirm>,
@@ -516,13 +522,15 @@ impl AppState {
             history_page: 0,
             audio_dev_page: 0,
             hotkeys_page: 0,
+            table_sorts: BTreeMap::new(),
+            model_langs_modal: None,
             ipc_debug: st_ipc::new_ipc_debug(),
             overlay_preview_yt_override: None,
             pending_confirm: None,
             selected_hotkey_id: None,
             hotkey_confirm_dialog: None,
             recording_hotkey_id: None,
-            settings_section: SettingsSection::SpeechAsr,
+            settings_section: SettingsSection::General,
             settings_overlay_tab: OverlayStyleKey::Combined,
             settings_asr_tab: AsrBackendTab::WhisperCpp,
             settings_tl_tab: TranslatorTab::WebTranslators,

@@ -154,6 +154,12 @@ const ITEMS: &[Item] = &[
         "Choose Opaque, Mica, Mica Alt, Acrylic, or Transparent OS window backdrop material.",
     ),
     Item(
+        Appearance,
+        "status-bar-telemetry",
+        "Status Bar & Hardware Telemetry",
+        "Customize bottom status bar device text, placeholders, visibility, and GPU/RAM refresh interval.",
+    ),
+    Item(
         AudioVad,
         "merge-inputs-in-both-mode",
         "Merge inputs in Both mode",

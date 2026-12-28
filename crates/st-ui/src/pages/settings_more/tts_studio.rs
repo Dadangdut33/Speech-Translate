@@ -40,6 +40,7 @@ pub(super) fn mutate_selected_tts(
     } else {
         f(&mut s.config.tts_studio);
     }
+    s.invalidate_voice_preview();
 }
 
 pub(super) fn selected_tts_profile_snapshot(
@@ -216,6 +217,7 @@ pub fn render_tts_studio_settings(
                     s.tts_model_lang_page = 0;
                     s.tts_model_lang_filter = "all".into();
                     s.tts_preview_lang = "auto".into();
+                    s.invalidate_voice_preview();
                     if let Some(first) = s
                         .profiles
                         .tts_profiles
@@ -459,7 +461,7 @@ pub fn render_tts_studio_settings(
                         }),
                 ),
         )
-        .child(render_voice_preview_transport(app, t, cx))
+        .child(render_voice_preview_transport(app, t, true, cx))
         .when_some(preview_note, |d, note| {
             d.child(div().text_xs().text_color(t.text_muted).child(note))
         });
@@ -766,6 +768,7 @@ pub fn render_tts_studio_settings(
                                                                 pid.clone();
                                                             s.tts_model_lang_page = 0;
                                                             s.tts_preview_lang = "auto".into();
+                                                            s.invalidate_voice_preview();
                                                             s.pending_tts_profile_inputs_reload =
                                                                 true;
                                                             let _ = s.profiles.set_active_tts(&pid);

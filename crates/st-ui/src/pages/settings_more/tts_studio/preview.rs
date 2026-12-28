@@ -303,6 +303,7 @@ pub(in crate::pages) fn render_voice_preview_lang_picker(
                                 let mut s = st_cb.lock();
                                 s.tts_preview_lang = val;
                                 s.force_tts_preview_preset_sync = true;
+                                s.invalidate_voice_preview();
                                 s.notify_ui();
                             }),
                         },

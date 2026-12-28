@@ -1,6 +1,7 @@
 mod capture;
 mod ipc_handler;
 mod live_pipeline;
+mod model_langs_modal;
 mod navigation;
 mod profiles;
 mod shell;
@@ -9,6 +10,7 @@ mod startup;
 use ipc_handler::handle_ipc_command;
 pub(crate) use live_pipeline::{enqueue_speech, pending_speech};
 use live_pipeline::{process_live_partial, process_live_segment};
+pub(crate) use model_langs_modal::open_model_languages_modal;
 pub use profiles::build_translator_config_from_profile;
 
 use crate::anim::UiAnimator;
@@ -124,6 +126,8 @@ pub struct SpeechTranslateApp {
     pub recommendations_scroll: ScrollHandle,
     pub model_lang_search_input: Entity<FluentTextInput>,
     pub tts_model_lang_search_input: Entity<FluentTextInput>,
+    pub model_langs_modal_search_input: Entity<FluentTextInput>,
+    pub model_langs_modal_scroll: ScrollHandle,
     pub(crate) thumbnails: pages::batch::Thumbnails,
     pub(crate) review: Option<pages::batch::Review>,
     pub(crate) import_queue: pages::batch::ImportQueue,
@@ -140,6 +144,7 @@ pub struct SpeechTranslateApp {
     pub main_max_rows_input: Entity<FluentTextInput>,
     pub main_max_words_input: Entity<FluentTextInput>,
     pub perf_idle_timeout_input: Entity<FluentTextInput>,
+    pub status_bar_format_input: Entity<FluentTextInput>,
     pub settings_scroll_handle: ScrollHandle,
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,

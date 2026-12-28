@@ -501,8 +501,14 @@ impl SpeechTranslateApp {
             cx.new(|cx| FluentTextInput::new("", "Filter languages...", false, cx));
         let tts_model_lang_search_input =
             cx.new(|cx| FluentTextInput::new("", "Filter languages...", false, cx));
+        let model_langs_modal_search_input =
+            cx.new(|cx| FluentTextInput::new("", "Search languages or codes...", false, cx));
         cx.observe(&tts_model_lang_search_input, |this, _, cx| {
             this.state.lock().tts_model_lang_page = 0;
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&model_langs_modal_search_input, |_, _, cx| {
             cx.notify();
         })
         .detach();
@@ -513,6 +519,27 @@ impl SpeechTranslateApp {
         });
         let speaker_rename_input =
             cx.new(|cx| FluentTextInput::new("", "Speaker name (e.g. Alice)...", false, cx));
+        let init_sb_format = state.lock().config.status_bar.custom_format.clone();
+        let status_bar_format_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_sb_format,
+                "Default hardware readout (or e.g. {gpu} · {vram} · {util})",
+                false,
+                cx,
+            )
+        });
+        cx.observe(&status_bar_format_input, |this, input, cx| {
+            let val = input.read(cx).value().to_string();
+            {
+                let mut s = this.state.lock();
+                if s.config.status_bar.custom_format != val {
+                    s.config.status_bar.custom_format = val;
+                    s.mark_save_dirty();
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         let init_nl_repl = state
             .lock()
             .config
@@ -625,6 +652,47 @@ impl SpeechTranslateApp {
                                 unloaded.len()
                             ),
                         );
+                    }
+                }
+            });
+
+            // Background hardware telemetry poller honoring `config.status_bar.refresh_interval_secs`
+            let state_hw = Arc::clone(&state);
+            rt.spawn(async move {
+                let mut elapsed_secs: u32 = 0;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let (quitting, interval_secs, prev_snap) = {
+                        let s = state_hw.lock();
+                        (
+                            s.quitting,
+                            s.config.status_bar.refresh_interval_secs,
+                            s.telemetry_snapshot.clone(),
+                        )
+                    };
+                    if quitting {
+                        break;
+                    }
+                    if interval_secs == 0 {
+                        elapsed_secs = 0;
+                        continue;
+                    }
+                    elapsed_secs = elapsed_secs.saturating_add(1);
+                    if elapsed_secs < interval_secs {
+                        continue;
+                    }
+                    elapsed_secs = 0;
+                    if let Ok(fresh) = tokio::task::spawn_blocking(move || {
+                        st_models::TelemetrySnapshot::probe_background(&prev_snap)
+                    })
+                    .await
+                    {
+                        let mut s = state_hw.lock();
+                        if s.quitting {
+                            break;
+                        }
+                        s.telemetry_snapshot = fresh;
+                        s.notify_ui();
                     }
                 }
             });
@@ -922,6 +990,7 @@ impl SpeechTranslateApp {
             main_max_rows_input,
             main_max_words_input,
             perf_idle_timeout_input,
+            status_bar_format_input,
             asr_prof_name_input,
             asr_prof_url_input,
             asr_prof_key_input,
@@ -978,6 +1047,8 @@ impl SpeechTranslateApp {
             recommendations_scroll: ScrollHandle::new(),
             model_lang_search_input,
             tts_model_lang_search_input,
+            model_langs_modal_search_input,
+            model_langs_modal_scroll: ScrollHandle::new(),
             thumbnails: Default::default(),
             review: None,
             import_queue: Default::default(),

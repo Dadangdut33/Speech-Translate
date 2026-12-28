@@ -156,7 +156,7 @@ pub fn render_key_overrides_settings(
         }
     };
 
-    let filtered: Vec<_> = asr_langs
+    let mut filtered: Vec<_> = asr_langs
         .iter()
         .filter(|entry| {
             let ov_map_key = format!("{asr_key}:{tl_prov}:{}", entry.code.to_lowercase());
@@ -171,6 +171,36 @@ pub fn render_key_overrides_settings(
             compat_ok && search_ok
         })
         .collect();
+    let overrides_sort = app.state.lock().table_sorts.get("overrides").copied();
+    if let Some((col, asc)) = overrides_sort {
+        filtered.sort_by(|a, b| {
+            let ov_a = overrides
+                .get(&format!("{asr_key}:{tl_prov}:{}", a.code.to_lowercase()))
+                .map(String::as_str)
+                .unwrap_or("");
+            let ov_b = overrides
+                .get(&format!("{asr_key}:{tl_prov}:{}", b.code.to_lowercase()))
+                .map(String::as_str)
+                .unwrap_or("");
+            let ord = match col {
+                0 => crate::columns::cmp_ci(&a.code, &b.code),
+                1 => crate::columns::cmp_ci(&a.name, &b.name),
+                2 => ov_a
+                    .trim()
+                    .is_empty()
+                    .cmp(&ov_b.trim().is_empty())
+                    .then_with(|| crate::columns::cmp_ci(ov_a, ov_b)),
+                3 => {
+                    let (ra, _, _) = resolve_for_translator(&a.code, ov_a);
+                    let (rb, _, _) = resolve_for_translator(&b.code, ov_b);
+                    crate::columns::cmp_ci(&ra, &rb)
+                }
+                _ => std::cmp::Ordering::Equal,
+            };
+            crate::columns::apply_sort_dir(ord, asc)
+                .then_with(|| crate::columns::cmp_ci(&a.name, &b.name))
+        });
+    }
     let per_page = 20usize;
     let total_ko = filtered.len();
     let total_ko_pages = total_ko.div_ceil(per_page).max(1);
@@ -564,16 +594,23 @@ pub fn render_key_overrides_settings(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .children(overrides_cols.header(
-                                    t,
-                                    cx,
-                                    [
-                                        "Model Key".into(),
-                                        "Language".into(),
-                                        format!("Override -> {prov_label}").into(),
-                                        "Effective Key".into(),
-                                    ],
-                                )),
+                                .children({
+                                    let ov_hdr = format!("Override -> {prov_label}");
+                                    crate::columns::sortable_header(
+                                        &overrides_cols,
+                                        "overrides",
+                                        t,
+                                        overrides_sort,
+                                        [
+                                            ("Model Key", true),
+                                            ("Language", true),
+                                            (ov_hdr.as_str(), true),
+                                            ("Effective Key", true),
+                                        ],
+                                        |s| s.key_override_page = 0,
+                                        cx,
+                                    )
+                                }),
                         )
                         .child(rows)
                         .child(fluent_pagination_bar(

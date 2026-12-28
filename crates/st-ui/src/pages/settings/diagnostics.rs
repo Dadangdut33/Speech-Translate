@@ -16,17 +16,34 @@ pub(super) fn render_hardware_debug(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (snap, devs, dev_page) = {
+    let (snap, devs, dev_page, devices_sort) = {
         let s = app.state.lock();
         (
             s.telemetry_snapshot.clone(),
             s.audio_devices.clone(),
             s.audio_dev_page,
+            s.table_sorts.get("devices").copied(),
         )
     };
 
+    let mut indexed_devs: Vec<(usize, &_)> = devs.iter().enumerate().collect();
+    if let Some((col, asc)) = devices_sort {
+        indexed_devs.sort_by(|(ia, a), (ib, b)| {
+            let ord = match col {
+                0 => ia.cmp(ib),
+                1 => crate::columns::cmp_ci(&a.name, &b.name),
+                2 => crate::columns::cmp_ci(&format!("{:?}", a.kind), &format!("{:?}", b.kind)),
+                3 => a.sample_rate.unwrap_or(0).cmp(&b.sample_rate.unwrap_or(0)),
+                4 => a.channels.unwrap_or(0).cmp(&b.channels.unwrap_or(0)),
+                5 => b.is_default.cmp(&a.is_default),
+                _ => std::cmp::Ordering::Equal,
+            };
+            crate::columns::apply_sort_dir(ord, asc).then_with(|| ia.cmp(ib))
+        });
+    }
+
     let per_page = 12usize;
-    let total_devs = devs.len();
+    let total_devs = indexed_devs.len();
     let total_pages = total_devs.div_ceil(per_page).max(1);
     let safe_page = dev_page.min(total_pages - 1);
     let start = safe_page * per_page;
@@ -45,8 +62,8 @@ pub(super) fn render_hardware_debug(
         ],
     );
     let mut dev_rows = div().flex().flex_col();
-    for (offset, d) in devs[start..end].iter().enumerate() {
-        let i = start + offset;
+    for &(orig_i, d) in &indexed_devs[start..end] {
+        let i = orig_i;
         dev_rows = dev_rows.child(
             div()
                 .px(px(10.0))
@@ -168,7 +185,22 @@ pub(super) fn render_hardware_debug(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_secondary)
-                        .children(devices_cols.header(t,cx,["#".into(), "Connected Audio Device".into(), "Mode".into(), "Rate".into(), "Ch".into(), "Default".into()])),
+                        .children(crate::columns::sortable_header(
+                            &devices_cols,
+                            "devices",
+                            t,
+                            devices_sort,
+                            [
+                                ("#", true),
+                                ("Connected Audio Device", true),
+                                ("Mode", true),
+                                ("Rate", true),
+                                ("Ch", true),
+                                ("Default", true),
+                            ],
+                            |s| s.audio_dev_page = 0,
+                            cx,
+                        )),
                 )
                 .child(dev_rows)
                 .child(fluent_pagination_bar(

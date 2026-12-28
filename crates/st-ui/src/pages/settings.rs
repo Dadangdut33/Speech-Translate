@@ -4,6 +4,7 @@ mod hotkeys;
 mod ipc;
 mod overlays;
 mod speech_asr;
+mod status_bar;
 mod storage;
 mod transcription;
 mod translation;

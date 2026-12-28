@@ -10,6 +10,7 @@ impl Render for SpeechTranslateApp {
             app_cfg,
             notice,
             pending_confirm,
+            model_langs_modal,
             tl_test_out,
             pill_text,
             is_recording,
@@ -20,17 +21,31 @@ impl Render for SpeechTranslateApp {
             if s.notice.as_ref().map(|n| n.is_expired()).unwrap_or(false) {
                 s.notice = None;
             }
+            let active_asr = s
+                .profiles
+                .active_asr()
+                .map(|a| a.dropdown_label())
+                .unwrap_or_else(|| "No ASR profile".into());
+            let active_tts = s
+                .profiles
+                .active_tts()
+                .map(|p| p.dropdown_label())
+                .unwrap_or_else(|| "No TTS profile".into());
+            let formatted_pill = s.telemetry_snapshot.format_status_text(
+                &s.config.status_bar.custom_format,
+                &active_asr,
+                &active_tts,
+                s.is_recording,
+            );
             (
                 s.config.clone(),
                 s.notice.clone(),
                 s.pending_confirm.clone(),
+                s.model_langs_modal.clone(),
                 s.tl_test_output.clone(),
-                s.telemetry_snapshot.status_pill_text(),
+                formatted_pill,
                 s.is_recording,
-                s.profiles
-                    .active_asr()
-                    .map(|a| a.dropdown_label())
-                    .unwrap_or_else(|| "No ASR profile".into()),
+                active_asr,
                 s.deepl_quota_status.clone(),
             )
         };
@@ -164,6 +179,7 @@ impl Render for SpeechTranslateApp {
                 &self.tts_model_search_input,
                 &self.model_lang_search_input,
                 &self.tts_model_lang_search_input,
+                &self.model_langs_modal_search_input,
                 &self.hub_search_input,
                 &self.history_search_input,
                 &self.speaker_rename_input,
@@ -171,6 +187,7 @@ impl Render for SpeechTranslateApp {
                 &self.main_max_rows_input,
                 &self.main_max_words_input,
                 &self.perf_idle_timeout_input,
+                &self.status_bar_format_input,
             ] {
                 input.update(cx, |inp, cx| inp.set_theme(t, cx));
             }
@@ -580,8 +597,15 @@ impl Render for SpeechTranslateApp {
                                 .child("LIVE CAPTURE"),
                         )
                     })
-                    .child(active_asr_label),
+                    .when(app_cfg.status_bar.show_active_profile, |d| {
+                        d.child(active_asr_label)
+                    }),
             );
+
+        let status_slot = app_cfg
+            .status_bar
+            .show_status_bar
+            .then(|| status_row.into_any_element());
 
         let shell_body = if self.frameless_window {
             let title_bar = fluent_frameless_title_bar(
@@ -600,7 +624,7 @@ impl Render for SpeechTranslateApp {
                 title_bar,
                 Some(nav_sidebar.into_any_element()),
                 workspace_pane,
-                Some(status_row.into_any_element()),
+                status_slot,
             )
             .into_any_element()
         } else {
@@ -631,14 +655,16 @@ impl Render for SpeechTranslateApp {
                                 .child(workspace_pane),
                         ),
                 )
-                .child(
-                    div()
-                        .h(px(24.0))
-                        .px(px(14.0))
-                        .flex()
-                        .items_center()
-                        .child(status_row),
-                )
+                .when_some(status_slot, |d, row| {
+                    d.child(
+                        div()
+                            .h(px(24.0))
+                            .px(px(14.0))
+                            .flex()
+                            .items_center()
+                            .child(row),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -761,11 +787,13 @@ impl Render for SpeechTranslateApp {
                     let changed = s.open_dropdown.is_some()
                         || s.editing_toolbar_item_id.is_some()
                         || s.hotkey_confirm_dialog.is_some()
-                        || s.pending_confirm.is_some();
+                        || s.pending_confirm.is_some()
+                        || s.model_langs_modal.is_some();
                     s.open_dropdown = None;
                     s.editing_toolbar_item_id = None;
                     s.hotkey_confirm_dialog = None;
                     s.pending_confirm = None;
+                    s.model_langs_modal = None;
                     if changed {
                         cx.notify();
                     }
@@ -778,6 +806,11 @@ impl Render for SpeechTranslateApp {
             })
             .when(self.recommendations_open, |d| {
                 d.child(pages::recommendations::modal(self, t, cx))
+            })
+            .when_some(model_langs_modal, |d, modal| {
+                d.child(model_langs_modal::render_model_languages_modal(
+                    self, t, modal, cx,
+                ))
             })
             // Global window-level confirmation dialog overlay (Delete, Clear All, Duplicate, Reset)
             .when_some(pending_confirm, |d, pc| {

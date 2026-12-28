@@ -48,6 +48,14 @@ impl AppState {
         });
     }
 
+    pub fn invalidate_voice_preview(&mut self) {
+        self.voice_preview.generation = self.voice_preview.generation.wrapping_add(1);
+        self.voice_preview_running = false;
+        self.voice_preview.player.clear();
+        self.voice_preview.duration_ms = 0;
+        self.voice_preview.signature.clear();
+    }
+
     pub fn set_notice(&mut self, severity: InfoSeverity, message: impl Into<String>) {
         let msg = message.into();
         let lvl = match severity {
@@ -55,8 +63,15 @@ impl AppState {
             InfoSeverity::Warning => "WARN",
             InfoSeverity::Error => "ERROR",
         };
-        if severity == InfoSeverity::Error {
-            self.play_sound("error_alert");
+        match severity {
+            InfoSeverity::Error => {
+                tracing::error!(target: "st_ui", "{msg}");
+                self.play_sound("error_alert");
+            }
+            InfoSeverity::Warning => {
+                tracing::warn!(target: "st_ui", "{msg}");
+            }
+            InfoSeverity::Info | InfoSeverity::Success => {}
         }
         self.push_log(lvl, "st_ui", msg.clone());
         self.notice = Some(BannerNotice {

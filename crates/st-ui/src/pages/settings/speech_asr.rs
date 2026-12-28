@@ -322,7 +322,7 @@ pub(super) fn render_speech_asr(
     let models_per_page = 10usize;
     let search = app.model_search_query.clone();
     let query = search.as_str();
-    let matches: Vec<_> = models
+    let mut matches: Vec<_> = models
         .iter()
         .filter(|item| {
             let spec = &item.spec;
@@ -373,6 +373,52 @@ pub(super) fn render_speech_asr(
                 || matches!(&spec.source, ModelSource::HuggingFace { repo_id, .. } if repo_id.to_lowercase().contains(query))
         })
         .collect();
+    let models_sort = app.state.lock().table_sorts.get("models").copied();
+    if let Some((col, asc)) = models_sort {
+        let vram_key = |spec: &st_core::ModelSpec| -> u64 {
+            if matches!(
+                spec.runtime,
+                ModelRuntime::RustAsr(st_core::RustEngine::Qwen)
+            ) {
+                0
+            } else if let Some(gb) = crate::pages::recommendations::whisper_reference(&spec.id) {
+                gb * 1024
+            } else {
+                spec.vram_mb as u64
+            }
+        };
+        let status_key = |state: &InstalledState, id: &str| -> (u8, String) {
+            if state.is_ready() {
+                (0, state.badge_label())
+            } else if downloads.contains_key(id) {
+                (1, String::new())
+            } else {
+                (2, state.badge_label())
+            }
+        };
+        matches.sort_by(|a, b| {
+            let ord = match col {
+                0 => (selected_prof.model_id == b.spec.id)
+                    .cmp(&(selected_prof.model_id == a.spec.id)),
+                1 => crate::columns::cmp_ci(&a.spec.display_name, &b.spec.display_name),
+                2 => {
+                    let (la, _) = model_language_summary(&a.spec, &lang_cache);
+                    let (lb, _) = model_language_summary(&b.spec, &lang_cache);
+                    crate::columns::cmp_ci(&la, &lb)
+                }
+                3 => crate::columns::cmp_ci(
+                    &a.spec.quantization.label(),
+                    &b.spec.quantization.label(),
+                ),
+                4 => a.spec.size_mb.cmp(&b.spec.size_mb),
+                5 => vram_key(&a.spec).cmp(&vram_key(&b.spec)),
+                6 => status_key(&a.state, &a.spec.id).cmp(&status_key(&b.state, &b.spec.id)),
+                _ => std::cmp::Ordering::Equal,
+            };
+            crate::columns::apply_sort_dir(ord, asc)
+                .then_with(|| crate::columns::cmp_ci(&a.spec.display_name, &b.spec.display_name))
+        });
+    }
     let total_models = matches.len();
     let total_model_pages = total_models.div_ceil(models_per_page).max(1);
     let safe_models_page = models_page.min(total_model_pages - 1);
@@ -433,6 +479,11 @@ pub(super) fn render_speech_asr(
             } => format!("API · {remote_model_name}"),
         };
         let (lang_short, lang_full) = model_language_summary(spec, &lang_cache);
+        let row_langs = languages_for_asr_model(spec, &lang_cache);
+        let row_concrete_langs = row_langs.iter().filter(|l| l.code != "auto").count();
+        let row_is_multi_lang = row_concrete_langs > 1;
+        let lang_modal_title = spec.display_name.clone();
+        let lang_modal_sub = source_sub_lbl.clone();
         let spec_for_edit = spec.clone();
 
         model_rows = model_rows.child(
@@ -523,26 +574,45 @@ pub(super) fn render_speech_asr(
                                 .into_any_element(),
                         }),
                 )
-                .child(
-                    with_fluent_tooltip(
-                        div()
-                            .id(SharedString::from(format!("m-lang-{mid}")))
-                            .w(models_cols.width(2))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(if lang_short == "—" {
-                                t.text_muted
-                            } else {
-                                t.text_secondary
-                            })
-                            .child(lang_short),
-                        t,
-                        lang_full,
-                        false,
-                    ),
-                )
+                .child({
+                    let lang_cell_id = format!("m-lang-{mid}");
+                    let lang_dbg_id = lang_cell_id.clone();
+                    let tip = if row_is_multi_lang {
+                        format!("{lang_full} — Click to view all {row_concrete_langs} languages")
+                    } else {
+                        lang_full
+                    };
+                    let cell = div()
+                        .id(SharedString::from(lang_cell_id))
+                        .debug_selector(move || lang_dbg_id.clone())
+                        .w(models_cols.width(2))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(if row_is_multi_lang {
+                            t.accent
+                        } else if lang_short == "—" {
+                            t.text_muted
+                        } else {
+                            t.text_secondary
+                        })
+                        .when(row_is_multi_lang, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.text_color(t.accent_hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    crate::app_view::open_model_languages_modal(
+                                        this,
+                                        lang_modal_title.clone(),
+                                        lang_modal_sub.clone(),
+                                        row_langs.clone(),
+                                        cx,
+                                    );
+                                }))
+                        })
+                        .child(lang_short);
+                    with_fluent_tooltip(cell, t, tip, false)
+                })
                 .child(div().w(models_cols.width(3)).flex_shrink_0().text_color(t.text_secondary).child(spec.quantization.label()))
                 .child(div().w(models_cols.width(4)).flex_shrink_0().text_color(t.text_secondary).child(if spec.size_mb==0{"—".to_owned()}else{format!("{} MB",spec.size_mb)}))
                 .child(div().w(models_cols.width(5)).flex_shrink_0().text_color(t.text_secondary).child(vram_note))
@@ -815,7 +885,7 @@ pub(super) fn render_speech_asr(
         .value()
         .trim()
         .to_lowercase();
-    let filtered_langs: Vec<_> = model_langs
+    let mut filtered_langs: Vec<_> = model_langs
         .iter()
         .filter(|l| {
             lang_q.is_empty()
@@ -823,6 +893,21 @@ pub(super) fn render_speech_asr(
                 || l.name.to_lowercase().contains(&lang_q)
         })
         .collect();
+    let langs_sort = app.state.lock().table_sorts.get("languages").copied();
+    if let Some((col, asc)) = langs_sort {
+        filtered_langs.sort_by(|a, b| {
+            let ord = match col {
+                0 => crate::columns::cmp_ci(&a.code, &b.code),
+                1 => crate::columns::cmp_ci(&a.name, &b.name),
+                2 => (a.code != "auto")
+                    .cmp(&(b.code != "auto"))
+                    .then_with(|| crate::columns::cmp_ci(&a.name, &b.name)),
+                _ => std::cmp::Ordering::Equal,
+            };
+            crate::columns::apply_sort_dir(ord, asc)
+                .then_with(|| crate::columns::cmp_ci(&a.name, &b.name))
+        });
+    }
     let langs_per_page = 12usize;
     let total_langs = filtered_langs.len();
     let total_lang_pages = total_langs.div_ceil(langs_per_page).max(1);
@@ -1998,7 +2083,24 @@ pub(super) fn render_speech_asr(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .children(models_cols.header(t,cx,["Active".into(), "Model".into(), "Languages".into(), "Quant".into(), "Download".into(), "VRAM est.".into(), "Status".into(), "Action".into()])),
+                                .children(crate::columns::sortable_header(
+                                    &models_cols,
+                                    "models",
+                                    t,
+                                    models_sort,
+                                    [
+                                        ("Active", true),
+                                        ("Model", true),
+                                        ("Languages", true),
+                                        ("Quant", true),
+                                        ("Download", true),
+                                        ("VRAM est.", true),
+                                        ("Status", true),
+                                        ("Action", false),
+                                    ],
+                                    |s| s.models_table_page = 0,
+                                    cx,
+                                )),
                         )
                         .when(total_models == 0, |d| d.child(div().p_3().text_xs().text_color(t.text_secondary).child("No models match your filters.")))
                         .child(model_rows)
@@ -2152,7 +2254,15 @@ pub(super) fn render_speech_asr(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_secondary)
-                                .children(languages_cols.header(t,cx,["Code".into(), "Language".into(), "Type".into()])),
+                                .children(crate::columns::sortable_header(
+                                    &languages_cols,
+                                    "languages",
+                                    t,
+                                    langs_sort,
+                                    [("Code", true), ("Language", true), ("Type", true)],
+                                    |s| s.model_lang_page = 0,
+                                    cx,
+                                )),
                         )
                         .child(lang_rows)
                         .child(fluent_pagination_bar(

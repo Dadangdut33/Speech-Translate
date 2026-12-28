@@ -390,3 +390,11 @@ pub struct PendingConfirm {
     pub danger: bool,
     pub on_confirm: Arc<dyn Fn(&mut AppState) + Send + Sync>,
 }
+
+/// Modal dialog listing all supported languages for a model or translator row.
+#[derive(Clone, Debug)]
+pub struct ModelLanguagesModal {
+    pub title: String,
+    pub subtitle: String,
+    pub languages: Vec<st_core::LanguageEntry>,
+}

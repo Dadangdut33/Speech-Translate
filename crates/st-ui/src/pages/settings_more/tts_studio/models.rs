@@ -207,7 +207,7 @@ pub(super) fn render_tts_models_card(
     let models_per_page = 10usize;
     let search = app.tts_model_search_query.clone();
     let query = search.as_str();
-    let matches: Vec<_> = models
+    let mut matches: Vec<_> = models
         .iter()
         .filter(|item| {
             let spec = &item.spec;
@@ -255,6 +255,44 @@ pub(super) fn render_tts_models_card(
                 || matches!(&spec.source, ModelSource::HuggingFace { repo_id, .. } if repo_id.to_lowercase().contains(query))
         })
         .collect();
+    let tts_models_sort = app.state.lock().table_sorts.get("tts-models").copied();
+    if let Some((col, asc)) = tts_models_sort {
+        let status_key = |state: &InstalledState, id: &str| -> (u8, String) {
+            if state.is_ready() {
+                (0, state.badge_label())
+            } else if downloads.contains_key(id) {
+                (1, String::new())
+            } else {
+                (2, state.badge_label())
+            }
+        };
+        matches.sort_by(|a, b| {
+            let ord = match col {
+                0 => (has_tab_profile && !bound_model_id.is_empty() && bound_model_id == b.spec.id)
+                    .cmp(
+                        &(has_tab_profile
+                            && !bound_model_id.is_empty()
+                            && bound_model_id == a.spec.id),
+                    ),
+                1 => crate::columns::cmp_ci(&a.spec.display_name, &b.spec.display_name),
+                2 => {
+                    let (la, _) = model_language_summary(&a.spec, &lang_cache);
+                    let (lb, _) = model_language_summary(&b.spec, &lang_cache);
+                    crate::columns::cmp_ci(&la, &lb)
+                }
+                3 => crate::columns::cmp_ci(
+                    &a.spec.quantization.label(),
+                    &b.spec.quantization.label(),
+                ),
+                4 => a.spec.size_mb.cmp(&b.spec.size_mb),
+                5 => a.spec.vram_mb.cmp(&b.spec.vram_mb),
+                6 => status_key(&a.state, &a.spec.id).cmp(&status_key(&b.state, &b.spec.id)),
+                _ => std::cmp::Ordering::Equal,
+            };
+            crate::columns::apply_sort_dir(ord, asc)
+                .then_with(|| crate::columns::cmp_ci(&a.spec.display_name, &b.spec.display_name))
+        });
+    }
 
     let total_models = matches.len();
     let total_model_pages = total_models.div_ceil(models_per_page).max(1);
@@ -311,6 +349,11 @@ pub(super) fn render_tts_models_card(
             } => format!("API · {remote_model_name}"),
         };
         let (lang_short, lang_full) = model_language_summary(spec, &lang_cache);
+        let row_langs = st_core::languages_for_asr_model(spec, &lang_cache);
+        let row_concrete_langs = row_langs.iter().filter(|l| l.code != "auto").count();
+        let row_is_multi_lang = row_concrete_langs > 1;
+        let lang_modal_title = spec.display_name.clone();
+        let lang_modal_sub = source_sub_lbl.clone();
         let spec_for_use = spec.clone();
         let spec_for_edit = spec.clone();
 
@@ -352,6 +395,7 @@ pub(super) fn render_tts_models_card(
                                 );
                                 s.tts_model_lang_page = 0;
                                 s.tts_preview_lang = "auto".into();
+                                s.invalidate_voice_preview();
                                 s.sync_active_tts_to_config();
                                 s.save_all();
                             } else {
@@ -424,24 +468,45 @@ pub(super) fn render_tts_models_card(
                                 .into_any_element(),
                         }),
                 )
-                .child(with_fluent_tooltip(
-                    div()
-                        .id(SharedString::from(format!("tts-m-lang-{mid}")))
+                .child({
+                    let lang_cell_id = format!("tts-m-lang-{mid}");
+                    let lang_dbg_id = lang_cell_id.clone();
+                    let tip = if row_is_multi_lang {
+                        format!("{lang_full} — Click to view all {row_concrete_langs} languages")
+                    } else {
+                        lang_full
+                    };
+                    let cell = div()
+                        .id(SharedString::from(lang_cell_id))
+                        .debug_selector(move || lang_dbg_id.clone())
                         .w(models_cols.width(2))
                         .flex_shrink_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_color(if lang_short == "—" {
+                        .text_color(if row_is_multi_lang {
+                            t.accent
+                        } else if lang_short == "—" {
                             t.text_muted
                         } else {
                             t.text_secondary
                         })
-                        .child(lang_short),
-                    t,
-                    lang_full,
-                    false,
-                ))
+                        .when(row_is_multi_lang, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.text_color(t.accent_hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    crate::app_view::open_model_languages_modal(
+                                        this,
+                                        lang_modal_title.clone(),
+                                        lang_modal_sub.clone(),
+                                        row_langs.clone(),
+                                        cx,
+                                    );
+                                }))
+                        })
+                        .child(lang_short);
+                    with_fluent_tooltip(cell, t, tip, false)
+                })
                 .child(
                     div()
                         .w(models_cols.width(3))
@@ -1002,19 +1067,23 @@ pub(super) fn render_tts_models_card(
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text_secondary)
-                            .children(models_cols.header(
+                            .children(crate::columns::sortable_header(
+                                &models_cols,
+                                "tts-models",
                                 t,
-                                cx,
+                                tts_models_sort,
                                 [
-                                    "Active".into(),
-                                    "Model".into(),
-                                    "Languages".into(),
-                                    "Quant".into(),
-                                    "Download".into(),
-                                    "VRAM est.".into(),
-                                    "Status".into(),
-                                    "Action".into(),
+                                    ("Active", true),
+                                    ("Model", true),
+                                    ("Languages", true),
+                                    ("Quant", true),
+                                    ("Download", true),
+                                    ("VRAM est.", true),
+                                    ("Status", true),
+                                    ("Action", false),
                                 ],
+                                |s| s.tts_models_table_page = 0,
+                                cx,
                             )),
                     )
                     .when(total_models == 0, |d| {
