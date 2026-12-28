@@ -31,6 +31,13 @@ use std::sync::atomic::AtomicU64;
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
+#[derive(Default)]
+pub(crate) struct LocalVoiceInfo {
+    pub path: Option<PathBuf>,
+    pub speakers: Vec<String>,
+    pub piper: Option<st_tts::piper::PiperVoiceMeta>,
+}
+
 pub struct VoicePreviewPlayer {
     pub player: st_audio::AudioPlayer,
     pub duration_ms: u64,
@@ -108,6 +115,7 @@ pub struct AppState {
     pub last_s2s_status: String,
     pub voice_preview_running: bool,
     pub voice_preview: VoicePreviewPlayer,
+    pub(crate) local_voice_info: LocalVoiceInfo,
     pub tts_preview_lang: String,
     pub force_tts_preview_preset_sync: bool,
     pub system_tts_voices: Vec<String>,
@@ -442,6 +450,7 @@ impl AppState {
             last_s2s_status: "Idle".into(),
             voice_preview_running: false,
             voice_preview: VoicePreviewPlayer::default(),
+            local_voice_info: LocalVoiceInfo::default(),
             tts_preview_lang: "auto".into(),
             force_tts_preview_preset_sync: false,
             system_tts_voices: vec!["OS Default Speech Voice".into()],

@@ -185,17 +185,6 @@ pub(super) fn pocket_controls(
                 );
             }),
         );
-    let field = |name: &'static str| {
-        div()
-            .flex_1()
-            .min_w(px(130.))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_xs()
-            .text_color(t.text_secondary)
-            .child(name)
-    };
     let link = |label: &'static str, url: &'static str| {
         fluent_btn(t, false)
             .id(label)
@@ -222,11 +211,11 @@ pub(super) fn pocket_controls(
                 .items_center()
                 .gap(px(8.0))
                 .flex_wrap()
-                .child(field("Selected model").child(model))
-                .child(field("Voice").child(voice))
+                .child(field(t, "Selected model").child(model))
+                .child(field(t, "Voice").child(voice))
                 .when(st_tts::pocket::supports_int8(&active_lang_key), |row| {
                     row.child(
-                        field("Reduce memory use").child(
+                        field(t, "Reduce memory use").child(
                             div()
                                 .id("pocket-quantize")
                                 .cursor_pointer()
@@ -249,9 +238,10 @@ pub(super) fn pocket_controls(
                     )
                 }),
         )
+        .child(generation_controls(t, tts, cx))
         .child(
             div().text_xs().text_color(t.text_secondary).child(
-                "Pocket TTS runs strictly on CPU (upstream pocket-tts uses a SIMD CPU backend with no GPU mode). Download models in Models & Weights above, or let Pocket TTS fetch them automatically on first preview.",
+                "Pocket TTS runs on CPU. More decode steps take longer. If words end too early, try adding frames after the end of speech.",
             ),
         )
         .child(
@@ -285,4 +275,256 @@ pub(super) fn pocket_controls(
                 .child(link("Voice licenses", "https://huggingface.co/kyutai/tts-voices")),
         );
     (rt_div, voice_div)
+}
+
+fn generation_controls(
+    t: FluentTheme,
+    tts: &st_core::TtsStudioSettings,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    div()
+        .pt(px(4.0))
+        .border_t_1()
+        .border_color(t.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Generation Quality"),
+                )
+                .child(
+                    fluent_btn(t, false)
+                        .id("pocket-reset-gen")
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.lock();
+                            mutate_selected_tts(&mut s, |tts| {
+                                tts.pocket_temperature = 0.3;
+                                tts.pocket_decode_steps = 1;
+                                tts.pocket_eos_threshold = -4.0;
+                                tts.pocket_frames_after_eos = 0;
+                            });
+                            s.save_all();
+                            drop(s);
+                            cx.notify();
+                        }))
+                        .child("Reset defaults"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Temperature:"),
+                )
+                .child(fluent_slider(
+                    "pocket-temp-sl",
+                    t,
+                    (tts.pocket_temperature / 1.0).clamp(0.0, 1.0),
+                    cx.listener(|this, v: &f32, _, cx| {
+                        let mut s = this.state.lock();
+                        let val = (*v * 20.0).round() / 20.0;
+                        mutate_selected_tts(&mut s, |tts| {
+                            tts.pocket_temperature = val;
+                        });
+                        s.mark_save_dirty();
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    div()
+                        .w(px(48.0))
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .child(format!("{:.2}", tts.pocket_temperature)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("EOS threshold:"),
+                )
+                .child(fluent_slider(
+                    "pocket-eos-sl",
+                    t,
+                    ((tts.pocket_eos_threshold + 8.0) / 7.0).clamp(0.0, 1.0),
+                    cx.listener(|this, v: &f32, _, cx| {
+                        let mut s = this.state.lock();
+                        let val = ((-8.0 + *v * 7.0) * 10.0).round() / 10.0;
+                        mutate_selected_tts(&mut s, |tts| {
+                            tts.pocket_eos_threshold = val;
+                        });
+                        s.mark_save_dirty();
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    div()
+                        .w(px(48.0))
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .child(format!("{:.1}", tts.pocket_eos_threshold)),
+                ),
+        )
+        .child({
+            let cur_steps = tts.pocket_decode_steps.clamp(1, 16);
+            let steps_lbl = if cur_steps == 1 {
+                "1 step (default · fastest)".to_string()
+            } else {
+                format!("{cur_steps} steps")
+            };
+            let step_opts: Vec<DropdownOption> = [
+                (1u32, "1 step (default · fastest)"),
+                (2, "2 steps"),
+                (4, "4 steps"),
+                (8, "8 steps"),
+            ]
+            .into_iter()
+            .map(|(n, lbl)| DropdownOption::simple(n.to_string(), lbl, cur_steps == n))
+            .collect();
+
+            let cur_frames = tts.pocket_frames_after_eos;
+            let frames_lbl = if cur_frames == 0 {
+                "Auto (model default)".to_string()
+            } else {
+                format!("+{cur_frames} frames")
+            };
+            let frame_opts: Vec<DropdownOption> = [0u32, 1, 2, 4, 6]
+                .into_iter()
+                .map(|n| {
+                    DropdownOption::simple(
+                        n.to_string(),
+                        if n == 0 {
+                            "Auto (model default)".into()
+                        } else {
+                            format!("+{n} frames after EOS")
+                        },
+                        cur_frames == n,
+                    )
+                })
+                .collect();
+
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .flex_wrap()
+                .child(
+                    field(t, "Decode steps").child(
+                        combo_trigger(t, steps_lbl, false)
+                            .id("pocket-steps-cb")
+                            .debug_selector(|| "pocket-steps-cb".into())
+                            .w_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                220.0,
+                                            ),
+                                            width: 220.0,
+                                            max_height: 180.0,
+                                            searchable: false,
+                                            options: step_opts.clone(),
+                                            on_select: Arc::new(move |val| {
+                                                if let Ok(n) = val.parse::<u32>() {
+                                                    let mut s = st_cb.lock();
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.pocket_decode_steps = n;
+                                                    });
+                                                    s.save_all();
+                                                    s.notify_ui();
+                                                }
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+                )
+                .child(
+                    field(t, "Frames after EOS").child(
+                        combo_trigger(t, frames_lbl, false)
+                            .id("pocket-frames-cb")
+                            .debug_selector(|| "pocket-frames-cb".into())
+                            .w_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                                    cx.stop_propagation();
+                                    let st = this.state.clone();
+                                    let st_cb = st.clone();
+                                    DropdownPopupWindow::open(
+                                        st,
+                                        DropdownRequest {
+                                            screen_origin: popup_anchor_below_click(
+                                                win,
+                                                ev.position,
+                                                220.0,
+                                            ),
+                                            width: 220.0,
+                                            max_height: 200.0,
+                                            searchable: false,
+                                            options: frame_opts.clone(),
+                                            on_select: Arc::new(move |val| {
+                                                if let Ok(n) = val.parse::<u32>() {
+                                                    let mut s = st_cb.lock();
+                                                    mutate_selected_tts(&mut s, |tts| {
+                                                        tts.pocket_frames_after_eos = n;
+                                                    });
+                                                    s.save_all();
+                                                    s.notify_ui();
+                                                }
+                                            }),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+                )
+        })
+}
+
+fn field(t: FluentTheme, name: &'static str) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(130.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .text_xs()
+        .text_color(t.text_secondary)
+        .child(name)
 }

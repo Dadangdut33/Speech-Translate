@@ -1,7 +1,10 @@
 mod actions;
 mod engines;
+mod kokoro_ui;
 mod languages;
 mod models;
+mod phonemizer_ui;
+mod piper_ui;
 mod pocket;
 mod preview;
 
@@ -465,6 +468,7 @@ pub fn render_tts_studio_settings(
         .when_some(preview_note, |d, note| {
             d.child(div().text_xs().text_color(t.text_muted).child(note))
         });
+    actions::request_voice_info(app, bound_model_id, bound_model_ready);
     let (runtime_body, voice_body) = render_engine_body(
         app,
         t,

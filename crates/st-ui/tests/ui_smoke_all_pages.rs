@@ -1794,6 +1794,8 @@ fn tts_models_and_weights_downloader_full_parity(cx: &mut TestAppContext) {
         .expect("render dynamic multi-speaker Piper with profile");
     assert!(vcx.debug_bounds("tts-prof-selected-model").is_some());
     assert!(vcx.debug_bounds("tts-piper-speaker-cb").is_some());
+    assert!(vcx.debug_bounds("piper-phon-backend-cb").is_some());
+    assert!(vcx.debug_bounds("tts-piper-use-defaults").is_some());
     assert!(vcx.debug_bounds("tts-languages-card").is_some());
     assert!(vcx.debug_bounds("tts-model-lang-edit-btn").is_some());
     assert!(vcx.debug_bounds("tts-preview-transport").is_some());

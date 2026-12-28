@@ -562,11 +562,35 @@ fn build_voice_preview_plan(
         tts.speaking_speed
     };
     let active_voice_key = match engine {
-        "pocket" => format!("{}:{}", tts.pocket_model, tts.pocket_voice),
-        "kokoro" => format!("{}:{}", tts.default_voice, tts.phonemizer_lang),
+        "pocket" => format!(
+            "{}:{}:{}:{:.2}:{}:{:.2}:{}",
+            tts.pocket_model,
+            tts.pocket_voice,
+            tts.pocket_quantize,
+            tts.pocket_temperature,
+            tts.pocket_decode_steps,
+            tts.pocket_eos_threshold,
+            tts.pocket_frames_after_eos
+        ),
+        "kokoro" => format!(
+            "{}:{}:{}:{}:{}",
+            tts.default_voice,
+            tts.phonemizer_lang,
+            tts.kokoro_auto_match_voice,
+            tts.phonemizer_backend,
+            tts.espeak_custom_path
+        ),
         "piper" => format!(
-            "{}:{}:{:.2}:{:.2}",
-            tts.piper_voice_model, tts.piper_speaker, tts.piper_length_scale, tts.piper_noise_scale
+            "{}:{}:{}:{:.2}:{:.2}:{:.2}:{}:{}:{}",
+            tts.piper_voice_model,
+            tts.piper_speaker,
+            tts.piper_use_model_defaults,
+            tts.piper_length_scale,
+            tts.piper_noise_scale,
+            tts.piper_noise_w,
+            tts.piper_sentence_silence_ms,
+            tts.phonemizer_backend,
+            tts.espeak_custom_path
         ),
         "cloud" => format!(
             "{}:{}:{}",
@@ -574,8 +598,16 @@ fn build_voice_preview_plan(
         ),
         _ => format!("{}:{:.2}", tts.system_voice, tts.system_pitch),
     };
+    let binary = kokoro
+        .as_ref()
+        .and_then(|k| k.phonemizer.espeak_bin.as_ref())
+        .or_else(|| {
+            piper
+                .as_ref()
+                .and_then(|p| p.phonemizer.espeak_bin.as_ref())
+        });
     let signature = format!(
-        "{provider}|{prof_id}|{prof_model_id}|{active_voice_key}|{}|{speed:.2}|{}|{}",
+        "{binary:?}|{provider}|{prof_id}|{prof_model_id}|{active_voice_key}|{}|{speed:.2}|{}|{}",
         lang_hint.as_deref().unwrap_or("auto"),
         s2s.output_device.as_deref().unwrap_or(""),
         phrase.trim(),
@@ -673,7 +705,7 @@ fn spawn_voice_preview(
                     / audio.sample_rate.max(1) as u128) as u64;
                 let load_res = tokio::task::spawn_blocking(move || {
                     let mut player = st_audio::AudioPlayer::new();
-                    player.load_pcm(&audio.pcm_mono, audio.sample_rate, out_dev.as_deref())?;
+                    player.load_speech(&audio.pcm_mono, audio.sample_rate, out_dev.as_deref())?;
                     player.play();
                     Ok::<_, String>(player)
                 })

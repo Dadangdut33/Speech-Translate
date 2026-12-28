@@ -369,3 +369,58 @@ async fn predownload_pocket_model(
         }
     }
 }
+
+/// Read companion files once per selected local model, outside the GPUI render pass.
+pub(super) fn request_voice_info(app: &SpeechTranslateApp, id: &str, ready: bool) {
+    let state = app.state.clone();
+    let (path, runtime, rt) = {
+        let mut s = state.lock();
+        let selected = s
+            .registry
+            .spec(id)
+            .filter(|spec| {
+                ready
+                    && matches!(
+                        spec.runtime,
+                        ModelRuntime::OnnxKokoroTts | ModelRuntime::OnnxPiperTts
+                    )
+            })
+            .and_then(|spec| Some((s.registry.primary_file_for(spec)?, spec.runtime.clone())));
+        let Some((path, runtime)) = selected else {
+            s.local_voice_info = Default::default();
+            return;
+        };
+        if s.local_voice_info.path.as_ref() == Some(&path) {
+            return;
+        }
+        s.local_voice_info = crate::state::LocalVoiceInfo {
+            path: Some(path.clone()),
+            ..Default::default()
+        };
+        (path, runtime, s.tokio_rt.clone())
+    };
+    rt.spawn_blocking(move || {
+        let mut info = crate::state::LocalVoiceInfo::default();
+        if runtime == ModelRuntime::OnnxPiperTts {
+            info.piper = st_tts::piper::PiperVoiceMeta::load_for_onnx(&path);
+        } else if let Some(parent) = path.parent()
+            && let Ok(files) = std::fs::read_dir(parent.join("voices"))
+        {
+            for entry in files.flatten() {
+                let p = entry.path();
+                if p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+                    && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                {
+                    info.speakers.push(stem.to_owned());
+                }
+            }
+        }
+        let mut s = state.lock();
+        if s.local_voice_info.path.as_ref() == Some(&path) {
+            info.path = Some(path);
+            s.local_voice_info = info;
+            s.notify_ui();
+        }
+    });
+}

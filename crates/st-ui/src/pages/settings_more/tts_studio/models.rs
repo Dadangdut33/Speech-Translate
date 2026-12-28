@@ -33,8 +33,10 @@ pub(super) fn sync_profile_from_selected_model(
     match tab {
         TtsBackendTab::Pocket => {
             if let Some(lang) = ModelRegistry::pocket_lang_key(spec) {
+                let changed_lang = profile.settings.pocket_model != lang;
                 let prev_default = st_tts::pocket::default_voice(&profile.settings.pocket_model);
-                if profile.settings.pocket_voice == prev_default
+                if changed_lang
+                    || profile.settings.pocket_voice == prev_default
                     || !st_tts::pocket::VOICES.contains(&profile.settings.pocket_voice.as_str())
                 {
                     let next_voice = st_tts::pocket::default_voice(lang).to_string();
@@ -91,6 +93,7 @@ pub(super) fn sync_profile_from_selected_model(
                 .unwrap_or_else(|| spec.display_name.clone());
             profile.settings.piper_voice_model = voice.clone();
             profile.settings.piper_speaker.clear();
+            profile.settings.piper_use_model_defaults = true;
             profile.voice = voice;
         }
         _ => {}
@@ -380,6 +383,7 @@ pub(super) fn render_tts_models_card(
                                 .registry
                                 .discovered_tts_voices(&spec_for_use)
                                 .map(|v| v.to_vec());
+                            s.local_voice_info = Default::default();
                             let sel_id = s.settings_selected_tts_profile_id.clone();
                             if let Some(p) = s
                                 .profiles
