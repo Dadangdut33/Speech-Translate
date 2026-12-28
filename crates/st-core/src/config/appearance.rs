@@ -1,6 +1,41 @@
 use super::default_true_cfg;
 use serde::{Deserialize, Serialize};
 
+fn default_status_refresh_secs() -> u32 {
+    5
+}
+
+/// Configuration for the bottom hardware telemetry & active profile status bar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct StatusBarConfig {
+    /// Show the bottom status bar inside the main window.
+    #[serde(default = "default_true_cfg")]
+    pub show_status_bar: bool,
+    /// Periodic hardware telemetry refresh interval in seconds (`0` = manual / on-inference only).
+    #[serde(default = "default_status_refresh_secs")]
+    pub refresh_interval_secs: u32,
+    /// Optional custom status bar text template. Empty uses the built-in hardware readout.
+    /// Placeholders: `{accel}`, `{gpu}`, `{cpu}`, `{cores}`, `{vram}`, `{vram_used}`, `{vram_total}`,
+    /// `{util}`, `{ram}`, `{ram_used}`, `{ram_total}`, `{rtf}`, `{model}`, `{asr}`, `{tts}`, `{status}`.
+    #[serde(default)]
+    pub custom_format: String,
+    /// Show the active ASR profile name on the right side of the status bar.
+    #[serde(default = "default_true_cfg")]
+    pub show_active_profile: bool,
+}
+
+impl Default for StatusBarConfig {
+    fn default() -> Self {
+        Self {
+            show_status_bar: true,
+            refresh_interval_secs: default_status_refresh_secs(),
+            custom_format: String::new(),
+            show_active_profile: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {

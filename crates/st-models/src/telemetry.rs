@@ -98,6 +98,116 @@ impl TelemetrySnapshot {
             format!("CPU: {} ({} cores){}", self.cpu_brand, self.cpu_cores, rtf)
         }
     }
+
+    /// Format the bottom status bar text using either a user-defined template with placeholders
+    /// (`{accel}`, `{gpu}`, `{cpu}`, `{cores}`, `{vram}`, `{vram_used}`, `{vram_total}`, `{util}`,
+    /// `{ram}`, `{ram_used}`, `{ram_total}`, `{rtf}`, `{model}`, `{asr}`, `{tts}`, `{status}`)
+    /// or the default hardware summary when `template` is blank.
+    pub fn format_status_text(
+        &self,
+        template: &str,
+        active_asr: &str,
+        active_tts: &str,
+        recording: bool,
+    ) -> String {
+        let trimmed = template.trim();
+        if trimmed.is_empty() {
+            return self.status_pill_text();
+        }
+        let gpu_opt = self.primary_gpu();
+        let gpu_name = gpu_opt
+            .map(|g| g.name.as_str())
+            .unwrap_or(self.cpu_brand.as_str());
+        let vram_used = gpu_opt
+            .and_then(|g| g.vram_used_mb)
+            .map(|mb| format!("{:.1} GB", mb as f32 / 1024.0))
+            .unwrap_or_else(|| "N/A".into());
+        let vram_total = gpu_opt
+            .and_then(|g| g.vram_total_mb)
+            .map(|mb| format!("{:.1} GB", mb as f32 / 1024.0))
+            .unwrap_or_else(|| "N/A".into());
+        let vram = match gpu_opt.map(|g| (g.vram_used_mb, g.vram_total_mb)) {
+            Some((Some(used), Some(total))) => {
+                format!(
+                    "{:.1}/{:.1} GB",
+                    used as f32 / 1024.0,
+                    total as f32 / 1024.0
+                )
+            }
+            Some((None, Some(total))) => format!("{:.1} GB", total as f32 / 1024.0),
+            _ => "N/A".into(),
+        };
+        let util = gpu_opt
+            .and_then(|g| g.compute_util_pct)
+            .map(|u| format!("{u}%"))
+            .unwrap_or_else(|| "N/A".into());
+        let ram_used = format!("{:.1} GB", self.ram_used_mb as f32 / 1024.0);
+        let ram_total = format!("{:.1} GB", self.ram_total_mb as f32 / 1024.0);
+        let ram = format!(
+            "{:.1}/{:.1} GB",
+            self.ram_used_mb as f32 / 1024.0,
+            self.ram_total_mb as f32 / 1024.0
+        );
+        let rtf = self
+            .last_rtf
+            .map(|r| format!("{r:.2}x"))
+            .unwrap_or_else(|| "--".into());
+        let model = self.active_model_label.as_deref().unwrap_or("Idle");
+        let status = if recording { "LIVE" } else { "Idle" };
+
+        trimmed
+            .replace("{accel}", self.active_accelerator.label())
+            .replace("{gpu}", gpu_name)
+            .replace("{cpu}", &self.cpu_brand)
+            .replace("{cores}", &self.cpu_cores.to_string())
+            .replace("{vram}", &vram)
+            .replace("{vram_used}", &vram_used)
+            .replace("{vram_total}", &vram_total)
+            .replace("{util}", &util)
+            .replace("{ram}", &ram)
+            .replace("{ram_used}", &ram_used)
+            .replace("{ram_total}", &ram_total)
+            .replace("{rtf}", &rtf)
+            .replace("{model}", model)
+            .replace("{asr}", active_asr)
+            .replace("{tts}", active_tts)
+            .replace("{status}", status)
+    }
+
+    /// Collect a fresh telemetry snapshot off-lock (safe for background threads) while
+    /// preserving the last inference stats from the previous snapshot.
+    pub fn probe_background(prev: &TelemetrySnapshot) -> TelemetrySnapshot {
+        let mut sys = System::new_all().unwrap_or_else(|_| System::new().expect("sysinfo init"));
+        sys.refresh_memory();
+        let cpu_brand = sys
+            .cpus()
+            .first()
+            .map(|c| c.brand().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| prev.cpu_brand.clone());
+        let cpu_cores = sys.cpus().len().max(1);
+        let ram_total_mb = sys.total_memory() / (1024 * 1024);
+        let ram_used_mb = sys.used_memory() / (1024 * 1024);
+        let gpus = probe_gpus();
+        let active_accelerator = if prev.last_inference_ms.is_some() {
+            prev.active_accelerator.clone()
+        } else {
+            gpus.first()
+                .map(|g| g.accelerator.clone())
+                .unwrap_or(RuntimeAccelerator::Cpu)
+        };
+        TelemetrySnapshot {
+            cpu_brand,
+            cpu_cores,
+            ram_used_mb,
+            ram_total_mb,
+            gpus,
+            active_accelerator,
+            last_rtf: prev.last_rtf,
+            last_inference_ms: prev.last_inference_ms,
+            active_model_label: prev.active_model_label.clone(),
+        }
+    }
 }
 
 pub struct HardwareTelemetry {
@@ -230,4 +340,45 @@ fn no_console_cmd(program: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_bar_custom_template_substitutes_all_placeholders() {
+        let snap = TelemetrySnapshot {
+            cpu_brand: "Ryzen 7".into(),
+            cpu_cores: 16,
+            ram_used_mb: 16384,
+            ram_total_mb: 32768,
+            gpus: vec![GpuInfo {
+                name: "RTX 4070".into(),
+                vendor: "NVIDIA".into(),
+                vram_total_mb: Some(12288),
+                vram_used_mb: Some(3072),
+                compute_util_pct: Some(24),
+                accelerator: RuntimeAccelerator::Cuda,
+            }],
+            active_accelerator: RuntimeAccelerator::Cuda,
+            last_rtf: Some(0.18),
+            last_inference_ms: Some(120),
+            active_model_label: Some("Whisper Small".into()),
+        };
+        assert_eq!(
+            snap.format_status_text("", "Whisper", "Kokoro", false),
+            snap.status_pill_text()
+        );
+        let custom = snap.format_status_text(
+            "{gpu} | VRAM {vram} ({util}) | RAM {ram} | {status} · {asr} / {tts}",
+            "Whisper Small",
+            "Kokoro JA",
+            true,
+        );
+        assert_eq!(
+            custom,
+            "RTX 4070 | VRAM 3.0/12.0 GB (24%) | RAM 16.0/32.0 GB | LIVE · Whisper Small / Kokoro JA"
+        );
+    }
 }

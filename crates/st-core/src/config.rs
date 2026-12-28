@@ -198,6 +198,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub animations: AnimationConfig,
     #[serde(default)]
+    pub status_bar: StatusBarConfig,
+    #[serde(default)]
     pub performance: PerformancePolicy,
     #[serde(default)]
     pub proxy: ProxySettings,
@@ -298,6 +300,7 @@ impl Default for AppConfig {
             enable_translate: true,
             transcribe_split_ratio: 0.50,
             animations: AnimationConfig::default(),
+            status_bar: StatusBarConfig::default(),
             performance: PerformancePolicy::default(),
             proxy: ProxySettings::default(),
             sound: SoundFeedbackConfig::default(),
