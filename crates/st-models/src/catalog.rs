@@ -2,6 +2,10 @@ use st_core::{
     ModelInferenceParams, ModelKind, ModelRuntime, ModelSource, ModelSpec, Quantization,
 };
 
+// Unique language tags published on the MMS ONNX model card. The table
+// displays these for discovery, independently of ASR language selection.
+const MMS_LANGUAGES: &str = "ab af ak am ar as av ay az ba be bg bi bm bn bo br ca ce cs cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gl gn gu ha he hi ht hu hy ia ig is it ja jv ka ki kk km kn ko kr ku kv ky la lb lg ln lo lt lv mg mh mi mk ml mn mr ms mt my ne nl no ny oc om or os pa pl ps pt qu rn ro ru rw sd sg sh sk sl sm sn so sq su sv sw ta te tg th ti tl tr ts tt uk vi wo xh yo za zh zu";
+
 /// Curated, transparent built-in catalog. Users can inspect, edit, override, or extend
 /// any entry in `user_models.json` or directly in the Model Hub UI.
 pub fn builtin_catalog() -> Vec<ModelSpec> {
@@ -300,6 +304,31 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             size_mb: 95,
             vram_mb: 450,
             languages: vec!["en".into()],
+            supports_translate_to_en: false,
+            supports_word_timestamps: true,
+            supports_streaming: false,
+            params: ModelInferenceParams::default(),
+            is_user_defined: false,
+            is_modified: false,
+            tags: vec!["whisperx".into(), "alignment".into()],
+        },
+        ModelSpec {
+            id: "mms-align-multilingual".into(),
+            display_name: "MMS multilingual word alignment".into(),
+            description: "Aligns original speech across languages, including Dutch, French and German. Some scripts use character timing. English uses Wav2Vec2 first when enabled. Noncommercial use only (CC BY-NC 4.0).".into(),
+            kind: ModelKind::Alignment,
+            runtime: ModelRuntime::OnnxWav2Vec2Align,
+            quantization: Quantization::Int8,
+            source: ModelSource::HuggingFace {
+                repo_id: "onnx-community/mms-300m-1130-forced-aligner-ONNX".into(),
+                revision: "main".into(),
+                files: vec!["onnx/model_quantized.onnx".into(), "vocab.json".into()],
+            },
+            sha256: None,
+            original_url: None,
+            size_mb: 318,
+            vram_mb: 0,
+            languages: MMS_LANGUAGES.split_ascii_whitespace().map(String::from).collect(),
             supports_translate_to_en: false,
             supports_word_timestamps: true,
             supports_streaming: false,

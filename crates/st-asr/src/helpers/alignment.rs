@@ -1,5 +1,6 @@
-//! English CTC forced alignment. Retain the recognizer's original text and
+//! English and multilingual CTC forced alignment. Retain the recognizer's original text and
 //! timings whenever the target cannot be represented by the model vocabulary.
+mod text;
 use ort::{environment::Environment, session::Session, value::Tensor};
 use st_core::{Segment, Word};
 use std::{collections::HashMap, path::Path};
@@ -7,6 +8,7 @@ use std::{collections::HashMap, path::Path};
 pub(super) struct Aligner {
     session: Session,
     vocab: HashMap<String, usize>,
+    multilingual: bool,
 }
 
 pub(super) fn english(lang: &str) -> bool {
@@ -15,21 +17,27 @@ pub(super) fn english(lang: &str) -> bool {
 }
 
 impl Aligner {
-    pub(super) fn load(env: &Environment, path: &Path) -> Result<Self, String> {
+    pub(super) fn load(env: &Environment, path: &Path, multilingual: bool) -> Result<Self, String> {
         let bytes = std::fs::read(path.with_file_name("vocab.json"))
             .map_err(|e| format!("Missing vocab.json: {e}"))?;
         let vocab: HashMap<String, usize> =
             serde_json::from_slice(&bytes).map_err(|e| format!("Invalid vocabulary: {e}"))?;
-        if vocab.len() != 32
-            || vocab.get("<pad>") != Some(&0)
-            || !vocab.contains_key("|")
-            || vocab.values().any(|&id| id >= 32)
+        let (width, blank) = if multilingual {
+            (31, "<blank>")
+        } else {
+            (32, "<pad>")
+        };
+        if vocab.len() != width
+            || vocab.get(blank) != Some(&0)
+            || (!multilingual && !vocab.contains_key("|"))
+            || vocab.values().any(|&id| id >= width)
         {
-            return Err("Expected the English 960h CTC vocabulary".into());
+            return Err("Unexpected CTC vocabulary. Download the alignment model again.".into());
         }
         Ok(Self {
             session: super::session(env, path)?,
             vocab,
+            multilingual,
         })
     }
 
@@ -38,7 +46,8 @@ impl Aligner {
         segment: &mut Segment,
         pcm: &[f32],
         offset: u64,
-    ) -> Result<(), String> {
+        language: &str,
+    ) -> Result<bool, String> {
         let sample = |ms: u64| {
             ms.saturating_sub(offset)
                 .saturating_mul(16)
@@ -47,39 +56,33 @@ impl Aligner {
         let start = sample(segment.start_ms);
         let end = sample(segment.end_ms);
         let Some(slice) = pcm.get(start..end) else {
-            return Ok(());
+            return Ok(false);
         };
         // Bound attention and backtracking memory for malformed or unusually long cues.
         if !(1600..=480000).contains(&slice.len()) {
-            return Ok(());
+            return Ok(false);
         }
         let mut target = Vec::new();
         let mut spans = Vec::new();
-        for token in segment.text.split_whitespace() {
-            if !target.is_empty() {
+        let pieces = text::pieces(&segment.text, language, self.multilingual);
+        for (token, letters) in pieces {
+            if !self.multilingual && !target.is_empty() {
                 target.push(self.vocab["|"]);
             }
             let begin = target.len();
-            for c in token.chars() {
-                let c = if c == '’' {
-                    '\''
-                } else {
-                    c.to_ascii_uppercase()
+            for c in letters.chars() {
+                let Some(&id) = self.vocab.get(&c.to_string()) else {
+                    return Ok(false);
                 };
-                if c.is_alphanumeric() || c == '\'' {
-                    let Some(&id) = self.vocab.get(&c.to_string()) else {
-                        return Ok(());
-                    };
-                    target.push(id);
-                }
+                target.push(id);
             }
             if begin == target.len() {
-                return Ok(());
+                return Ok(false);
             }
             spans.push((token, begin..target.len()));
         }
         if target.is_empty() || target.len() > slice.len() / 320 {
-            return Ok(());
+            return Ok(false);
         }
         let mean = slice.iter().sum::<f32>() / slice.len() as f32;
         let variance = slice.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / slice.len() as f32;
@@ -96,21 +99,26 @@ impl Aligner {
             .ok_or("Missing CTC logits")?
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        if shape.last() != Some(&32) || logits.is_empty() {
+        let width = self.vocab.len();
+        if shape.last().copied() != Some(width as i64) || logits.is_empty() {
             return Err("Unexpected CTC output shape".into());
         }
-        let Some(path) = viterbi(logits, 32, &target) else {
-            return Ok(());
+        let Some(path) = viterbi(logits, width, &target) else {
+            return Ok(false);
         };
         let mut words = Vec::new();
         for (word, span) in spans {
+            let next = path.get(span.end);
             let tokens = &path[span];
             let confidence = tokens.iter().map(|v| v.prob).sum::<f32>() / tokens.len() as f32;
             let start_ms = segment.start_ms + tokens[0].first as u64 * 20;
             let end_ms = (segment.start_ms + tokens[tokens.len() - 1].last as u64 * 20 + 25)
+                .min(next.map_or(segment.end_ms, |token| {
+                    segment.start_ms + token.first as u64 * 20
+                }))
                 .min(segment.end_ms);
             if end_ms <= start_ms {
-                return Ok(());
+                return Ok(false);
             }
             words.push(Word {
                 word: word.into(),
@@ -123,8 +131,9 @@ impl Aligner {
         // Do not replace existing metadata on a poor match (e.g. hallucination).
         if words.iter().map(|w| w.probability).sum::<f32>() >= 0.25 * words.len() as f32 {
             segment.words = words;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 }
 

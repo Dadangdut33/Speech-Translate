@@ -125,7 +125,7 @@ Callers import from the facade (for example `st_core::AppConfig` or `pages::sett
 - Each ASR profile stores independent opt-ins in `AsrHelpers`. `pages/settings/speech_asr/helper_controls.rs` owns [setup and selection](SPEECH_HELPERS.md). A helper never replaces the profile’s transcription model.
 - `st-models/src/onnx_env.rs` keeps the shared dynamic ONNX environment alive for ASR and TTS. `st-asr/src/helpers.rs` resolves registry paths and owns CPU sessions for one recording or batch file. Session and model failures fall back independently.
 - `st-audio/src/vad.rs` accepts a per-stream scoring function. The audio worker calls it on 512-sample frames outside the device callback. `helpers/silero.rs` retains recurrent state and preceding context for each stream.
-- `helpers/turns.rs` converts local Pyannote predictions into turn boundaries before transcription. `diarization.rs` assigns recording-level labels. `helpers/alignment.rs` runs a CTC Viterbi pass over cleaned English segments after recognition. The live path processes final utterances only. The batch path shares the same code.
+- `helpers/turns.rs` converts local Pyannote predictions into turn boundaries before transcription. `diarization.rs` assigns recording-level labels. `helpers/alignment.rs` runs CTC Viterbi alignment after recognition. English Wav2Vec2 takes priority over multilingual MMS when both are enabled. `helpers/alignment/text.rs` uses ICU word boundaries for unspaced scripts and Uroman for MMS input, retaining original transcript spans. The live path processes final utterances only. The batch path shares the same code.
 
 ### `crates/st-translate/src/`
 - `web_free.rs` + `web_free/`:

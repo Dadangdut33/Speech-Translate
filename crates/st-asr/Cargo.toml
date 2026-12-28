@@ -30,3 +30,6 @@ hound.workspace = true
 uuid.workspace = true
 whisper-rs = { workspace = true, optional = true }
 ort.workspace = true
+icu_segmenter = "2.4"
+# GPUI 0.3 pins unicode-properties to 0.1.3.
+uroman = { version = "=0.6.2", default-features = false }

@@ -11,6 +11,7 @@ use st_models::ModelRegistry;
 use std::path::{Path, PathBuf};
 
 pub const SILERO: &str = "silero-vad-v5";
+pub const MMS: &str = "mms-align-multilingual";
 pub const WAV2VEC: &str = "wav2vec2-align-en";
 pub const PYANNOTE: &str = "pyannote-diarize-v3";
 
@@ -18,6 +19,7 @@ pub const PYANNOTE: &str = "pyannote-diarize-v3";
 pub struct SpeechHelpers {
     pub detectors: [Option<VoiceDetector>; 2],
     aligner: Option<Aligner>,
+    multilingual: Option<Aligner>,
     segmentation: Option<Session>,
     pub warnings: Vec<String>,
 }
@@ -73,9 +75,15 @@ impl SpeechHelpers {
             }
         }
         if options.wav2vec2 {
-            match path(registry, WAV2VEC).and_then(|p| Aligner::load(&env, &p)) {
+            match path(registry, WAV2VEC).and_then(|p| Aligner::load(&env, &p, false)) {
                 Ok(a) => this.aligner = Some(a),
                 Err(e) => this.warn("Wav2Vec2", e),
+            }
+        }
+        if options.mms {
+            match path(registry, MMS).and_then(|p| Aligner::load(&env, &p, true)) {
+                Ok(a) => this.multilingual = Some(a),
+                Err(e) => this.warn("MMS", e),
             }
         }
         if options.pyannote {
@@ -117,17 +125,27 @@ impl SpeechHelpers {
         language: &str,
         translated: bool,
     ) {
-        if translated || !alignment::english(language) {
+        if translated {
             return;
         }
-        let Some(aligner) = &mut self.aligner else {
-            return;
-        };
         for segment in segments {
-            if let Err(e) = aligner.align(segment, pcm, offset) {
-                self.aligner = None;
-                self.warn("Wav2Vec2", e);
-                return;
+            if alignment::english(language)
+                && let Some(aligner) = &mut self.aligner
+            {
+                match aligner.align(segment, pcm, offset, language) {
+                    Ok(true) => continue,
+                    Ok(false) => (),
+                    Err(e) => {
+                        self.aligner = None;
+                        self.warn("Wav2Vec2", e);
+                    }
+                }
+            }
+            if let Some(aligner) = &mut self.multilingual
+                && let Err(e) = aligner.align(segment, pcm, offset, language)
+            {
+                self.multilingual = None;
+                self.warn("MMS", e);
             }
         }
     }
@@ -154,6 +172,7 @@ mod tests {
         let mut h = load(AsrHelpers {
             silero: true,
             wav2vec2: true,
+            mms: true,
             pyannote: true,
         });
         assert_eq!(h.warnings.len(), 1);

@@ -33,6 +33,12 @@ pub(in crate::pages) fn model_language_summary(
     spec: &st_core::ModelSpec,
     cache: &st_core::LanguageCache,
 ) -> (String, String) {
+    if spec.id == st_asr::helpers::MMS {
+        return (
+            "Multilingual".into(),
+            "Languages listed by the MMS model publisher".into(),
+        );
+    }
     let source_langs = if spec.runtime == ModelRuntime::WhisperCpp
         && spec.languages.iter().any(|l| l == "multilingual")
     {
@@ -272,6 +278,7 @@ pub(super) fn render_speech_asr(
                 .collect::<Vec<_>>()
         });
         let tags = cached.as_deref().unwrap_or(&spec.languages);
+        has_multilingual |= spec.id == st_asr::helpers::MMS;
         for tag in tags {
             if tag == "multilingual" {
                 has_multilingual = true;
@@ -350,7 +357,7 @@ pub(super) fn render_speech_asr(
                 let tags = cached.as_deref().unwrap_or(&spec.languages);
                 let is_multi = tags.iter().any(|t| t == "multilingual" || t == "universal");
                 let lang_ok = if model_lang_filter == "multilingual" {
-                    is_multi
+                    is_multi || spec.id == st_asr::helpers::MMS
                 } else {
                     is_multi
                         || tags.iter().any(|t| {

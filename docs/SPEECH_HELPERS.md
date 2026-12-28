@@ -1,6 +1,6 @@
 # Optional speech helpers
 
-Start with built-in processing. If speech is already segmented well and you only need the transcript, you can leave all three helpers off. Each helper adds CPU work and memory use. You can enable them independently.
+Start with built-in processing. If speech is already segmented well and you only need the transcript, you can leave all helpers off. Each helper adds CPU work and memory use. You can enable them independently.
 
 ## Which helper should I try?
 
@@ -8,20 +8,29 @@ Start with built-in processing. If speech is already segmented well and you only
 | --- | --- | --- |
 | Keyboard noise or fans trigger transcription | Voice detection uses signal level relative to the configured gate. | **Silero VAD** detects speech patterns in 32 ms frames. It can reject loud background sounds. Check quiet speech after turning it on and lower the VAD threshold if needed. |
 | You need individual English words timed for subtitle editing | The app keeps the timings returned by your recognizer, which may cover only a whole phrase. | **Wav2Vec2** aligns recognized English words with the original audio. It can fill in missing timing or refine rough timing. It adds a second inference pass and does not correct the transcript. |
+| You need word timing in another language | The app keeps whatever word timings the recognizer provides. | **MMS multilingual alignment** matches source speech to recognized words in many languages. It adds a second pass and a roughly 318 MB download. Its [model license](https://huggingface.co/onnx-community/mms-300m-1130-forced-aligner-ONNX) is CC BY-NC 4.0 for noncommercial use. |
 | Two people take turns within one continuous chunk | Speaker diarization assigns one speaker per chunk using an acoustic signature. | **Pyannote** looks for sustained speaker changes before transcription. It can split a rapid exchange into separate turns. Splitting can also reduce transcription context, and speaker labels can still be wrong. |
 
 ## Setup
 
-1. Open **Settings → STT / ASR** and select or add a profile under **whisper.cpp** or **Sherpa ONNX**.
+1. Open **Settings → STT / ASR** and select or add a profile under **whisper.cpp** or **ONNX**.
 2. Find **Optional speech helpers** below the profile defaults. If prompted, choose **Install runtime** to get ONNX Runtime. A GPU is unnecessary.
 3. Choose **Get** for a model. The status bar’s **Setup log** shows download progress. Files already installed through **Models & Weights** are reused.
 4. Turn on the helper. This also enables its corresponding profile option. Turning the helper off keeps the option available with built-in processing. You can remove the files through **Models & Weights → Installed**.
 5. Start a new recording or batch job. Live controls and batch options can temporarily disable the corresponding stage. If a helper fails to load, the app logs a warning and uses built-in processing for that stage.
 
+## How word alignment chooses a language
+
+Enable **MMS · Multilingual** once for each profile that needs it. The app uses the recognizer’s detected language when available, followed by your selected source language. MMS can also align text when the source language is unknown. No separate model download is needed for each language. To see languages listed by the publisher, open **Models & Weights → All models**, search for **MMS**, and click its **Multilingual** cell.
+
+If you also enable **Wav2Vec2 · English**, it gets the first attempt on English. MMS handles other languages and can retry an English cue when Wav2Vec2 cannot align it. The two helpers use more memory together. For English alone, start with Wav2Vec2.
+
+Both helpers align the source transcript before text translation. They skip direct speech translation, cues with unsupported characters such as digits, weak matches and cues outside 0.1–30 seconds. The app keeps any existing word timings on skipped cues. It never moves the subtitle cue boundaries.
+
 ## Limits
 
 - The helpers run locally on the CPU. A cloud translator, if enabled separately, still uses its configured service.
-- Wav2Vec2 needs English source audio and an English transcript. Select English explicitly if automatic language detection returns no language. It skips direct speech translation, cues with unsupported characters such as digits, weak matches and cues outside 0.1–30 seconds. Existing timings are preserved for skipped cues. Word timings are stored with the transcript. Subtitle cue boundaries stay unchanged.
+- MMS uses a romanized copy of the text and keeps the original script in the transcript. Pronunciation and word boundaries can be ambiguous, especially in scripts without spaces. A timing may cover a character or a group of words. Check the result against the audio before exporting.
 - Pyannote detects turns within each audio window. The existing acoustic matcher links speaker labels across windows. It cannot isolate simultaneous voices or identify people by name. The profile’s speaker limit still applies.
 - Live previews can change when the final utterance is split or aligned. Use the finalized transcript to compare results on the same recording.
 

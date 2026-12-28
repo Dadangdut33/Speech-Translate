@@ -1479,6 +1479,10 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
     vcx.refresh().expect("render whisper diarization");
     assert!(vcx.debug_bounds("asr-helpers").is_some());
     assert!(vcx.debug_bounds("helper-get-wav2vec2-align-en").is_some());
+    assert!(
+        vcx.debug_bounds("helper-get-mms-align-multilingual")
+            .is_some()
+    );
     {
         let mut s = state.lock();
         s.runtime_packs
@@ -2178,10 +2182,23 @@ fn sortable_table_columns_and_clickable_multi_language_modal(cx: &mut TestAppCon
         for id in [
             "model-file-note-silero-vad-v5",
             "model-file-note-wav2vec2-align-en",
+            "model-file-note-mms-align-multilingual",
             "model-file-note-pyannote-diarize-v3",
         ] {
             assert!(vcx.debug_bounds(id).is_some(), "{tab:?} {id}");
         }
+        let languages = scroll_to(vcx, &app_view, "m-lang-mms-align-multilingual");
+        vcx.simulate_click(languages, Default::default());
+        vcx.refresh().unwrap();
+        {
+            let s = state.lock();
+            let modal = s.model_langs_modal.as_ref().unwrap();
+            for code in ["ja", "nl", "de", "fr", "es", "ru"] {
+                assert!(modal.languages.iter().any(|l| l.code == code));
+            }
+        }
+        vcx.simulate_keystrokes("escape");
+        vcx.refresh().unwrap();
         let get = scroll_to(vcx, &app_view, "m-dl-silero-vad-v5");
         vcx.simulate_click(get, Default::default());
         vcx.refresh().unwrap();

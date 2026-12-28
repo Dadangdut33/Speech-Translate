@@ -264,6 +264,8 @@ impl VoicePreprocessingConfig {
 pub struct AsrHelpers {
     pub silero: bool,
     pub wav2vec2: bool,
+    #[serde(default)]
+    pub mms: bool,
     pub pyannote: bool,
 }
 

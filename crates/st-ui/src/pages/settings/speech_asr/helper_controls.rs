@@ -2,7 +2,7 @@
 use super::{ModelAction, confirm_model_action};
 use crate::{app_view::SpeechTranslateApp, fluent::*};
 use gpui::*;
-use st_asr::helpers::{PYANNOTE, SILERO, WAV2VEC};
+use st_asr::helpers::{MMS, PYANNOTE, SILERO, WAV2VEC};
 use st_core::{AsrEngineProfile, RuntimeResolutionMode};
 use st_models::ModelWithStatus;
 
@@ -10,8 +10,9 @@ fn selection<'a>(p: &'a mut AsrEngineProfile, id: &str) -> (&'a mut bool, &'a mu
     match id {
         SILERO => (&mut p.helpers.silero, &mut p.enable_vad),
         WAV2VEC => (&mut p.helpers.wav2vec2, &mut p.enable_forced_alignment),
+        MMS => (&mut p.helpers.mms, &mut p.enable_forced_alignment),
         PYANNOTE => (&mut p.helpers.pyannote, &mut p.enable_diarization),
-        _ => unreachable!("only the three built-in helpers have controls"),
+        _ => unreachable!("only built-in helpers have controls"),
     }
 }
 
@@ -105,6 +106,7 @@ pub(super) fn render(
     for (id, label, stage) in [
         (SILERO, "Silero VAD", "voice detection"),
         (WAV2VEC, "Wav2Vec2 · English", "word timestamps"),
+        (MMS, "MMS · Multilingual", "word timestamps"),
         (PYANNOTE, "Pyannote", "speaker diarization"),
     ] {
         let Some(model) = models.iter().find(|m| m.spec.id == id) else {
@@ -114,6 +116,7 @@ pub(super) fn render(
         let (on, stage_on) = match id {
             SILERO => (profile.helpers.silero, profile.enable_vad),
             WAV2VEC => (profile.helpers.wav2vec2, profile.enable_forced_alignment),
+            MMS => (profile.helpers.mms, profile.enable_forced_alignment),
             _ => (profile.helpers.pyannote, profile.enable_diarization),
         };
         let mut description = div()

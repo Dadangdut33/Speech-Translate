@@ -113,6 +113,7 @@ pub async fn process_media_file(
     options.silero &= asr_profile.enable_vad;
     options.pyannote &= asr_profile.enable_diarization;
     options.wav2vec2 &= asr_profile.enable_forced_alignment;
+    options.mms &= asr_profile.enable_forced_alignment;
     let mut helpers = crate::helpers::SpeechHelpers::load(
         registry,
         options,

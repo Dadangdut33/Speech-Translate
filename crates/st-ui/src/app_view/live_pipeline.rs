@@ -374,7 +374,9 @@ pub(super) async fn process_live_segment(
                 return;
             }
 
-            if asr_profile.enable_forced_alignment && asr_profile.helpers.wav2vec2 {
+            if asr_profile.enable_forced_alignment
+                && (asr_profile.helpers.wav2vec2 || asr_profile.helpers.mms)
+            {
                 helpers.align(
                     &mut segments,
                     &captured.pcm_16khz,
