@@ -6378,6 +6378,7 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "parking_lot",

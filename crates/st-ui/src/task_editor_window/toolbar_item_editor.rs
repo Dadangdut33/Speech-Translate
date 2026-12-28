@@ -9,7 +9,7 @@ use crate::text_input::FluentTextInput;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
-use st_core::OverlayToolbarAction;
+use st_core::{OverlayToolbarAction, OverlayToolbarItem};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -19,7 +19,9 @@ pub struct ToolbarItemEditorWindow {
     state: Arc<Mutex<AppState>>,
     frameless: bool,
     last_theme_sync: Option<ThemeSyncKey>,
-    item_id: String,
+    draft: OverlayToolbarItem,
+    adding: bool,
+    icon_selected: bool,
     active_tab: u8,
     label_input: Entity<FluentTextInput>,
     bg_input: Entity<FluentTextInput>,
@@ -29,34 +31,40 @@ pub struct ToolbarItemEditorWindow {
 impl ToolbarItemEditorWindow {
     pub fn open(state: Arc<Mutex<AppState>>, item_id: String, cx: &mut App) {
         cx.defer(move |cx| {
-            Self::open_now(state, item_id, cx);
+            let item = state
+                .lock()
+                .overlay_toolbar
+                .iter()
+                .find(|i| i.id == item_id)
+                .cloned();
+            if let Some(item) = item {
+                Self::open_now(state, item, false, cx);
+            }
         });
     }
 
-    fn open_now(state: Arc<Mutex<AppState>>, item_id: String, cx: &mut App) {
-        if let Some(existing) = state.lock().toolbar_editor_win.take() {
+    pub fn add(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        cx.defer(move |cx| Self::open_now(state, OverlayToolbarItem::new_button(), true, cx));
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, item: OverlayToolbarItem, adding: bool, cx: &mut App) {
+        let previous = state.lock().toolbar_editor_win.take();
+        if let Some(existing) = previous {
             let _ = existing.update(cx, |_, win, _| win.remove_window());
         }
-
-        let item_opt = state
-            .lock()
-            .overlay_toolbar
-            .iter()
-            .find(|i| i.id == item_id)
-            .cloned();
-        let Some(item) = item_opt else {
-            return;
-        };
-
-        let bounds = Bounds::centered(None, size(px(620.0), px(420.0)), cx);
+        let bounds = Bounds::centered(None, size(px(660.0), px(458.0)), cx);
         let (options, frameless) = {
             let s = state.lock();
             (
                 app_window_options(
                     &s.config,
-                    format!("Edit Toolbar Item — {}", item.label),
+                    if adding {
+                        "Add Toolbar Item".to_string()
+                    } else {
+                        format!("Edit Toolbar Item — {}", item.label)
+                    },
                     WindowBounds::Windowed(bounds),
-                    Some(size(px(480.0), px(340.0))),
+                    Some(size(px(580.0), px(420.0))),
                     true,
                     true,
                 ),
@@ -71,14 +79,18 @@ impl ToolbarItemEditorWindow {
                 resolve_app_theme(&s.config, window)
             };
             apply_app_window_backdrop(window, t);
-            st.lock().toolbar_editor_win = Some(window.window_handle());
+            let handle = window.window_handle();
+            st.lock().toolbar_editor_win = Some(handle);
             cx.new(|cx| {
                 crate::platform::guard_window_input(window, cx);
                 cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                     .detach();
                 let st_drop = Arc::clone(&st);
                 cx.on_release(move |_, _| {
-                    st_drop.lock().toolbar_editor_win = None;
+                    let mut s = st_drop.lock();
+                    if s.toolbar_editor_win == Some(handle) {
+                        s.toolbar_editor_win = None;
+                    }
                 })
                 .detach();
 
@@ -106,7 +118,9 @@ impl ToolbarItemEditorWindow {
                     state: st,
                     frameless,
                     last_theme_sync: None,
-                    item_id,
+                    draft: item,
+                    icon_selected: !adding,
+                    adding,
                     active_tab: 0,
                     label_input,
                     bg_input,
@@ -118,22 +132,266 @@ impl ToolbarItemEditorWindow {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Choice {
+    Action,
+    Row,
+    Icon,
+}
+
+impl ToolbarItemEditorWindow {
+    fn select(&mut self, choice: Choice, value: String, cx: &mut Context<Self>) {
+        let item = &mut self.draft;
+        match choice {
+            Choice::Action => {
+                let Ok(action) = serde_json::from_str::<OverlayToolbarAction>(&value) else {
+                    return;
+                };
+                if action == item.action {
+                    return;
+                }
+                if self.adding && self.label_input.read(cx).value() == item.label {
+                    item.label = action.label();
+                    self.label_input
+                        .update(cx, |input, cx| input.set_value(item.label.clone(), cx));
+                }
+                if !self.icon_selected {
+                    if let Some(default) = OverlayToolbarItem::default_toolbar()
+                        .into_iter()
+                        .find(|i| i.action == action)
+                    {
+                        item.icon = default.icon;
+                    }
+                }
+                item.action = action;
+                item.toggle = None;
+            }
+            Choice::Row => {
+                if let Ok(row) = value.parse::<u8>() {
+                    item.row = row.clamp(1, 4);
+                }
+            }
+            Choice::Icon => {
+                self.icon_selected = true;
+                item.icon = value;
+            }
+        }
+        cx.notify();
+    }
+
+    fn picker(
+        &self,
+        t: FluentTheme,
+        choice: Choice,
+        label: String,
+        options: Vec<DropdownOption>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (id, width) = match choice {
+            Choice::Action => ("tbe-act-cb", 300.),
+            Choice::Row => ("tbe-row-cb", 150.),
+            Choice::Icon => ("tbe-icon-cb", 260.),
+        };
+        let leading = matches!(choice, Choice::Icon)
+            .then(|| fluent_icon(&self.draft.icon, 15., t.text_primary).into_any_element());
+        combo_trigger_with_leading(t, leading, label, false)
+            .id(id)
+            .debug_selector(move || id.into())
+            .w_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                    cx.stop_propagation();
+                    let (sender, receiver) = tokio::sync::oneshot::channel();
+                    let sender = std::cell::Cell::new(Some(sender));
+                    cx.spawn(async move |weak, cx| {
+                        if let Ok(value) = receiver.await {
+                            let _ = weak.update(cx, |this, cx| this.select(choice, value, cx));
+                        }
+                    })
+                    .detach();
+                    DropdownPopupWindow::open(
+                        this.state.clone(),
+                        DropdownRequest {
+                            screen_origin: popup_anchor_below_click(win, ev.position, width),
+                            width,
+                            max_height: 300.,
+                            searchable: !matches!(choice, Choice::Row),
+                            options: options.clone(),
+                            on_select: Arc::new(move |val| {
+                                if let Some(tx) = sender.take() {
+                                    let _ = tx.send(val);
+                                }
+                            }),
+                        },
+                        cx,
+                    );
+                }),
+            )
+    }
+
+    fn action_controls(&self, t: FluentTheme, cx: &mut Context<Self>) -> Div {
+        let item = &self.draft;
+        let mut actions = OverlayToolbarAction::all_standard()
+            .into_iter()
+            .map(|a| {
+                DropdownOption::simple(
+                    serde_json::to_string(&a).unwrap_or_default(),
+                    a.label(),
+                    a == item.action,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut action_label = item.action.label();
+        for task in &self.state.lock().custom_tasks {
+            let action = OverlayToolbarAction::RunCustomTask {
+                task_id: task.id.clone(),
+            };
+            let label = format!("Custom task · {}", task.name);
+            if item.action == action {
+                action_label = label.clone();
+            }
+            actions.push(DropdownOption::simple(
+                serde_json::to_string(&action).unwrap_or_default(),
+                label,
+                action == item.action,
+            ));
+        }
+        let rows = (1..=4)
+            .map(|r| DropdownOption::simple(r.to_string(), format!("Row {r}"), r == item.row))
+            .collect();
+        let mut controls = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_label(t, "TOOLBAR ITEM"))
+            .child(editor_row(t, "Label", self.label_input.clone()))
+            .child(editor_row(
+                t,
+                "Action",
+                self.picker(t, Choice::Action, action_label, actions, cx),
+            ))
+            .child(editor_row(
+                t,
+                "Toolbar row",
+                self.picker(t, Choice::Row, format!("Row {}", item.row), rows, cx),
+            ));
+        if !matches!(
+            item.action,
+            OverlayToolbarAction::FlexibleSpacer | OverlayToolbarAction::DividerLine
+        ) {
+            let icons = ICONS
+                .iter()
+                .map(|&name| {
+                    DropdownOption::with_icon(name, name.replace('-', " "), name, item.icon == name)
+                })
+                .collect();
+            controls = controls.child(editor_row(
+                t,
+                "Icon",
+                self.picker(t, Choice::Icon, item.icon.replace('-', " "), icons, cx),
+            ));
+        }
+        if item.action.is_button() {
+            let hint = if item.action.has_active_state() {
+                "Highlight this button while its action is active. Turning this off only hides the highlight."
+            } else {
+                "Keep the button highlighted until the next click. Both clicks run the action."
+            };
+            controls = controls
+                .child(editor_row(
+                    t,
+                    "Toggle button",
+                    div()
+                        .id("tbe-toggle")
+                        .debug_selector(|| "tbe-toggle".into())
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.draft.toggle = Some(!this.draft.is_toggle());
+                            cx.notify();
+                        }))
+                        .child(fluent_switch(t, item.is_toggle()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child(if item.is_toggle() { "On" } else { "Off" }),
+                        ),
+                ))
+                .child(div().text_xs().text_color(t.text_secondary).child(hint));
+        }
+        controls
+    }
+}
+
+// Semantic aliases and Lucide names resolved by the same asset source as the toolbar.
+const ICONS: &[&str] = &[
+    "arrow-down",
+    "arrow-left",
+    "arrow-right",
+    "arrow-up",
+    "batch",
+    "bell",
+    "bookmark",
+    "captions",
+    "check",
+    "clear",
+    "click-through",
+    "clipboard",
+    "copy",
+    "download",
+    "edit",
+    "editor",
+    "eye",
+    "eye-off",
+    "file-text",
+    "folder",
+    "globe",
+    "grip-vertical",
+    "headphones",
+    "heart",
+    "history",
+    "home",
+    "layout",
+    "library",
+    "lock",
+    "mic",
+    "mic-off",
+    "mic-speaker",
+    "monitor",
+    "music",
+    "overlay",
+    "pause",
+    "pin",
+    "play",
+    "refresh",
+    "save",
+    "search",
+    "settings",
+    "sliders",
+    "speaker",
+    "star",
+    "stop",
+    "swap",
+    "timer",
+    "translate",
+    "trash",
+    "volume-2",
+    "volume-x",
+    "zap",
+];
+
 impl Render for ToolbarItemEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (t, sync_key, item_opt, custom_tasks) = {
+        let (t, sync_key) = {
             let s = self.state.lock();
             let t = resolve_app_theme(&s.config, window);
-            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
-            (
-                t,
-                k,
-                s.overlay_toolbar
-                    .iter()
-                    .find(|i| i.id == self.item_id)
-                    .cloned(),
-                s.custom_tasks.clone(),
-            )
+            (t, ThemeSyncKey::from_config(&s.config, t.is_dark))
         };
+        let item = &self.draft;
         apply_app_window_backdrop(window, t);
         if self.last_theme_sync.as_ref() != Some(&sync_key) {
             self.last_theme_sync = Some(sync_key);
@@ -141,19 +399,6 @@ impl Render for ToolbarItemEditorWindow {
                 inp.update(cx, |i, cx| i.set_theme(t, cx));
             }
         }
-
-        let Some(item) = item_opt else {
-            return wrap_secondary_window(
-                t,
-                window,
-                self.frameless,
-                "layout",
-                "Edit Toolbar Item",
-                div()
-                    .size_full()
-                    .bg(secondary_body_bg(t, self.frameless, window)),
-            );
-        };
 
         let nav_tab = |idx: u8, label: &str, cx: &mut Context<Self>| {
             let active = self.active_tab == idx;
@@ -193,226 +438,44 @@ impl Render for ToolbarItemEditorWindow {
                 })
         };
 
-        let iid_for_cb = self.item_id.clone();
         let body = match self.active_tab {
-            0 => {
-                let mut action_opts: Vec<DropdownOption> = OverlayToolbarAction::all_standard()
-                    .into_iter()
-                    .map(|a| {
-                        let key = serde_json::to_string(&a).unwrap_or_default();
-                        DropdownOption::simple(key, a.label(), a == item.action)
-                    })
-                    .collect();
-                for tk in &custom_tasks {
-                    let act = OverlayToolbarAction::RunCustomTask {
-                        task_id: tk.id.clone(),
-                    };
-                    let key = serde_json::to_string(&act).unwrap_or_default();
-                    action_opts.push(DropdownOption::simple(
-                        key,
-                        format!("Custom Task: {}", tk.name),
-                        act == item.action,
-                    ));
-                }
-                let iid1 = iid_for_cb.clone();
-                let iid2 = iid_for_cb.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Toolbar Item"),
-                    )
-                    .child(editor_row(t, "Label:", self.label_input.clone()))
-                    .child(editor_row(
-                        t,
-                        "Action:",
-                        combo_trigger(t, item.action.label(), false)
-                            .id("tbe-act-cb")
-                            .w_full()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                    cx.stop_propagation();
-                                    let st = this.state.clone();
-                                    let st_cb = st.clone();
-                                    let id_target = iid1.clone();
-                                    DropdownPopupWindow::open(
-                                        st,
-                                        DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(
-                                                win,
-                                                ev.position,
-                                                280.0,
-                                            ),
-                                            width: 280.0,
-                                            max_height: 300.0,
-                                            searchable: true,
-                                            options: action_opts.clone(),
-                                            on_select: Arc::new(move |json_act| {
-                                                if let Ok(act) =
-                                                    serde_json::from_str::<OverlayToolbarAction>(
-                                                        &json_act,
-                                                    )
-                                                {
-                                                    let mut s = st_cb.lock();
-                                                    if let Some(x) = s
-                                                        .overlay_toolbar
-                                                        .iter_mut()
-                                                        .find(|i| i.id == id_target)
-                                                    {
-                                                        x.action = act;
-                                                    }
-                                                    s.save_all();
-                                                }
-                                            }),
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    ))
-                    .child(editor_row(
-                        t,
-                        "Toolbar row:",
-                        combo_trigger(t, format!("Row {}", item.row), false)
-                            .id("tbe-row-cb")
-                            .w(px(140.0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                    cx.stop_propagation();
-                                    let opts = (1u8..=4u8)
-                                        .map(|r| {
-                                            DropdownOption::simple(
-                                                r.to_string(),
-                                                format!("Row {r}"),
-                                                r == item.row,
-                                            )
-                                        })
-                                        .collect();
-                                    let st = this.state.clone();
-                                    let st_cb = st.clone();
-                                    let id_target = iid2.clone();
-                                    DropdownPopupWindow::open(
-                                        st,
-                                        DropdownRequest {
-                                            screen_origin: popup_anchor_below_click(
-                                                win,
-                                                ev.position,
-                                                150.0,
-                                            ),
-                                            width: 150.0,
-                                            max_height: 160.0,
-                                            searchable: false,
-                                            options: opts,
-                                            on_select: Arc::new(move |val| {
-                                                if let Ok(r) = val.parse::<u8>() {
-                                                    let mut s = st_cb.lock();
-                                                    if let Some(x) = s
-                                                        .overlay_toolbar
-                                                        .iter_mut()
-                                                        .find(|i| i.id == id_target)
-                                                    {
-                                                        x.row = r;
-                                                    }
-                                                    s.save_all();
-                                                }
-                                            }),
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    ))
-            }
-            1 => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .child("Custom Colors"),
-                )
-                .child(editor_row(t, "Background Hex:", self.bg_input.clone()))
-                .child(editor_row(t, "Foreground Hex:", self.fg_input.clone())),
+            0 => self.action_controls(t, cx),
+            1 => div().flex().flex_col().gap(px(10.))
+                .child(section_label(t, "BUTTON COLORS"))
+                .child(editor_row(t, "Background", self.bg_input.clone()))
+                .child(editor_row(t, "Foreground", self.fg_input.clone()))
+                .child(div().text_xs().text_color(t.text_secondary).child("Active toggles use the theme accent. Leave the fields blank for default colors.")),
             _ => {
-                let id1 = self.item_id.clone();
-                let id2 = self.item_id.clone();
-                let id3 = self.item_id.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .child("After-Capture Override"),
-                    )
-                    .child(
-                        div()
-                            .id("tbe-wf-ov")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id1)
-                                {
-                                    x.workflow.override_enabled = !x.workflow.override_enabled;
-                                }
-                                s.save_all();
-                                cx.notify();
-                            }))
-                            .child(fluent_checkbox(
-                                t,
-                                item.workflow.override_enabled,
-                                "Override after-capture workflow",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("tbe-wf-cp")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id2)
-                                {
-                                    x.workflow.copy_translated = !x.workflow.copy_translated;
-                                }
-                                s.save_all();
-                                cx.notify();
-                            }))
-                            .child(fluent_checkbox(
-                                t,
-                                item.workflow.copy_translated,
-                                "Copy translated result to clipboard",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("tbe-wf-tts")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                if let Some(x) = s.overlay_toolbar.iter_mut().find(|i| i.id == id3)
-                                {
-                                    x.workflow.speak_tts = !x.workflow.speak_tts;
-                                }
-                                s.save_all();
-                                cx.notify();
-                            }))
-                            .child(fluent_checkbox(
-                                t,
-                                item.workflow.speak_tts,
-                                "Speak translated result with TTS",
-                            )),
-                    )
+                let workflow = &item.workflow;
+                let mut body = div().flex().flex_col().gap(px(10.))
+                    .child(section_label(t, "AFTER CAPTURE"));
+                for (index, (label, value)) in [
+                    ("Override after-capture workflow", workflow.override_enabled),
+                    ("Copy translated result to clipboard", workflow.copy_translated),
+                    ("Speak translated result with TTS", workflow.speak_tts),
+                ].into_iter().enumerate() {
+                    body = body.child(div().id(("tbe-workflow",index)).cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let workflow = &mut this.draft.workflow;
+                            let field = match index {
+                                0 => &mut workflow.override_enabled,
+                                1 => &mut workflow.copy_translated,
+                                _ => &mut workflow.speak_tts,
+                            };
+                            *field = !*field;
+                            cx.notify();
+                        }))
+                        .child(fluent_checkbox(t, value, label)));
+                }
+                body
             }
         };
 
-        let win_title = format!("Edit Toolbar Item — {}", item.label);
+        let win_title = if self.adding {
+            "Add Toolbar Item".to_owned()
+        } else {
+            format!("Edit Toolbar Item — {}", item.label)
+        };
         let body = div()
             .size_full()
             .font_family(crate::fluent::interface_font(cx))
@@ -454,29 +517,38 @@ impl Render for ToolbarItemEditorWindow {
                     .child(
                         fluent_btn(t, false)
                             .id("tbe-cancel")
+                            .debug_selector(|| "tbe-cancel".into())
                             .on_click(|_, win, _| win.remove_window())
                             .child("Cancel"),
                     )
                     .child(
                         fluent_btn(t, true)
                             .id("tbe-save")
+                            .debug_selector(|| "tbe-save".into())
                             .on_click(cx.listener(|this, _, win, cx| {
-                                let lbl = this.label_input.read(cx).value().trim().to_string();
-                                let bg = this.bg_input.read(cx).value().trim().to_string();
-                                let fg = this.fg_input.read(cx).value().trim().to_string();
+                                let mut item = this.draft.clone();
+                                let label = this.label_input.read(cx).value().trim();
+                                if !label.is_empty() {
+                                    item.label = label.to_owned();
+                                }
+                                item.bg_color_hex =
+                                    this.bg_input.read(cx).value().trim().to_string();
+                                item.fg_color_hex =
+                                    this.fg_input.read(cx).value().trim().to_string();
                                 {
                                     let mut s = this.state.lock();
-                                    if let Some(x) =
-                                        s.overlay_toolbar.iter_mut().find(|i| i.id == this.item_id)
-                                    {
-                                        if !lbl.is_empty() {
-                                            x.label = lbl;
+                                    let previous =
+                                        s.overlay_toolbar.iter().find(|i| i.id == item.id);
+                                    if this.adding || previous.is_some() {
+                                        if previous.is_some_and(|old| {
+                                            old.action != item.action || old.toggle != item.toggle
+                                        }) {
+                                            s.toolbar_pressed.remove(&item.id);
                                         }
-                                        x.bg_color_hex = bg;
-                                        x.fg_color_hex = fg;
+                                        item.place(&mut s.overlay_toolbar);
+                                        s.save_all();
+                                        s.notify_ui();
                                     }
-                                    s.save_all();
-                                    s.notify_ui();
                                 }
                                 win.remove_window();
                             }))
@@ -486,3 +558,6 @@ impl Render for ToolbarItemEditorWindow {
         wrap_secondary_window(t, window, self.frameless, "layout", win_title, body)
     }
 }
+
+#[cfg(test)]
+mod tests;

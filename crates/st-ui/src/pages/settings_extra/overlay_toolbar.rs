@@ -3,6 +3,7 @@ use crate::dropdown_window::{
     DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
 };
 use crate::fluent::*;
+use crate::overlay::ToolbarButtons;
 use crate::pages::settings_search::Locate;
 use crate::state::InfoSeverity;
 use crate::task_editor_window::ToolbarItemEditorWindow;
@@ -19,20 +20,18 @@ pub fn render_overlay_toolbar_settings(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (items, editing_id, modal_tab, capture_mode) = {
+    let (items, buttons) = {
         let s = app.state.lock();
         (
             s.overlay_toolbar.clone(),
-            s.editing_toolbar_item_id.clone(),
-            s.editing_toolbar_modal_tab,
-            s.config.capture_mode,
+            ToolbarButtons::snapshot(&s, st_core::OverlayStyleKey::Combined),
         )
     };
 
     // Live Preview Bar with crisp horizontal divider between rows
     let mut preview_box = div()
         .rounded(px(6.0))
-        .bg(rgb(0x18181a))
+        .bg(t.bg_canvas)
         .border_1()
         .border_color(t.border_subtle)
         .p(px(10.0))
@@ -65,7 +64,7 @@ pub fn render_overlay_toolbar_settings(
                     r = r.child(
                         combo_trigger_with_leading(
                             t,
-                            Some(fluent_icon("mic", 12.0, t.accent).into_any_element()),
+                            Some(fluent_icon(&it.icon, 12.0, t.accent).into_any_element()),
                             "Default Mic",
                             false,
                         )
@@ -76,7 +75,7 @@ pub fn render_overlay_toolbar_settings(
                 }
                 OverlayToolbarAction::SourceLanguage => {
                     r = r.child(
-                        combo_trigger_with_flag(t, Some("auto"), "AUTO", false)
+                        ToolbarButtons::language_trigger(t, it, Some("auto"), "AUTO".into())
                             .w(px(86.0))
                             .h(px(26.0))
                             .px(px(6.0)),
@@ -84,39 +83,14 @@ pub fn render_overlay_toolbar_settings(
                 }
                 OverlayToolbarAction::TargetLanguage => {
                     r = r.child(
-                        combo_trigger_with_flag(t, Some("en"), "EN", false)
+                        ToolbarButtons::language_trigger(t, it, Some("en"), "EN".into())
                             .w(px(86.0))
                             .h(px(26.0))
                             .px(px(6.0)),
                     );
                 }
                 _ => {
-                    let is_primary = matches!(it.action, OverlayToolbarAction::RunTask);
-                    let is_mode_sel = matches!(
-                        (&it.action, capture_mode),
-                        (
-                            OverlayToolbarAction::RecordMic,
-                            st_core::AudioCaptureMode::Microphone
-                        ) | (
-                            OverlayToolbarAction::RecordSpeaker,
-                            st_core::AudioCaptureMode::SystemLoopback
-                        ) | (
-                            OverlayToolbarAction::RecordBoth,
-                            st_core::AudioCaptureMode::Both
-                        )
-                    );
-                    let bg = if !it.bg_color_hex.is_empty() {
-                        parse_hex_color(&it.bg_color_hex, t.bg_control)
-                    } else if is_primary || is_mode_sel {
-                        t.accent
-                    } else {
-                        t.bg_control
-                    };
-                    let fg = if is_primary || is_mode_sel {
-                        t.accent_text
-                    } else {
-                        t.text_primary
-                    };
+                    let (bg, fg) = buttons.colors(t, it);
                     r = r.child(
                         div()
                             .h(px(26.0))
@@ -130,7 +104,7 @@ pub fn render_overlay_toolbar_settings(
                             .items_center()
                             .justify_center()
                             .gap(px(5.0))
-                            .child(fluent_icon(&it.icon, 13.0, fg))
+                            .child(fluent_icon(buttons.icon(it), 13.0, fg))
                             .when(it.show_text, |d| {
                                 d.child(
                                     div()
@@ -222,6 +196,7 @@ pub fn render_overlay_toolbar_settings(
                 )
                 .child({
                     let cur_row = it.row;
+                    let item_id = it.id.clone();
                     combo_trigger(t, format!("Row {cur_row}"), false)
                         .id(SharedString::from(format!("otb-row-{idx}")))
                         .w(px(82.0))
@@ -241,6 +216,7 @@ pub fn render_overlay_toolbar_settings(
                                     .collect();
                                 let st = this.state.clone();
                                 let st_cb = st.clone();
+                                let item_id = item_id.clone();
                                 DropdownPopupWindow::open(
                                     st,
                                     DropdownRequest {
@@ -256,11 +232,17 @@ pub fn render_overlay_toolbar_settings(
                                         on_select: Arc::new(move |val| {
                                             if let Ok(r) = val.parse::<u8>() {
                                                 let mut s = st_cb.lock();
-                                                if let Some(x) = s.overlay_toolbar.get_mut(idx) {
-                                                    x.row = r.clamp(1, 4);
+                                                if let Some(mut item) = s
+                                                    .overlay_toolbar
+                                                    .iter()
+                                                    .find(|x| x.id == item_id)
+                                                    .cloned()
+                                                {
+                                                    item.row = r;
+                                                    item.place(&mut s.overlay_toolbar);
+                                                    s.save_all();
+                                                    s.notify_ui();
                                                 }
-                                                s.overlay_toolbar.sort_by_key(|x| x.row);
-                                                s.save_all();
                                             }
                                         }),
                                     },
@@ -376,9 +358,7 @@ pub fn render_overlay_toolbar_settings(
                         SharedString::from(format!("otb-ed-{idx}")),
                         "edit",
                         false,
-                        ActionGuard::ready(
-                            "Open item editor modal (action, row, colors, workflow)",
-                        ),
+                        ActionGuard::ready("Edit action, row, icon, toggle behavior and colors"),
                         cx.listener(move |this, _, _, cx| {
                             ToolbarItemEditorWindow::open(this.state.clone(), id_edit.clone(), cx);
                         }),
@@ -400,7 +380,8 @@ pub fn render_overlay_toolbar_settings(
                         cx.listener(move |this, _, _, cx| {
                             let mut s = this.state.lock();
                             if idx < s.overlay_toolbar.len() && s.overlay_toolbar.len() > 1 {
-                                s.overlay_toolbar.remove(idx);
+                                let removed = s.overlay_toolbar.remove(idx);
+                                s.toolbar_pressed.remove(&removed.id);
                                 s.save_all();
                             }
                             cx.notify();
@@ -411,7 +392,6 @@ pub fn render_overlay_toolbar_settings(
                 ),
         );
     }
-    let _ = (editing_id, modal_tab);
 
     div()
         .flex()
@@ -420,36 +400,16 @@ pub fn render_overlay_toolbar_settings(
         .child(settings_page_header(
             t,
             "Overlay Window Toolbar",
-            "Customize floating Subtitle Overlay toolbar buttons: reorder, toggle visibility, assign rows (1-4), or click Edit to open the item editor window.",
+            "Arrange buttons in up to four rows. Select Edit to change an icon, action or toggle behavior.",
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
                 .child(
                     fluent_btn(t, true)
-                        .id("otb-add-new")
+                        .id("otb-add-new").debug_selector(|| "otb-add-new".into())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let new_id = {
-                                let mut s = this.state.lock();
-                                let n = s.overlay_toolbar.len() + 1;
-                                let id = format!("tb-custom-{n}");
-                                s.overlay_toolbar.push(OverlayToolbarItem {
-                                    id: id.clone(),
-                                    enabled: true,
-                                    icon: "copy".into(),
-                                    label: "Copy Original".into(),
-                                    action: OverlayToolbarAction::CopyOriginal,
-                                    row: 1,
-                                    show_text: false,
-                                    expand: false,
-                                    bg_color_hex: String::new(),
-                                    fg_color_hex: String::new(),
-                                    workflow: Default::default(),
-                                });
-                                s.save_all();
-                                id
-                            };
-                            ToolbarItemEditorWindow::open(this.state.clone(), new_id, cx);
+                            ToolbarItemEditorWindow::add(this.state.clone(), cx);
                             cx.notify();
                         }))
                         .child("+ Add Item"),
@@ -477,6 +437,7 @@ pub fn render_overlay_toolbar_settings(
                                 true,
                                 |s| {
                                     s.overlay_toolbar = OverlayToolbarItem::default_toolbar();
+                                    s.toolbar_pressed.clear();
                                     s.save_all();
                                     s.set_notice(InfoSeverity::Info, "Reset overlay toolbar to defaults.");
                                 },

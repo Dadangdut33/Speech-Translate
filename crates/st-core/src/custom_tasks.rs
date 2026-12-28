@@ -62,6 +62,34 @@ impl OverlayToolbarAction {
         }
     }
 
+    pub fn has_active_state(&self) -> bool {
+        matches!(
+            self,
+            Self::RecordMic
+                | Self::RecordSpeaker
+                | Self::RecordBoth
+                | Self::ToggleSubtitleStyle
+                | Self::ToggleTranslate
+                | Self::ToggleS2s
+                | Self::ToggleClickThrough
+                | Self::TogglePin
+                | Self::LockPosition
+                | Self::RunTask
+        )
+    }
+
+    pub fn is_button(&self) -> bool {
+        !matches!(
+            self,
+            Self::FlexibleSpacer
+                | Self::DividerLine
+                | Self::AudioDevice
+                | Self::SourceLanguage
+                | Self::TargetLanguage
+                | Self::DragHandle
+        )
+    }
+
     pub fn all_standard() -> Vec<Self> {
         vec![
             Self::RunTask,
@@ -123,6 +151,9 @@ pub struct OverlayToolbarItem {
     pub icon: String,
     pub label: String,
     pub action: OverlayToolbarAction,
+    /// None follows the selected action's default, including on older layouts.
+    #[serde(default)]
+    pub toggle: Option<bool>,
     /// Row index `1..=4`.
     pub row: u8,
     pub show_text: bool,
@@ -136,6 +167,67 @@ pub struct OverlayToolbarItem {
 }
 
 impl OverlayToolbarItem {
+    pub fn is_toggle(&self) -> bool {
+        self.action.is_button()
+            && self
+                .toggle
+                .unwrap_or_else(|| self.action.has_active_state())
+    }
+
+    pub fn group_rows(items: &mut [Self]) {
+        for item in &mut *items {
+            item.row = item.row.clamp(1, 4);
+        }
+        items.sort_by_key(|item| item.row);
+    }
+
+    /// Keep same-row edits in place. Append new or reassigned items to their destination row.
+    pub fn place(self, items: &mut Vec<Self>) {
+        if let Some(index) = items.iter().position(|item| item.id == self.id) {
+            if items[index].row == self.row {
+                items[index] = self;
+                return;
+            }
+            items.remove(index);
+        }
+        items.push(self);
+        Self::group_rows(items);
+    }
+
+    pub fn new_button() -> Self {
+        Self {
+            id: format!("tb-custom-{}", uuid::Uuid::new_v4()),
+            enabled: true,
+            icon: "copy".into(),
+            label: "Copy Original".into(),
+            action: OverlayToolbarAction::CopyOriginal,
+            toggle: None,
+            row: 1,
+            show_text: false,
+            expand: false,
+            bg_color_hex: String::new(),
+            fg_color_hex: String::new(),
+            workflow: AfterCaptureWorkflow::default(),
+        }
+    }
+
+    pub fn translation_button() -> Self {
+        Self {
+            id: "tb-translate".into(),
+            enabled: true,
+            icon: "translate".into(),
+            label: "Translate".into(),
+            action: OverlayToolbarAction::ToggleTranslate,
+            toggle: None,
+            row: 1,
+            show_text: false,
+            expand: false,
+            bg_color_hex: String::new(),
+            fg_color_hex: String::new(),
+            workflow: AfterCaptureWorkflow::default(),
+        }
+    }
+
     pub fn default_toolbar() -> Vec<Self> {
         vec![
             // Row 1: Mode selector capsule (Mic / Speaker) + Cyan dynamic Start/Stop button + toggles + utility icons
@@ -144,6 +236,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "mic".into(),
                 label: "Mic".into(),
+                toggle: None,
                 action: OverlayToolbarAction::RecordMic,
                 row: 1,
                 show_text: true,
@@ -157,6 +250,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "speaker".into(),
                 label: "Speaker".into(),
+                toggle: None,
                 action: OverlayToolbarAction::RecordSpeaker,
                 row: 1,
                 show_text: true,
@@ -170,6 +264,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "mic-speaker".into(),
                 label: "Both".into(),
+                toggle: None,
                 action: OverlayToolbarAction::RecordBoth,
                 row: 1,
                 show_text: true,
@@ -183,6 +278,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "play".into(),
                 label: "Start Mic".into(),
+                toggle: None,
                 action: OverlayToolbarAction::RunTask,
                 row: 1,
                 show_text: true,
@@ -196,6 +292,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "sliders".into(),
                 label: "Flexible Spacer".into(),
+                toggle: None,
                 action: OverlayToolbarAction::FlexibleSpacer,
                 row: 1,
                 show_text: false,
@@ -209,6 +306,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "overlay".into(),
                 label: "Switch Overlay Layout (Bilingual / Separate / Source / Translated)".into(),
+                toggle: None,
                 action: OverlayToolbarAction::ModeSwitch,
                 row: 1,
                 show_text: false,
@@ -222,6 +320,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "editor".into(),
                 label: "Toggle YouTube Subtitle Style".into(),
+                toggle: None,
                 action: OverlayToolbarAction::ToggleSubtitleStyle,
                 row: 1,
                 show_text: false,
@@ -230,11 +329,13 @@ impl OverlayToolbarItem {
                 fg_color_hex: String::new(),
                 workflow: AfterCaptureWorkflow::default(),
             },
+            Self::translation_button(),
             Self {
                 id: "tb-s2s".into(),
                 enabled: true,
                 icon: "headphones".into(),
                 label: "Toggle Speech-to-Speech".into(),
+                toggle: None,
                 action: OverlayToolbarAction::ToggleS2s,
                 row: 1,
                 show_text: false,
@@ -248,6 +349,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "sliders".into(),
                 label: "Divider".into(),
+                toggle: None,
                 action: OverlayToolbarAction::DividerLine,
                 row: 1,
                 show_text: false,
@@ -261,6 +363,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "copy".into(),
                 label: "Copy Translated Text".into(),
+                toggle: None,
                 action: OverlayToolbarAction::CopyTranslated,
                 row: 1,
                 show_text: false,
@@ -274,6 +377,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "trash".into(),
                 label: "Clear Subtitles".into(),
+                toggle: None,
                 action: OverlayToolbarAction::ClearSubtitles,
                 row: 1,
                 show_text: false,
@@ -287,6 +391,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "settings".into(),
                 label: "Overlay Settings".into(),
+                toggle: None,
                 action: OverlayToolbarAction::OpenSettings,
                 row: 1,
                 show_text: false,
@@ -300,6 +405,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "clear".into(),
                 label: "Close Overlay".into(),
+                toggle: None,
                 action: OverlayToolbarAction::HideOverlay,
                 row: 1,
                 show_text: false,
@@ -314,6 +420,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "globe".into(),
                 label: "Source Language".into(),
+                toggle: None,
                 action: OverlayToolbarAction::SourceLanguage,
                 row: 2,
                 show_text: true,
@@ -327,6 +434,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "swap".into(),
                 label: "Swap Languages".into(),
+                toggle: None,
                 action: OverlayToolbarAction::SwapLanguages,
                 row: 2,
                 show_text: false,
@@ -340,6 +448,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "translate".into(),
                 label: "Target Language".into(),
+                toggle: None,
                 action: OverlayToolbarAction::TargetLanguage,
                 row: 2,
                 show_text: true,
@@ -353,6 +462,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "sliders".into(),
                 label: "Divider".into(),
+                toggle: None,
                 action: OverlayToolbarAction::DividerLine,
                 row: 2,
                 show_text: false,
@@ -366,6 +476,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "mic".into(),
                 label: "Audio Device".into(),
+                toggle: None,
                 action: OverlayToolbarAction::AudioDevice,
                 row: 2,
                 show_text: true,
@@ -379,6 +490,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "sliders".into(),
                 label: "Flexible Spacer".into(),
+                toggle: None,
                 action: OverlayToolbarAction::FlexibleSpacer,
                 row: 2,
                 show_text: false,
@@ -392,6 +504,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "click-through".into(),
                 label: "Toggle Click-Through".into(),
+                toggle: None,
                 action: OverlayToolbarAction::ToggleClickThrough,
                 row: 2,
                 show_text: false,
@@ -405,6 +518,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "pin".into(),
                 label: "Pin Always-on-Top".into(),
+                toggle: None,
                 action: OverlayToolbarAction::TogglePin,
                 row: 2,
                 show_text: false,
@@ -418,6 +532,7 @@ impl OverlayToolbarItem {
                 enabled: true,
                 icon: "lock".into(),
                 label: "Lock Position & Size".into(),
+                toggle: None,
                 action: OverlayToolbarAction::LockPosition,
                 row: 2,
                 show_text: false,

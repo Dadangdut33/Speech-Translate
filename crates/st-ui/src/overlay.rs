@@ -1,6 +1,8 @@
 mod context_menu;
 mod subtitle;
 mod toolbar;
+mod toolbar_buttons;
+pub(crate) use toolbar_buttons::ToolbarButtons;
 
 pub use context_menu::OverlayContextMenuWindow;
 pub use subtitle::SubtitleOverlayWindow;
@@ -31,7 +33,12 @@ pub(super) const TOOLBAR_WIDTH_COMPACT_LOGICAL: f32 = 544.0;
 pub(super) const TOOLBAR_WIDTH_WIDE_LOGICAL: f32 = 768.0;
 const TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL: f32 = TOOLBAR_WIDTH_WIDE_LOGICAL - 32.;
 const TOOLBAR_AUTO_COMPACT_EXIT_LOGICAL: f32 = TOOLBAR_WIDTH_WIDE_LOGICAL;
-pub(super) const TOOLBAR_HEIGHT_LOGICAL: f32 = 78.0;
+fn toolbar_height_logical(items: &[OverlayToolbarItem]) -> f32 {
+    let rows = (1..=4)
+        .filter(|&r| items.iter().any(|i| i.enabled && i.row == r))
+        .count();
+    43.0 + rows.saturating_sub(1) as f32 * 35.0
+}
 pub(super) const TOOLBAR_GAP_LOGICAL: f32 = 6.0;
 
 pub(super) fn toolbar_width_logical(compact: bool) -> f32 {
@@ -193,13 +200,14 @@ pub(super) fn compute_toolbar_physical_rect(
     overlay_rect: (i32, i32, i32, i32),
     scale: f32,
     compact: bool,
+    height: f32,
     work_top: i32,
     work_left: i32,
     work_right: i32,
 ) -> (i32, i32, i32, i32) {
     let (ol, ot, _or, ob) = overlay_rect;
     let tb_w = (toolbar_width_logical(compact) * scale).round() as i32;
-    let tb_h = (TOOLBAR_HEIGHT_LOGICAL * scale).round() as i32;
+    let tb_h = (height * scale).round() as i32;
     let gap = (TOOLBAR_GAP_LOGICAL * scale).round() as i32;
 
     let min_x = work_left + 4;

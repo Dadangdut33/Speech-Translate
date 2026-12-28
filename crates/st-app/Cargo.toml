@@ -16,6 +16,9 @@ whisper-cuda = ["st-asr/whisper-cuda"]
 whisper-metal = ["st-asr/whisper-metal"]
 onnx-runtime = ["st-asr/onnx-runtime"]
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 st-core.workspace = true
 st-models.workspace = true

@@ -61,7 +61,7 @@ impl OverlayToolbarWindow {
             slot.set_toolbar_handle(&mut state.lock(), None);
         }
 
-        let (ox, oy, compact_tb) = {
+        let (ox, oy, compact_tb, tb_h) = {
             let s = state.lock();
             let ap = s.config.overlay.appearance_for(slot.style_key());
             let auto_c = if let Some((_, _, pw, _)) = physical_rect {
@@ -70,14 +70,16 @@ impl OverlayToolbarWindow {
             } else {
                 auto_compact_for_width(ap.width, false)
             };
-            (s.overlay_win_bounds.0, s.overlay_win_bounds.1, auto_c)
+            (
+                s.overlay_win_bounds.0,
+                s.overlay_win_bounds.1,
+                auto_c,
+                toolbar_height_logical(&s.overlay_toolbar),
+            )
         };
         let tb_w = toolbar_width_logical(compact_tb);
-        let tb_y = oy - TOOLBAR_HEIGHT_LOGICAL - TOOLBAR_GAP_LOGICAL;
-        let bounds = Bounds::new(
-            point(px(ox), px(tb_y)),
-            size(px(tb_w), px(TOOLBAR_HEIGHT_LOGICAL)),
-        );
+        let tb_y = oy - tb_h - TOOLBAR_GAP_LOGICAL;
+        let bounds = Bounds::new(point(px(ox), px(tb_y)), size(px(tb_w), px(tb_h)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -192,6 +194,7 @@ impl OverlayToolbarWindow {
                 let mut s = self.state.lock();
                 s.config.enable_translate = !s.config.enable_translate;
                 s.save_all();
+                s.notify_ui();
             }
             OverlayToolbarAction::ToggleS2s => {
                 let mut s = self.state.lock();
@@ -302,9 +305,8 @@ impl OverlayToolbarWindow {
 impl Render for OverlayToolbarWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (
-            theme_mode,
             mode,
-            overlay_cfg,
+            buttons,
             toolbar_items,
             is_recording,
             capture_mode,
@@ -320,15 +322,13 @@ impl Render for OverlayToolbarWindow {
             tgt_langs,
             dev_label,
             dev_opts,
-            s2s_on,
         ) = {
             let s = self.state.lock();
             let cm = s.config.capture_mode;
             let (dl, do_) = s.audio_device_dropdown(cm);
             (
-                s.config.theme,
                 s.config.overlay_mode,
-                s.config.overlay.appearance_for(self.slot.style_key()),
+                ToolbarButtons::snapshot(&s, self.slot.style_key()),
                 s.overlay_toolbar.clone(),
                 s.is_recording,
                 cm,
@@ -344,13 +344,11 @@ impl Render for OverlayToolbarWindow {
                 s.target_languages_for_active_translator(),
                 dl,
                 do_,
-                s.config.s2s.enabled,
             )
         };
         let is_compact =
             f32::from(window.viewport_size().width) < TOOLBAR_AUTO_COMPACT_ENTER_LOGICAL;
         let t = resolve_app_theme(&self.state.lock().config, window);
-        let _ = theme_mode;
         let slot = self.slot;
         let indicator = SubtitleIndicator::current(&self.state.lock());
 
@@ -446,18 +444,7 @@ impl Render for OverlayToolbarWindow {
                             .border_1()
                             .border_color(t.border_subtle);
                         for g in &row_items[idx..group_end] {
-                            let active = match &g.action {
-                                OverlayToolbarAction::RecordMic => {
-                                    capture_mode == AudioCaptureMode::Microphone
-                                }
-                                OverlayToolbarAction::RecordBoth => {
-                                    capture_mode == AudioCaptureMode::Both
-                                }
-                                OverlayToolbarAction::RecordSpeaker => {
-                                    capture_mode == AudioCaptureMode::SystemLoopback
-                                }
-                                _ => false,
-                            };
+                            let active = buttons.active(g);
                             let bg_col = if active { t.accent } else { rgba(0x00000000) };
                             let fg_col = if active {
                                 t.accent_text
@@ -548,7 +535,9 @@ impl Render for OverlayToolbarWindow {
                     }
                     OverlayToolbarAction::AudioDevice => {
                         let opts = dev_opts.clone();
-                        let dev_icon = if capture_mode == AudioCaptureMode::Both {
+                        let dev_icon = if it.icon != "mic" {
+                            it.icon.as_str()
+                        } else if capture_mode == AudioCaptureMode::Both {
                             "mic-speaker"
                         } else if capture_mode == AudioCaptureMode::Microphone {
                             "mic"
@@ -603,15 +592,15 @@ impl Render for OverlayToolbarWindow {
                             src_full.clone()
                         };
                         r = r.child(
-                            combo_trigger_with_flag(
+                            ToolbarButtons::language_trigger(
                                 t,
+                                it,
                                 if show_flags {
                                     Some(src_code.as_str())
                                 } else {
                                     None
                                 },
                                 trig_lbl,
-                                false,
                             )
                             .id(SharedString::from(format!("ftb-{slot:?}-src-{}", it.id)))
                             .w(px(if is_compact { 86.0 } else { 156.0 }))
@@ -655,15 +644,15 @@ impl Render for OverlayToolbarWindow {
                             tgt_full.clone()
                         };
                         r = r.child(
-                            combo_trigger_with_flag(
+                            ToolbarButtons::language_trigger(
                                 t,
+                                it,
                                 if show_flags {
                                     Some(tgt_code.as_str())
                                 } else {
                                     None
                                 },
                                 trig_lbl,
-                                false,
                             )
                             .id(SharedString::from(format!("ftb-{slot:?}-tgt-{}", it.id)))
                             .w(px(if is_compact { 86.0 } else { 156.0 }))
@@ -701,26 +690,7 @@ impl Render for OverlayToolbarWindow {
                     }
                     _ => {
                         let is_run_cta = matches!(it.action, OverlayToolbarAction::RunTask);
-                        let active = match &it.action {
-                            OverlayToolbarAction::RunTask => true,
-                            OverlayToolbarAction::RecordMic => {
-                                capture_mode == AudioCaptureMode::Microphone
-                            }
-                            OverlayToolbarAction::RecordBoth => {
-                                capture_mode == AudioCaptureMode::Both
-                            }
-                            OverlayToolbarAction::RecordSpeaker => {
-                                capture_mode == AudioCaptureMode::SystemLoopback
-                            }
-                            OverlayToolbarAction::ToggleSubtitleStyle => {
-                                overlay_cfg.subtitle_style_enabled
-                            }
-                            OverlayToolbarAction::ToggleS2s => s2s_on,
-                            OverlayToolbarAction::TogglePin => overlay_cfg.always_on_top,
-                            OverlayToolbarAction::ToggleClickThrough => overlay_cfg.click_through,
-                            OverlayToolbarAction::LockPosition => overlay_cfg.lock_position,
-                            _ => false,
-                        };
+                        let active = buttons.active(it);
                         let label_txt = match &it.action {
                             OverlayToolbarAction::RunTask => {
                                 if capture_mode == AudioCaptureMode::Both {
@@ -749,29 +719,10 @@ impl Render for OverlayToolbarWindow {
                             },
                             _ => it.label.clone(),
                         };
-                        let icon_name = if is_run_cta {
-                            if is_recording { "stop" } else { "play" }
-                        } else {
-                            it.icon.as_str()
-                        };
-                        let bg_col = if !it.bg_color_hex.is_empty() {
-                            parse_hex_color(&it.bg_color_hex, t.bg_control)
-                        } else if is_run_cta && is_recording {
-                            t.danger
-                        } else if active {
-                            t.accent
-                        } else {
-                            t.bg_control
-                        };
-                        let fg_col = if !it.fg_color_hex.is_empty() {
-                            parse_hex_color(&it.fg_color_hex, t.text_primary)
-                        } else if is_run_cta && is_recording {
-                            rgb(0xffffff)
-                        } else if active {
-                            t.accent_text
-                        } else {
-                            t.text_primary
-                        };
+                        let icon_name = buttons.icon(it);
+                        let (bg_col, fg_col) = buttons.colors(t, it);
+                        let latch = (it.is_toggle() && !it.action.has_active_state())
+                            .then(|| it.id.clone());
                         let action = it.action.clone();
                         let mode_button = matches!(it.action, OverlayToolbarAction::ModeSwitch);
                         let tip = if mode_button {
@@ -781,6 +732,12 @@ impl Render for OverlayToolbarWindow {
                                 OverlaySlot::TranslatedOnly => "Separate windows · Translation",
                             };
                             format!("{current} · Click to switch subtitle mode")
+                        } else if it.action == OverlayToolbarAction::ToggleTranslate {
+                            if buttons.translating {
+                                "Turn translation off".into()
+                            } else {
+                                "Turn translation on".into()
+                            }
                         } else if is_run_cta {
                             if is_recording {
                                 "Stop active live transcription".into()
@@ -790,8 +747,10 @@ impl Render for OverlayToolbarWindow {
                         } else {
                             it.label.clone()
                         };
+                        let selector = format!("ftb-{slot:?}-{}", it.id);
                         let btn = div()
-                            .id(SharedString::from(format!("ftb-{slot:?}-{}", it.id)))
+                            .id(SharedString::from(selector.clone()))
+                            .debug_selector(move || selector.clone().into())
                             .h(px(26.0))
                             .when(it.show_text || is_run_cta, |d| d.px(px(10.0)))
                             .when(!it.show_text && !is_run_cta, |d| d.w(px(26.0)))
@@ -799,7 +758,7 @@ impl Render for OverlayToolbarWindow {
                             .rounded(px(5.0))
                             .bg(bg_col)
                             .border_1()
-                            .border_color(if is_run_cta && is_recording {
+                            .border_color(if is_run_cta && active {
                                 t.danger
                             } else if active {
                                 t.accent
@@ -812,7 +771,7 @@ impl Render for OverlayToolbarWindow {
                             .gap(px(5.0))
                             .cursor_pointer()
                             .hover(move |s| {
-                                if is_run_cta && is_recording {
+                                if is_run_cta && active {
                                     s.bg(t.danger)
                                 } else if active {
                                     s.bg(t.accent_hover)
@@ -822,6 +781,13 @@ impl Render for OverlayToolbarWindow {
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, win, cx| {
+                                if let Some(id) = &latch {
+                                    let mut s = this.state.lock();
+                                    if !s.toolbar_pressed.remove(id) {
+                                        s.toolbar_pressed.insert(id.clone());
+                                    }
+                                    s.notify_ui();
+                                }
                                 this.execute_action(&action, win, cx);
                             }))
                             .relative()

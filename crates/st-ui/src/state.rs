@@ -90,6 +90,8 @@ pub struct AppState {
     pub(crate) recommendation_data: recommendations::RecommendationData,
     pub hallucination_packs: Vec<HallucinationFilterPack>,
     pub overlay_toolbar: Vec<OverlayToolbarItem>,
+    /// Session-only highlights for buttons without an underlying app setting.
+    pub(crate) toolbar_pressed: HashSet<String>,
     pub custom_tasks: Vec<CustomTask>,
     pub audio_devices: Vec<AudioDeviceInfo>,
     pub capture_handle: Option<AudioCaptureHandle>,
@@ -427,6 +429,7 @@ impl AppState {
             recommendation_data: Default::default(),
             hallucination_packs,
             overlay_toolbar,
+            toolbar_pressed: HashSet::new(),
             custom_tasks,
             audio_devices,
             capture_handle: None,

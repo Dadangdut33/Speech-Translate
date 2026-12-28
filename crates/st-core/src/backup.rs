@@ -553,10 +553,11 @@ pub fn apply_backup(
                         }
                     }
                 }
-                if let Some(items) =
+                if let Some(mut items) =
                     take_field::<Vec<OverlayToolbarItem>>(payload, "overlay_toolbar")
                     && !items.is_empty()
                 {
+                    OverlayToolbarItem::group_rows(&mut items);
                     *dst.overlay_toolbar = items;
                 }
             }

@@ -15,7 +15,7 @@ pub struct SubtitleOverlayWindow {
     last_hover_at: Option<Instant>,
     last_applied_flags: Option<(bool, bool)>,
     last_applied_shadow_disabled: Option<bool>,
-    last_physical_rect: Option<(i32, i32, i32, i32)>,
+    last_toolbar_rect: Option<(i32, i32, i32, i32)>,
     last_compact: bool,
 }
 
@@ -207,7 +207,7 @@ impl SubtitleOverlayWindow {
                                 .update(cx, |this, _| this.last_compact)
                                 .unwrap_or(false);
                             let compact_tb = auto_compact_for_width(ov_w_logical, prev_compact);
-                            let (show_tb, hover_only, tb_handle_opt, popup_open) = {
+                            let (show_tb, hover_only, tb_handle_opt, popup_open, toolbar_height) = {
                                 let mut s = st_track.lock();
                                 if slot == OverlaySlot::Combined || slot == OverlaySlot::SourceOnly
                                 {
@@ -221,17 +221,24 @@ impl SubtitleOverlayWindow {
                                     ap.show_controls_on_hover,
                                     slot.toolbar_handle(&s),
                                     s.dropdown_popup_win.is_some() || s.overlay_ctx_win.is_some(),
+                                    toolbar_height_logical(&s.overlay_toolbar),
                                 )
                             };
                             let tb_phys = compute_toolbar_physical_rect(
-                                ov_phys, scale, compact_tb, work_top, work_left, work_right,
+                                ov_phys,
+                                scale,
+                                compact_tb,
+                                toolbar_height,
+                                work_top,
+                                work_left,
+                                work_right,
                             );
 
                             let (moved, compact_changed, was_visible, last_hover_at) = weak
                                 .update(cx, |this, _| {
                                     let c_chg = this.last_compact != compact_tb;
-                                    let changed = this.last_physical_rect != Some(ov_phys) || c_chg;
-                                    this.last_physical_rect = Some(ov_phys);
+                                    let changed = this.last_toolbar_rect != Some(tb_phys) || c_chg;
+                                    this.last_toolbar_rect = Some(tb_phys);
                                     this.last_compact = compact_tb;
                                     (changed, c_chg, this.toolbar_visible, this.last_hover_at)
                                 })
@@ -358,7 +365,7 @@ impl SubtitleOverlayWindow {
                     last_hover_at: None,
                     last_applied_flags: Some((always_on_top, click_through)),
                     last_applied_shadow_disabled: None,
-                    last_physical_rect: None,
+                    last_toolbar_rect: None,
                     last_compact,
                 }
             })

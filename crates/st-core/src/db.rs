@@ -590,10 +590,18 @@ impl AppDatabase {
             .prepare("SELECT payload_json FROM overlay_toolbar ORDER BY sort_order ASC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut items = Vec::new();
+        let upgrade: bool = self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM kv_settings WHERE key = 'overlay_translate_v1')",
+            [],
+            |row| row.get(0),
+        )?;
         let mut migrated = false;
         for raw in rows {
             if let Ok(mut it) = serde_json::from_str::<OverlayToolbarItem>(&raw?) {
-                if it.action == OverlayToolbarAction::ToggleClickThrough && it.icon == "sliders" {
+                if upgrade
+                    && it.action == OverlayToolbarAction::ToggleClickThrough
+                    && it.icon == "sliders"
+                {
                     it.icon = "click-through".into();
                     migrated = true;
                 }
@@ -630,8 +638,37 @@ impl AppDatabase {
             items.insert(idx + 1, both);
             migrated = true;
         }
+        // Repair previously appended items without changing the order inside a row.
+        if !items.is_sorted_by_key(|item| item.row)
+            || items.iter().any(|item| !(1..=4).contains(&item.row))
+        {
+            OverlayToolbarItem::group_rows(&mut items);
+            migrated = true;
+        }
+        if upgrade
+            && !items.iter().any(|item| {
+                item.action == OverlayToolbarAction::ToggleTranslate || item.id == "tb-translate"
+            })
+            && items.iter().any(|item| {
+                item.row == 1
+                    && matches!(
+                        item.id.as_str(),
+                        "tb-mode" | "tb-substyle" | "tb-s2s" | "tb-run"
+                    )
+            })
+        {
+            let index = items
+                .iter()
+                .position(|item| item.row > 1 || item.id == "tb-s2s")
+                .unwrap_or(items.len());
+            items.insert(index, OverlayToolbarItem::translation_button());
+            migrated = true;
+        }
         if migrated {
             self.save_overlay_toolbar(&items)?;
+        }
+        if upgrade {
+            self.conn.execute("INSERT OR IGNORE INTO kv_settings (key, value_json, updated_at) VALUES ('overlay_translate_v1', 'true', CURRENT_TIMESTAMP)", [])?;
         }
         if add_both {
             self.conn.execute("INSERT OR IGNORE INTO kv_settings (key, value_json, updated_at) VALUES ('overlay_both_v1', 'true', CURRENT_TIMESTAMP)", [])?;
@@ -692,6 +729,57 @@ impl AppDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_groups_old_rows_and_upgrades_translate_once() {
+        let db = AppDatabase::open_in_memory().unwrap();
+        let mut legacy = OverlayToolbarItem::default_toolbar();
+        legacy.retain(|item| item.action != OverlayToolbarAction::ToggleTranslate);
+        let mut extra = OverlayToolbarItem::new_button();
+        extra.icon = "heart".into();
+        extra.toggle = Some(true);
+        legacy.push(extra.clone());
+        db.save_overlay_toolbar(&legacy).unwrap();
+        let mut items = db.load_or_seed_overlay_toolbar().unwrap();
+        assert!(items.is_sorted_by_key(|i| i.row));
+        assert_eq!(items.iter().rfind(|i| i.row == 1), Some(&extra));
+        let translation = items
+            .iter()
+            .find(|i| i.action == OverlayToolbarAction::ToggleTranslate)
+            .unwrap();
+        assert!(translation.is_toggle() && translation.enabled && translation.row == 1);
+        items.retain(|item| item.id != "tb-translate");
+        db.save_overlay_toolbar(&items).unwrap();
+        assert_eq!(db.load_or_seed_overlay_toolbar().unwrap(), items);
+    }
+
+    #[test]
+    fn toolbar_preserves_existing_translation_and_moves_to_end_of_row() {
+        let db = AppDatabase::open_in_memory().unwrap();
+        let mut items = OverlayToolbarItem::default_toolbar();
+        items.retain(|item| item.id != "tb-translate");
+        let mut custom = OverlayToolbarItem::translation_button();
+        custom.id = "custom-translate".into();
+        custom.icon = "star".into();
+        custom.toggle = Some(false);
+        custom.row = 2;
+        items.push(custom.clone());
+        db.save_overlay_toolbar(&items).unwrap();
+        assert_eq!(db.load_or_seed_overlay_toolbar().unwrap(), items);
+        custom.row = 1;
+        custom.clone().place(&mut items);
+        let index = items.iter().rposition(|item| item.row == 1).unwrap();
+        assert_eq!(items[index], custom);
+        assert!(!items[index].is_toggle());
+        assert!(items.is_sorted_by_key(|item| item.row));
+        let mut json = serde_json::to_value(custom).unwrap();
+        json.as_object_mut().unwrap().remove("toggle");
+        assert!(
+            serde_json::from_value::<OverlayToolbarItem>(json)
+                .unwrap()
+                .is_toggle()
+        );
+    }
 
     #[test]
     fn upgrade_toolbar_keeps_custom_rows_and_respects_later_removal() {
