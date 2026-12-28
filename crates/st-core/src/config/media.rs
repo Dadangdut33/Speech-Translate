@@ -187,8 +187,21 @@ pub struct TtsStudioSettings {
     pub pocket_voice: String,
     #[serde(default)]
     pub pocket_quantize: bool,
+    #[serde(default = "default_pocket_temperature")]
+    pub pocket_temperature: f32,
+    #[serde(default = "default_pocket_decode_steps")]
+    pub pocket_decode_steps: u32,
+    #[serde(default = "default_pocket_eos_threshold")]
+    pub pocket_eos_threshold: f32,
+    #[serde(default)]
+    pub pocket_frames_after_eos: u32,
     #[serde(default)]
     pub compute_device: ComputeDevice,
+    // Phonemizer (shared by Kokoro-ONNX & Piper-TTS)
+    #[serde(default = "default_phonemizer_backend")]
+    pub phonemizer_backend: String,
+    #[serde(default)]
+    pub espeak_custom_path: String,
     // Kokoro-ONNX
     #[serde(default = "default_kokoro_variant")]
     pub kokoro_variant: String,
@@ -196,6 +209,8 @@ pub struct TtsStudioSettings {
     pub default_voice: String,
     #[serde(default = "default_phonemizer")]
     pub phonemizer_lang: String,
+    #[serde(default = "default_true_cfg")]
+    pub kokoro_auto_match_voice: bool,
     #[serde(default = "default_preview_lang")]
     pub preview_lang: String,
     #[serde(default = "default_tts_speed")]
@@ -212,10 +227,16 @@ pub struct TtsStudioSettings {
     pub piper_voice_model: String,
     #[serde(default)]
     pub piper_speaker: String,
+    #[serde(default = "default_true_cfg")]
+    pub piper_use_model_defaults: bool,
     #[serde(default = "default_tts_speed")]
     pub piper_length_scale: f32,
     #[serde(default = "default_piper_noise")]
     pub piper_noise_scale: f32,
+    #[serde(default = "default_piper_noise_w")]
+    pub piper_noise_w: f32,
+    #[serde(default = "default_piper_sentence_silence_ms")]
+    pub piper_sentence_silence_ms: u32,
     // Cloud TTS (ElevenLabs / OpenAI-compatible)
     #[serde(default = "default_cloud_tts_provider")]
     pub cloud_provider: String,
@@ -236,6 +257,18 @@ fn default_pocket_model() -> String {
 }
 fn default_pocket_voice() -> String {
     "alba".into()
+}
+fn default_pocket_temperature() -> f32 {
+    0.3
+}
+fn default_pocket_decode_steps() -> u32 {
+    1
+}
+fn default_pocket_eos_threshold() -> f32 {
+    -4.0
+}
+fn default_phonemizer_backend() -> String {
+    "auto".into()
 }
 fn default_tts_engine() -> String {
     "kokoro".into()
@@ -264,6 +297,12 @@ fn default_piper_voice() -> String {
 fn default_piper_noise() -> f32 {
     0.667
 }
+fn default_piper_noise_w() -> f32 {
+    0.8
+}
+fn default_piper_sentence_silence_ms() -> u32 {
+    140
+}
 fn default_cloud_tts_provider() -> String {
     "elevenlabs".into()
 }
@@ -290,10 +329,17 @@ impl Default for TtsStudioSettings {
             pocket_model: default_pocket_model(),
             pocket_voice: default_pocket_voice(),
             pocket_quantize: false,
+            pocket_temperature: default_pocket_temperature(),
+            pocket_decode_steps: default_pocket_decode_steps(),
+            pocket_eos_threshold: default_pocket_eos_threshold(),
+            pocket_frames_after_eos: 0,
             compute_device: ComputeDevice::Cpu,
+            phonemizer_backend: default_phonemizer_backend(),
+            espeak_custom_path: String::new(),
             kokoro_variant: default_kokoro_variant(),
             default_voice: default_kokoro_voice(),
             phonemizer_lang: default_phonemizer(),
+            kokoro_auto_match_voice: true,
             preview_lang: default_preview_lang(),
             speaking_speed: 1.0,
             system_voice: default_sys_voice(),
@@ -301,8 +347,11 @@ impl Default for TtsStudioSettings {
             system_pitch: 1.0,
             piper_voice_model: default_piper_voice(),
             piper_speaker: String::new(),
+            piper_use_model_defaults: true,
             piper_length_scale: 1.0,
             piper_noise_scale: default_piper_noise(),
+            piper_noise_w: default_piper_noise_w(),
+            piper_sentence_silence_ms: default_piper_sentence_silence_ms(),
             cloud_provider: default_cloud_tts_provider(),
             cloud_base_url: default_cloud_tts_url(),
             cloud_model: default_cloud_tts_model(),
