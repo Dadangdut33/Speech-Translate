@@ -270,6 +270,15 @@ The default desktop build uses external `whisper.cpp` executables so you can ins
 
 Optional Cargo features `whisper-vulkan`, `whisper-cuda`, and `whisper-metal` embed a backend for developer builds; leave them disabled for the managed runtime workflow.
 
+## Local voice quality
+
+In **Settings → TTS / S2S**, choose a voice trained for the language you want to hear. Test the same sentence at normal speed when comparing settings.
+
+- **Piper and Kokoro** share a phonemizer setting on each profile. A phonemizer converts spelling into speech sounds. On Windows, install the eSpeak NG pack in the engine's runtime section. On Linux or macOS, install eSpeak NG with your package manager and use automatic runtime resolution, or browse to the executable. **Automatic** uses built-in rules when eSpeak NG is unavailable and for some scripts. Those rules provide approximate pronunciation. Choose **eSpeak NG only** to catch setup failures.
+- **Piper** reads the pronunciation method, speaker list and inference settings from the voice's companion `.onnx.json`. Keep model defaults enabled initially. Adjust the sentence pause separately. Text models bypass eSpeak NG.
+- **Kokoro** can switch speakers when the preview or live language changes. Turn off automatic speaker matching to keep a particular voice. For Dutch, choose a Dutch Piper or Pocket TTS model.
+- **Pocket TTS** uses its own pronunciation system. Try the recommended voice for the model, then adjust one generation setting at a time. Use **Reset defaults** to return to model settings. Playback speed also changes pitch for this engine.
+
 ## Compatibility
 
 Speech Translate v2 targets **Windows 10/11**, **Linux** (X11 and Wayland), and **macOS 14+** (Apple Silicon and Intel). Primary interactive development and GPU testing in this release were performed on Windows; please open an issue if you hit platform-specific bugs on Linux or macOS.

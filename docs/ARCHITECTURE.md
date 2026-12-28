@@ -28,7 +28,7 @@ flowchart TD
     ASR --> MODELS
     ASR --> CORE
     TR --> CORE
-    TTS --> MODELS
+    TTS --> AUDIO
     TTS --> CORE
     MODELS --> CORE
     AUDIO --> CORE
@@ -41,7 +41,7 @@ flowchart TD
 | `st-audio` | `cpal` mic/loopback capture, 512-sample VAD, preprocessing, Symphonia decoding, waveform peaks, sound cue playback. |
 | `st-asr` | `whisper.cpp`, Sherpa ONNX, Trit/Qwen/Kyutai, Cloud OpenAI-compatible ASR, speaker diarization, batch runner. |
 | `st-translate` | 39 free web providers, DeepL, LibreTranslate, OpenRouter/OpenAI-compatible LLMs, offline ONNX NMT, proxy routing. |
-| `st-tts` | Local Pocket TTS, system voices, cloud TTS routing, Voice Preview helpers. |
+| `st-tts` | Local Kokoro, Piper and Pocket TTS, system voices, cloud TTS routing and preview audio. |
 | `st-ipc` | Cross-platform local socket JSON-RPC IPC server/client and OBS Browser Source caption bridge. |
 | `st-hotkeys` | Cross-platform global hotkey registration with IPC fallback (`stctl --action <name>`). |
 | `st-ui` | GPUI `0.3.0` Fluent Design shell, reusable controls, `AppState`, secondary/modal windows, and all application pages. |
@@ -124,6 +124,13 @@ Callers import from the facade (for example `st_core::AppConfig` or `pages::sett
   - `providers.rs` — catalog of 39 free web providers and display name lookup.
   - `backends.rs` — provider-specific HTTP implementations (Google, Bing/Edge, DeepL RPC, Yandex, MyMemory, Lingva, etc.).
   - `languages.rs` — dynamic upstream language list fetching with fallback.
+
+### `crates/st-tts/src/`
+
+- `phonemizer.rs` selects eSpeak NG or the built-in rules in `phonemizer/{scripts,european}.rs`. The UI supplies the executable from its runtime scan or a profile override. Subprocess execution belongs on the synthesis worker thread.
+- `kokoro.rs` matches voices, resolves style embeddings and applies the model vocabulary. `piper.rs` reads voice metadata and inference scales. `piper/tokens.rs` handles Unicode decomposition, clusters and token padding. Both engines use `onnx_runtime.rs`.
+- `pocket.rs` runs the Pocket CLI independently of the ONNX phonemizer. `st-audio/src/playback.rs` resamples speech clips for the output device.
+- The UI constructs engines in `pages/s2s.rs`. Profile controls live in `pages/settings_more/tts_studio/`. When adding a synthesis option, update the preview signature in `translator_tester.rs` so Play regenerates audio after the option changes.
 
 ### `crates/st-ui/src/`
 
