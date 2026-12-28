@@ -1647,6 +1647,33 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         }
         assert!(modal.languages.iter().all(|lang| lang.code != "auto"));
     }
+    let (list, page) = app_view.update(vcx, |app, _| {
+        (
+            app.model_langs_modal_scroll.clone(),
+            app.settings_scroll_handle.clone(),
+        )
+    });
+    let page_before = page.offset();
+    let scroll = |vcx: &mut gpui::VisualTestContext, dy| {
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: list.bounds().center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(dy))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        vcx.refresh().unwrap();
+        assert_eq!(
+            page.offset(),
+            page_before,
+            "wheel reached the Settings page"
+        );
+    };
+    scroll(vcx, -100.);
+    assert!(list.offset().y < gpui::px(0.));
+    scroll(vcx, 200.);
+    assert_eq!(list.offset().y, gpui::px(0.));
+    scroll(vcx, 100.); // Even at the edge, the page must stay still.
     let close = vcx
         .debug_bounds("model-langs-modal-close")
         .unwrap()
@@ -2560,7 +2587,13 @@ fn status_console_switches_buffers_and_collapses_across_pages(cx: &mut TestAppCo
     assert!(vcx.debug_bounds("console-level").is_none());
     click(vcx, "console-auto");
     let rows = vcx.debug_bounds("console-rows").unwrap();
+    let progress = vcx.debug_bounds("console-setup-progress-0").unwrap();
+    assert!(progress.size.height > gpui::px(0.) && progress.bottom() <= rows.top());
     assert!(rows.contains(&vcx.debug_bounds("console-line-119").unwrap().center()));
+    click(vcx, "console-app");
+    assert!(vcx.debug_bounds("console-setup-progress-0").is_none());
+    click(vcx, "console-setup");
+    assert!(vcx.debug_bounds("console-setup-progress-0").is_some());
     click(vcx, "console-wrap");
     assert!(!state.lock().log_wrap_text);
     click(vcx, "console-wrap");
@@ -2573,6 +2606,11 @@ fn status_console_switches_buffers_and_collapses_across_pages(cx: &mut TestAppCo
     assert!(vcx.debug_bounds("status-logs-toggle").is_none());
     click(vcx, "log-page-setup");
     assert!(vcx.debug_bounds("log-page-level").is_none());
+    assert!(vcx.debug_bounds("log-page-setup-progress-0").is_some());
+    state.lock().runtime_installs.clear();
+    view.update(vcx, |_, cx| cx.notify());
+    vcx.refresh().unwrap();
+    assert!(vcx.debug_bounds("log-page-setup-progress-0").is_none());
 }
 
 #[gpui::test]
@@ -2616,18 +2654,59 @@ fn setup_console_follows_overlapping_jobs_and_respects_manual_control(cx: &mut T
     refresh(vcx);
     assert!(vcx.debug_bounds("log-console").is_some());
     assert!(vcx.debug_bounds("console-level").is_none());
+    assert!(vcx.debug_bounds("console-setup-progress-0").is_some());
     {
         let mut s = state.lock();
+        s.active_downloads.insert(
+            "model".into(),
+            st_models::DownloadProgress {
+                model_id: "model".into(),
+                filename: "weights".into(),
+                downloaded_bytes: 256,
+                total_bytes: None,
+                file_index: 1,
+                total_files: 2,
+            },
+        );
+        s.runtime_installs.insert(
+            "pack".into(),
+            st_models::RuntimeInstallProgress {
+                pack_id: "pack".into(),
+                filename: "runtime.zip".into(),
+                phase: st_models::RuntimeInstallPhase::Downloading,
+                processed_bytes: 256,
+                total_bytes: Some(1024),
+                speed_bps: 128,
+                elapsed_secs: 2,
+                eta_secs: Some(6),
+            },
+        );
         s.runtime_cancels
             .insert("pack".into(), CancellationToken::new());
+    }
+    refresh(vcx);
+    let first = vcx.debug_bounds("console-setup-progress-0").unwrap();
+    let second = vcx.debug_bounds("console-setup-progress-1").unwrap();
+    assert!(first.bottom() < second.top());
+    assert!(second.bottom() <= vcx.debug_bounds("console-rows").unwrap().top());
+    assert!(vcx.debug_bounds("console-setup-progress-2").is_none());
+    {
+        let mut s = state.lock();
+        s.active_downloads.clear();
         s.download_cancels.clear();
         s.push_runtime_log("Downloaded model");
     }
     refresh(vcx);
     advance(vcx);
     assert!(vcx.debug_bounds("log-console").is_some());
-    state.lock().runtime_cancels.clear();
+    assert!(vcx.debug_bounds("console-setup-progress-1").is_none());
+    {
+        let mut s = state.lock();
+        s.runtime_installs.clear();
+        s.runtime_cancels.clear();
+    }
     refresh(vcx);
+    assert!(vcx.debug_bounds("console-setup-progress-0").is_none());
     assert!(vcx.debug_bounds("log-console").is_some());
     advance(vcx);
     assert!(vcx.debug_bounds("log-console").is_none());

@@ -89,6 +89,7 @@ pub(super) fn render_model_languages_modal(
 
     div()
         .id("model-langs-modal-backdrop")
+        .occlude()
         .absolute()
         .inset_0()
         .bg(rgba(0x00000088))

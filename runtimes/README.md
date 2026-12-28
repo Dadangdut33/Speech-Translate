@@ -1,10 +1,15 @@
 # Local speech runtimes
 
 1. In **Settings → STT / ASR**, select the speech engine. Choose **Auto** or **App only** for managed runtimes.
-2. **Install** downloads a compatible upstream release. **Latest** is the default. Use the version selector to pin a different release for this session. **Build** compiles whisper.cpp from pinned source with CMake, Git and a native compiler.
+2. **Install** downloads a compatible upstream release runtime. **Latest** is the default. Use the version selector to pin a different release for this session.
 3. **Import** accepts a trusted HTTPS archive link (ZIP, TGZ or TAR.GZ). You can also browse for a local runtime. Imported executables run with your account permissions. Verify the publisher before importing.
-4. Select **Get** to download weights and **Use** to select a model. **Add custom model** associates files with a compatible architecture on the current engine tab. For multi-file checkpoints, select the folder containing the weights, configuration and tokenizer.
+4. After you install or import runtime, create a profile and select a model. The app downloads the model to the configured Models folder. You can also import a model from a trusted HTTPS archive link or browse for a local model.
 
+### Whisper.cpp
+
+Open **Settings → STT / ASR → whisper.cpp**.
+
+Install the runtime, create profiles and select models.
 
 ### Kyutai STT
 
@@ -22,7 +27,10 @@ Select **CPU** or **GPU** for each Kyutai profile. If GPU acceleration fails, th
 
 The bundled worker follows [Kyutai’s Rust implementation](https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs). It keeps weights loaded between requests and honors the ASR idle timeout in **Performance**. Each preview or completed segment is a separate audio window. The worker resets the decoder between windows to avoid repeating overlapping audio.
 
-#### Building Kyutai from source
+#### Building Kyutai GPU runtime from source
+
+> [!NOTE]
+> This section is for those who need to build Kyutai GPU runtime from source. On release builds, the app downloads an already built worker.
 
 Install Rust, CMake, a C++ compiler and Python 3. On Windows use an x64 Visual Studio 2022 developer shell with Ninja on PATH. Run from the repository root.
 
@@ -32,9 +40,9 @@ python scripts/build_kyutai.py target/debug
 
 On Apple Silicon the same command enables Metal. For Windows or Linux x64 with the CUDA 12.6 toolkit installed, append `--cuda` to build both workers. Replace `target/debug` with the directory containing the installed desktop executable for a release or Cargo installation. Keep the executables together. The app only starts its sibling binaries and ignores PATH for Kyutai.
 
-### Trit and Qwen ASR CLI
+### Trit and Qwen ASR
 
-Install [Trit](https://github.com/Hi9841/trit/releases) for Windows x64, Linux x64 or ARM64, or Apple Silicon. The Trit tab includes Qwen3-ASR 0.6B and quantized 0.6B and 1.7B checkpoints. Linux x64 and Apple Silicon also have a separate CPU-only [Qwen ASR CLI](https://github.com/huanglizhuo/QwenASR/releases) tab.
+Install [Trit](https://github.com/Hi9841/trit/releases) for Windows x64, Linux x64 or ARM64, or Apple Silicon. The Trit tab includes Qwen3-ASR 0.6B and quantized 0.6B and 1.7B checkpoints. Linux x64 and Apple Silicon also have a separate CPU-only [Qwen ASR](https://github.com/huanglizhuo/QwenASR/releases) tab.
 
 Trit's official builds include [GPU support](https://github.com/Hi9841/trit/blob/v0.29.0/docs/reference.md#gpu). Select GPU in your profile. Trit chooses the graphics backend. Short clips and some model operations can still run on CPU. For a manual build, keep the default Cargo features enabled.
 

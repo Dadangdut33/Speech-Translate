@@ -55,14 +55,14 @@ pub fn default_sound_actions() -> Vec<SoundActionConfig> {
         SoundActionConfig {
             id: "transcription_complete".into(),
             label: "Transcription Complete".into(),
-            enabled: true,
+            enabled: false,
             sound_id: "soft_chime".into(),
             custom_path: String::new(),
         },
         SoundActionConfig {
             id: "translation_complete".into(),
             label: "Translation Complete".into(),
-            enabled: true,
+            enabled: false,
             sound_id: "success_chord".into(),
             custom_path: String::new(),
         },

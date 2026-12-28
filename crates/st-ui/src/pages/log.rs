@@ -11,6 +11,7 @@ use gpui::*;
 use std::sync::Arc;
 
 mod automatic;
+mod progress;
 mod terminal;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +26,7 @@ struct View {
     tab: Tab,
     app_scroll: ScrollHandle,
     setup_scroll: ScrollHandle,
+    progress_scroll: ScrollHandle,
     // Length stops changing once the bounded log buffer fills.
     last_revision: Option<u64>,
 }
@@ -262,7 +264,7 @@ fn viewer(
     let view = surface.view(&mut app.console);
     let tab = view.tab;
     let terminal = terminal::palette(t);
-    let (lines, level, wrap, auto, revision, counts) = {
+    let (lines, level, wrap, auto, revision, counts, jobs) = {
         let s = app.state.lock();
         let (auto, revision) = match tab {
             Tab::App => (s.log_auto_scroll, s.app_log_revision),
@@ -275,6 +277,11 @@ fn viewer(
             auto,
             revision,
             [s.logs.len(), s.runtime_logs.len()],
+            if tab == Tab::Setup {
+                progress::snapshot(&s)
+            } else {
+                Vec::new()
+            },
         )
     };
     let scroll = match tab {
@@ -454,6 +461,9 @@ fn viewer(
         .rounded(px(8.))
         .overflow_hidden()
         .child(header)
+        .when(!jobs.is_empty(), |d| {
+            d.child(progress::render(t, surface, &view.progress_scroll, jobs))
+        })
         .child(terminal::render(
             terminal, surface, tab, scroll, wrap, lines, count,
         ))

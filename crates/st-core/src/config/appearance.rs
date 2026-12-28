@@ -251,13 +251,19 @@ fn default_sub_pill_radius() -> f32 {
 fn default_sub_font_scale() -> f32 {
     1.15
 }
+fn default_overlay_words_per_line() -> usize {
+    10
+}
+fn default_overlay_visible_lines() -> usize {
+    3
+}
 
 /// Horizontal text alignment for subtitle lines in floating overlay windows.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitleTextAlign {
-    Left,
     #[default]
+    Left,
     Center,
     Right,
 }
@@ -325,7 +331,7 @@ pub struct OverlayAppearance {
     pub subtitle_pill_opacity: f32,
     #[serde(default = "default_sub_pill_radius")]
     pub subtitle_pill_radius: f32,
-    #[serde(default = "default_true_cfg")]
+    #[serde(default)]
     pub subtitle_center_align: bool,
     #[serde(default)]
     pub subtitle_text_align: SubtitleTextAlign,
@@ -340,8 +346,9 @@ pub struct OverlayAppearance {
     pub background_hex: String,
     pub show_speaker_badges: bool,
     pub colorize_confidence: bool,
-    #[serde(default)]
+    #[serde(default = "default_overlay_words_per_line")]
     pub max_words_per_line: usize,
+    #[serde(default = "default_overlay_visible_lines")]
     pub max_visible_lines: usize,
     pub width: f32,
     pub height: f32,
@@ -363,8 +370,8 @@ impl OverlayAppearance {
             subtitle_pill_bg_hex: default_sub_pill_bg(),
             subtitle_pill_opacity: default_sub_pill_opacity(),
             subtitle_pill_radius: default_sub_pill_radius(),
-            subtitle_center_align: true,
-            subtitle_text_align: SubtitleTextAlign::Center,
+            subtitle_center_align: false,
+            subtitle_text_align: SubtitleTextAlign::default(),
             subtitle_font_scale: default_sub_font_scale(),
             subtitle_hide_border_idle: true,
             font_family: "Segoe UI".into(),
@@ -374,8 +381,8 @@ impl OverlayAppearance {
             background_hex: "#141414".into(),
             show_speaker_badges: true,
             colorize_confidence: false,
-            max_words_per_line: 0,
-            max_visible_lines: 4,
+            max_words_per_line: default_overlay_words_per_line(),
+            max_visible_lines: default_overlay_visible_lines(),
             width: 840.0,
             height: 210.0,
         }
@@ -385,7 +392,6 @@ impl OverlayAppearance {
         Self {
             border_color_hex: "#94A3B8".into(),
             translated_color_hex: "#94A3B8".into(),
-            max_visible_lines: 2,
             width: 720.0,
             height: 145.0,
             ..Self::default_combined()
@@ -397,7 +403,6 @@ impl OverlayAppearance {
             border_color_hex: "#22D3EE".into(),
             text_color_hex: "#22D3EE".into(),
             translated_color_hex: "#22D3EE".into(),
-            max_visible_lines: 2,
             width: 720.0,
             height: 145.0,
             ..Self::default_combined()
@@ -436,7 +441,7 @@ pub struct OverlayConfig {
     pub subtitle_pill_opacity: f32,
     #[serde(default = "default_sub_pill_radius")]
     pub subtitle_pill_radius: f32,
-    #[serde(default = "default_true_cfg")]
+    #[serde(default)]
     pub subtitle_center_align: bool,
     #[serde(default)]
     pub subtitle_text_align: SubtitleTextAlign,
@@ -451,8 +456,9 @@ pub struct OverlayConfig {
     pub background_hex: String,
     pub show_speaker_badges: bool,
     pub colorize_confidence: bool,
-    #[serde(default)]
+    #[serde(default = "default_overlay_words_per_line")]
     pub max_words_per_line: usize,
+    #[serde(default = "default_overlay_visible_lines")]
     pub max_visible_lines: usize,
     pub width: f32,
     pub height: f32,

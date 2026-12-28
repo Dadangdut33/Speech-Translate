@@ -187,6 +187,65 @@ fn base_hallucination_filter_pack_seeds_real_phrases_and_filters_accurately() {
 }
 
 #[test]
+fn completion_sounds_and_overlay_defaults_preserve_saved_choices() {
+    use st_core::{OverlayStyleKey, SubtitleTextAlign};
+
+    let mut config = AppConfig::default();
+    let completion = ["transcription_complete", "translation_complete"];
+    for id in completion {
+        let cue = config
+            .sound
+            .actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .unwrap();
+        assert!(!cue.enabled);
+        cue.enabled = true;
+    }
+    assert!(
+        config
+            .sound
+            .actions
+            .iter()
+            .any(|a| a.id == "capture_start" && a.enabled)
+    );
+
+    let modes = [
+        OverlayStyleKey::Combined,
+        OverlayStyleKey::SeparateSource,
+        OverlayStyleKey::SeparateTranslated,
+    ];
+    for mode in modes {
+        let appearance = config.overlay.appearance_for(mode);
+        assert_eq!(appearance.max_words_per_line, 10);
+        assert_eq!(appearance.max_visible_lines, 3);
+        assert_eq!(appearance.subtitle_text_align, SubtitleTextAlign::Left);
+        assert!(!appearance.subtitle_center_align);
+        config.overlay.update_appearance(mode, |a| {
+            a.max_words_per_line = 0;
+            a.max_visible_lines = 4;
+            a.subtitle_text_align = SubtitleTextAlign::Center;
+            a.subtitle_center_align = true;
+        });
+    }
+
+    let mut restored: AppConfig =
+        serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+    assert_eq!(restored.sound, config.sound);
+    for mode in modes {
+        assert_eq!(
+            restored.overlay.appearance_for(mode),
+            config.overlay.appearance_for(mode)
+        );
+        restored.overlay.reset_appearance(mode);
+        assert_eq!(
+            restored.overlay.appearance_for(mode),
+            AppConfig::default().overlay.appearance_for(mode)
+        );
+    }
+}
+
+#[test]
 fn old_sound_mapping_gains_batch_cues_without_resetting_customizations() {
     let mut config = st_core::AppConfig::default();
     config

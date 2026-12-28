@@ -72,6 +72,7 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
 - [🔧 Installation](#-installation)
   - [From Prebuilt Release / Installer](#from-prebuilt-release--installer)
   - [With pipx or uvx (Release Wheels)](#with-pipx-or-uvx-release-wheels)
+    - [What happens when you install with `pipx` or `uvx`](#what-happens-when-you-install-with-pipx-or-uvx)
   - [Install from Git with Cargo](#install-from-git-with-cargo)
   - [From Git (Development)](#from-git-development)
   - [Preparing a Release](#preparing-a-release)
@@ -82,6 +83,7 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
   - [Running the App](#running-the-app)
   - [Building](#building)
   - [Local whisper.cpp Setup](#local-whispercpp-setup)
+  - [Local voice quality](#local-voice-quality)
   - [Compatibility](#compatibility)
 - [💡 Contributing](#-contributing)
 - [License](#license)
@@ -122,7 +124,6 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
 
 - **System audio loopback:** Native WASAPI loopback on Windows, PipeWire/PulseAudio `.monitor` sources on Linux, and CoreAudio/virtual loopback (e.g., [BlackHole](https://github.com/ExistentialAudio/BlackHole)) on macOS.
 - **Media tools (video preview, thumbnails, audio streams):** Portable releases bundle `ffmpeg` and `ffprobe` in `media-tools`. Source builds search `PATH` (or run `bash scripts/bundle-media-tools.sh target/debug` with a C toolchain, Make, NASM on x86, `curl`, and `tar`; use MSYS2 UCRT64 on Windows).
-- **UI font:** Uses your OS interface font by default. Change it anytime in **Settings → Appearance → Interface font** (Segoe UI is not bundled).
 - **Internet connection:** Only needed for downloading runtimes/models, refreshing Hugging Face listings or upstream language catalogs, and calling cloud/web engines.
 - **GPU acceleration (optional):** Managed CUDA runtime packs (whisper.cpp, Sherpa ONNX CUDA 12/13, Kyutai CUDA 12) require a compatible NVIDIA driver; Sherpa ONNX CUDA additionally expects separately installed CUDA runtime, cuBLAS, cuFFT, and cuDNN 9 libraries. DirectML (Windows) and OpenVINO GPU (Windows/Linux x64) require importing a compatible `sherpa-onnx` build because upstream `k2-fsa/sherpa-onnx` releases only ship CPU/Core ML and CUDA binaries. Apple Silicon uses Metal / Core ML where supported.
 
@@ -136,14 +137,7 @@ Typical `whisper.cpp` GGML model footprints (quantized Q5/Q8 variants use substa
 | medium | 769 M | ~5 GB | ~2x |
 | large | 1550 M | ~10 GB | 1x |
 
-Open **Settings → STT / ASR → Model recommendations** with the apps you normally use already running. **Recheck load** takes four samples of CPU activity, available RAM and detected GPU load and memory. The guide uses the busiest readings. Memory allowances are estimates and do not reserve memory in the OS.
-
-- **Live capture** leaves at least half of free RAM and VRAM for other apps. It starts with compact models, accounts for the source language and avoids busy devices. **Keep GPU free** limits live suggestions to CPU for this app session. It does not change an existing profile.
-- **Batch processing** allows more memory for larger models when a slower result is acceptable.
-
-For a practical speed check, transcribe at least six phrases with a local whisper.cpp or Trit profile while your usual applications are active. Reopen the guide within five minutes. It shows recognition time per phrase and per second of audio. It favors eligible models that kept up and avoids recommending the same slow model on that device. These timings exclude translation, subtitle rendering and speech synthesis.
-
-Use **View runtime** and **View model** to find the suggested downloads, then select the runtime and model on your profile. The **Available profiles** dropdown lists profiles ready for Live and Batch. Selecting one also opens its settings. The tabs and readiness checks stay visible while you scroll.
+The app have other runtime besides `whisper.cpp` that can run on CPU or GPU, including Sherpa ONNX, Trit, Kyutai STT, and Qwen3-ASR. See [local runtime setup](runtimes/README.md) for engine-specific GPU notes.
 
 # 🔧 Installation
 
@@ -158,8 +152,8 @@ These instructions apply to v2 packages. If the latest release is still 1.x, use
    - **Windows x64:** Use the setup executable for in-app upgrades, or extract the portable archive.
    - **Linux x64 / macOS Apple Silicon:** Extract the portable archive and keep `speech-translate`, `stctl`, `st-worker`, and `media-tools` together.
 2. Launch `speech-translate`.
-3. Open **Settings → STT / ASR → Model recommendations** with your usual apps running. Choose **Live capture** for low delay or **Batch processing** for files. **Keep GPU free** limits live suggestions to CPU. Use **View runtime** and **View model** to set up a matching pair, then choose the ready profile under **Available profiles**.
-4. In **About**, select **Check for Updates** to view release notes. Installed Windows builds can download and verify matching SHA-256 installers directly; other platforms and portable builds link to the release page.
+3. Follow the onboarding wizard to choose a speech engine, download a model, and select a voice for TTS/S2S. You can change these later in **Settings → STT / ASR** and **Settings → TTS / S2S**.
+4. Try out the app! make sure to install the proper runtime and model for your chosen engine. See [local runtime setup](runtimes/README.md) for details.
 
 ## With pipx or uvx (Release Wheels)
 
@@ -231,6 +225,11 @@ Review the [v2 release checklist and local replay results](docs/RELEASE_2_0.md) 
 - [Project Wiki](https://github.com/Dadangdut33/Speech-Translate/wiki) — additional usage notes and background documentation.
 
 # 🛠️ Development
+
+![](speech_translate/assets/splash.png)
+
+> [!NOTE]  
+> Check the [wiki](https://github.com/Dadangdut33/Speech-Translate/wiki) for more details
 
 ## Workspace Structure
 

@@ -83,25 +83,44 @@ pub(super) fn install_progress_card(
     name: &str,
     progress: &RuntimeInstallProgress,
 ) -> Div {
+    let (phase, detail, fraction) = install_progress_details(progress);
+    let pill = fraction.map_or_else(
+        || "Working…".into(),
+        |pct| format!("{}%", (pct * 100.0).floor() as u32),
+    );
+    let pack_id = progress.pack_id.clone();
+    fluent_download_progress_card(
+        t,
+        format!("{phase} {name}"),
+        pill,
+        detail,
+        fraction.unwrap_or_default(),
+        false,
+    )
+    .debug_selector(move || format!("runtime-{phase}-{pack_id}"))
+}
+
+/// Keep the runtime card and the compact Setup log in sync. Some phases
+/// report the archive size even though their own progress is unknown.
+pub(super) fn install_progress_details(
+    progress: &RuntimeInstallProgress,
+) -> (&'static str, String, Option<f32>) {
     let phase = match progress.phase {
         RuntimeInstallPhase::Preparing => "Preparing",
         RuntimeInstallPhase::Downloading => "Downloading",
         RuntimeInstallPhase::Extracting => "Extracting",
         RuntimeInstallPhase::Verifying => "Verifying",
     };
-    let pct = progress.fraction();
     let measured = matches!(
         progress.phase,
         RuntimeInstallPhase::Downloading | RuntimeInstallPhase::Extracting
     );
-    let pill = if measured && progress.total_bytes.is_some_and(|n| n > 0) {
-        format!("{}%", (pct * 100.0).floor() as u32)
-    } else {
-        "Working…".into()
-    };
+    let fraction =
+        (measured && progress.total_bytes.is_some_and(|n| n > 0)).then(|| progress.fraction());
     let detail = if measured {
         let total = progress
             .total_bytes
+            .filter(|n| *n > 0)
             .map(|n| format!(" / {}", fmt_size_mb(n)))
             .unwrap_or_default();
         let eta = progress
@@ -119,9 +138,7 @@ pub(super) fn install_progress_card(
     } else {
         progress.filename.clone()
     };
-    let pack_id = progress.pack_id.clone();
-    fluent_download_progress_card(t, format!("{phase} {name}"), pill, detail, pct, false)
-        .debug_selector(move || format!("runtime-{phase}-{pack_id}"))
+    (phase, detail, fraction)
 }
 
 pub(super) fn fmt_size_mb(bytes: u64) -> String {
