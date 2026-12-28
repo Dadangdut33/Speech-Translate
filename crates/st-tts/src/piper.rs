@@ -234,6 +234,123 @@ impl PiperTts {
     }
 }
 
+fn split_piper_sentences(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        cur.push(ch);
+        if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | '\n') {
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() {
+                sentences.push(trimmed.to_string());
+            }
+            cur.clear();
+        }
+    }
+    let tail = cur.trim();
+    if !tail.is_empty() {
+        sentences.push(tail.to_string());
+    }
+    if sentences.is_empty() && !text.trim().is_empty() {
+        sentences.push(text.trim().to_string());
+    }
+    sentences
+}
+
+fn ipa_to_piper_ids(ipa: &str, meta: &PiperVoiceMeta) -> Vec<i64> {
+    let pad = meta
+        .phoneme_id_map
+        .get("_")
+        .and_then(|v| v.first())
+        .copied()
+        .unwrap_or(0);
+    let bos = meta
+        .phoneme_id_map
+        .get("^")
+        .and_then(|v| v.first())
+        .copied()
+        .unwrap_or(1);
+    let eos = meta
+        .phoneme_id_map
+        .get("$")
+        .and_then(|v| v.first())
+        .copied()
+        .unwrap_or(2);
+
+    // Matches official rhasspy/piper `voice.py`: BOS, then (phoneme + PAD) per symbol, then EOS.
+    let mut phoneme_ids = Vec::<i64>::with_capacity(ipa.len() * 2 + 4);
+    phoneme_ids.push(bos);
+    let mut push_sym = |sym: &str| -> bool {
+        if let Some(ids) = meta.phoneme_id_map.get(sym) {
+            phoneme_ids.extend_from_slice(ids);
+            phoneme_ids.push(pad);
+            true
+        } else {
+            false
+        }
+    };
+    for ch in ipa.chars() {
+        let mut buf = [0u8; 4];
+        let key = ch.encode_utf8(&mut buf);
+        if push_sym(key) {
+            continue;
+        }
+        match ch {
+            'ʥ' => {
+                let _ = push_sym("d");
+                let _ = push_sym("ʑ") || push_sym("ʒ");
+            }
+            'ʨ' => {
+                let _ = push_sym("t");
+                let _ = push_sym("ɕ") || push_sym("ʃ");
+            }
+            'ʦ' => {
+                let _ = push_sym("t");
+                let _ = push_sym("s");
+            }
+            'ʧ' => {
+                let _ = push_sym("t");
+                let _ = push_sym("ʃ") || push_sym("ɕ");
+            }
+            'ʤ' => {
+                let _ = push_sym("d");
+                let _ = push_sym("ʒ") || push_sym("ʑ");
+            }
+            'ɡ' => {
+                let _ = push_sym("g");
+            }
+            'g' => {
+                let _ = push_sym("ɡ");
+            }
+            'ɲ' => {
+                let _ = push_sym("n");
+                let _ = push_sym("ʲ");
+            }
+            'ɕ' => {
+                let _ = push_sym("ʃ") || push_sym("s");
+            }
+            'ʑ' => {
+                let _ = push_sym("ʒ") || push_sym("z");
+            }
+            'ɯ' => {
+                let _ = push_sym("u");
+            }
+            'ɴ' => {
+                let _ = push_sym("n");
+            }
+            'ɾ' => {
+                let _ = push_sym("r");
+            }
+            'ɸ' => {
+                let _ = push_sym("f") || push_sym("h");
+            }
+            _ => {}
+        }
+    }
+    phoneme_ids.push(eos);
+    phoneme_ids
+}
+
 #[allow(clippy::too_many_arguments)]
 fn synthesize_sync(
     dylib: &Path,
@@ -254,48 +371,47 @@ fn synthesize_sync(
     } else {
         &meta.espeak_voice
     };
-    let ipa = text_to_ipa(text, lang_hint);
-    let pad = meta
-        .phoneme_id_map
-        .get("_")
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(0);
-    let bos = meta
-        .phoneme_id_map
-        .get("^")
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(1);
-    let eos = meta
-        .phoneme_id_map
-        .get("$")
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(2);
 
-    let mut phoneme_ids = Vec::<i64>::with_capacity(ipa.len() * 2 + 4);
-    phoneme_ids.push(bos);
-    phoneme_ids.push(pad);
-    for ch in ipa.chars() {
-        let key = ch.to_string();
-        if let Some(ids) = meta.phoneme_id_map.get(&key) {
-            phoneme_ids.extend_from_slice(ids);
-            phoneme_ids.push(pad);
+    // Synthesize sentence-by-sentence just like official rhasspy/piper for clean prosody & timing.
+    let sentences = split_piper_sentences(text);
+    let mut sentence_ids: Vec<Vec<i64>> = Vec::with_capacity(sentences.len());
+    for sent in &sentences {
+        let ipa = text_to_ipa(sent, lang_hint);
+        let ids = ipa_to_piper_ids(&ipa, &meta);
+        if ids.len() > 2 {
+            sentence_ids.push(ids);
         }
     }
-    phoneme_ids.push(eos);
 
-    if phoneme_ids.len() <= 3 {
-        return Err(TtsError::Synthesis(
-            "No speakable phonemes matched this Piper voice's vocabulary.".into(),
-        ));
+    if sentence_ids.is_empty() {
+        tracing::warn!(
+            target: "st_tts::piper",
+            model = %model_path.display(),
+            lang_hint,
+            espeak_ng = crate::phonemizer::espeak_ng_available(),
+            "Piper phonemizer produced zero matching vocabulary tokens"
+        );
+        return Err(TtsError::Synthesis(format!(
+            "No speakable phonemes matched this Piper voice's vocabulary (lang='{lang_hint}', espeak-ng={}).",
+            if crate::phonemizer::espeak_ng_available() {
+                "installed"
+            } else {
+                "not installed"
+            }
+        )));
     }
 
-    let seq_len = phoneme_ids.len();
     let effective_length_scale = (length_scale / speed).clamp(0.25, 3.0);
-    let scales = vec![noise_scale, effective_length_scale, meta.noise_w];
+    // Respect each model's own trained noise_scale (e.g. 0.333 for Dutch MLS vs 0.667 for US Lessac)
+    // when the user's slider is still at the generic app default (~0.667).
+    let effective_noise_scale = if (noise_scale - 0.667).abs() < 0.015 {
+        meta.noise_scale
+    } else {
+        noise_scale
+    };
+    let scales = vec![effective_noise_scale, effective_length_scale, meta.noise_w];
     let speaker_id = meta.resolve_speaker_id(speaker);
+    let pause_samples = (meta.sample_rate as usize * 14) / 100; // 140ms natural sentence pause
 
     let pcm_mono = with_cached_session(dylib, model_path, prefer_gpu, |session| {
         let has_sid = session.inputs().iter().any(|o| o.name() == "sid");
@@ -306,39 +422,77 @@ fn synthesize_sync(
             .map(|o| o.name().to_string())
             .unwrap_or_else(|| "input".to_string());
 
-        let input_tensor: DynValue = Tensor::from_array((vec![1usize, seq_len], phoneme_ids))
-            .map_err(|e| TtsError::Synthesis(format!("Piper input tensor error: {e}")))?
-            .into_dyn();
-        let len_tensor: DynValue = Tensor::from_array((vec![1usize], vec![seq_len as i64]))
-            .map_err(|e| TtsError::Synthesis(format!("Piper input_lengths tensor error: {e}")))?
-            .into_dyn();
-        let scales_tensor: DynValue = Tensor::from_array((vec![3usize], scales))
-            .map_err(|e| TtsError::Synthesis(format!("Piper scales tensor error: {e}")))?
-            .into_dyn();
-
-        let mut feed: Vec<(String, DynValue)> = vec![
-            (input_name, input_tensor),
-            ("input_lengths".to_string(), len_tensor),
-            ("scales".to_string(), scales_tensor),
-        ];
-        if has_sid || meta.num_speakers > 1 {
-            let sid_tensor: DynValue = Tensor::from_array((vec![1usize], vec![speaker_id]))
-                .map_err(|e| TtsError::Synthesis(format!("Piper sid tensor error: {e}")))?
+        let mut out_pcm = Vec::<f32>::new();
+        for (idx, phoneme_ids) in sentence_ids.into_iter().enumerate() {
+            let seq_len = phoneme_ids.len();
+            let input_tensor: DynValue = Tensor::from_array((vec![1usize, seq_len], phoneme_ids))
+                .map_err(|e| TtsError::Synthesis(format!("Piper input tensor error: {e}")))?
                 .into_dyn();
-            feed.push(("sid".to_string(), sid_tensor));
-        }
+            let len_tensor: DynValue = Tensor::from_array((vec![1usize], vec![seq_len as i64]))
+                .map_err(|e| TtsError::Synthesis(format!("Piper input_lengths tensor error: {e}")))?
+                .into_dyn();
+            let scales_tensor: DynValue = Tensor::from_array((vec![3usize], scales.clone()))
+                .map_err(|e| TtsError::Synthesis(format!("Piper scales tensor error: {e}")))?
+                .into_dyn();
 
-        let outputs = session
-            .run(feed)
-            .map_err(|e| TtsError::Synthesis(format!("Piper ONNX inference failed: {e}")))?;
-        let (_, samples) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| TtsError::Synthesis(format!("Piper audio output error: {e}")))?;
-        Ok(samples.to_vec())
+            let mut feed: Vec<(String, DynValue)> = vec![
+                (input_name.clone(), input_tensor),
+                ("input_lengths".to_string(), len_tensor),
+                ("scales".to_string(), scales_tensor),
+            ];
+            if has_sid || meta.num_speakers > 1 {
+                let sid_tensor: DynValue = Tensor::from_array((vec![1usize], vec![speaker_id]))
+                    .map_err(|e| TtsError::Synthesis(format!("Piper sid tensor error: {e}")))?
+                    .into_dyn();
+                feed.push(("sid".to_string(), sid_tensor));
+            }
+
+            let outputs = session
+                .run(feed)
+                .map_err(|e| TtsError::Synthesis(format!("Piper ONNX inference failed: {e}")))?;
+            let (_, samples) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| TtsError::Synthesis(format!("Piper audio output error: {e}")))?;
+            out_pcm.extend_from_slice(samples);
+            if idx + 1 < sentences.len() {
+                out_pcm.resize(out_pcm.len() + pause_samples, 0.0);
+            }
+        }
+        Ok(out_pcm)
     })?;
 
     Ok(SynthesizedAudio {
         pcm_mono,
         sample_rate: meta.sample_rate,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn japanese_text_maps_against_piper_ja_kokoro_vocab() {
+        let ipa = text_to_ipa(
+            "こんにちは。私の声はこのように聞こえます。いかがですか？",
+            "ja",
+        );
+        // Core phoneme symbols present in rhasspy/piper-voices `ja_JP-kokoro-medium.onnx.json`
+        let ja_vocab = [
+            "a", "b", "d", "e", "h", "i", "j", "k", "m", "n", "o", "p", "s", "t", "v", "w", "z",
+            "ɕ", "ɡ", "ɯ", "ɴ", "ɸ", "ɾ", "ʑ", "ʔ", "ʲ", ".", ",", "?", "!", " ",
+        ];
+        let matched = ipa
+            .chars()
+            .filter(|ch| {
+                let mut buf = [0u8; 4];
+                let sym: &str = ch.encode_utf8(&mut buf);
+                ja_vocab.contains(&sym)
+            })
+            .count();
+        assert!(
+            matched >= 25,
+            "expected >=25 matched Japanese Piper phonemes, got {matched} from ipa={ipa}"
+        );
+    }
 }

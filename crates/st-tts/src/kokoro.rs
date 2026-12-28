@@ -2,7 +2,7 @@
 //! Uses official Kokoro v1.0 IPA token IDs, auto-cached `voices/<id>.bin` style embeddings
 //! (`[N, 1, 256]` float32), and outputs 24 kHz mono PCM directly to `st_audio`.
 use crate::onnx_runtime::with_cached_session;
-use crate::phonemizer::text_to_ipa;
+use crate::phonemizer::text_to_kokoro_phonemes;
 use crate::{SynthesizedAudio, TtsError, play_speech};
 use ort::value::{DynValue, Tensor};
 use std::collections::HashMap;
@@ -402,15 +402,52 @@ fn synthesize_sync(
         return Err(TtsError::Synthesis("Empty Kokoro voice embedding.".into()));
     }
 
-    let ipa = text_to_ipa(text, lang_hint);
-    let all_tokens: Vec<i64> = ipa
-        .chars()
-        .filter_map(|ch| vocab.get(&ch).copied())
-        .collect();
+    let voice_stem = voice_bin
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let effective_lang = if (voice_stem.starts_with("bf_") || voice_stem.starts_with("bm_"))
+        && (lang_hint.eq_ignore_ascii_case("en") || lang_hint.eq_ignore_ascii_case("en-us"))
+    {
+        "en-gb"
+    } else {
+        lang_hint
+    };
+    let ipa = text_to_kokoro_phonemes(text, effective_lang);
+    let mut all_tokens: Vec<i64> = Vec::with_capacity(ipa.len());
+    for ch in ipa.chars() {
+        if let Some(&id) = vocab.get(&ch) {
+            all_tokens.push(id);
+        } else {
+            // Map closely related IPA glyphs (e.g. Japanese ʑ -> ʥ/ʒ, ASCII g -> ɡ) when needed.
+            let mapped = match ch {
+                'ʑ' => vocab.get(&'ʥ').or_else(|| vocab.get(&'ʒ')).copied(),
+                'g' => vocab.get(&'ɡ').copied(),
+                'r' => vocab.get(&'ɾ').or_else(|| vocab.get(&'ɹ')).copied(),
+                _ => None,
+            };
+            if let Some(id) = mapped {
+                all_tokens.push(id);
+            }
+        }
+    }
     if all_tokens.is_empty() {
-        return Err(TtsError::Synthesis(
-            "No speakable phonemes produced for the input text.".into(),
-        ));
+        tracing::warn!(
+            target: "st_tts::kokoro",
+            lang_hint,
+            espeak_ng = crate::phonemizer::espeak_ng_available(),
+            ipa_len = ipa.len(),
+            "Kokoro phonemizer produced zero vocabulary tokens"
+        );
+        return Err(TtsError::Synthesis(format!(
+            "No speakable phonemes produced for the input text (lang='{lang_hint}', espeak-ng={}).",
+            if crate::phonemizer::espeak_ng_available() {
+                "installed"
+            } else {
+                "not installed"
+            }
+        )));
     }
 
     let mut pcm_mono = Vec::<f32>::new();
@@ -616,5 +653,49 @@ mod tests {
         let custom = vec!["de_martin".to_string()];
         let discovered = voices_for_kokoro_model(Some(&custom), &["de".into()], None);
         assert_eq!(discovered, vec!["de_martin"]);
+    }
+
+    #[test]
+    fn japanese_text_maps_to_non_empty_kokoro_vocab_tokens() {
+        let vocab: HashMap<char, i64> = OFFICIAL_KOKORO_VOCAB.iter().copied().collect();
+        let ipa = text_to_kokoro_phonemes(
+            "こんにちは。私の声はこのように聞こえます。いかがですか？",
+            "ja",
+        );
+        let tokens: Vec<i64> = ipa
+            .chars()
+            .filter_map(|ch| {
+                vocab.get(&ch).copied().or_else(|| match ch {
+                    'ʑ' => vocab.get(&'ʥ').or_else(|| vocab.get(&'ʒ')).copied(),
+                    'g' => vocab.get(&'ɡ').copied(),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert!(
+            tokens.len() >= 20,
+            "expected Japanese sentence to yield >=20 Kokoro tokens, got {} from ipa={ipa}",
+            tokens.len()
+        );
+    }
+
+    #[test]
+    fn english_text_uses_kokoro_misaki_diphthong_tokens() {
+        let vocab: HashMap<char, i64> = OFFICIAL_KOKORO_VOCAB.iter().copied().collect();
+        let phonemes =
+            text_to_kokoro_phonemes("Hello! This is how my voice sounds today.", "en-us");
+        assert!(
+            phonemes.contains('O') && phonemes.contains('I') && phonemes.contains('W'),
+            "expected Kokoro Misaki diphthong symbols (O/I/W) in '{phonemes}'"
+        );
+        assert!(
+            !phonemes.contains('ː'),
+            "US English Misaki should strip length marks: '{phonemes}'"
+        );
+        let tokens: Vec<i64> = phonemes
+            .chars()
+            .filter_map(|ch| vocab.get(&ch).copied())
+            .collect();
+        assert!(tokens.len() >= 20);
     }
 }
