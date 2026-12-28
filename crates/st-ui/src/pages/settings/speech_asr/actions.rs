@@ -230,7 +230,7 @@ pub(in crate::pages) fn confirm_model_action(
             let mirror = s.config.huggingface_mirror.clone();
             let cancel = CancellationToken::new();
             s.download_cancels.insert(id, cancel.clone());
-            s.set_notice(InfoSeverity::Info, format!("Downloading {name}…"));
+            s.set_runtime_notice(InfoSeverity::Info, format!("Downloading {name}…"));
             s.tokio_rt
                 .spawn(download_model(state, spec, dest_dir, mirror, cancel));
             return;
@@ -269,45 +269,106 @@ pub(crate) async fn download_model(
 ) {
     let downloader = ModelDownloader::new(mirror);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let state_rx = state.clone();
-    let events = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            let mut s = state_rx.lock();
-            match ev {
-                DownloadEvent::Progress(p) => {
-                    s.active_downloads.insert(p.model_id.clone(), p);
-                    s.notify_ui();
-                }
-                DownloadEvent::Completed { model_id, path } => {
-                    s.active_downloads.remove(&model_id);
-                    s.download_cancels.remove(&model_id);
-                    s.set_notice(
-                        InfoSeverity::Success,
-                        format!("Downloaded '{model_id}' → {}", path.display()),
-                    );
-                }
-                DownloadEvent::Failed { model_id, error } => {
-                    s.active_downloads.remove(&model_id);
-                    s.download_cancels.remove(&model_id);
-                    s.set_notice(InfoSeverity::Error, format!("Download failed: {error}"));
-                }
-                DownloadEvent::Cancelled { model_id } => {
-                    s.active_downloads.remove(&model_id);
-                    s.download_cancels.remove(&model_id);
-                    s.set_notice(InfoSeverity::Warning, format!("Cancelled '{model_id}'"));
-                }
+    // The result also covers failures before a progress event (network, disk,
+    // checksum). Drain progress first, then publish exactly one final outcome.
+    let progress = async {
+        while let Some(event) = rx.recv().await {
+            if let DownloadEvent::Progress(p) = event {
+                state.lock().update_model_progress(p);
             }
         }
-    });
-    let result = downloader
-        .download_model(&spec, &dest_dir, cancel, Some(tx))
-        .await;
-    let _ = events.await;
-    if let Err(err) = result {
-        let mut s = state.lock();
-        if s.download_cancels.remove(&spec.id).is_some() {
-            s.active_downloads.remove(&spec.id);
-            s.set_notice(InfoSeverity::Error, format!("Download failed. {err}"));
+    };
+    let (result, ()) = tokio::join!(
+        downloader.download_model(&spec, &dest_dir, cancel, Some(tx)),
+        progress,
+    );
+    let mut s = state.lock();
+    s.active_downloads.remove(&spec.id);
+    s.download_cancels.remove(&spec.id);
+    let name = &spec.display_name;
+    use st_models::downloader::DownloadError;
+    match result {
+        Ok(path) => s.set_runtime_notice(
+            InfoSeverity::Success,
+            format!("Downloaded {name} → {}", path.display()),
+        ),
+        Err(DownloadError::Cancelled) => s.set_runtime_notice(
+            InfoSeverity::Warning,
+            format!("Cancelled download of {name}."),
+        ),
+        Err(err) => {
+            // A custom model URL can contain temporary access credentials.
+            let reason = match err {
+                DownloadError::HttpStatus { status, .. } => format!("HTTP {status}"),
+                DownloadError::Reqwest(e) => e.without_url().to_string(),
+                other => other.to_string(),
+            };
+            s.set_runtime_notice(
+                InfoSeverity::Error,
+                format!("Download failed for {name}: {reason}"),
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn model_progress_and_cancellation_reach_setup_log_once() {
+        let dir = std::env::temp_dir().join(format!("st-download-{}", uuid::Uuid::new_v4()));
+        let state = crate::state::AppState::init_in_dir(
+            tokio::runtime::Handle::current(),
+            Some(dir.clone()),
+        );
+        let cancel = CancellationToken::new();
+        let spec = {
+            let mut s = state.lock();
+            let spec = s.registry.spec("kokoro-82m-onnx").unwrap().clone();
+            s.download_cancels.insert(spec.id.clone(), cancel.clone());
+            for downloaded_bytes in [1, 2, 25, 26] {
+                s.update_model_progress(st_models::DownloadProgress {
+                    model_id: spec.id.clone(),
+                    filename: "weights.onnx".into(),
+                    downloaded_bytes,
+                    total_bytes: Some(100),
+                    file_index: 1,
+                    total_files: 2,
+                });
+            }
+            assert!(s.setup_in_progress());
+            let lines: Vec<_> = s
+                .runtime_logs
+                .iter()
+                .filter(|l| l.contains("weights.onnx"))
+                .collect();
+            assert_eq!(lines.len(), 2);
+            assert!(lines[1].contains("25%"));
+            spec
+        };
+        // Cancel before polling the downloader so no network request can start.
+        cancel.cancel();
+        download_model(
+            state.clone(),
+            spec,
+            dir.join("fixture"),
+            String::new(),
+            cancel,
+        )
+        .await;
+        {
+            let s = state.lock();
+            assert!(!s.setup_in_progress());
+            assert_eq!(
+                s.runtime_logs
+                    .iter()
+                    .filter(|l| l.contains("Cancelled download"))
+                    .count(),
+                1
+            );
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

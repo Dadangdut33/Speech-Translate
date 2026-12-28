@@ -210,18 +210,15 @@ pub(super) fn confirm_tts_model_action(
                 .first_proxy_url(&s.config.proxy.asr_downloads);
             let cancel = CancellationToken::new();
             s.download_cancels.insert(spec.id.clone(), cancel.clone());
-            s.active_downloads.insert(
-                spec.id.clone(),
-                DownloadProgress {
-                    model_id: spec.id.clone(),
-                    filename: format!("languages/{lang}/model.safetensors"),
-                    downloaded_bytes: 0,
-                    total_bytes: (spec.size_mb > 0).then(|| spec.size_mb as u64 * 1_000_000),
-                    file_index: 1,
-                    total_files: 1,
-                },
-            );
-            s.set_notice(InfoSeverity::Info, format!("Downloading {name}…"));
+            s.set_runtime_notice(InfoSeverity::Info, format!("Downloading {name}…"));
+            s.update_model_progress(DownloadProgress {
+                model_id: spec.id.clone(),
+                filename: format!("languages/{lang}/model.safetensors"),
+                downloaded_bytes: 0,
+                total_bytes: (spec.size_mb > 0).then(|| spec.size_mb as u64 * 1_000_000),
+                file_index: 1,
+                total_files: 1,
+            });
             s.tokio_rt.spawn(predownload_pocket_model(
                 state,
                 spec.clone(),
@@ -251,7 +248,7 @@ async fn predownload_pocket_model(
         let mut s = state.lock();
         s.active_downloads.remove(&model_id);
         s.download_cancels.remove(&model_id);
-        s.set_notice(
+        s.set_runtime_notice(
             InfoSeverity::Error,
             format!("Cannot create Pocket TTS folder: {err}"),
         );
@@ -290,7 +287,7 @@ async fn predownload_pocket_model(
             let mut s = state.lock();
             s.active_downloads.remove(&model_id);
             s.download_cancels.remove(&model_id);
-            s.set_notice(
+            s.set_runtime_notice(
                 InfoSeverity::Error,
                 format!("Cannot run Pocket TTS to download weights: {err}"),
             );
@@ -325,12 +322,12 @@ async fn predownload_pocket_model(
                 let current = dir_total_size_bytes(&home);
                 let delta = current.saturating_sub(baseline_bytes);
                 let mut s = state.lock();
-                if let Some(prog) = s.active_downloads.get_mut(&model_id) {
+                if let Some(mut prog) = s.active_downloads.get(&model_id).cloned() {
                     prog.downloaded_bytes = match expected_bytes {
                         Some(tot) => delta.min(tot.saturating_sub(1)),
                         None => delta,
                     };
-                    s.notify_ui();
+                    s.update_model_progress(prog);
                 }
             }
         }
@@ -345,24 +342,31 @@ async fn predownload_pocket_model(
     s.active_downloads.remove(&model_id);
     s.download_cancels.remove(&model_id);
     if cancelled {
-        s.set_notice(InfoSeverity::Warning, format!("Cancelled '{model_id}'"));
+        s.set_runtime_notice(InfoSeverity::Warning, format!("Cancelled '{model_id}'"));
         return;
     }
     match status {
         Some(Ok(st)) if st.success() => {
-            s.set_notice(
+            s.set_runtime_notice(
                 InfoSeverity::Success,
                 format!("Downloaded '{}' → {}", spec.display_name, home.display()),
             );
         }
         Some(Ok(st)) => {
-            s.set_notice(
+            s.set_runtime_notice(
                 InfoSeverity::Error,
-                st_tts::pocket::format_pocket_failure(st, &stderr_text),
+                format!(
+                    "Download failed for {}: {}",
+                    spec.display_name,
+                    st_tts::pocket::format_pocket_failure(st, &stderr_text)
+                ),
             );
         }
         Some(Err(err)) => {
-            s.set_notice(InfoSeverity::Error, format!("Download failed: {err}"));
+            s.set_runtime_notice(
+                InfoSeverity::Error,
+                format!("Download failed for {}: {err}", spec.display_name),
+            );
         }
         None => {
             let _ = filename;

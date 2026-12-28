@@ -12,6 +12,9 @@ pub struct StatusBarConfig {
     /// Show the bottom status bar inside the main window.
     #[serde(default = "default_true_cfg")]
     pub show_status_bar: bool,
+    /// Open Setup log for model downloads and runtime changes, then close it when idle.
+    #[serde(default = "default_true_cfg")]
+    pub auto_show_setup_log: bool,
     /// Periodic hardware telemetry refresh interval in seconds (`0` = manual / on-inference only).
     #[serde(default = "default_status_refresh_secs")]
     pub refresh_interval_secs: u32,
@@ -29,6 +32,7 @@ impl Default for StatusBarConfig {
     fn default() -> Self {
         Self {
             show_status_bar: true,
+            auto_show_setup_log: true,
             refresh_interval_secs: default_status_refresh_secs(),
             custom_format: String::new(),
             show_active_profile: true,

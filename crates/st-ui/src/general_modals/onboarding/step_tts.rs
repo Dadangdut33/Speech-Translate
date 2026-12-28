@@ -776,7 +776,7 @@ impl OnboardingWindow {
                                         let rt = s.tokio_rt.clone();
                                         let cancel = CancellationToken::new();
                                         s.download_cancels.insert(spec.id.clone(), cancel.clone());
-                                        s.set_notice(
+                                        s.set_runtime_notice(
                                             InfoSeverity::Info,
                                             format!("Downloading {}…", spec.display_name),
                                         );

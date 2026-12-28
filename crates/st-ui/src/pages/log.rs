@@ -1,232 +1,535 @@
+//! The Log page and the status-bar popup share buffers and controls. Each view
+//! keeps its own tab and scroll position, even when both are visible.
 use crate::app_view::SpeechTranslateApp;
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
 use crate::fluent::*;
-use crate::state::OpenDropdown;
+use crate::state::AppState;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::sync::Arc;
 
-/// Monospace Terminal Log Viewer with true floating Level dropdown and guarded Copy/Clear buttons.
+mod automatic;
+mod terminal;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    App,
+    Setup,
+}
+
+#[derive(Default)]
+struct View {
+    tab: Tab,
+    app_scroll: ScrollHandle,
+    setup_scroll: ScrollHandle,
+    // Length stops changing once the bounded log buffer fills.
+    last_revision: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct LogConsole {
+    pub(crate) open: bool,
+    automatic: automatic::Automatic,
+    popup: View,
+    page: View,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Page,
+    Popup,
+}
+
+impl Surface {
+    fn view(self, console: &mut LogConsole) -> &mut View {
+        match self {
+            Self::Page => &mut console.page,
+            Self::Popup => &mut console.popup,
+        }
+    }
+
+    fn id(self, name: &str) -> SharedString {
+        let prefix = if self == Self::Popup {
+            "console"
+        } else {
+            "log-page"
+        };
+        format!("{prefix}-{name}").into()
+    }
+}
+
+pub(crate) fn status_toggle(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Stateful<Div> {
+    let open = app.console.open;
+    let installing = app.state.lock().setup_in_progress();
+    let color = if open || installing {
+        t.accent
+    } else {
+        t.text_secondary
+    };
+    div()
+        .id("status-logs-toggle")
+        .debug_selector(|| "status-logs-toggle".into())
+        .flex_shrink_0()
+        .h(px(21.))
+        .px(px(7.))
+        .rounded(px(4.))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .cursor_pointer()
+        .when(open, |d| d.bg(t.bg_control))
+        .hover(move |s| s.bg(t.bg_control_hover))
+        .text_color(color)
+        .child(fluent_icon("terminal", 13., color))
+        .child("Logs")
+        .when(installing, |d| {
+            d.child(div().size(px(6.)).rounded_full().bg(t.accent))
+        })
+        .child(fluent_icon(
+            if open { "chevron-down" } else { "chevron-up" },
+            12.,
+            color,
+        ))
+        .on_click(cx.listener(|this, _, window, cx| {
+            if this.console.open {
+                this.console.dismiss();
+            } else {
+                this.console.open = true;
+                let (motion, installing) = {
+                    let mut s = this.state.lock();
+                    s.open_dropdown = None;
+                    (s.config.animations.clone(), s.setup_in_progress())
+                };
+                if installing {
+                    this.console.popup.tab = Tab::Setup;
+                }
+                this.console.popup.last_revision = None;
+                this.animator.trigger_popup_open(&motion);
+                window.focus(&this.recorder_focus, cx);
+            }
+            cx.notify();
+        }))
+}
+
+pub(crate) fn render_popup(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    window: &Window,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Stateful<Div> {
+    let size = window.viewport_size();
+    let width = (f32::from(size.width) - 24.).clamp(0., 920.);
+    let height = (f32::from(size.height) * 0.46).clamp(210., 460.);
+    let progress = app.animator.popup_enter.value();
+    let bottom = if app.frameless_window { 26. } else { 24. };
+    div()
+        .id("console-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom(px(bottom))
+        .when(!app.console.automatic.opened, |d| {
+            d.occlude().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.console.dismiss();
+                    cx.notify();
+                }),
+            )
+        })
+        .child(
+            div()
+                .id("log-console")
+                .occlude()
+                .debug_selector(|| "log-console".into())
+                .absolute()
+                .right(px(12.))
+                .bottom(px(6. * progress))
+                .w(px(width))
+                .h(px(height))
+                .max_h(relative(0.95))
+                .opacity(0.65 + 0.35 * progress)
+                .rounded(px(9.))
+                .shadow_lg()
+                .bg(t.bg_popup)
+                .border_1()
+                .border_color(t.border_control)
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(viewer(app, t, Surface::Popup, cx)),
+        )
+}
+
 pub fn render_log_page(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (logs, level_filter, auto_scroll, wrap_text, open_dd) = {
+    viewer(app, t, Surface::Page, cx)
+}
+
+struct Line {
+    timestamp: String,
+    label: String,
+    color: Rgba,
+    message: String,
+    copy: String,
+}
+
+impl Tab {
+    fn lines(self, state: &AppState, t: FluentTheme) -> Vec<Line> {
+        match self {
+            Self::App => state
+                .logs
+                .iter()
+                .filter(|entry| match state.log_level_filter.as_str() {
+                    "INFO" => entry.level != "DEBUG",
+                    "WARN" => matches!(entry.level.as_str(), "WARN" | "ERROR"),
+                    "ERROR" => entry.level == "ERROR",
+                    _ => true,
+                })
+                .map(|entry| {
+                    let label = format!("[{}] {}", entry.level, entry.target);
+                    Line {
+                        timestamp: entry.timestamp.clone(),
+                        color: match entry.level.as_str() {
+                            "WARN" => t.warning,
+                            "ERROR" => t.danger,
+                            "INFO" => t.accent,
+                            _ => t.text_secondary,
+                        },
+                        copy: format!("{} {label}: {}", entry.timestamp, entry.message),
+                        label,
+                        message: entry.message.clone(),
+                    }
+                })
+                .collect(),
+            Self::Setup => state
+                .runtime_logs
+                .iter()
+                .map(|line| {
+                    let (stamp, body) = split_log_timestamp(line);
+                    Line {
+                        timestamp: stamp
+                            .unwrap_or_default()
+                            .trim_matches(['[', ']'])
+                            .to_owned(),
+                        label: String::new(),
+                        color: log_body_color(t, body),
+                        message: body.to_owned(),
+                        copy: line.clone(),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+fn viewer(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    surface: Surface,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let view = surface.view(&mut app.console);
+    let tab = view.tab;
+    let terminal = terminal::palette(t);
+    let (lines, level, wrap, auto, revision, counts) = {
         let s = app.state.lock();
+        let (auto, revision) = match tab {
+            Tab::App => (s.log_auto_scroll, s.app_log_revision),
+            Tab::Setup => (s.runtime_log_autoscroll, s.setup_log_revision),
+        };
         (
-            s.logs.clone(),
+            tab.lines(&s, terminal),
             s.log_level_filter.clone(),
-            s.log_auto_scroll,
             s.log_wrap_text,
-            s.open_dropdown,
+            auto,
+            revision,
+            [s.logs.len(), s.runtime_logs.len()],
         )
     };
-
-    let popup_p = app.animator.popup_enter.value();
-    let lvl_dropdown = if open_dd == Some(OpenDropdown::LogLevel) {
-        let items: Vec<AnyElement> = ["DEBUG", "INFO", "WARN", "ERROR"]
-            .into_iter()
-            .map(|lvl| {
-                let is_sel = level_filter == lvl;
-                div()
-                    .id(SharedString::from(format!("dd-log-{lvl}")))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(is_sel, |d| d.bg(t.bg_control))
-                    .hover(move |s| s.bg(t.bg_control_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        s.log_level_filter = lvl.to_string();
-                        s.open_dropdown = None;
-                        cx.notify();
-                    }))
-                    .child(div().text_xs().text_color(t.text_primary).child(lvl))
-                    .into_any_element()
-            })
-            .collect();
-        Some(floating_dropdown(
-            t,
-            "dd-log-scroll",
-            110.0,
-            180.0,
-            popup_p,
-            items,
-        ))
-    } else {
-        None
+    let scroll = match tab {
+        Tab::App => &view.app_scroll,
+        Tab::Setup => &view.setup_scroll,
     };
+    if auto && view.last_revision != Some(revision) {
+        scroll.scroll_to_bottom();
+    }
+    view.last_revision = Some(revision);
 
-    let has_logs = !logs.is_empty();
-    let mut lines = div().flex().flex_col().gap(px(2.0));
-    for entry in logs.iter() {
-        if level_filter == "INFO" && entry.level == "DEBUG" {
-            continue;
-        }
-        if level_filter == "WARN" && matches!(entry.level.as_str(), "DEBUG" | "INFO") {
-            continue;
-        }
-        if level_filter == "ERROR" && entry.level != "ERROR" {
-            continue;
-        }
-        let lvl_color = match entry.level.as_str() {
-            "DEBUG" => rgb(0x4ade80),
-            "INFO" => t.accent,
-            "WARN" => t.warning,
-            _ => t.danger,
-        };
-        lines = lines.child(
-            div()
-                .flex()
-                .gap(px(6.0))
-                .text_size(px(11.5))
-                .font_family("Consolas")
-                .child(
-                    div()
-                        .text_color(t.text_muted)
-                        .child(entry.timestamp.clone()),
-                )
-                .child(
-                    div()
-                        .text_color(lvl_color)
-                        .child(format!("[{:5}]", entry.level)),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(0x60a5fa))
-                        .child(format!("{}:", entry.target)),
-                )
-                .child(
-                    div()
-                        .text_color(t.text_primary)
-                        .child(entry.message.clone()),
-                ),
+    let mut tabs = div().flex().w(px(238.)).max_w(relative(0.6)).gap(px(3.));
+    for (kind, title, id, count) in [
+        (Tab::App, "App log", "app", counts[0]),
+        (Tab::Setup, "Setup log", "setup", counts[1]),
+    ] {
+        tabs = tabs.child(
+            pivot_tab(t, format!("{title} ({count})"), tab == kind)
+                .id(surface.id(id))
+                .debug_selector(move || surface.id(id).to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let view = surface.view(&mut this.console);
+                    if view.tab != kind {
+                        view.tab = kind;
+                        view.last_revision = None;
+                        if surface == Surface::Popup {
+                            this.console.keep_open();
+                        }
+                        let motion = this.state.lock().config.animations.clone();
+                        this.animator.trigger_tab_switch(&motion);
+                        cx.notify();
+                    }
+                })),
         );
     }
-
-    div()
-        .size_full()
+    let empty = lines.is_empty();
+    let count = if tab == Tab::App {
+        counts[0]
+    } else {
+        counts[1]
+    };
+    let header = div()
+        .flex_shrink_0()
         .flex()
-        .flex_col()
-        .gap(px(10.0))
+        .items_center()
+        .justify_between()
+        .pt(px(7.))
+        .px(px(10.))
+        .border_b_1()
+        .border_color(t.border_subtle)
+        .child(tabs)
         .child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(10.0))
+                .gap(px(5.))
+                .pb(px(5.))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(div().text_xs().text_color(t.text_secondary).child("Level:"))
-                        .child(
-                            div()
-                                .relative()
-                                .w(px(110.0))
-                                .child(
-                                    combo_trigger(
-                                        t,
-                                        level_filter.clone(),
-                                        open_dd == Some(OpenDropdown::LogLevel),
-                                    )
-                                    .id("log-lvl-trigger")
-                                    .w_full()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.toggle_dropdown(OpenDropdown::LogLevel, cx);
-                                        },
-                                    )),
-                                )
-                                .when_some(lvl_dropdown, |d, pop| d.child(pop)),
-                        )
-                        .child(
-                            div()
-                                .id("log-autoscroll")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.log_auto_scroll = !s.log_auto_scroll;
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, auto_scroll, "Auto-scroll")),
-                        )
-                        .child(
-                            div()
-                                .id("log-wrap")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let mut s = this.state.lock();
-                                    s.log_wrap_text = !s.log_wrap_text;
-                                    cx.notify();
-                                }))
-                                .child(fluent_checkbox(t, wrap_text, "Wrap text")),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "log-copy",
-                                false,
-                                ActionGuard::check(
-                                    has_logs,
-                                    "Copy all log entries to clipboard",
-                                    "No log lines available to copy",
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    let dump: String = this
-                                        .state
-                                        .lock()
-                                        .logs
-                                        .iter()
-                                        .map(|l| {
-                                            format!(
-                                                "{} [{}] {}: {}",
-                                                l.timestamp, l.level, l.target, l.message
-                                            )
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                    cx.write_to_clipboard(ClipboardItem::new_string(dump));
-                                }),
-                            )
-                            .child(fluent_icon("copy", 13.0, t.text_primary))
-                            .child("Copy"),
-                        )
-                        .child(
-                            guarded_btn(
-                                t,
-                                "log-clear",
-                                false,
-                                ActionGuard::check(
-                                    has_logs,
-                                    "Clear log buffer",
-                                    "Log buffer is already empty",
-                                ),
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.lock().logs.clear();
-                                    cx.notify();
-                                }),
-                            )
-                            .child(fluent_icon("trash", 13.0, t.text_primary))
-                            .child("Clear"),
-                        ),
-                ),
+                    guarded_icon_btn(
+                        t,
+                        surface.id("copy"),
+                        "copy",
+                        false,
+                        ActionGuard::check(!empty, "Copy visible lines", "No lines to copy"),
+                        cx.listener(move |this, _, _, cx| {
+                            let text = tab
+                                .lines(&this.state.lock(), t)
+                                .into_iter()
+                                .map(|line| line.copy)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }),
+                    )
+                    .debug_selector(move || surface.id("copy").to_string())
+                    .size(px(28.)),
+                )
+                .child(
+                    guarded_icon_btn(
+                        t,
+                        surface.id("clear"),
+                        "trash",
+                        false,
+                        ActionGuard::check(count > 0, "Clear this log", "This log is empty"),
+                        cx.listener(move |this, _, _, cx| {
+                            {
+                                let mut s = this.state.lock();
+                                match tab {
+                                    Tab::App => s.logs.clear(),
+                                    Tab::Setup => s.runtime_logs.clear(),
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .debug_selector(move || surface.id("clear").to_string())
+                    .size(px(28.)),
+                )
+                .when(surface == Surface::Popup, |d| {
+                    d.child(
+                        toolbar_icon_btn(t, "chevron-down", false)
+                            .id("console-collapse")
+                            .debug_selector(|| "console-collapse".into())
+                            .size(px(28.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.console.dismiss();
+                                cx.notify();
+                            })),
+                    )
+                }),
+        );
+    let footer = div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .flex_wrap()
+        .px(px(12.))
+        .py(px(7.))
+        .border_t_1()
+        .border_color(t.border_subtle)
+        .when(tab == Tab::App, |d| {
+            d.child(level_picker(surface, t, level, cx))
+        })
+        .child(
+            div()
+                .id(surface.id("auto"))
+                .debug_selector(move || surface.id("auto").to_string())
+                .cursor_pointer()
+                .child(fluent_checkbox(t, auto, "Auto-scroll"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    {
+                        let mut s = this.state.lock();
+                        match tab {
+                            Tab::App => s.log_auto_scroll = !s.log_auto_scroll,
+                            Tab::Setup => s.runtime_log_autoscroll = !s.runtime_log_autoscroll,
+                        }
+                    }
+                    if surface == Surface::Popup && auto {
+                        this.console.keep_open();
+                    }
+                    surface.view(&mut this.console).last_revision = None;
+                    cx.notify();
+                })),
         )
         .child(
             div()
-                .id("log-scroll")
-                .flex_1()
-                .rounded(px(6.0))
-                .bg(rgb(0x16171a))
-                .border_1()
-                .border_color(t.border_subtle)
-                .p(px(12.0))
-                .overflow_y_scroll()
-                .child(lines),
+                .id(surface.id("wrap"))
+                .debug_selector(move || surface.id("wrap").to_string())
+                .cursor_pointer()
+                .child(fluent_checkbox(t, wrap, "Wrap text"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    {
+                        let mut s = this.state.lock();
+                        s.log_wrap_text = !s.log_wrap_text;
+                    }
+                    scroll_reset(this, Surface::Page);
+                    scroll_reset(this, Surface::Popup);
+                    cx.notify();
+                })),
         )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_right()
+                .text_xs()
+                .text_color(t.text_muted)
+                .child("Click a line to copy"),
+        );
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(t.bg_card)
+        .rounded(px(8.))
+        .overflow_hidden()
+        .child(header)
+        .child(terminal::render(
+            terminal, surface, tab, scroll, wrap, lines, count,
+        ))
+        .child(footer)
+}
+
+fn scroll_reset(app: &mut SpeechTranslateApp, surface: Surface) {
+    let view = surface.view(&mut app.console);
+    view.last_revision = None;
+    for handle in [&view.app_scroll, &view.setup_scroll] {
+        handle.set_offset(point(px(0.), handle.offset().y));
+    }
+}
+
+fn level_picker(
+    surface: Surface,
+    t: FluentTheme,
+    level: String,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Stateful<Div> {
+    combo_trigger(
+        t,
+        if level == "DEBUG" {
+            "All levels".to_owned()
+        } else {
+            level.clone()
+        },
+        false,
+    )
+    .id(surface.id("level"))
+    .debug_selector(move || surface.id("level").to_string())
+    .w(px(118.))
+    .h(px(26.))
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            let state = this.state.clone();
+            let options = [
+                ("DEBUG", "All levels"),
+                ("INFO", "Info and above"),
+                ("WARN", "Warnings and errors"),
+                ("ERROR", "Errors only"),
+            ]
+            .into_iter()
+            .map(|(key, name)| DropdownOption::simple(key, name, key == level))
+            .collect();
+            DropdownPopupWindow::open(
+                state.clone(),
+                DropdownRequest {
+                    screen_origin: popup_anchor_below_click(window, ev.position, 180.),
+                    width: 180.,
+                    max_height: 210.,
+                    searchable: false,
+                    options,
+                    on_select: Arc::new(move |value| {
+                        let mut s = state.lock();
+                        s.log_level_filter = value;
+                        s.notify_ui();
+                    }),
+                },
+                cx,
+            );
+        }),
+    )
+}
+
+/// Splits a console entry like `"[13:25:38] ERROR: ..."` into `(timestamp, body)`.
+fn split_log_timestamp(line: &str) -> (Option<&str>, &str) {
+    if line.starts_with('[') {
+        if let Some(end) = line.find("] ") {
+            return (Some(&line[..=end]), &line[end + 2..]);
+        }
+    }
+    (None, line)
+}
+
+fn log_body_color(t: FluentTheme, body: &str) -> Rgba {
+    let low = body.to_lowercase();
+    if low.starts_with("error") || low.contains("failed") {
+        t.danger
+    } else if low.starts_with("installed")
+        || low.starts_with("downloaded")
+        || low.starts_with("imported")
+        || low.contains("verified ready")
+    {
+        t.success
+    } else if low.starts_with("selected")
+        || low.starts_with("downloading")
+        || low.starts_with("starting install")
+    {
+        t.accent
+    } else if low.starts_with("warn") || low.contains("cancelled") {
+        t.warning
+    } else {
+        t.text_secondary
+    }
 }

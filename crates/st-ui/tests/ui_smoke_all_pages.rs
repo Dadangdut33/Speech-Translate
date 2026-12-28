@@ -1333,6 +1333,7 @@ fn fluent_window_skins_backdrops_and_animations_settings_no_panic(cx: &mut TestA
         vcx.refresh()
             .expect("render Appearance with Status Bar controls");
         assert!(vcx.debug_bounds("status-bar-settings-card").is_some());
+        assert!(vcx.debug_bounds("sb-auto-setup-log").is_some());
         assert!(vcx.debug_bounds("sb-interval-cb").is_some());
         assert!(vcx.debug_bounds("sb-format-input").is_some());
 
@@ -2170,4 +2171,206 @@ fn sortable_table_columns_and_clickable_multi_language_modal(cx: &mut TestAppCon
     vcx.simulate_keystrokes("escape");
     vcx.refresh().expect("dismiss Google languages modal");
     assert!(state.lock().model_langs_modal.is_none());
+}
+
+#[gpui::test]
+fn status_console_switches_buffers_and_collapses_across_pages(cx: &mut TestAppContext) {
+    let tmp = TempTestDir::new("status-console");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    {
+        let mut s = state.lock();
+        s.config.animations.enabled = false;
+        s.config.status_bar.auto_show_setup_log = false;
+        s.config.status_bar.custom_format = "{gpu} ".repeat(40);
+        s.logs.clear();
+        s.push_log("INFO", "test", "first app entry");
+        s.push_runtime_log("Starting install");
+    }
+    let shared = state.clone();
+    let (view, vcx) = cx.add_window_view(|_, cx| SpeechTranslateApp::new_headless(shared, cx));
+    let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        vcx.simulate_click(bounds.center(), Default::default());
+        vcx.refresh().unwrap();
+    };
+    let clipboard = |vcx: &mut gpui::VisualTestContext| {
+        vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .unwrap()
+    };
+    view.update(vcx, |app, cx| {
+        app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx)
+    });
+    vcx.refresh().unwrap();
+    assert!(vcx.debug_bounds("log-console").is_none());
+    click(vcx, "status-logs-toggle");
+    let panel = vcx.debug_bounds("log-console").unwrap();
+    assert!(panel.bottom() <= vcx.debug_bounds("status-logs-toggle").unwrap().top());
+    assert!(vcx.debug_bounds("console-level").is_some());
+    click(vcx, "console-line-0");
+    assert!(clipboard(vcx).contains("first app entry"));
+    click(vcx, "console-setup");
+    assert!(vcx.debug_bounds("console-level").is_none());
+    click(vcx, "console-auto");
+    assert!(!state.lock().runtime_log_autoscroll);
+    assert!(state.lock().log_auto_scroll);
+    state.lock().push_runtime_log("Installed test pack");
+    vcx.refresh().unwrap();
+    click(vcx, "console-copy");
+    let text = clipboard(vcx);
+    assert!(text.contains("Starting install") && text.contains("Installed test pack"));
+    assert!(!text.contains("first app entry"));
+    click(vcx, "console-clear");
+    assert!(state.lock().runtime_logs.is_empty());
+    assert!(!state.lock().logs.is_empty());
+    click(vcx, "status-logs-toggle");
+    assert!(vcx.debug_bounds("log-console").is_none());
+    state.lock().config.theme = ThemeMode::Light;
+    view.update(vcx, |app, cx| app.navigate_to_page(NavPage::Log, cx));
+    vcx.refresh().unwrap();
+    click(vcx, "status-logs-toggle");
+    assert!(vcx.debug_bounds("console-level").is_none());
+    click(vcx, "console-app");
+    assert!(vcx.debug_bounds("console-level").is_some());
+    vcx.simulate_keystrokes("escape");
+    vcx.refresh().unwrap();
+    assert!(vcx.debug_bounds("log-console").is_none());
+    click(vcx, "status-logs-toggle");
+    click(vcx, "console-collapse");
+    assert!(vcx.debug_bounds("log-console").is_none());
+    click(vcx, "status-logs-toggle");
+    vcx.simulate_click(
+        gpui::point(gpui::px(40.), gpui::px(60.)),
+        Default::default(),
+    );
+    vcx.refresh().unwrap();
+    assert!(vcx.debug_bounds("log-console").is_none());
+    // Starting an install should draw attention to Setup without obscuring the active page.
+    {
+        let mut s = state.lock();
+        s.runtime_installs.insert(
+            "test".into(),
+            st_models::RuntimeInstallProgress {
+                pack_id: "test".into(),
+                filename: "fixture".into(),
+                phase: st_models::RuntimeInstallPhase::Preparing,
+                processed_bytes: 0,
+                total_bytes: None,
+                speed_bps: 0,
+                elapsed_secs: 0,
+                eta_secs: None,
+            },
+        );
+        for i in 0..125 {
+            s.push_runtime_log(format!("Setup line {i}"));
+        }
+    }
+    vcx.refresh().unwrap();
+    assert!(vcx.debug_bounds("log-console").is_none());
+    click(vcx, "status-logs-toggle");
+    assert!(vcx.debug_bounds("console-level").is_none());
+    click(vcx, "console-auto");
+    let rows = vcx.debug_bounds("console-rows").unwrap();
+    assert!(rows.contains(&vcx.debug_bounds("console-line-119").unwrap().center()));
+    click(vcx, "console-wrap");
+    assert!(!state.lock().log_wrap_text);
+    click(vcx, "console-wrap");
+    view.update(vcx, |app, cx| {
+        app.state.lock().config.status_bar.show_status_bar = false;
+        cx.notify();
+    });
+    vcx.refresh().unwrap();
+    assert!(vcx.debug_bounds("log-console").is_none());
+    assert!(vcx.debug_bounds("status-logs-toggle").is_none());
+    click(vcx, "log-page-setup");
+    assert!(vcx.debug_bounds("log-page-level").is_none());
+}
+
+#[gpui::test]
+fn setup_console_follows_overlapping_jobs_and_respects_manual_control(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    let tmp = TempTestDir::new("setup-console");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(tmp.0.clone()));
+    assert!(state.lock().config.status_bar.auto_show_setup_log);
+    state.lock().config.animations.enabled = false;
+    let (view, vcx) =
+        cx.add_window_view(|_, cx| SpeechTranslateApp::new_headless(state.clone(), cx));
+    let refresh = |vcx: &mut gpui::VisualTestContext| {
+        view.update(vcx, |_, cx| cx.notify());
+        vcx.refresh().unwrap();
+    };
+    let advance = |vcx: &mut gpui::VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.executor().advance_clock(Duration::from_secs(3));
+        vcx.run_until_parked();
+        refresh(vcx);
+    };
+    let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = vcx.debug_bounds(selector).unwrap();
+        vcx.simulate_click(bounds.center(), Default::default());
+        vcx.refresh().unwrap();
+    };
+    refresh(vcx);
+    assert!(vcx.debug_bounds("log-console").is_none());
+    {
+        let mut s = state.lock();
+        s.download_cancels
+            .insert("model".into(), CancellationToken::new());
+        s.push_runtime_log("Downloading model");
+    }
+    refresh(vcx);
+    assert!(vcx.debug_bounds("log-console").is_some());
+    assert!(vcx.debug_bounds("console-level").is_none());
+    {
+        let mut s = state.lock();
+        s.runtime_cancels
+            .insert("pack".into(), CancellationToken::new());
+        s.download_cancels.clear();
+        s.push_runtime_log("Downloaded model");
+    }
+    refresh(vcx);
+    advance(vcx);
+    assert!(vcx.debug_bounds("log-console").is_some());
+    state.lock().runtime_cancels.clear();
+    refresh(vcx);
+    assert!(vcx.debug_bounds("log-console").is_some());
+    advance(vcx);
+    assert!(vcx.debug_bounds("log-console").is_none());
+
+    state
+        .lock()
+        .download_cancels
+        .insert("second".into(), CancellationToken::new());
+    refresh(vcx);
+    click(vcx, "console-collapse");
+    state.lock().push_runtime_log("second file");
+    refresh(vcx);
+    assert!(vcx.debug_bounds("log-console").is_none());
+    state.lock().download_cancels.clear();
+    state.lock().push_runtime_log("Cancelled download");
+    refresh(vcx);
+    assert!(vcx.debug_bounds("log-console").is_none());
+
+    // A quick setup action can finish between two frames.
+    state.lock().push_runtime_log("Verified ready");
+    refresh(vcx);
+    click(vcx, "console-app");
+    advance(vcx);
+    assert!(vcx.debug_bounds("console-level").is_some());
+    click(vcx, "console-collapse");
+    state.lock().config.status_bar.auto_show_setup_log = false;
+    state.lock().push_runtime_log("Selected another pack");
+    refresh(vcx);
+    assert!(vcx.debug_bounds("log-console").is_none());
 }

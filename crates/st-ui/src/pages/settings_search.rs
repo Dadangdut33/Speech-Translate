@@ -157,7 +157,7 @@ const ITEMS: &[Item] = &[
         Appearance,
         "status-bar-telemetry",
         "Status Bar & Hardware Telemetry",
-        "Customize bottom status bar device text, placeholders, visibility, and GPU/RAM refresh interval.",
+        "Customize status bar device text, visibility, GPU/RAM refresh interval and automatic Setup log for model downloads and runtime installs.",
     ),
     Item(
         AudioVad,

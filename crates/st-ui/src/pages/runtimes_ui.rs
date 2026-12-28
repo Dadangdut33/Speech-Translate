@@ -111,34 +111,3 @@ pub(super) fn fmt_size_mb(bytes: u64) -> String {
         "0 B".into()
     }
 }
-
-/// Splits a console entry like `"[13:25:38] ERROR: ..."` into `(timestamp, body)`.
-pub(super) fn split_log_timestamp(line: &str) -> (Option<&str>, &str) {
-    if line.starts_with('[') {
-        if let Some(end) = line.find("] ") {
-            return (Some(&line[..=end]), &line[end + 2..]);
-        }
-    }
-    (None, line)
-}
-
-pub(super) fn log_body_color(t: FluentTheme, body: &str) -> Rgba {
-    let low = body.to_lowercase();
-    if low.starts_with("error") || low.contains("failed") {
-        t.danger
-    } else if low.starts_with("installed")
-        || low.starts_with("imported")
-        || low.contains("verified ready")
-    {
-        t.success
-    } else if low.starts_with("selected")
-        || low.starts_with("downloaded")
-        || low.starts_with("starting install")
-    {
-        t.accent
-    } else if low.contains("cancelled") {
-        t.warning
-    } else {
-        t.text_secondary
-    }
-}

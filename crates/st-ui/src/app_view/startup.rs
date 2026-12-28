@@ -968,7 +968,13 @@ impl SpeechTranslateApp {
             let _ = (ipc_cfg, rt, sub_rx, ui_rx);
         }
 
-        let frameless_window = state.lock().config.custom_window_frame;
+        let (frameless_window, console) = {
+            let s = state.lock();
+            (
+                s.config.custom_window_frame,
+                pages::log::LogConsole::new(s.setup_log_revision),
+            )
+        };
         let app = Self {
             recorder_focus: cx.focus_handle(),
             state,
@@ -1066,7 +1072,7 @@ impl SpeechTranslateApp {
             settings_nav_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
             release_scroll: ScrollHandle::new(),
-            runtime_log_scroll_handle: ScrollHandle::new(),
+            console,
             ipc_log_scroll_handle: ScrollHandle::new(),
             hub_scroll_handle: ScrollHandle::new(),
             history_scroll_handle: ScrollHandle::new(),
@@ -1076,7 +1082,6 @@ impl SpeechTranslateApp {
             live_drawer_scroll: ScrollHandle::new(),
             live_drawer_hovered: false,
             live_drawer_pinned: false,
-            runtime_log_last_len: 0,
         };
         if start_services {
             pages::settings::read_cached_listings(&app);

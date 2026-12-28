@@ -69,7 +69,6 @@ pub enum OpenDropdown {
     SettingsTlProfile,
     SettingsWebProvider,
     SettingsTtsProfile,
-    LogLevel,
     TranslatorTestFrom,
     TranslatorTestTo,
     TranslatorTestEngine,

@@ -19,17 +19,7 @@ pub fn render_runtime_packs_section(
         }
         return out;
     }
-    let (
-        packs,
-        installs,
-        rt_dir,
-        logs,
-        console_open,
-        auto_scroll,
-        system_only,
-        expanded_set,
-        selected_card_id,
-    ) = {
+    let (packs, installs, rt_dir, system_only, expanded_set, selected_card_id) = {
         let mut s = app.state.lock();
         let filtered: Vec<_> = s
             .runtime_packs
@@ -69,19 +59,11 @@ pub fn render_runtime_packs_section(
             filtered,
             s.runtime_installs.clone(),
             s.paths.runtimes_dir.clone(),
-            s.runtime_logs.iter().cloned().collect::<Vec<_>>(),
-            s.runtime_console_open,
-            s.runtime_log_autoscroll,
             s.config.runtime_resolution_mode == RuntimeResolutionMode::System,
             s.expanded_runtime_packs.clone(),
             selected_id,
         )
     };
-
-    if auto_scroll && console_open && logs.len() != app.runtime_log_last_len {
-        app.runtime_log_scroll_handle.scroll_to_bottom();
-    }
-    app.runtime_log_last_len = logs.len();
 
     let ready_count = packs.iter().filter(|p| p.ready).count();
     let total_count = packs.len();
@@ -147,18 +129,6 @@ pub fn render_runtime_packs_section(
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(
-                        fluent_btn(t, console_open)
-                            .id(SharedString::from(format!("{id_prefix}-rt-log-toggle")))
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let mut s = this.state.lock();
-                                s.runtime_console_open = !s.runtime_console_open;
-                                cx.notify();
-                            }))
-                            .child(format!("Setup Log ({})", logs.len())),
-                    )
                     .child(
                         guarded_btn(
                             t,
@@ -1232,10 +1202,16 @@ pub fn render_runtime_packs_section(
                                     true,
                                     move |s| {
                                         let Some(state) = state.upgrade() else { return };
+                                        let key = pack_enum.as_str();
+                                        if s.runtime_cancels.contains_key(key) { return; }
+                                        s.runtime_cancels.insert(key.into(), CancellationToken::new());
+                                        s.push_runtime_log(format!("Removing {}...", pack_enum.display_name()));
+                                        s.notify_ui();
                                         let root = root.clone();
                                         s.tokio_rt.spawn_blocking(move || {
                                             let result = uninstall_runtime_pack(pack_enum, &root);
                                             let mut s = state.lock();
+                                            s.runtime_cancels.remove(key);
                                             match result {
                                                 Ok(freed) => {
                                                     s.refresh_runtime_packs();
@@ -1244,10 +1220,9 @@ pub fn render_runtime_packs_section(
                                                         pack_enum.display_name(),
                                                         fmt_size_mb(freed)
                                                     );
-                                                    s.push_runtime_log(msg.clone());
-                                                    s.set_notice(InfoSeverity::Info, msg);
+                                                    s.set_runtime_notice(InfoSeverity::Info, msg);
                                                 }
-                                                Err(err) => s.set_notice(InfoSeverity::Error, err),
+                                                Err(err) => s.set_runtime_notice(InfoSeverity::Error, err),
                                             }
                                         });
                                     },
@@ -1274,207 +1249,6 @@ pub fn render_runtime_packs_section(
 
     if show_dir_card {
         out = out.child(render_runtime_directory_card(app, t, id_prefix, cx));
-    }
-
-    if console_open {
-        let all_logs_text = logs.join("\n");
-        let copy_all_guard = ActionGuard::check(
-            !logs.is_empty(),
-            "Copy full setup log to clipboard",
-            "Setup console is empty",
-        );
-
-        let term_bg = if t.is_dark {
-            rgb(0x141414)
-        } else {
-            rgb(0xf6f6f6)
-        };
-        let mut log_rows = div()
-            .id(SharedString::from(format!("{id_prefix}-rt-console-log")))
-            .track_scroll(&app.runtime_log_scroll_handle)
-            .w_full()
-            .h(px(210.0))
-            .overflow_y_scroll()
-            .bg(term_bg)
-            .px(px(10.0))
-            .py(px(8.0))
-            .pr(px(18.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .font_family("Consolas");
-
-        if logs.is_empty() {
-            log_rows = log_rows.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(t.text_muted)
-                    .child("No runtime setup activity yet."),
-            );
-        } else {
-            for (li, line) in logs.iter().enumerate() {
-                let (ts_opt, body) = split_log_timestamp(line);
-                let body_col = log_body_color(t, body);
-                let copy_line = line.clone();
-                let body_owned = body.to_string();
-                let ts_owned = ts_opt.map(ToString::to_string);
-
-                let line_el = div()
-                    .id(SharedString::from(format!("{id_prefix}-rt-ln-{li}")))
-                    .w_full()
-                    .min_w(px(0.0))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(3.0))
-                    .flex()
-                    .items_start()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        s.bg(if t.is_dark {
-                            rgba(0xffffff0c)
-                        } else {
-                            rgba(0x0000000a)
-                        })
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy_line.clone()));
-                        this.state
-                            .lock()
-                            .set_notice(InfoSeverity::Info, "Copied log line to clipboard.");
-                        cx.notify();
-                    }))
-                    .when_some(ts_owned, |d, ts| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .child(ts),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(11.0))
-                            .text_color(body_col)
-                            .child(body_owned),
-                    );
-                log_rows = log_rows.child(line_el);
-            }
-        }
-
-        out = out.child(
-            group_box(t)
-                .w_full()
-                .min_w(px(0.0))
-                .p(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .bg(t.bg_card)
-                        .border_b_1()
-                        .border_color(t.border_subtle)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(fluent_icon("terminal", 13.0, t.accent))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child("Runtime Setup Console"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(t.text_muted)
-                                        .child("Click any line to copy"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    guarded_btn(
-                                        t,
-                                        SharedString::from(format!("{id_prefix}-rt-log-copy")),
-                                        false,
-                                        copy_all_guard,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                all_logs_text.clone(),
-                                            ));
-                                            this.state.lock().set_notice(
-                                                InfoSeverity::Success,
-                                                "Copied runtime setup log to clipboard.",
-                                            );
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .child("Copy All"),
-                                )
-                                .child(
-                                    fluent_btn(t, auto_scroll)
-                                        .id(SharedString::from(format!("{id_prefix}-rt-log-auto")))
-                                        .h(px(24.0))
-                                        .px(px(8.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let mut s = this.state.lock();
-                                            s.runtime_log_autoscroll = !s.runtime_log_autoscroll;
-                                            let on = s.runtime_log_autoscroll;
-                                            drop(s);
-                                            if on {
-                                                this.runtime_log_scroll_handle.scroll_to_bottom();
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(if auto_scroll {
-                                            "Auto-scroll: On"
-                                        } else {
-                                            "Auto-scroll: Off"
-                                        }),
-                                )
-                                .child(
-                                    fluent_btn(t, false)
-                                        .id(SharedString::from(format!("{id_prefix}-rt-log-clear")))
-                                        .h(px(24.0))
-                                        .px(px(8.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.lock().runtime_logs.clear();
-                                            this.runtime_log_last_len = 0;
-                                            cx.notify();
-                                        }))
-                                        .child("Clear"),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(210.0))
-                        .child(log_rows)
-                        .child(fluent_v_scrollbar(t, &app.runtime_log_scroll_handle)),
-                ),
-        );
     }
 
     out

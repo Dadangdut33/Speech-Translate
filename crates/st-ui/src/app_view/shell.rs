@@ -106,6 +106,7 @@ impl Render for SpeechTranslateApp {
             }
         }
         // Request next animation frame only while any tween is actively interpolating (0% idle CPU!)
+        self.sync_setup_console(&app_cfg, cx);
         if self.animator.any_running() {
             window.request_animation_frame();
         }
@@ -220,6 +221,14 @@ impl Render for SpeechTranslateApp {
             }
         }
         let review = pages::batch::review_modal(self, t, cx);
+        // A foreground dialog owns Escape and pointer input. Keep the console
+        // state so an ongoing setup can be shown again after the dialog closes.
+        let show_console = self.console.open
+            && review.is_none()
+            && !has_settings_dialog
+            && !self.recommendations_open
+            && model_langs_modal.is_none()
+            && pending_confirm.is_none();
         let is_settings = self.active_page == NavPage::Settings;
         let show_top_pill = self.active_page.top_slot_index().is_some();
         let is_max = window.is_maximized();
@@ -558,16 +567,22 @@ impl Render for SpeechTranslateApp {
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(12.0))
             .text_size(px(11.0))
             .text_color(t.text_muted)
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .gap(px(12.0))
                     .child(
                         div()
                             .id("status-hw-jump")
+                            .min_w(px(0.0))
+                            .truncate()
                             .cursor_pointer()
                             .text_color(t.text_secondary)
                             .hover(move |s| s.text_color(t.accent))
@@ -588,6 +603,8 @@ impl Render for SpeechTranslateApp {
                 div()
                     .flex()
                     .items_center()
+                    .min_w(px(0.0))
+                    .max_w(relative(0.5))
                     .gap(px(10.0))
                     .when(is_recording, |d| {
                         d.child(
@@ -598,8 +615,9 @@ impl Render for SpeechTranslateApp {
                         )
                     })
                     .when(app_cfg.status_bar.show_active_profile, |d| {
-                        d.child(active_asr_label)
-                    }),
+                        d.child(div().min_w(px(0.0)).truncate().child(active_asr_label))
+                    })
+                    .child(pages::log::status_toggle(self, t, cx)),
             );
 
         let status_slot = app_cfg
@@ -727,7 +745,13 @@ impl Render for SpeechTranslateApp {
                 }),
             )
             // Global keyboard handling: inline Hotkey Recorder + Escape dismisses modals/dropdowns
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                if show_console && ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    this.console.dismiss();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 let rec_id = this.state.lock().recording_hotkey_id.clone();
                 if let Some(target_id) = rec_id {
                     cx.stop_propagation();
@@ -800,6 +824,7 @@ impl Render for SpeechTranslateApp {
                 }
             }))
             .child(shell_body)
+            .when(show_console, |d| d.child(pages::log::render_popup(self, t, window, cx)))
             .when_some(review, |d, modal| d.child(modal))
             .when(has_settings_dialog, |d| {
                 d.child(pages::runtimes_ui::settings_dialog(self, t, cx))

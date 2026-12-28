@@ -566,11 +566,10 @@ pub(super) fn render_tts_models_card(
                                     .h(px(24.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let mut s = this.state.lock();
-                                        if let Some(tok) = s.download_cancels.remove(&mid_cancel) {
+                                        // Let the running job retire its own progress before allowing a retry.
+                                        if let Some(tok) = this.state.lock().download_cancels.get(&mid_cancel) {
                                             tok.cancel();
                                         }
-                                        s.active_downloads.remove(&mid_cancel);
                                         cx.notify();
                                     }))
                                     .child("Cancel"),

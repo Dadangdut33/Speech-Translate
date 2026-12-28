@@ -144,18 +144,23 @@ pub(super) fn import_from_disk(app: &SpeechTranslateApp, pack_enum: RuntimePackI
         let dialog = rfd::FileDialog::new().set_title(format!("Import {pname}"));
         let cancel = CancellationToken::new();
         let key = pack_enum.as_str();
-        let result = if let RuntimePackId::Speech(engine) = pack_enum {
-            let Some(path) = dialog.pick_file() else {
+        let path = if matches!(pack_enum, RuntimePackId::Speech(_)) {
+            dialog.pick_file()
+        } else {
+            dialog.pick_folder()
+        };
+        let Some(path) = path else { return };
+        {
+            let mut s = st.lock();
+            if s.runtime_cancels.contains_key(key) {
                 return;
-            };
-            {
-                let mut s = st.lock();
-                if s.runtime_cancels.contains_key(key) {
-                    return;
-                }
-                s.runtime_cancels.insert(key.into(), cancel.clone());
             }
-            let result = st_models::runtimes::import_speech_file_with_progress(
+            s.runtime_cancels.insert(key.into(), cancel.clone());
+            s.push_runtime_log(format!("Importing {pname}..."));
+            s.notify_ui();
+        }
+        let result = if let RuntimePackId::Speech(engine) = pack_enum {
+            st_models::runtimes::import_speech_file_with_progress(
                 engine,
                 &rt_d,
                 &path,
@@ -165,42 +170,33 @@ pub(super) fn import_from_disk(app: &SpeechTranslateApp, pack_enum: RuntimePackI
                     s.runtime_installs.insert(key.into(), progress);
                     s.notify_ui();
                 },
-            );
-            let mut s = st.lock();
-            s.runtime_installs.remove(key);
-            s.runtime_cancels.remove(key);
-            s.notify_ui();
-            Some(result)
+            )
         } else {
-            dialog
-                .pick_folder()
-                .map(|path| import_runtime_folder(pack_enum, &rt_d, &path))
+            import_runtime_folder(pack_enum, &rt_d, &path)
         };
-        if let Some(result) = result {
-            match result {
-                Ok(marker) => {
-                    let mut s = st.lock();
-                    s.refresh_runtime_packs();
-                    s.push_runtime_log(format!(
-                        "Imported {pname} from {} ({}).",
-                        rt_d.display(),
-                        marker.primary_file
-                    ));
-                    s.set_notice(
-                        InfoSeverity::Success,
-                        format!("Imported {pname} successfully."),
-                    );
-                    s.notify_ui();
-                }
-                Err(_) if cancel.is_cancelled() => {
-                    st.lock()
-                        .set_notice(InfoSeverity::Info, "Runtime import cancelled.");
-                }
-                Err(e) => {
-                    let mut s = st.lock();
-                    s.push_runtime_log(format!("ERROR: Import failed for {pname}: {e}"));
-                    s.set_notice(InfoSeverity::Error, e);
-                }
+        let mut s = st.lock();
+        s.runtime_installs.remove(key);
+        s.runtime_cancels.remove(key);
+        match result {
+            Ok(marker) => {
+                s.refresh_runtime_packs();
+                s.push_runtime_log(format!(
+                    "Imported {pname} from {} ({}).",
+                    rt_d.display(),
+                    marker.primary_file
+                ));
+                s.set_notice(
+                    InfoSeverity::Success,
+                    format!("Imported {pname} successfully."),
+                );
+                s.notify_ui();
+            }
+            Err(_) if cancel.is_cancelled() => {
+                s.set_runtime_notice(InfoSeverity::Info, "Runtime import cancelled.");
+            }
+            Err(e) => {
+                s.push_runtime_log(format!("ERROR: Import failed for {pname}: {e}"));
+                s.set_notice(InfoSeverity::Error, e);
             }
         }
     });
@@ -468,7 +464,6 @@ pub(crate) fn spawn_runtime_install(
         if s.runtime_cancels.contains_key(&key) {
             return;
         }
-        s.runtime_console_open = true;
         s.runtime_cancels.insert(key.clone(), cancel.clone());
         s.runtime_installs.insert(
             key,
@@ -487,6 +482,7 @@ pub(crate) fn spawn_runtime_install(
             "Starting install for {}...",
             pack_id.display_name()
         ));
+        s.notify_ui();
         let proxy = s
             .config
             .proxy
@@ -519,10 +515,13 @@ pub(crate) fn spawn_runtime_install(
                     s.runtime_installs.remove(&key_ev);
                     s.runtime_cancels.remove(&key_ev);
                     s.refresh_runtime_packs();
-                    s.set_notice(
-                        InfoSeverity::Success,
-                        format!("Installed {} ({}).", pack_id.display_name(), marker.version),
-                    );
+                    let message =
+                        format!("Installed {} ({}).", pack_id.display_name(), marker.version);
+                    // Prebuilt archive installs already emit a detailed destination line.
+                    if build.is_some() || matches!(pack_id, RuntimePackId::Speech(_)) {
+                        s.push_runtime_log(message.clone());
+                    }
+                    s.set_notice(InfoSeverity::Success, message);
                 }
                 RuntimeInstallEvent::Failed(err) => {
                     s.runtime_installs.remove(&key_ev);
@@ -533,6 +532,10 @@ pub(crate) fn spawn_runtime_install(
                 RuntimeInstallEvent::Cancelled => {
                     s.runtime_installs.remove(&key_ev);
                     s.runtime_cancels.remove(&key_ev);
+                    s.push_runtime_log(format!(
+                        "Cancelled installation of {}.",
+                        pack_id.display_name()
+                    ));
                     s.set_notice(InfoSeverity::Info, "Runtime installation cancelled.");
                 }
             }

@@ -37,6 +37,7 @@ impl AppState {
 
     pub fn push_log(&mut self, level: &str, target: &str, msg: impl Into<String>) {
         let message = msg.into();
+        self.app_log_revision = self.app_log_revision.wrapping_add(1);
         if self.logs.len() >= 400 {
             self.logs.pop_front();
         }
@@ -219,7 +220,57 @@ impl AppState {
         self.save_all();
     }
 
+    pub(crate) fn setup_in_progress(&self) -> bool {
+        !self.runtime_installs.is_empty()
+            || !self.runtime_cancels.is_empty()
+            || !self.download_cancels.is_empty()
+            || !self.active_downloads.is_empty()
+    }
+
+    /// Report file changes and coarse milestones without filling the log on every network chunk.
+    pub(crate) fn update_model_progress(&mut self, progress: st_models::DownloadProgress) {
+        let name = &progress.model_id;
+        let milestone = |p: &st_models::DownloadProgress| match p.total_bytes {
+            Some(total) if total > 0 => (p.fraction() * 4.0) as u64,
+            _ => p.downloaded_bytes / (32 * 1024 * 1024),
+        };
+        if self.active_downloads.get(name).is_none_or(|prev| {
+            prev.file_index != progress.file_index
+                || prev.filename != progress.filename
+                || milestone(prev) != milestone(&progress)
+        }) {
+            let size = if progress.total_bytes.is_some_and(|total| total > 0) {
+                format!("{:.0}%", progress.fraction() * 100.)
+            } else {
+                format!("{:.1} MiB", progress.downloaded_bytes as f64 / 1048576.)
+            };
+            self.push_runtime_log(format!(
+                "{name} [{}/{}] {}  {size}",
+                progress.file_index, progress.total_files, progress.filename
+            ));
+        }
+        self.active_downloads
+            .insert(progress.model_id.clone(), progress);
+        self.notify_ui();
+    }
+
+    /// Keep setup outcomes available after the transient banner disappears.
+    pub(crate) fn set_runtime_notice(
+        &mut self,
+        severity: InfoSeverity,
+        message: impl Into<String>,
+    ) {
+        let message = message.into();
+        match severity {
+            InfoSeverity::Error => self.push_runtime_log(format!("ERROR: {message}")),
+            InfoSeverity::Warning => self.push_runtime_log(format!("WARN: {message}")),
+            _ => self.push_runtime_log(message.clone()),
+        }
+        self.set_notice(severity, message);
+    }
+
     pub fn push_runtime_log(&mut self, msg: impl Into<String>) {
+        self.setup_log_revision = self.setup_log_revision.wrapping_add(1);
         if self.runtime_logs.len() >= 120 {
             self.runtime_logs.pop_front();
         }

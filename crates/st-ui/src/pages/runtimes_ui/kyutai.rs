@@ -289,7 +289,7 @@ pub(super) fn kyutai_card(
                                     s.refresh_runtime_packs();
                                     let ok =
                                         s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai);
-                                    s.set_notice(
+                                    s.set_runtime_notice(
                                         if ok {
                                             InfoSeverity::Success
                                         } else {
@@ -678,7 +678,7 @@ pub(super) fn kyutai_card(
                                         let mut s = this.state.lock();
                                         s.refresh_runtime_packs();
                                         let ok = s.kyutai.gpu_ready || (METAL_PLATFORM && s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai));
-                                        s.set_notice(
+                                        s.set_runtime_notice(
                                             if ok { InfoSeverity::Success } else { InfoSeverity::Warning },
                                             if ok { "Kyutai GPU ready." } else { "Kyutai GPU not ready." },
                                         );
@@ -885,6 +885,8 @@ fn request_kyutai_cuda_delete(state: Arc<parking_lot::Mutex<crate::state::AppSta
             }
             s.runtime_cancels
                 .insert(st_models::kyutai::INSTALL_ID.into(), CancellationToken::new());
+            s.push_runtime_log("Removing Kyutai CUDA...");
+            s.notify_ui();
             let root = s.paths.runtimes_dir.clone();
             s.tokio_rt.spawn(async move {
                 let result = st_asr::remove_kyutai_cuda(&root).await;
@@ -903,8 +905,8 @@ fn request_kyutai_cuda_delete(state: Arc<parking_lot::Mutex<crate::state::AppSta
                     }
                 }
                 match result {
-                    Ok(()) => s.set_notice(InfoSeverity::Info, "Removed Kyutai CUDA."),
-                    Err(err) => s.set_notice(
+                    Ok(()) => s.set_runtime_notice(InfoSeverity::Info, "Removed Kyutai CUDA."),
+                    Err(err) => s.set_runtime_notice(
                         InfoSeverity::Error,
                         format!("Could not remove Kyutai CUDA. {err}"),
                     ),
@@ -923,6 +925,8 @@ fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
             return;
         }
         s.runtime_cancels.insert(INSTALL_ID.into(), token.clone());
+        s.push_runtime_log("Starting install for Kyutai CUDA...");
+        s.notify_ui();
         s.runtime_installs.insert(
             INSTALL_ID.into(),
             st_models::RuntimeInstallProgress {
@@ -969,16 +973,16 @@ fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
                     p.params.device = st_core::ComputeDevice::Gpu;
                     s.save_all();
                 }
-                s.set_notice(InfoSeverity::Success, "Kyutai CUDA is ready.");
+                s.set_runtime_notice(InfoSeverity::Success, "Kyutai CUDA is ready.");
             }
-            Ok(()) => s.set_notice(
+            Ok(()) => s.set_runtime_notice(
                 InfoSeverity::Warning,
                 "Check the current runtime folder for Kyutai CUDA.",
             ),
             Err(_) if token.is_cancelled() => {
-                s.set_notice(InfoSeverity::Info, "CUDA installation cancelled.")
+                s.set_runtime_notice(InfoSeverity::Info, "CUDA installation cancelled.")
             }
-            Err(err) => s.set_notice(
+            Err(err) => s.set_runtime_notice(
                 InfoSeverity::Error,
                 format!("Could not install Kyutai CUDA. {err}"),
             ),

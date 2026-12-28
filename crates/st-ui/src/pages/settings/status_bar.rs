@@ -136,6 +136,26 @@ pub(super) fn render_status_bar_card(
         ))
         .child(setting_card(
             t,
+            "terminal",
+            "Automatically show Setup log",
+            "Open the status bar console for model downloads and runtime setup, then close it when finished.",
+            div()
+                .id("sb-auto-setup-log")
+                .debug_selector(|| "sb-auto-setup-log".into())
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    {
+                        let mut s = this.state.lock();
+                        let cfg = &mut s.config.status_bar;
+                        cfg.auto_show_setup_log = !cfg.auto_show_setup_log;
+                        s.save_all();
+                    }
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, sb_cfg.auto_show_setup_log)),
+        ))
+        .child(setting_card(
+            t,
             "waveform",
             "Show active speech profile",
             "Display the active STT/ASR profile name on the right side of the status bar.",

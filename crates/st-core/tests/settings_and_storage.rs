@@ -433,3 +433,16 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
     assert!((interview.diarization.similarity_threshold - 0.91).abs() < 1e-6);
     assert!(!interview.diarization.include_labels_in_export);
 }
+
+#[test]
+fn setup_log_automation_defaults_on_for_existing_configs_and_remembers_opt_out() {
+    use st_core::config::StatusBarConfig;
+    let mut cfg: StatusBarConfig = serde_json::from_str(r#"{"refresh_interval_secs":30}"#).unwrap();
+    assert!(cfg.auto_show_setup_log);
+    cfg.auto_show_setup_log = false;
+    let saved = serde_json::to_string(&cfg).unwrap();
+    assert_eq!(
+        serde_json::from_str::<StatusBarConfig>(&saved).unwrap(),
+        cfg
+    );
+}

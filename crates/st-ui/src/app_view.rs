@@ -149,7 +149,7 @@ pub struct SpeechTranslateApp {
     pub settings_nav_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
     pub release_scroll: ScrollHandle,
-    pub runtime_log_scroll_handle: ScrollHandle,
+    pub(crate) console: pages::log::LogConsole,
     pub ipc_log_scroll_handle: ScrollHandle,
     pub hub_scroll_handle: ScrollHandle,
     pub history_scroll_handle: ScrollHandle,
@@ -159,7 +159,6 @@ pub struct SpeechTranslateApp {
     pub live_drawer_scroll: ScrollHandle,
     pub live_drawer_hovered: bool,
     pub live_drawer_pinned: bool,
-    pub runtime_log_last_len: usize,
 }
 
 impl SpeechTranslateApp {
