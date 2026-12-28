@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod crash;
 
 use gpui::*;
@@ -106,6 +108,19 @@ fn main() -> anyhow::Result<()> {
     if already_running {
         tracing::info!("Speech Translate is already running — focused existing instance.");
         return Ok(());
+    }
+
+    // The GUI subsystem prevents a console flash, including for secondary launches.
+    // Allocate one only for the primary instance when the user opts in.
+    #[cfg(windows)]
+    if startup_cfg.logging.show_console {
+        // SAFETY: AllocConsole takes no pointers and only affects this process.
+        if unsafe { windows_sys::Win32::System::Console::AllocConsole() } == 0 {
+            tracing::warn!(
+                "Could not open the Windows console: {}",
+                std::io::Error::last_os_error()
+            );
+        }
     }
 
     let state = AppState::init(tokio_rt.handle().clone());

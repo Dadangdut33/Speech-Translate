@@ -359,6 +359,9 @@ pub fn apply_text_processing(raw: &str, cfg: &TextProcessingConfig) -> String {
 /// Application file logging & rotation settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LoggingConfig {
+    /// Open a separate Windows console for the desktop application at startup.
+    #[serde(default)]
+    pub show_console: bool,
     #[serde(default = "default_true_cfg")]
     pub write_to_disk: bool,
     #[serde(default = "default_true_cfg")]
@@ -379,6 +382,7 @@ fn default_rotation_days() -> u32 {
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
+            show_console: false,
             write_to_disk: true,
             suppress_third_party: true,
             log_level: default_log_level(),

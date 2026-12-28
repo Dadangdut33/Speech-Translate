@@ -297,6 +297,13 @@ const ITEMS: &[Item] = &[
         "Suppress third-party loggers",
         "Reduce verbose log output from external libraries and HTTP dependencies.",
     ),
+    #[cfg(windows)]
+    Item(
+        Logging,
+        "show-windows-console",
+        "Show Windows console",
+        "Open a separate terminal window for diagnostic logs at startup.",
+    ),
     Item(
         Logging,
         "write-log-file-to-disk",

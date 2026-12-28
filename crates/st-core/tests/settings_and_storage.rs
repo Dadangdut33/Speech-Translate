@@ -521,3 +521,16 @@ fn setup_log_automation_defaults_on_for_existing_configs_and_remembers_opt_out()
         cfg
     );
 }
+
+#[test]
+fn desktop_console_is_opt_in_for_new_and_existing_configs() {
+    assert!(!AppConfig::default().logging.show_console);
+    let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
+    legacy["logging"] = serde_json::json!({"write_to_disk":false});
+    let mut config: AppConfig = serde_json::from_value(legacy).unwrap();
+    assert!(!config.logging.show_console);
+    config.logging.show_console = true;
+    let saved: AppConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+    assert!(saved.logging.show_console);
+    assert!(!saved.logging.write_to_disk);
+}

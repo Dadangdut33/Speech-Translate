@@ -35,3 +35,6 @@ tracing-subscriber.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 parking_lot.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }

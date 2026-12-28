@@ -240,11 +240,32 @@ pub(super) fn render_logging(
         let s = app.state.lock();
         (s.config.clone(), s.paths.clone())
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(div().text_lg().font_weight(FontWeight::BOLD).child("Logging"))
+    let section = div().flex().flex_col().gap(px(8.0)).child(
+        div()
+            .text_lg()
+            .font_weight(FontWeight::BOLD)
+            .child("Logging"),
+    );
+    #[cfg(windows)]
+    let section = section.child(setting_card(
+        t,
+        "terminal",
+        "Show Windows console",
+        "Open a separate console for diagnostic output on the next launch. In-app logs remain available either way.",
+        div()
+            .id("gen-log-console")
+            .debug_selector(|| "gen-log-console".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                {
+                    let mut s = this.state.lock();
+                    s.config.logging.show_console = !s.config.logging.show_console;
+                    s.save_all();
+                }
+                cx.notify();
+            }))
+            .child(fluent_switch(t, cfg.logging.show_console)),
+    ).locate(app, t, "show-windows-console"));
+    section
         .child(setting_card(
             t,
             "terminal",
