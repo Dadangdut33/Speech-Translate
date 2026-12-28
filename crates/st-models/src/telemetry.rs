@@ -210,6 +210,63 @@ impl TelemetrySnapshot {
     }
 }
 
+/// Short, on-demand sample for the model guide. Keep this separate from the
+/// status bar: the guide needs peaks, while the bar shows current usage.
+#[derive(Clone)]
+pub struct LoadSample {
+    pub hardware: TelemetrySnapshot,
+    pub cpu_peak: u8,
+}
+
+impl LoadSample {
+    /// Call only on a background worker. Avoid collecting other process data.
+    pub fn measure(mut hardware: TelemetrySnapshot) -> Option<Self> {
+        let mut sys = System::new().ok()?;
+        sys.refresh_cpu_usage();
+        let mut cpu_peak = 0;
+        for i in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            sys.refresh_cpu_usage();
+            sys.refresh_memory();
+            if sys.cpus().is_empty() || sys.total_memory() == 0 {
+                return None;
+            }
+            cpu_peak = cpu_peak.max(sys.global_cpu_usage().ceil().clamp(0., 100.) as u8);
+            hardware.cpu_cores = sys.cpus().len();
+            hardware.ram_total_mb = sys.total_memory() / (1024 * 1024);
+            let used = hardware
+                .ram_total_mb
+                .saturating_sub(sys.available_memory() / (1024 * 1024));
+            let gpus = probe_gpus();
+            if i == 0 {
+                hardware.ram_used_mb = used;
+                hardware.gpus = gpus;
+            } else {
+                hardware.ram_used_mb = hardware.ram_used_mb.max(used);
+                for (j, gpu) in hardware.gpus.iter_mut().enumerate() {
+                    let Some(next) = gpus
+                        .get(j)
+                        .filter(|g| g.name == gpu.name && g.vram_total_mb == gpu.vram_total_mb)
+                    else {
+                        gpu.vram_used_mb = None;
+                        gpu.compute_util_pct = None;
+                        continue;
+                    };
+                    gpu.vram_used_mb = gpu
+                        .vram_used_mb
+                        .zip(next.vram_used_mb)
+                        .map(|(a, b)| a.max(b));
+                    gpu.compute_util_pct = gpu
+                        .compute_util_pct
+                        .zip(next.compute_util_pct)
+                        .map(|(a, b)| a.max(b));
+                }
+            }
+        }
+        Some(Self { hardware, cpu_peak })
+    }
+}
+
 pub struct HardwareTelemetry {
     sys: System,
     last_rtf: Option<f32>,

@@ -8,8 +8,11 @@ const TRIT: &str = "https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.m
 const WHISPER: &str = "https://github.com/ggml-org/whisper.cpp#memory-usage";
 const GPU: &str = "https://github.com/Hi9841/trit/blob/v0.27.4/docs/reference.md#gpu";
 
+mod guide;
 mod ranking;
-use ranking::{Candidate, cpu_candidates, gpu_candidates};
+use gpui::prelude::FluentBuilder;
+use guide::GuideInfo;
+use ranking::{Candidate, Workload};
 use st_models::RuntimePackId;
 
 const VRAM: &str = "https://github.com/openai/whisper#available-models-and-languages";
@@ -37,22 +40,43 @@ impl SpeechTranslateApp {
         self.recommend_batch = false;
         self.recommendations_open = true;
         cx.notify();
+        self.check_asr_load();
+    }
+
+    fn check_asr_load(&self) {
         if !self.catalog_online {
             return;
         }
         let state = self.state.clone();
-        let prev = state.lock().telemetry_snapshot.clone();
-        std::thread::spawn(move || {
-            let fresh = st_models::TelemetrySnapshot::probe_background(&prev);
+        let prev = {
             let mut s = state.lock();
-            let hw = &mut s.telemetry_snapshot;
-            hw.cpu_brand = fresh.cpu_brand;
-            hw.cpu_cores = fresh.cpu_cores;
-            hw.ram_total_mb = fresh.ram_total_mb;
-            hw.ram_used_mb = fresh.ram_used_mb;
-            hw.gpus = fresh.gpus;
+            if s.recommendation_data.checking {
+                return;
+            }
+            s.recommendation_data.checking = true;
+            s.telemetry_snapshot.clone()
+        };
+        std::thread::spawn(move || {
+            let sample = st_models::telemetry::LoadSample::measure(prev);
+            let mut s = state.lock();
+            let data = &mut s.recommendation_data;
+            data.checking = false;
+            data.failed = sample.is_none();
+            data.sample = sample.map(|sample| (std::time::Instant::now(), sample));
             s.notify_ui();
         });
+    }
+}
+
+fn workload(s: &crate::state::AppState, batch: bool) -> Workload<'_> {
+    let data = &s.recommendation_data;
+    let (hw, cpu_peak) = data.hardware(&s.telemetry_snapshot);
+    Workload {
+        hw,
+        cpu_peak,
+        batch,
+        keep_gpu_free: data.keep_gpu_free,
+        pace: data.live.pace(&s.config.source_language),
     }
 }
 
@@ -62,9 +86,16 @@ struct Pick {
     size: u32,
     setup: String,
     pack: RuntimePackId,
+    proven: bool,
 }
 
-fn pick(s: &crate::state::AppState, candidates: Vec<Candidate>, lang: &str) -> Option<Pick> {
+fn pick(
+    s: &crate::state::AppState,
+    candidates: Vec<Candidate>,
+    lang: &str,
+    workload: &Workload,
+) -> Option<Pick> {
+    let mut first = None;
     for candidate in candidates {
         let Some(spec) = s.registry.spec(candidate.id) else {
             continue;
@@ -91,7 +122,7 @@ fn pick(s: &crate::state::AppState, candidates: Vec<Candidate>, lang: &str) -> O
         {
             pack = RuntimePackId::WhisperVulkan;
         }
-        if !RuntimePackId::all().contains(&pack) {
+        if !RuntimePackId::all().contains(&pack) || workload.too_slow(&candidate, pack) {
             continue;
         }
         let ready = installed(pack)
@@ -105,32 +136,36 @@ fn pick(s: &crate::state::AppState, candidates: Vec<Candidate>, lang: &str) -> O
             "Build or import"
         };
         let setup = format!("{} · {status}", pack.display_name());
-        return Some(Pick {
+        let proven = workload.proven(candidate.id, pack);
+        if !proven && first.is_some() {
+            continue;
+        }
+        let pick = Pick {
             candidate,
             name: spec.display_name.clone(),
             size: spec.size_mb,
             setup,
             pack,
-        });
+            proven,
+        };
+        if proven || workload.batch || workload.pace.is_none() {
+            return Some(pick);
+        }
+        first = Some(pick);
     }
-    None
+    first
 }
 
 fn choices(s: &crate::state::AppState, batch: bool) -> (String, Option<Pick>, Option<Pick>) {
-    let hw = &s.telemetry_snapshot;
+    let work = workload(s, batch);
     let language = s.config.source_language.to_lowercase();
     let lang = language.split(['-', '_']).next().unwrap_or_default();
     let european = s
         .registry
         .spec("trit-parakeet")
         .is_some_and(|spec| spec.languages.iter().any(|l| l == lang));
-    let free = hw.ram_total_mb.saturating_sub(hw.ram_used_mb);
-    let cpu = pick(
-        s,
-        cpu_candidates(free, hw.cpu_cores, lang == "en", european, batch),
-        lang,
-    );
-    let gpu = pick(s, gpu_candidates(hw.primary_gpu(), free, batch), lang);
+    let cpu = pick(s, work.cpu_candidates(lang == "en", european), lang, &work);
+    let gpu = pick(s, work.gpu_candidates(), lang, &work);
     (
         if lang.is_empty() {
             "AUTO".into()
@@ -169,10 +204,11 @@ pub fn modal(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> impl IntoElement {
     let batch = app.recommend_batch;
-    let (hw, lang, cpu, gpu) = {
+    let (hw, lang, cpu, gpu, info) = {
         let s = app.state.lock();
         let (lang, cpu, gpu) = choices(&s, batch);
-        (s.telemetry_snapshot.clone(), lang, cpu, gpu)
+        let work = workload(&s, batch);
+        (work.hw.clone(), lang, cpu, gpu, GuideInfo::new(&s, &work))
     };
     let free = hw.ram_total_mb.saturating_sub(hw.ram_used_mb);
     let cpu_label = format!(
@@ -203,9 +239,9 @@ pub fn modal(
         }
     };
     let note = if batch {
-        "Batch favors larger models for accuracy. Processing may take longer than the recording."
+        "Batch favors accuracy and may take longer than the recording."
     } else {
-        "Live favors short response times. Smaller models leave more room for other applications."
+        "Live starts small and reserves at least half of free RAM and VRAM for other apps."
     };
     let mut list = div()
         .id("recommendations-list")
@@ -232,16 +268,41 @@ pub fn modal(
                 .gap_1()
                 .child(div().text_color(t.text_primary).child(cpu_label))
                 .child(div().text_color(t.text_primary).child(gpu_label))
-                .child(div().text_xs().child(note)),
+                .child(div().text_xs().child(note))
+                .child(info.controls(t, batch, cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child(info.pressure.clone()),
+                )
+                .when(!batch, |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(if info.slow {
+                                t.warning
+                            } else {
+                                t.text_secondary
+                            })
+                            .child(info.feedback.clone()),
+                    )
+                }),
         );
     let prefer_cpu = match (&cpu, &gpu) {
-        (Some(c), Some(g)) => batch && c.candidate.tier > g.candidate.tier,
+        (Some(c), Some(_)) if c.proven => true,
+        (Some(_), Some(g)) if g.proven => false,
+        (Some(c), Some(g)) if batch => c.candidate.tier > g.candidate.tier,
+        (Some(_), Some(_)) => info.prefer_cpu,
         _ => gpu.is_none(),
     };
     let same = matches!((&cpu,&gpu),(Some(a),Some(b)) if a.candidate.id==b.candidate.id);
     let mut choices = [("GPU", gpu), ("CPU", cpu)];
     if prefer_cpu {
         choices.reverse();
+    }
+    if info.checking {
+        choices = [("CPU", None), ("GPU", None)];
     }
     let mut count = 0;
     for (device, pick) in choices {
@@ -251,6 +312,7 @@ pub fn modal(
             size,
             setup,
             pack,
+            proven,
         }) = pick
         else {
             continue;
@@ -261,7 +323,7 @@ pub fn modal(
             AsrBackendTab::WhisperCpp
         };
         let metric = format!(
-            "~{} {}",
+            "{} {} allowance",
             mib(candidate.mib),
             if device == "GPU" && pack != RuntimePackId::WhisperMetal {
                 "VRAM"
@@ -270,7 +332,13 @@ pub fn modal(
             }
         );
         let rank = if count == 0 {
-            "Recommended"
+            if batch {
+                "Recommended"
+            } else if proven {
+                "Keeping up"
+            } else {
+                "Start here"
+            }
         } else {
             "Alternative"
         };
@@ -315,7 +383,7 @@ pub fn modal(
                         .child(
                             div()
                                 .text_xs()
-                                .child(format!("{metric} estimated · {size} MB download")),
+                                .child(format!("{metric} · {size} MB download")),
                         )
                         .child(div().text_xs().text_color(t.text_primary).child(setup)),
                 )
@@ -368,14 +436,19 @@ pub fn modal(
                 ),
         );
     }
-    if count == 0 {
-        list = list.child("No match for this language and available memory. Free up memory or check the source language.");
-    } else if count == 1 && prefer_cpu && hw.primary_gpu().is_some() {
-        list = list.child("No GPU match with verified memory headroom for this language.");
+    if info.checking {
+        list = list.child("Checking CPU, RAM and GPU activity over four samples…");
+    } else {
+        if let Some(reason) = info.block {
+            list = list.child(div().text_xs().child(reason));
+        }
+        if count == 0 {
+            list=list.child("No safe starting point for this load and language. Close a busy app or free memory and recheck.");
+        }
+        list=list.child(div().flex_shrink_0().text_xs().child(
+            "Memory allowances are planning estimates. View the model and runtime to set up a profile. These suggestions never switch your active profile."
+        ));
     }
-    list = list.child(div().flex_shrink_0().text_xs().child(
-        "Estimates use published memory figures and leave headroom. Actual speed and memory vary with the runtime and recording. Select the matching runtime and device on your profile."
-    ));
     let link = |label: &'static str, url: &'static str| {
         div()
             .id(label)

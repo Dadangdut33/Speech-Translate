@@ -5,6 +5,7 @@ mod languages;
 mod persistence;
 mod projects;
 mod readiness;
+pub(crate) mod recommendations;
 mod types;
 
 pub use editor::*;
@@ -86,6 +87,7 @@ pub struct AppState {
     pub perf_snapshot: PerformanceSnapshot,
     pub telemetry: HardwareTelemetry,
     pub telemetry_snapshot: TelemetrySnapshot,
+    pub(crate) recommendation_data: recommendations::RecommendationData,
     pub hallucination_packs: Vec<HallucinationFilterPack>,
     pub overlay_toolbar: Vec<OverlayToolbarItem>,
     pub custom_tasks: Vec<CustomTask>,
@@ -422,6 +424,7 @@ impl AppState {
             perf_snapshot,
             telemetry,
             telemetry_snapshot,
+            recommendation_data: Default::default(),
             hallucination_packs,
             overlay_toolbar,
             custom_tasks,

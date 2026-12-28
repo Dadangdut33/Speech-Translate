@@ -438,6 +438,20 @@ pub(super) async fn process_live_segment(
                 } else {
                     None
                 };
+                if matches!(
+                    spec.runtime,
+                    st_core::ModelRuntime::WhisperCpp
+                        | st_core::ModelRuntime::RustAsr(st_core::RustEngine::Trit)
+                ) && !req.translate_to_english
+                {
+                    s.recommendation_data.live.record(
+                        &spec.id,
+                        &out.accelerator,
+                        &req.source_language,
+                        out.audio_duration_ms,
+                        out.inference_ms,
+                    );
+                }
                 s.telemetry.record_inference(
                     spec.display_name.clone(),
                     out.accelerator,

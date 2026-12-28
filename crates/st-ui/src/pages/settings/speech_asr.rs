@@ -304,8 +304,8 @@ pub(super) fn render_speech_asr(
                 crate::state::ModelListScope::All => true,
                 crate::state::ModelListScope::Recommended => {
                     spec.kind == ModelKind::Asr && (recommendations.contains_key(spec.id.as_str())
-                        || spec.tags.iter().any(|t| t == "recommended")
-                        || spec.id == selected_prof.model_id
+                        || (!matches!(tab, AsrBackendTab::WhisperCpp | AsrBackendTab::Trit) && spec.tags.iter().any(|t| t == "recommended"))
+                        || (has_tab_profile && spec.id == selected_prof.model_id)
                         || item.state.is_ready()
                         || spec.is_user_defined)
                 }
@@ -928,7 +928,7 @@ pub(super) fn render_speech_asr(
                     engine.family()
                 }
             };
-            d            .child(crate::pages::runtimes_ui::render_runtime_packs_section(
+            d.child(crate::pages::runtimes_ui::render_runtime_packs_section(
                 app,
                 t,
                 Some(backend),

@@ -124,7 +124,12 @@ Typical `whisper.cpp` GGML model footprints (quantized Q5/Q8 variants use substa
 | medium | 769 M | ~5 GB | ~2x |
 | large | 1550 M | ~10 GB | 1x |
 
-Open **Settings → STT / ASR → Model recommendations** to compare **Live capture** and **Batch processing**. Live favors responsiveness. Batch favors larger models when memory permits. Each suggestion includes a CPU or GPU, a runtime, and a model. The estimates use the selected source language, CPU thread count, available RAM and detected GPU memory. Actual speed depends on your device and recording.
+Open **Settings → STT / ASR → Model recommendations** with the apps you normally use already running. **Recheck load** takes four samples of CPU activity, available RAM and detected GPU load and memory. The guide uses the busiest readings. Memory allowances are estimates and do not reserve memory in the OS.
+
+- **Live capture** leaves at least half of free RAM and VRAM for other apps. It starts with compact models, accounts for the source language and avoids busy devices. **Keep GPU free** limits live suggestions to CPU for this app session. It does not change an existing profile.
+- **Batch processing** allows more memory for larger models when a slower result is acceptable.
+
+For a practical speed check, transcribe at least six phrases with a local whisper.cpp or Trit profile while your usual applications are active. Reopen the guide within five minutes. It shows recognition time per phrase and per second of audio. It favors eligible models that kept up and avoids recommending the same slow model on that device. These timings exclude translation, subtitle rendering and speech synthesis.
 
 Use **View runtime** and **View model** to find the suggested downloads, then select the runtime and model on your profile. The **Available profiles** dropdown lists profiles ready for Live and Batch. Selecting one also opens its settings. The tabs and readiness checks stay visible while you scroll.
 

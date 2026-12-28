@@ -271,6 +271,8 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         };
         state.lock().telemetry_snapshot.ram_used_mb = 4096;
         state.lock().config.source_language = "en".into();
+        state.lock().telemetry_snapshot.cpu_cores = 8;
+        state.lock().telemetry_snapshot.gpus[0].compute_util_pct = Some(12);
         vcx.refresh().expect("render recommendations trigger");
         let open = vcx.debug_bounds("asr-recommendations").unwrap().center();
         vcx.simulate_click(open, Default::default());
@@ -278,8 +280,17 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         assert!(vcx.debug_bounds("recommendations-dialog").is_some());
         assert!(
             vcx.debug_bounds("recommend-whisper-large-v3-turbo")
-                .is_some()
+                .is_none()
         );
+        assert!(vcx.debug_bounds("recommend-whisper-small-q5_1").is_some());
+        let toggle = vcx.debug_bounds("rec-keep-gpu").unwrap().center();
+        vcx.simulate_click(toggle, Default::default());
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("recommend-whisper-small-q5_1").is_none());
+        assert!(vcx.debug_bounds("recommend-trit-parakeet").is_some());
+        vcx.simulate_click(toggle, Default::default());
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("recommend-whisper-small-q5_1").is_some());
         assert!(vcx.debug_bounds("recommend-trit-parakeet").is_some());
         let batch = vcx.debug_bounds("rec-batch").unwrap().center();
         vcx.simulate_click(batch, Default::default());
@@ -2186,6 +2197,8 @@ fn sortable_table_columns_and_clickable_multi_language_modal(cx: &mut TestAppCon
             .center()
     };
 
+    // Use the complete catalog so the fixture is independent of hardware.
+    state.lock().model_list_scope = st_ui::state::ModelListScope::All;
     // 1. STT / ASR Models table: sort cycling + clickable multi-language cell modal
     app_view.update(vcx, |app, cx| {
         app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
@@ -2237,6 +2250,11 @@ fn sortable_table_columns_and_clickable_multi_language_modal(cx: &mut TestAppCon
     vcx.refresh().expect("close model languages modal");
     assert!(state.lock().model_langs_modal.is_none());
 
+    app_view.update(vcx, |app, cx| {
+        app.state.lock().model_list_scope = st_ui::state::ModelListScope::Recommended;
+        cx.notify();
+    });
+    vcx.refresh().unwrap();
     // Optional helpers explain the benefit before download and cannot replace the ASR model.
     assert!(vcx.debug_bounds("model-file-note-silero-vad-v5").is_none());
     for tab in [AsrBackendTab::WhisperCpp, AsrBackendTab::OnnxLocal] {

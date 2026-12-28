@@ -200,6 +200,8 @@ Callers import from the facade (for example `st_core::AppConfig` or `pages::sett
   - `tts_studio.rs` + `tts_studio/{preview,pocket,engines}.rs`
 - `settings_extra.rs` + `settings_extra/{animations,performance,hallucination_filters,overlay_toolbar}.rs`.
 - `recommendations.rs` and `recommendations/ranking.rs` share the hardware and language checks between the live and batch dialog and the model table. `settings.rs` keeps the ASR header above its scroll container. The header uses the same ready profiles as Live and Batch.
+- Opening the model guide starts a background load check in `st-models/src/telemetry.rs`. The guide keeps the minimum available memory and peak usage for 60 seconds. The status bar continues to show its own current snapshot. The guide uses the primary detected GPU, or shared memory for Apple Silicon.
+- `state/recommendations.rs` holds a rolling window of up to 12 finalized local ASR timings in memory. It skips clips under 500 ms and the first qualifying inference, and resets when the model, accelerator or language changes or after five idle minutes. The live policy flags slow recognition after five samples if the 75th percentile exceeds 0.65 seconds per second of audio or 1.2 seconds per phrase. These are responsiveness targets. They do not measure transcription accuracy or end-to-end caption latency.
 - `about.rs`, `backup_ui.rs`, `history.rs`, `lang_override_ui.rs`, `log.rs`, `s2s.rs`, `tools.rs`, `settings_search.rs`.
 
 ---
