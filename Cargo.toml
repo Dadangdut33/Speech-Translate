@@ -105,3 +105,12 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 opt-level = 3
+
+[profile.dev]
+# Keeps file names and line numbers for stack traces, drops heavy variable inspection data.
+# Use `debug = true` instead if you actively use GDB/LLDB/CodeLLDB to inspect variables.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Disable debug symbols for all external dependencies (cuts size dramatically & speeds up linking)
+debug = false
