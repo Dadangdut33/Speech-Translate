@@ -59,6 +59,75 @@ pub enum OverlaySlot {
     TranslatedOnly,
 }
 
+/// Compact caption on icon-only controls. The tooltip also names the window
+/// when just one half of a separate pair remains open.
+#[derive(Clone, Copy)]
+pub(crate) struct SubtitleIndicator {
+    pub open: bool,
+    pub label: &'static str,
+    code: &'static str,
+}
+
+impl SubtitleIndicator {
+    pub fn current(s: &AppState) -> Self {
+        Self::from_windows(
+            s.config.overlay_mode,
+            s.combined_overlay_win.is_some(),
+            s.source_overlay_win.is_some(),
+            s.translated_overlay_win.is_some(),
+        )
+    }
+
+    fn from_windows(mode: OverlayMode, combined: bool, source: bool, translated: bool) -> Self {
+        let mode = match (source, translated) {
+            (true, true) => OverlayMode::Separate,
+            (true, false) => OverlayMode::TranscribeOnly,
+            (false, true) => OverlayMode::TranslateOnly,
+            _ => mode,
+        };
+        let (label, code) = match mode {
+            OverlayMode::Bilingual => ("Bilingual", "BI"),
+            OverlayMode::Separate => ("Separate windows", "2"),
+            OverlayMode::TranscribeOnly => ("Original only", "S"),
+            OverlayMode::TranslateOnly => ("Translation only", "T"),
+        };
+        Self {
+            open: combined || source || translated,
+            label,
+            code,
+        }
+    }
+
+    pub fn badge(self, t: FluentTheme) -> Div {
+        div()
+            .absolute()
+            .bottom(px(-2.))
+            .right(px(-2.))
+            .min_w(px(13.))
+            .h(px(13.))
+            .rounded(px(4.))
+            .px(px(2.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if self.open { t.accent } else { t.bg_control })
+            .border_1()
+            .border_color(if self.open {
+                t.bg_window
+            } else {
+                t.border_control
+            })
+            .text_color(if self.open {
+                t.accent_text
+            } else {
+                t.text_secondary
+            })
+            .text_size(px(9.))
+            .font_weight(FontWeight::BOLD)
+            .child(self.code)
+    }
+}
+
 impl OverlaySlot {
     pub(super) fn overlay_handle(self, s: &AppState) -> Option<AnyWindowHandle> {
         match self {
@@ -144,4 +213,35 @@ pub(super) fn compute_toolbar_physical_rect(
         ob + gap
     };
     (tb_x, tb_y, tb_w, tb_h)
+}
+
+#[cfg(test)]
+mod indicator_tests {
+    use super::{OverlayMode, SubtitleIndicator};
+
+    #[test]
+    fn indicator_tracks_mode_and_individually_closed_windows() {
+        let indicator = SubtitleIndicator::from_windows;
+        assert!(!indicator(OverlayMode::Bilingual, false, false, false).open);
+        assert_eq!(
+            indicator(OverlayMode::Bilingual, true, false, false).code,
+            "BI"
+        );
+        assert_eq!(
+            indicator(OverlayMode::Separate, false, true, true).code,
+            "2"
+        );
+        assert_eq!(
+            indicator(OverlayMode::Separate, false, true, false).code,
+            "S"
+        );
+        assert_eq!(
+            indicator(OverlayMode::Separate, false, false, true).code,
+            "T"
+        );
+        assert_eq!(
+            indicator(OverlayMode::TranslateOnly, true, false, false).code,
+            "T"
+        );
+    }
 }

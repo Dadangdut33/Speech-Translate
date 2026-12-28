@@ -352,6 +352,7 @@ impl Render for OverlayToolbarWindow {
         let t = resolve_app_theme(&self.state.lock().config, window);
         let _ = theme_mode;
         let slot = self.slot;
+        let indicator = SubtitleIndicator::current(&self.state.lock());
 
         let src_opts: Vec<DropdownOption> = src_langs
             .iter()
@@ -772,7 +773,15 @@ impl Render for OverlayToolbarWindow {
                             t.text_primary
                         };
                         let action = it.action.clone();
-                        let tip = if is_run_cta {
+                        let mode_button = matches!(it.action, OverlayToolbarAction::ModeSwitch);
+                        let tip = if mode_button {
+                            let current = match slot {
+                                OverlaySlot::Combined => indicator.label,
+                                OverlaySlot::SourceOnly => "Separate windows · Original",
+                                OverlaySlot::TranslatedOnly => "Separate windows · Translation",
+                            };
+                            format!("{current} · Click to switch subtitle mode")
+                        } else if is_run_cta {
                             if is_recording {
                                 "Stop active live transcription".into()
                             } else {
@@ -815,7 +824,11 @@ impl Render for OverlayToolbarWindow {
                             .on_click(cx.listener(move |this, _, win, cx| {
                                 this.execute_action(&action, win, cx);
                             }))
+                            .relative()
                             .child(fluent_icon(icon_name, 13.0, fg_col))
+                            .when(mode_button && !it.show_text, |d| {
+                                d.child(indicator.badge(t))
+                            })
                             .when(it.show_text || is_run_cta, |d| {
                                 d.child(
                                     div()

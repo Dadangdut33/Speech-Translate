@@ -141,7 +141,7 @@ impl Render for QuickControlWindow {
             is_monitoring,
             capture_mode,
             enable_translate,
-            overlay_open,
+            indicator,
             threshold_db,
             mut metrics,
             live_stage,
@@ -167,9 +167,7 @@ impl Render for QuickControlWindow {
                         .clone()
                         .unwrap_or_else(|| "System Audio".into()),
                 });
-            let ov_open = s.combined_overlay_win.is_some()
-                || s.source_overlay_win.is_some()
-                || s.translated_overlay_win.is_some();
+            let indicator = crate::overlay::SubtitleIndicator::current(&s);
             (
                 s.config.theme,
                 s.config.quick_control_always_on_top,
@@ -178,7 +176,7 @@ impl Render for QuickControlWindow {
                 s.is_monitoring,
                 s.config.capture_mode,
                 s.config.enable_translate,
-                ov_open,
+                indicator,
                 s.profiles
                     .active_asr()
                     .map(|a| a.preprocessing.voice_threshold_db)
@@ -543,8 +541,8 @@ impl Render for QuickControlWindow {
                                 t,
                                 "qc-overlay",
                                 "overlay",
-                                overlay_open,
-                                ActionGuard::ready("Toggle Subtitle Overlay"),
+                                indicator.open,
+                                ActionGuard::ready(format!("{} floating subtitles · {}",if indicator.open {"Close"}else{"Open"},indicator.label)),
                                 cx.listener(|this, _, _, cx| {
                                     let (any_open, mode) = {
                                         let s = this.state.lock();
@@ -565,7 +563,7 @@ impl Render for QuickControlWindow {
                                     }
                                     cx.notify();
                                 }),
-                            ))
+                            ).relative().child(indicator.badge(t)))
                             .child(guarded_icon_btn(
                                 t,
                                 "qc-clear",

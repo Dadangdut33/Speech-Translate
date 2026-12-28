@@ -254,6 +254,7 @@ pub fn render_transcribe_page(
         )
     };
 
+    let indicator = crate::overlay::SubtitleIndicator::current(&app.state.lock());
     let meter_active = is_recording || is_monitoring;
     if !meter_active && meter_mode == AudioCaptureMode::Both {
         metrics.input_db = Some([-90.; 2]);
@@ -634,13 +635,13 @@ pub fn render_transcribe_page(
                     t,
                     "tb-overlay",
                     "overlay",
-                    false,
-                    ActionGuard::ready("Open floating Subtitle Overlay window"),
+                    indicator.open,
+                    ActionGuard::ready(format!("{} floating subtitles · {}",if indicator.open {"Focus"} else {"Open"},indicator.label)),
                     cx.listener(|this, _, _, cx| {
                         let mode = this.state.lock().config.overlay_mode;
                         SubtitleOverlayWindow::open(this.state.clone(), mode, cx);
                     }),
-                ))
+                ).relative().child(indicator.badge(t)))
                 .child(guarded_icon_btn(
                     t,
                     "tb-editor-win",

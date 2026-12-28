@@ -114,14 +114,12 @@ impl Render for SpeechTranslateApp {
 
         let rail_w = self.animator.main_rail_w.value();
         let show_rail_labels = rail_w > 105.0;
-        let (editor_open, quick_open, subtitles_open) = {
+        let (editor_open, quick_open, subtitles) = {
             let s = self.state.lock();
             (
                 s.editor_win.is_some(),
                 s.quick_control_win.is_some(),
-                s.combined_overlay_win.is_some()
-                    || s.source_overlay_win.is_some()
-                    || s.translated_overlay_win.is_some(),
+                crate::overlay::SubtitleIndicator::current(&s),
             )
         };
         let nav_pill_y = self.animator.main_nav_y.value();
@@ -393,7 +391,7 @@ impl Render for SpeechTranslateApp {
                                         "overlay",
                                         "Floating Subtitles",
                                         UiEvent::ToggleOverlay,
-                                        subtitles_open,
+                                        subtitles.open,
                                     ),
                                 ]
                                 .into_iter()
@@ -427,6 +425,11 @@ impl Render for SpeechTranslateApp {
                                                 let _ = this.state.lock().ui_tx.send(event.clone());
                                             }))
                                             .child(fluent_icon(icon, 16., color))
+                                            .when(icon == "overlay", |d| {
+                                                d.child(
+                                                    subtitles.badge(t).right(px(3.)).bottom(px(2.)),
+                                                )
+                                            })
                                             .when(show_rail_labels, |d| {
                                                 d.justify_start().px(px(10.)).gap(px(10.)).child(
                                                     div()
@@ -440,8 +443,13 @@ impl Render for SpeechTranslateApp {
                                             button,
                                             t,
                                             format!(
-                                                "{label} · {}",
-                                                if open { "Open" } else { "Closed" }
+                                                "{label} · {}{}",
+                                                if open { "Open" } else { "Closed" },
+                                                if icon == "overlay" {
+                                                    format!(" · {}", subtitles.label)
+                                                } else {
+                                                    String::new()
+                                                }
                                             ),
                                             false,
                                         )
