@@ -361,13 +361,33 @@ pub fn render_transcribe_page(
     );
 
     // ---- Top & Bottom text panels (chronological: oldest top -> newest bottom, live prediction at very bottom!) ----
-    let visible_slice: &[st_core::Segment] = if max_visible_segs > 0 {
-        &segments[segments.len().saturating_sub(max_visible_segs)..]
+    // A new source row must not push the last completed translation off screen.
+    let source_start = if max_visible_segs == 0 {
+        0
     } else {
-        &segments[..]
+        segments.len().saturating_sub(max_visible_segs)
     };
+    let translated_count = segments
+        .iter()
+        .filter(|seg| seg.translated_text.is_some())
+        .count();
+    let translation_start = if max_visible_segs == 0 || !enable_translate {
+        source_start
+    } else {
+        segments
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, seg)| seg.translated_text.is_some())
+            .take(max_visible_segs)
+            .last()
+            .map_or(source_start, |(i, _)| i)
+    };
+    let start = source_start.min(translation_start);
+    let visible_slice = &segments[start..];
     let scroll_sig = (
         segments.len(),
+        translated_count,
         partial_text.as_ref().map(|x| x.len()).unwrap_or(0),
         partial_tl.as_ref().map(|x| x.len()).unwrap_or(0),
     );
@@ -395,7 +415,11 @@ pub fn render_transcribe_page(
                 .child("Translation result will appear here..."),
         );
     } else {
-        for seg in visible_slice.iter() {
+        for (index, seg) in visible_slice.iter().enumerate() {
+            let index = start + index;
+            if index < source_start && seg.translated_text.is_none() {
+                continue;
+            }
             let speaker_meta = seg.speaker_id.as_ref().map(|sid| {
                 let sp = speakers.iter().find(|x| &x.id == sid);
                 let name = sp
@@ -431,9 +455,13 @@ pub fn render_transcribe_page(
                     .text_color(t.text_primary)
                     .child(st_core::wrap_words(&seg.text, max_words_per_line)),
             );
-            orig_content = orig_content.child(orig_row);
+            if index >= source_start {
+                orig_content = orig_content.child(orig_row);
+            }
 
-            if let Some(tl) = &seg.translated_text {
+            if index >= translation_start
+                && let Some(tl) = &seg.translated_text
+            {
                 let mut tl_row = source_badge(div())
                     .flex()
                     .items_start()

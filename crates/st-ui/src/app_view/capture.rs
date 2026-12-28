@@ -706,6 +706,7 @@ impl SpeechTranslateApp {
                                 diar_cfg.similarity_threshold,
                                 diar_cfg.max_speakers,
                             );
+                            let outputs = super::live_outputs::LiveOutputs::new(&cancel);
                             let mut seen_reset_gen = init_reset_gen;
                             let mut queue = std::collections::VecDeque::new();
                             loop {
@@ -778,7 +779,7 @@ impl SpeechTranslateApp {
                                             ..captured
                                         };
                                         process_live_segment(
-                                            &state_worker, clusterer, turn, &cancel, &mut helpers, index > 0,
+                                            &state_worker, clusterer, turn, &cancel, &mut helpers, index > 0, &outputs,
                                         ).await;
                                     }
                                     for warning in helpers.warnings.drain(..) {

@@ -43,6 +43,10 @@ impl Dictation {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    pub(crate) fn wants_translation(&self) -> bool {
+        self.translated
+    }
+
     pub fn ticket(&self) -> Option<u64> {
         self.armed.then_some(self.generation)
     }

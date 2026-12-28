@@ -1,5 +1,6 @@
 mod capture;
 mod ipc_handler;
+mod live_outputs;
 mod live_pipeline;
 mod model_langs_modal;
 mod navigation;
@@ -157,7 +158,7 @@ pub struct SpeechTranslateApp {
     pub history_scroll_handle: ScrollHandle,
     pub live_orig_scroll_handle: ScrollHandle,
     pub live_tl_scroll_handle: ScrollHandle,
-    pub live_last_scroll_sig: (usize, usize, usize),
+    pub live_last_scroll_sig: (usize, usize, usize, usize),
     pub live_drawer_scroll: ScrollHandle,
     pub live_drawer_hovered: bool,
     pub live_drawer_pinned: bool,

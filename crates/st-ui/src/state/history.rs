@@ -30,7 +30,7 @@ impl AppState {
         translator: &str,
         query: &str,
         result: &str,
-    ) {
+    ) -> i64 {
         let now = chrono::Utc::now().to_rfc3339();
         let rec = if let Some(db) = &self.db {
             db.insert_history_in_session(
@@ -70,7 +70,9 @@ impl AppState {
                 result: result.into(),
             }
         };
+        let id = rec.id;
         self.history.insert(0, rec);
+        id
     }
 
     pub fn start_history_session(

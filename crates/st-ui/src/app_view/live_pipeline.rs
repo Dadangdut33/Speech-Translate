@@ -197,6 +197,7 @@ pub(super) async fn process_live_segment(
     cancel: &CancellationToken,
     helpers: &mut st_asr::helpers::SpeechHelpers,
     changed: bool,
+    outputs: &super::live_outputs::LiveOutputs,
 ) {
     let dictation = state.lock().dictation.clone();
     let initial_destination = dictation.destination_at_start().await;
@@ -224,9 +225,6 @@ pub(super) async fn process_live_segment(
         if cancel.is_cancelled() {
             return;
         }
-        s.live_queue_depth += 1;
-        s.live_stage = Some("Transcribing speech...".into());
-        s.notify_ui();
         let Some(mut asr_prof) = s.profiles.active_asr().cloned() else {
             return;
         };
@@ -271,6 +269,9 @@ pub(super) async fn process_live_segment(
             }
         };
 
+        s.live_queue_depth += 1;
+        s.live_stage = Some("Transcribing speech...".into());
+        s.notify_ui();
         let effective_tl_cfg = build_translator_config_from_profile(&s.config.translator, &tl_prof);
         let src_lang = resolve_language_key(
             &s.config.language_key_overrides,
@@ -296,7 +297,11 @@ pub(super) async fn process_live_segment(
             tgt_lang,
             s.config.enable_translate,
             s.config.s2s.clone(),
-            pages::s2s::SpeechOutput::selected(&s),
+            s.config
+                .s2s
+                .enabled
+                .then(|| pages::s2s::SpeechOutput::selected(&s))
+                .flatten(),
             s.hallucination_packs.clone(),
             s.config.enable_hallucination_filter,
             s.config.enable_repetition_removal,
@@ -385,46 +390,9 @@ pub(super) async fn process_live_segment(
                     req.translate_to_english,
                 );
             }
-            if enable_translate && tl_profile.kind != TranslatorKind::WhisperNativeToEnglish {
-                {
-                    let mut s = state.lock();
-                    if cancel.is_cancelled() {
-                        return;
-                    }
-                    s.live_stage =
-                        Some(format!("Translating -> {}...", target_lang.to_uppercase()));
-                    s.notify_ui();
-                }
-                let texts: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
-                let prompt = if tl_profile.system_template.is_empty() {
-                    None
-                } else {
-                    Some(tl_profile.system_template.as_str())
-                };
-                if let Ok(translated) = translate_texts(
-                    &tl_profile.kind,
-                    &tl_cfg,
-                    &texts,
-                    &source_lang,
-                    &target_lang,
-                    prompt,
-                )
-                .await
-                {
-                    for (seg, tl) in segments.iter_mut().zip(translated.into_iter()) {
-                        seg.translated_text = Some(tl);
-                    }
-                }
-            }
-
-            let dictation_output = dictation.ticket().map(|ticket| {
-                (
-                    ticket,
-                    dictation.text(&segments, req.translate_to_english, enable_translate),
-                )
-            });
-            let mut speak_batch = Vec::new();
-            let mut speaking_translation = false;
+            let pending = enable_translate && !req.translate_to_english;
+            let mut history_ids = Vec::with_capacity(segments.len());
+            let session;
             {
                 let mut s = state.lock();
                 if cancel.is_cancelled() {
@@ -460,7 +428,8 @@ pub(super) async fn process_live_segment(
                 );
                 s.telemetry_snapshot = s.telemetry.snapshot();
 
-                for mut seg in segments {
+                session = s.active_history_session_id.clone().unwrap_or_default();
+                for seg in &mut segments {
                     seg.input_source = captured.input_source;
                     if let Some(ref sid) = speaker_id {
                         s.live_transcript.ensure_speaker(sid);
@@ -469,41 +438,10 @@ pub(super) async fn process_live_segment(
                             word.speaker_id = Some(sid.clone());
                         }
                     }
-                    let speaker_lbl = s.live_transcript.segment_label(&seg);
-                    let broadcast_line = seg
-                        .translated_text
-                        .clone()
-                        .unwrap_or_else(|| seg.text.clone());
-                    let caption = match seg.input_label() {
-                        Some(input) => format!("{input} · {broadcast_line}"),
-                        None => broadcast_line.clone(),
-                    };
-                    let _ = s.subtitle_broadcast.send(caption);
-                    if s2s_cfg.enabled {
-                        let speak_text = match s2s_cfg.speak_source {
-                            st_core::S2sSpeakSource::Original => seg.text.clone(),
-                            st_core::S2sSpeakSource::Translated => {
-                                if enable_translate {
-                                    speaking_translation |= seg
-                                        .translated_text
-                                        .as_deref()
-                                        .is_some_and(|s| !s.trim().is_empty());
-                                    seg.translated_text
-                                        .clone()
-                                        .filter(|x| !x.trim().is_empty())
-                                        .unwrap_or_else(|| seg.text.clone())
-                                } else {
-                                    seg.text.clone()
-                                }
-                            }
-                        };
-                        if !speak_text.trim().is_empty() {
-                            speak_batch.push(speak_text);
-                        }
+                    let speaker_lbl = s.live_transcript.segment_label(seg);
+                    if !pending {
+                        super::live_outputs::broadcast(&s, seg);
                     }
-
-                    // Persist utterance linked to active History Session
-                    let hist_sid = s.active_history_session_id.clone().unwrap_or_default();
                     let to_col = if enable_translate {
                         target_lang.to_uppercase()
                     } else {
@@ -514,8 +452,8 @@ pub(super) async fn process_live_segment(
                     } else {
                         "ASR Only".into()
                     };
-                    s.record_history_entry_in_session(
-                        &hist_sid,
+                    let id = s.record_history_entry_in_session(
+                        &session,
                         &speaker_lbl,
                         &source_lang.to_uppercase(),
                         &to_col,
@@ -525,15 +463,16 @@ pub(super) async fn process_live_segment(
                         seg.translated_text.as_deref().unwrap_or(""),
                     );
 
+                    history_ids.push(id);
                     if seg.input_source.is_some() {
                         let lines = &mut s.live_transcript.segments;
                         let index = lines.partition_point(|prev| prev.start_ms <= seg.start_ms);
-                        lines.insert(index, seg);
+                        lines.insert(index, seg.clone());
                     } else {
-                        s.live_transcript.segments.push(seg);
+                        s.live_transcript.segments.push(seg.clone());
                     }
                 }
-                s.play_sound(if enable_translate {
+                s.play_sound(if req.translate_to_english {
                     "translation_complete"
                 } else {
                     "transcription_complete"
@@ -541,56 +480,90 @@ pub(super) async fn process_live_segment(
                 s.notify_ui();
             }
 
-            if let Some((ticket, text)) = dictation_output {
-                crate::dictation::deliver(state, ticket, initial_destination, text).await;
+            let native = req.translate_to_english;
+            let source_voice = if native {
+                "en".to_owned()
+            } else {
+                out.detected_language.unwrap_or_else(|| source_lang.clone())
+            };
+            let mut speech = s2s_cfg.enabled.then_some(super::live_outputs::Speech {
+                cfg: s2s_cfg,
+                output: speech_output,
+                source_voice,
+            });
+            if !pending
+                || matches!(
+                    speech.as_ref().map(|job| job.cfg.speak_source),
+                    Some(st_core::S2sSpeakSource::Original)
+                )
+            {
+                if let Some(job) = speech.take() {
+                    outputs
+                        .playback
+                        .enqueue_speech(state, job, &segments, &target_lang);
+                }
             }
-            if s2s_cfg.enabled && !speak_batch.is_empty() {
-                if let Some(output) = speech_output {
-                    let language = if req.translate_to_english {
-                        "en"
-                    } else if speaking_translation {
-                        &target_lang
-                    } else {
-                        out.detected_language.as_deref().unwrap_or(&source_lang)
-                    };
-                    let output = output.with_language(language);
-                    let combined = speak_batch.join(" ");
-                    let dest_name = s2s_cfg
-                        .output_device
-                        .clone()
-                        .unwrap_or_else(|| "System Default Output".into());
+            let ticket = dictation.ticket();
+            if let Some(ticket) = ticket
+                && (!pending || !dictation.wants_translation())
+            {
+                crate::dictation::deliver(
+                    state,
+                    ticket,
+                    initial_destination,
+                    dictation.text(&segments, native, enable_translate),
+                )
+                .await;
+            }
+            if pending {
+                let st = state.clone();
+                let token = cancel.clone();
+                let playback = outputs.playback.clone();
+                outputs.translations.submit(state, async move {
+                    let texts: Vec<_> = segments.iter().map(|seg| seg.text.clone()).collect();
+                    let prompt = (!tl_profile.system_template.is_empty())
+                        .then_some(tl_profile.system_template.as_str());
+                    let translated = translate_texts(
+                        &tl_profile.kind,
+                        &tl_cfg,
+                        &texts,
+                        &source_lang,
+                        &target_lang,
+                        prompt,
+                    )
+                    .await;
                     {
-                        let mut s = state.lock();
-                        if cancel.is_cancelled() {
+                        let mut s = st.lock();
+                        if token.is_cancelled()
+                            || s.active_history_session_id.as_deref().unwrap_or_default() != session
+                        {
                             return;
                         }
-                        s.last_s2s_status =
-                            format!("Speaking via {} → {dest_name}", output.voice());
-                        s.last_s2s_spoken = Some(combined.clone());
-                        s.notify_ui();
+                        if !super::live_outputs::apply_translation(
+                            &mut s,
+                            &session,
+                            &mut segments,
+                            &history_ids,
+                            translated.ok(),
+                        ) {
+                            return;
+                        }
                     }
-                    let res = tokio::select! {
-                        _ = cancel.cancelled() => return,
-                        res = output.speak(&combined, s2s_cfg.speed, s2s_cfg.output_device) => res,
-                    };
-                    let mut s = state.lock();
-                    if cancel.is_cancelled() {
-                        return;
+                    if let Some(ticket) = ticket
+                        && dictation.wants_translation()
+                    {
+                        crate::dictation::deliver(
+                            &st,
+                            ticket,
+                            initial_destination,
+                            dictation.text(&segments, false, true),
+                        )
+                        .await;
                     }
-                    s.last_s2s_status = match res {
-                        Ok(_) => format!("Spoke to {dest_name}"),
-                        Err(e) => format!("TTS error: {e}"),
-                    };
-                    s.notify_ui();
-                } else {
-                    let mut s = state.lock();
-                    if cancel.is_cancelled() {
-                        return;
+                    if let Some(job) = speech {
+                        playback.enqueue_speech(&st, job, &segments, &target_lang);
                     }
-                    s.last_s2s_status =
-                        "No TTS voice model ready — configure in Settings -> TTS / S2S".into();
-                    s.notify_ui();
-                }
+                });
             }
         }
         Err(e) => {
@@ -607,3 +580,6 @@ pub(super) async fn process_live_segment(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

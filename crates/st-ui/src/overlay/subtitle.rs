@@ -373,13 +373,29 @@ impl Render for SubtitleOverlayWindow {
             let s = self.state.lock();
             let ap = s.config.overlay.appearance_for(self.slot.style_key());
             let max_lines = ap.max_visible_lines.max(1);
-            let total = s.live_transcript.segments.len();
-            let keep = if s.live_partial_text.is_some() && max_lines > 1 {
+            let translation_only = self.slot == OverlaySlot::TranslatedOnly
+                || (self.slot == OverlaySlot::Combined
+                    && s.config.overlay_mode == OverlayMode::TranslateOnly);
+            let has_partial = if translation_only {
+                s.live_partial_translated.is_some()
+            } else {
+                s.live_partial_text.is_some()
+            };
+            let keep = if has_partial && max_lines > 1 {
                 max_lines - 1
             } else {
                 max_lines
             };
-            let slice = s.live_transcript.segments[total.saturating_sub(keep)..].to_vec();
+            let mut slice: Vec<_> = s
+                .live_transcript
+                .segments
+                .iter()
+                .rev()
+                .filter(|seg| !translation_only || seg.translated_text.is_some())
+                .take(keep)
+                .cloned()
+                .collect();
+            slice.reverse();
             (
                 s.config.theme,
                 ap,

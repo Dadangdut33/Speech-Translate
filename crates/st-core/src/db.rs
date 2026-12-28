@@ -444,6 +444,21 @@ impl AppDatabase {
         })
     }
 
+    /// A translation may finish after the user deleted or edited the original.
+    pub fn finish_history_translation(
+        &self,
+        id: i64,
+        session: &str,
+        query: &str,
+        result: &str,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE history SET result = ?1 WHERE id = ?2 AND session_id = ?3 AND query = ?4 AND result = ''",
+            params![result,id,session,query],
+        )?;
+        Ok(())
+    }
+
     pub fn list_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, created_at, from_lang, to_lang, asr_engine, translator, query, result, session_id, speaker_label

@@ -1094,7 +1094,7 @@ impl SpeechTranslateApp {
             history_scroll_handle: ScrollHandle::new(),
             live_orig_scroll_handle: ScrollHandle::new(),
             live_tl_scroll_handle: ScrollHandle::new(),
-            live_last_scroll_sig: (0, 0, 0),
+            live_last_scroll_sig: (0, 0, 0, 0),
             live_drawer_scroll: ScrollHandle::new(),
             live_drawer_hovered: false,
             live_drawer_pinned: false,
