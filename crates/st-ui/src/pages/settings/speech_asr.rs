@@ -153,6 +153,7 @@ pub(super) fn render_speech_asr(
                 ..Default::default()
             },
             enable_vad: true,
+            helpers: Default::default(),
             enable_forced_alignment: false,
             enable_diarization: false,
             diarization: st_core::DiarizationConfig::default(),
@@ -1246,6 +1247,7 @@ pub(super) fn render_speech_asr(
                                                     ModelInferenceParams::default()
                                                 },
                                                 enable_vad: true,
+                                                helpers: Default::default(),
                                                 enable_forced_alignment: false,
                                                 enable_diarization: false,
                                                 diarization: st_core::DiarizationConfig::default(),
@@ -1345,6 +1347,7 @@ pub(super) fn render_speech_asr(
                                                 ModelInferenceParams {device:ComputeDevice::Gpu,..Default::default()}
                                             } else { ModelInferenceParams::default() },
                                             enable_vad: true,
+                                            helpers: Default::default(),
                                             enable_forced_alignment: false,
                                             enable_diarization: false,
                                             diarization: st_core::DiarizationConfig::default(),

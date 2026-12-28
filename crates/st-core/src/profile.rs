@@ -560,6 +560,7 @@ mod tests {
                 ..Default::default()
             },
             enable_vad: true,
+            helpers: Default::default(),
             enable_forced_alignment: false,
             enable_diarization: false,
             diarization: crate::config::DiarizationConfig::default(),

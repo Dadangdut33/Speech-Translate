@@ -245,6 +245,7 @@ fn legacy_capture_settings_and_explicit_filter_opt_out_round_trip() {
         remote_model: String::new(),
         params: st_core::ModelInferenceParams::default(),
         enable_vad: true,
+        helpers: Default::default(),
         enable_forced_alignment: false,
         enable_diarization: false,
         diarization: st_core::DiarizationConfig::default(),
@@ -278,6 +279,7 @@ fn speech_profiles_default_empty_and_allow_adding_per_tab() {
                 ..Default::default()
             },
             enable_vad: true,
+            helpers: Default::default(),
             enable_forced_alignment: false,
             enable_diarization: false,
             diarization: st_core::DiarizationConfig::default(),
@@ -377,6 +379,7 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
         remote_model: String::new(),
         params: Default::default(),
         enable_vad: true,
+        helpers: Default::default(),
         enable_forced_alignment: false,
         enable_diarization: true,
         diarization: DiarizationConfig {
@@ -399,6 +402,7 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
         remote_model: String::new(),
         params: Default::default(),
         enable_vad: true,
+        helpers: Default::default(),
         enable_forced_alignment: false,
         enable_diarization: true,
         diarization: DiarizationConfig {
@@ -412,6 +416,17 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
         runtime_pack_id: "sherpa-cpu".into(),
     });
 
+    let mut legacy = serde_json::to_value(&store.asr_profiles[0]).unwrap();
+    legacy.as_object_mut().unwrap().remove("helpers");
+    let migrated: AsrEngineProfile = serde_json::from_value(legacy).unwrap();
+    assert_eq!(migrated.helpers, Default::default());
+    store
+        .asr_profiles
+        .iter_mut()
+        .find(|p| p.id == "prof-meeting")
+        .unwrap()
+        .helpers
+        .silero = true;
     let roundtrip: ProfileStore =
         serde_json::from_value(serde_json::to_value(&store).unwrap()).unwrap();
     let meeting = roundtrip
@@ -425,6 +440,7 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
         .find(|p| p.id == "prof-interview")
         .unwrap();
 
+    assert!(meeting.helpers.silero && !interview.helpers.silero);
     assert_eq!(meeting.diarization.max_speakers, 14);
     assert!((meeting.diarization.similarity_threshold - 0.74).abs() < 1e-6);
     assert!(meeting.diarization.include_labels_in_export);

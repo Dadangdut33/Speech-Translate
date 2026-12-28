@@ -257,6 +257,16 @@ impl VoicePreprocessingConfig {
     }
 }
 
+/// Optional neural processing. Each selection is independent of the main ASR
+/// model and is only used while the corresponding pipeline stage is enabled.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AsrHelpers {
+    pub silero: bool,
+    pub wav2vec2: bool,
+    pub pyannote: bool,
+}
+
 /// A user-configurable ASR engine profile — each entry appears directly in the main window's
 /// ASR Engine ComboBox (e.g. `[whisper.cpp · GPU] Large-v3-Turbo (Q5_0)`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -279,6 +289,8 @@ pub struct AsrEngineProfile {
     pub params: ModelInferenceParams,
     #[serde(default)]
     pub enable_vad: bool,
+    #[serde(default)]
+    pub helpers: AsrHelpers,
     #[serde(default)]
     pub enable_forced_alignment: bool,
     #[serde(default)]

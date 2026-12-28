@@ -887,6 +887,7 @@ fn render_all_modal_and_secondary_windows_headless(cx: &mut TestAppContext) {
             remote_model: String::new(),
             params: st_core::ModelInferenceParams::default(),
             enable_vad: true,
+            helpers: Default::default(),
             enable_forced_alignment: false,
             enable_diarization: false,
             diarization: st_core::DiarizationConfig::default(),
@@ -1167,6 +1168,7 @@ fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppCo
             remote_model: String::new(),
             params: st_core::ModelInferenceParams::default(),
             enable_vad: true,
+            helpers: Default::default(),
             enable_forced_alignment: false,
             enable_diarization: false,
             diarization: st_core::DiarizationConfig::default(),
@@ -1426,6 +1428,7 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
             remote_model: String::new(),
             params: Default::default(),
             enable_vad: true,
+            helpers: Default::default(),
             enable_forced_alignment: false,
             enable_diarization: true,
             diarization: DiarizationConfig {
@@ -1448,6 +1451,7 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
             remote_model: String::new(),
             params: Default::default(),
             enable_vad: true,
+            helpers: Default::default(),
             enable_forced_alignment: false,
             enable_diarization: true,
             diarization: DiarizationConfig {

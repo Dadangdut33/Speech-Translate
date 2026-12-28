@@ -84,6 +84,7 @@ fn queued_import_stays_out_of_hub_and_keeps_its_options() {
                 remote_model: String::new(),
                 params: st_core::ModelInferenceParams::default(),
                 enable_vad: true,
+                helpers: Default::default(),
                 enable_forced_alignment: false,
                 enable_diarization: false,
                 diarization: st_core::DiarizationConfig::default(),
