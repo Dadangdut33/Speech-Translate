@@ -26,11 +26,13 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
 <details>
   <summary>Preview - Usage</summary>
   <p align="center">
-    <video src="preview/dictate_demo.mp4" width="700"></video><br />
+    <video src="https://private-user-images.githubusercontent.com/57717531/762636936-6a4d8fcb-efcd-477b-ada1-034b8e46768f.mp4?jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmF3LmdpdGh1YnVzZXJjb250ZW50LmNvbSIsImtleSI6ImtleTUiLCJleHAiOjE3OTg0NzkyNDUsIm5iZiI6MTc5ODQ3ODk0NSwicGF0aCI6Ii81NzcxNzUzMS83NjI2MzY5MzYtNmE0ZDhmY2ItZWZjZC00NzdiLWFkYTEtMDM0YjhlNDY3NjhmLm1wND9YLUFtei1BbGdvcml0aG09QVdTNC1ITUFDLVNIQTI1NiZYLUFtei1DcmVkZW50aWFsPUFLSUFWQ09EWUxTQTUzUFFLNFpBJTJGMjAyNjEyMjglMkZ1cy1lYXN0LTElMkZzMyUyRmF3czRfcmVxdWVzdCZYLUFtei1EYXRlPTIwMjYxMjI4VDE3MjkwNVomWC1BbXotRXhwaXJlcz0zMDAmWC1BbXotU2lnbmF0dXJlPWNjOTk5MDkzNmFmMzBhYjBmMmM5ZTI0ZTc4MTY2Yzg5MjM3N2QxNmYxNWE2YjlmOTBkOTJkNWY2OTQ1OWJmZGEmWC1BbXotU2lnbmVkSGVhZGVycz1ob3N0JnJlc3BvbnNlLWNvbnRlbnQtdHlwZT12aWRlbyUyRm1wNCJ9.YV7BNG8UY3mJF_vW0gfQkv_uW8uUns11CKi6NdIOyDU" width="700"></video><br />
     New Dictation Feature<br /><br />
     <img src="preview/quick-control.png" width="700" alt="quick control"><br />
     A small floating quick control window that can help when main window is minimized<br /><br />
     <img src="preview/live-capture.png" width="700" alt="live preview"><br />
+    Live preview of the transcription feature with separate result window and speaker diarization enabled<br /><br />
+    <img src="preview/capture-window.png" width="700" alt="live preview"><br />
     Live preview of the transcription feature with separate result window and speaker diarization enabled<br /><br />
     <img src="preview/s2s.png" width="700" alt="Speech-to-Speech and TTS"><br />
     Speech-to-Speech &amp; TTS routing and voice test<br /><br />
