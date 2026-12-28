@@ -91,6 +91,17 @@ pub(super) fn is_primary_file_for_pack(pack_id: RuntimePackId, filename: &str) -
                     "sherpa-onnx-offline"
                 }
         }
+        "espeak" => {
+            let n = filename.to_lowercase();
+            #[cfg(windows)]
+            {
+                n == "espeak-ng.exe"
+            }
+            #[cfg(not(windows))]
+            {
+                n == "espeak-ng"
+            }
+        }
         _ => is_onnx_dylib_filename(filename),
     }
 }
@@ -121,6 +132,8 @@ pub(super) fn find_primary_file_in_dir(
                             || lower == "onnxruntime.dll"
                             || lower == "libonnxruntime.so"
                             || lower == "libonnxruntime.dylib"
+                            || lower == "espeak-ng.exe"
+                            || lower == "espeak-ng"
                         {
                             return Some(path);
                         }
@@ -201,6 +214,17 @@ fn find_in_system_path(pack_id: RuntimePackId) -> Option<PathBuf> {
     for dir in std::env::split_paths(&path_var) {
         if let Some(found) = find_primary_file_in_dir(&dir, pack_id, 0) {
             return Some(found);
+        }
+    }
+    #[cfg(windows)]
+    if pack_id == RuntimePackId::EspeakNg {
+        for extra in [
+            r"C:\Program Files\eSpeak NG",
+            r"C:\Program Files (x86)\eSpeak NG",
+        ] {
+            if let Some(found) = find_primary_file_in_dir(Path::new(extra), pack_id, 0) {
+                return Some(found);
+            }
         }
     }
     #[cfg(unix)]

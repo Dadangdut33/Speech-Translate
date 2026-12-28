@@ -99,6 +99,7 @@ pub fn render_runtime_packs_section(
         Some("whisper") => "whisper.cpp Runtimes",
         Some("sherpa") => "Sherpa ONNX & Shared Runtimes",
         Some("onnx") => "ONNX Runtime",
+        Some("espeak") => "eSpeak NG Phonemizer",
         Some("pocket-tts") => "Pocket TTS Runtime",
         Some("qwen") => "Qwen3-ASR Runtime",
         Some("trit") => "Trit Runtime",

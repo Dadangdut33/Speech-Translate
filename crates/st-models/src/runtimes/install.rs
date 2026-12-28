@@ -196,6 +196,72 @@ pub(super) fn extract_tar_archive(
     Ok(())
 }
 
+/// Unpacks a Windows `.msi` package portably without admin privileges via `msiexec /a`
+/// (used for official eSpeak NG Windows releases).
+fn extract_msi_archive(
+    archive_path: &Path,
+    dest_dir: &Path,
+    cancel: &CancellationToken,
+    report: &dyn Fn(u64, u64),
+) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        return Err("Cancelled".into());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (archive_path, dest_dir, report);
+        Err("MSI extraction is only supported on Windows.".into())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let total = std::fs::metadata(archive_path)
+            .map(|m| m.len())
+            .unwrap_or(1)
+            .max(1);
+        report(0, total);
+        let abs_msi =
+            std::fs::canonicalize(archive_path).unwrap_or_else(|_| archive_path.to_path_buf());
+        let abs_dest = std::fs::canonicalize(dest_dir).unwrap_or_else(|_| dest_dir.to_path_buf());
+        // Strip extended-length `\\?\` prefix because msiexec rejects it in TARGETDIR.
+        let clean = |p: &Path| {
+            let s = p.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        let system_root =
+            std::env::var_os("SystemRoot").ok_or("Missing Windows system directory")?;
+        let status =
+            std::process::Command::new(Path::new(&system_root).join("System32/msiexec.exe"))
+                .args([
+                    "/a",
+                    &clean(&abs_msi),
+                    "/qn",
+                    &format!("TARGETDIR={}", clean(&abs_dest)),
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("Failed to run msiexec.exe: {e}"))?;
+        if !status.success() {
+            return Err(format!("msiexec administrative unpack failed ({status})."));
+        }
+        // Remove the redundant MSI copy that `msiexec /a` writes at the root of TARGETDIR.
+        if let Ok(rd) = std::fs::read_dir(dest_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        report(total, total);
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 fn ensure_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -396,6 +462,7 @@ pub(crate) fn install_folder(
         let expected = match pack_id.backend() {
             "pocket-tts" => "pocket-tts executable",
             "whisper" => "whisper-cli executable",
+            "espeak" => "espeak-ng executable",
             _ => "onnxruntime shared library (.dll / .so / .dylib)",
         };
         return Err(format!(
@@ -433,7 +500,10 @@ fn commit_runtime(
     let primary_abs = find_primary_file_in_dir(stage, pack_id, 4)
         .ok_or_else(|| "Primary runtime file missing after import.".to_string())?;
     #[cfg(unix)]
-    if matches!(pack_id.backend(), "whisper" | "pocket-tts" | "sherpa") {
+    if matches!(
+        pack_id.backend(),
+        "whisper" | "pocket-tts" | "sherpa" | "espeak"
+    ) {
         ensure_executable(&primary_abs);
     }
 
@@ -569,8 +639,15 @@ pub async fn install_runtime_pack_version(
                 arch
             ));
         };
-        if matches!(pack_id, RuntimePackId::Speech(_) | RuntimePackId::PocketTts)
-            || pack_id.backend() == "sherpa"
+        // The 1.52.0 release predates GitHub asset digests. Only unpack this
+        // pinned MSI or a newer official release with a published digest.
+        if pack_id == RuntimePackId::EspeakNg && tag == "1.52.0" {
+            expected_digest =
+                Some("7f673c709ea5dd579d3b5ebb98688cc575328a6ab7438d2bc405b88cedaeafb9".to_owned());
+        } else if matches!(
+            pack_id,
+            RuntimePackId::Speech(_) | RuntimePackId::PocketTts | RuntimePackId::EspeakNg
+        ) || pack_id.backend() == "sherpa"
         {
             let digest = releases
                 .iter()
@@ -598,7 +675,16 @@ pub async fn install_runtime_pack_version(
     let tmp_dir = runtimes_dir.join(".tmp");
     std::fs::create_dir_all(&tmp_dir)
         .map_err(|e| format!("Failed to create temp dir '{}': {e}", tmp_dir.display()))?;
-    let archive_path = tmp_dir.join(format!("{}-{}", pack_id.as_str(), Uuid::new_v4()));
+    let ext_suffix = if asset_name.to_lowercase().ends_with(".msi") {
+        ".msi"
+    } else {
+        ""
+    };
+    let archive_path = tmp_dir.join(format!(
+        "{}-{}{ext_suffix}",
+        pack_id.as_str(),
+        Uuid::new_v4()
+    ));
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err("Cancelled".into()),
         res = client.get(&download_url).send() => res.map_err(|e| format!("Download request failed: {}",e.without_url()))?,
@@ -725,11 +811,16 @@ pub async fn install_runtime_pack_version(
             .map_err(|e| format!("Failed to create staging dir: {e}"))?;
         if lower_name.ends_with(".zip") {
             extract_zip_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
-        } else if lower_name.ends_with(".tgz") || lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tar.bz2") {
+        } else if lower_name.ends_with(".tgz")
+            || lower_name.ends_with(".tar.gz")
+            || lower_name.ends_with(".tar.bz2")
+        {
             extract_tar_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
+        } else if lower_name.ends_with(".msi") {
+            extract_msi_archive(&arch_clone, &stage_clone, &extract_cancel, &report)
         } else {
             Err(format!(
-                "Unsupported archive format: {lower_name} (expected .zip, .tar.bz2, .tgz, or .tar.gz)"
+                "Unsupported archive format: {lower_name} (expected .zip, .tar.bz2, .tgz, .tar.gz, or .msi)"
             ))
         }
     })

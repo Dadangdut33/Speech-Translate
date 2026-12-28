@@ -186,6 +186,9 @@ pub fn select_release_asset_for_platform(
                     && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
             })
         }
+        (RuntimePackId::EspeakNg, "windows", "x86_64" | "aarch64") => assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("espeak-ng.msi")),
         _ => None,
     };
 

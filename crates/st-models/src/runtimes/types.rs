@@ -21,6 +21,7 @@ pub enum RuntimePackId {
     SherpaOpenVino,
     OnnxCpu,
     OnnxGpu,
+    EspeakNg,
     Speech(RustEngine),
 }
 
@@ -46,6 +47,7 @@ impl RuntimePackId {
             Self::SherpaOpenVino,
             Self::OnnxCpu,
             Self::OnnxGpu,
+            Self::EspeakNg,
             Self::Speech(RustEngine::Qwen),
             Self::Speech(RustEngine::Trit),
         ]
@@ -65,6 +67,7 @@ impl RuntimePackId {
             Self::SherpaOpenVino => "sherpa-openvino",
             Self::OnnxCpu => "onnx-cpu",
             Self::OnnxGpu => "onnx-gpu",
+            Self::EspeakNg => "espeak-ng",
             Self::Speech(engine) => engine.binary(),
         }
     }
@@ -85,6 +88,7 @@ impl RuntimePackId {
             | Self::SherpaDirectMl
             | Self::SherpaOpenVino => "sherpa",
             Self::OnnxCpu | Self::OnnxGpu => "onnx",
+            Self::EspeakNg => "espeak",
             Self::Speech(engine) => engine.family(),
         }
     }
@@ -103,6 +107,7 @@ impl RuntimePackId {
             Self::SherpaOpenVino => "sherpa/openvino",
             Self::OnnxCpu => "onnx/cpu",
             Self::OnnxGpu => "onnx/gpu",
+            Self::EspeakNg => "tts/espeak-ng",
             Self::Speech(RustEngine::Qwen) => "rust-asr/qwen-asr",
             Self::Speech(RustEngine::Trit) => "rust-asr/trit",
             Self::Speech(RustEngine::Kyutai) => "rust-asr/st-kyutai",
@@ -124,6 +129,7 @@ impl RuntimePackId {
             Self::SherpaOpenVino => "Sherpa ONNX (OpenVINO)",
             Self::OnnxCpu => "ONNX Runtime (CPU)",
             Self::OnnxGpu => "ONNX Runtime (GPU)",
+            Self::EspeakNg => "eSpeak NG Phonemizer",
             Self::Speech(e) => e.label(),
         }
     }
@@ -142,6 +148,7 @@ impl RuntimePackId {
             Self::SherpaOpenVino => "OpenVINO GPU",
             Self::OnnxCpu => "CPU",
             Self::OnnxGpu => "GPU",
+            Self::EspeakNg => "Phonemizer",
             Self::Speech(RustEngine::Trit | RustEngine::Kyutai) => "CPU / GPU",
             Self::Speech(_) => "CPU",
         }
@@ -165,6 +172,7 @@ impl RuntimePackId {
             Self::SherpaOpenVino => 0,
             Self::OnnxCpu => 93,
             Self::OnnxGpu => 442,
+            Self::EspeakNg => 13,
             Self::Speech(_) => 0,
         }
     }
@@ -191,6 +199,7 @@ impl RuntimePackId {
             (Self::OnnxCpu, "linux", "x86_64" | "aarch64") => true,
             (Self::OnnxCpu | Self::OnnxGpu, "macos", "aarch64" | "x86_64") => true,
             (Self::OnnxGpu, "windows" | "linux", "x86_64") => true,
+            (Self::EspeakNg, "windows", "x86_64" | "aarch64") => true,
             _ => false,
         }
     }
@@ -207,6 +216,7 @@ impl RuntimePackId {
             | Self::SherpaDirectMl
             | Self::SherpaOpenVino => "k2-fsa/sherpa-onnx",
             Self::OnnxCpu | Self::OnnxGpu => "microsoft/onnxruntime",
+            Self::EspeakNg => "espeak-ng/espeak-ng",
             Self::Speech(RustEngine::Trit) => "Hi9841/trit",
             Self::Speech(RustEngine::Kyutai) => "kyutai-labs/delayed-streams-modeling",
             Self::Speech(RustEngine::Qwen) => "huanglizhuo/QwenASR",
@@ -229,6 +239,7 @@ impl RuntimePackId {
             | Self::SherpaDirectMl
             | Self::SherpaOpenVino => "https://github.com/k2-fsa/sherpa-onnx/releases",
             Self::OnnxCpu | Self::OnnxGpu => "https://github.com/microsoft/onnxruntime/releases",
+            Self::EspeakNg => "https://github.com/espeak-ng/espeak-ng/releases",
             Self::Speech(RustEngine::Trit) => "https://github.com/Hi9841/trit/releases",
             Self::Speech(RustEngine::Kyutai) => {
                 "https://github.com/kyutai-labs/delayed-streams-modeling"
@@ -280,6 +291,9 @@ impl RuntimePackId {
             }
             Self::OnnxGpu => {
                 "Shared GPU library for other features. Speech recognition uses Sherpa ONNX."
+            }
+            Self::EspeakNg => {
+                "Provides pronunciation dictionaries for Kokoro and Piper. Language support depends on the selected voice."
             }
         }
     }
@@ -336,6 +350,14 @@ impl RuntimePackId {
             (Self::OnnxGpu, _, _) => (
                 "No matched prebuilt GPU archive from microsoft/onnxruntime is available for this OS/architecture.",
                 "Use ONNX Runtime (CPU), or import a compatible GPU build via Import….",
+            ),
+            (Self::EspeakNg, "macos", _) => (
+                "Install eSpeak NG via Homebrew (`brew install espeak-ng`) or switch Runtime Resolution Mode to 'Auto (App then System)'.",
+                "Kokoro and Piper automatically detect Homebrew / system eSpeak NG once installed.",
+            ),
+            (Self::EspeakNg, "linux", _) => (
+                "Install eSpeak NG from your distribution package manager (e.g. `sudo apt install espeak-ng`) or switch Runtime Resolution Mode to 'Auto (App then System)'.",
+                "Kokoro and Piper automatically detect system eSpeak NG once installed.",
             ),
             _ => (
                 "No official prebuilt release is available for this OS and CPU architecture.",

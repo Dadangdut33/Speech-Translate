@@ -556,3 +556,31 @@ fn import_runtime_folder_and_asset_matcher() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&src);
 }
+
+#[test]
+fn espeak_selects_official_windows_package_and_detects_portable_layout() {
+    let pack = RuntimePackId::EspeakNg;
+    let assets = [GitHubAsset {
+        name: "espeak-ng.msi".into(),
+        digest: None,
+        size: 1024,
+        browser_download_url: "https://example.invalid/espeak-ng.msi".into(),
+    }];
+    assert!(select_release_asset_for_platform(pack, &assets, "windows", "x86_64").is_some());
+    assert!(select_release_asset_for_platform(pack, &assets, "linux", "x86_64").is_none());
+    assert!(runtime_archive_url(&assets[0].browser_download_url).is_err());
+    let root = temp_rt_dir();
+    let dir = pack_dir(&root, pack).join("eSpeak NG");
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join(if cfg!(windows) {
+        "espeak-ng.exe"
+    } else {
+        "espeak-ng"
+    });
+    std::fs::write(&exe, b"fixture").unwrap();
+    assert_eq!(
+        find_primary_file_in_dir(&pack_dir(&root, pack), pack, 3),
+        Some(exe)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
