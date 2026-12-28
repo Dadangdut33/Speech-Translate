@@ -411,6 +411,7 @@ pub(super) async fn process_live_segment(
                 )
             });
             let mut speak_batch = Vec::new();
+            let mut speaking_translation = false;
             {
                 let mut s = state.lock();
                 if cancel.is_cancelled() {
@@ -453,6 +454,10 @@ pub(super) async fn process_live_segment(
                             st_core::S2sSpeakSource::Original => seg.text.clone(),
                             st_core::S2sSpeakSource::Translated => {
                                 if enable_translate {
+                                    speaking_translation |= seg
+                                        .translated_text
+                                        .as_deref()
+                                        .is_some_and(|s| !s.trim().is_empty());
                                     seg.translated_text
                                         .clone()
                                         .filter(|x| !x.trim().is_empty())
@@ -511,6 +516,14 @@ pub(super) async fn process_live_segment(
             }
             if s2s_cfg.enabled && !speak_batch.is_empty() {
                 if let Some(output) = speech_output {
+                    let language = if req.translate_to_english {
+                        "en"
+                    } else if speaking_translation {
+                        &target_lang
+                    } else {
+                        out.detected_language.as_deref().unwrap_or(&source_lang)
+                    };
+                    let output = output.with_language(language);
                     let combined = speak_batch.join(" ");
                     let dest_name = s2s_cfg
                         .output_device

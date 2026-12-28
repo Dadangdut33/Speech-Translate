@@ -2,7 +2,10 @@
 //! Uses official Kokoro v1.0 IPA token IDs, auto-cached `voices/<id>.bin` style embeddings
 //! (`[N, 1, 256]` float32), and outputs 24 kHz mono PCM directly to `st_audio`.
 use crate::onnx_runtime::with_cached_session;
-use crate::phonemizer::text_to_kokoro_phonemes;
+use crate::phonemizer::{
+    PhonemizerBackend, PhonemizerOptions, espeak_ng_available_for,
+    text_to_kokoro_phonemes_with_options,
+};
 use crate::{SynthesizedAudio, TtsError, play_speech};
 use ort::value::{DynValue, Tensor};
 use std::collections::HashMap;
@@ -94,6 +97,33 @@ pub fn kokoro_voice_lang(voice_id: &str) -> &'static str {
     }
 }
 
+/// Only switch speakers for languages with a matching Kokoro v1 voice.
+fn matching_voice(current: &str, language: &str) -> Option<&'static str> {
+    if !KOKORO_DEFAULT_VOICES.contains(&current) {
+        return None;
+    }
+    let lang = crate::phonemizer::normalize_espeak_voice(language);
+    let target = match lang.split('-').next()? {
+        "en" if lang.starts_with("en-gb") => "bf_emma",
+        "en" => "af_heart",
+        "ja" => "jf_alpha",
+        "zh" | "cmn" => "zf_xiaobei",
+        "es" => "ef_dora",
+        "fr" => "ff_siwis",
+        "it" => "if_sara",
+        "pt" => "pf_dora",
+        "hi" => "hf_alpha",
+        _ => return None,
+    };
+    let same_language =
+        kokoro_voice_lang(current).split('-').next() == kokoro_voice_lang(target).split('-').next();
+    let explicit_accent = matches!(
+        language.to_ascii_lowercase().as_str(),
+        "en-us" | "en_us" | "en-gb" | "en_gb"
+    );
+    (!same_language || (explicit_accent && kokoro_voice_lang(current) != lang)).then_some(target)
+}
+
 /// Format a Kokoro voice ID with a readable language/gender label (e.g. `"af_heart (English US Female)"`).
 pub fn kokoro_voice_label(voice_id: &str) -> String {
     let id = kokoro_voice_id(voice_id);
@@ -150,6 +180,11 @@ pub fn voices_for_kokoro_model(
         }
     }
     if !list.is_empty() {
+        // Filter legacy v0.19 voice file `af.bin` (no underscore) when official v1.0 voices exist,
+        // so alphabetical sorting never selects the mismatched v0.19 embedding over `af_heart`.
+        if list.iter().any(|v| v == "af_heart") {
+            list.retain(|v| v != "af");
+        }
         list.sort();
         return list;
     }
@@ -195,7 +230,9 @@ pub struct KokoroTts {
     pub proxy: Option<String>,
     pub voice: String,
     pub phonemizer_lang: String,
+    pub auto_match_voice: bool,
     pub prefer_gpu: bool,
+    pub phonemizer: PhonemizerOptions,
 }
 
 impl KokoroTts {
@@ -230,18 +267,25 @@ impl KokoroTts {
             return Err(TtsError::Synthesis("Enter text to speak.".into()));
         }
 
-        let voice_id = kokoro_voice_id(&self.voice).to_string();
+        let mut voice_id = kokoro_voice_id(&self.voice).to_string();
+        if voice_id == "af" && self.voice_repo_id.as_deref() == Some(DEFAULT_VOICE_REPO) {
+            voice_id = "af_heart".to_string();
+        }
+        let explicit_lang = (!self.phonemizer_lang.starts_with("Automatic")
+            && !self.phonemizer_lang.trim().is_empty())
+        .then(|| self.phonemizer_lang.trim().to_string());
+        if self.auto_match_voice
+            && let Some(ref lang) = explicit_lang
+            && let Some(target) = matching_voice(&voice_id, lang)
+        {
+            voice_id = target.to_owned();
+        }
         let voice_bin = self.ensure_voice_bin(&voice_id).await?;
         let dylib = self.onnx_dylib.clone().unwrap();
         let model_path = self.model_path.clone().unwrap();
         let prefer_gpu = self.prefer_gpu;
-        let lang_hint = if self.phonemizer_lang.starts_with("Automatic")
-            || self.phonemizer_lang.trim().is_empty()
-        {
-            kokoro_voice_lang(&voice_id).to_string()
-        } else {
-            self.phonemizer_lang.clone()
-        };
+        let lang_hint = explicit_lang.unwrap_or_else(|| kokoro_voice_lang(&voice_id).to_string());
+        let phonemizer = self.phonemizer.clone();
         let text_owned = trimmed.to_string();
         let clamped_speed = speed.clamp(0.5, 2.0);
 
@@ -254,6 +298,7 @@ impl KokoroTts {
                 &lang_hint,
                 clamped_speed,
                 prefer_gpu,
+                &phonemizer,
             )
         })
         .await
@@ -386,6 +431,7 @@ fn load_voice_style_rows(voice_bin: &Path) -> Result<Vec<f32>, TtsError> {
     Ok(floats)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn synthesize_sync(
     dylib: &Path,
     model_path: &Path,
@@ -394,6 +440,7 @@ fn synthesize_sync(
     lang_hint: &str,
     speed: f32,
     prefer_gpu: bool,
+    phonemizer: &PhonemizerOptions,
 ) -> Result<SynthesizedAudio, TtsError> {
     let vocab = load_kokoro_vocab(model_path);
     let style_floats = load_voice_style_rows(voice_bin)?;
@@ -414,7 +461,20 @@ fn synthesize_sync(
     } else {
         lang_hint
     };
-    let ipa = text_to_kokoro_phonemes(text, effective_lang);
+    if phonemizer.backend == PhonemizerBackend::EspeakNg && !espeak_ng_available_for(phonemizer) {
+        return Err(TtsError::Synthesis(
+            "eSpeak NG phonemizer is selected, but espeak-ng was not found. Install the eSpeak NG runtime pack above or switch Phonemizer to Auto.".into(),
+        ));
+    }
+    let ipa = text_to_kokoro_phonemes_with_options(text, effective_lang, phonemizer);
+    tracing::debug!(
+        target: "st_tts::kokoro",
+        voice = %voice_stem,
+        effective_lang,
+        espeak_ng = espeak_ng_available_for(phonemizer),
+        symbol_count = ipa.chars().count(),
+        "Prepared Kokoro phoneme sequence"
+    );
     let mut all_tokens: Vec<i64> = Vec::with_capacity(ipa.len());
     for ch in ipa.chars() {
         if let Some(&id) = vocab.get(&ch) {
@@ -432,17 +492,17 @@ fn synthesize_sync(
             }
         }
     }
-    if all_tokens.is_empty() {
+    if all_tokens.is_empty() || !ipa.chars().any(char::is_alphanumeric) {
         tracing::warn!(
             target: "st_tts::kokoro",
             lang_hint,
-            espeak_ng = crate::phonemizer::espeak_ng_available(),
+            espeak_ng = espeak_ng_available_for(phonemizer),
             ipa_len = ipa.len(),
             "Kokoro phonemizer produced zero vocabulary tokens"
         );
         return Err(TtsError::Synthesis(format!(
             "No speakable phonemes produced for the input text (lang='{lang_hint}', espeak-ng={}).",
-            if crate::phonemizer::espeak_ng_available() {
+            if espeak_ng_available_for(phonemizer) {
                 "installed"
             } else {
                 "not installed"
@@ -645,6 +705,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auto_match_preserves_custom_voices_and_matches_supported_languages() {
+        for lang in ["en", "en-GB", "ja", "fr", "es", "it", "pt", "hi", "zh"] {
+            let speaker = if lang == "ja" { "af_heart" } else { "jf_alpha" };
+            let target = matching_voice(speaker, lang).unwrap();
+            assert!(KOKORO_DEFAULT_VOICES.contains(&target));
+            assert!(
+                lang.to_ascii_lowercase()
+                    .starts_with(kokoro_voice_lang(target).split('-').next().unwrap())
+            );
+        }
+        assert_eq!(matching_voice("bf_emma", "en"), None);
+        assert_eq!(matching_voice("jf_alpha", "nl"), None);
+        assert_eq!(matching_voice("custom", "fr"), None);
+        assert_eq!(matching_voice("af_heart", "en-GB"), Some("bf_emma"));
+    }
+
+    #[test]
     fn kokoro_voice_filtering_follows_selected_model_languages() {
         let zh = voices_for_kokoro_model(None, &["zh".into()], None);
         assert!(!zh.is_empty());
@@ -658,7 +735,7 @@ mod tests {
     #[test]
     fn japanese_text_maps_to_non_empty_kokoro_vocab_tokens() {
         let vocab: HashMap<char, i64> = OFFICIAL_KOKORO_VOCAB.iter().copied().collect();
-        let ipa = text_to_kokoro_phonemes(
+        let ipa = crate::phonemizer::text_to_kokoro_phonemes(
             "こんにちは。私の声はこのように聞こえます。いかがですか？",
             "ja",
         );
@@ -682,8 +759,10 @@ mod tests {
     #[test]
     fn english_text_uses_kokoro_misaki_diphthong_tokens() {
         let vocab: HashMap<char, i64> = OFFICIAL_KOKORO_VOCAB.iter().copied().collect();
-        let phonemes =
-            text_to_kokoro_phonemes("Hello! This is how my voice sounds today.", "en-us");
+        let phonemes = crate::phonemizer::text_to_kokoro_phonemes(
+            "Hello! This is how my voice sounds today.",
+            "en-us",
+        );
         assert!(
             phonemes.contains('O') && phonemes.contains('I') && phonemes.contains('W'),
             "expected Kokoro Misaki diphthong symbols (O/I/W) in '{phonemes}'"

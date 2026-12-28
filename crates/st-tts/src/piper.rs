@@ -1,8 +1,9 @@
 //! Local Piper VITS ONNX neural TTS synthesis powered by dynamic ONNX Runtime (`ort`).
-//! Reads each voice's companion `.onnx.json` (`phoneme_id_map`, `audio.sample_rate`,
-//! `inference` scales, and optional multi-speaker `speaker_id_map`).
+//! Reads each voice's companion `.onnx.json` (`phoneme_type`, `phoneme_id_map`, `vowel_clusters`,
+//! `phoneme_counts`, `audio.sample_rate`, `inference` scales, and multi-speaker `speaker_id_map`)
+//! so both Piper 1.2.x and Piper 1.5.x (`vowel_clusters` + NFD) voices synthesize accurately.
 use crate::onnx_runtime::with_cached_session;
-use crate::phonemizer::text_to_ipa;
+use crate::phonemizer::{PhonemizerBackend, PhonemizerOptions, text_to_ipa_with_options};
 use crate::{SynthesizedAudio, TtsError, play_speech};
 use ort::value::{DynValue, Tensor};
 use serde::Deserialize;
@@ -55,6 +56,10 @@ struct RawPiperEspeak {
     voice: String,
 }
 
+fn default_phoneme_type() -> String {
+    "espeak".into()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct RawPiperConfig {
     #[serde(default = "default_raw_audio")]
@@ -63,12 +68,20 @@ struct RawPiperConfig {
     inference: RawPiperInference,
     #[serde(default)]
     espeak: RawPiperEspeak,
+    #[serde(default = "default_phoneme_type")]
+    phoneme_type: String,
     #[serde(default = "default_num_speakers")]
     num_speakers: usize,
     #[serde(default)]
     speaker_id_map: BTreeMap<String, i64>,
     #[serde(default)]
     phoneme_id_map: BTreeMap<String, Vec<i64>>,
+    #[serde(default)]
+    piper_version: String,
+    #[serde(default)]
+    phoneme_counts: BTreeMap<String, u64>,
+    #[serde(default)]
+    vowel_clusters: Vec<Vec<String>>,
 }
 
 fn default_raw_audio() -> RawPiperAudio {
@@ -89,9 +102,13 @@ pub struct PiperVoiceMeta {
     pub length_scale: f32,
     pub noise_w: f32,
     pub espeak_voice: String,
+    pub phoneme_type: String,
     pub num_speakers: usize,
     pub speaker_id_map: BTreeMap<String, i64>,
     pub phoneme_id_map: BTreeMap<String, Vec<i64>>,
+    pub pad_after_bos: bool,
+    pub phoneme_counts: BTreeMap<String, u64>,
+    pub vowel_clusters: Vec<Vec<String>>,
 }
 
 impl PiperVoiceMeta {
@@ -106,9 +123,25 @@ impl PiperVoiceMeta {
             length_scale: parsed.inference.length_scale,
             noise_w: parsed.inference.noise_w,
             espeak_voice: parsed.espeak.voice,
+            phoneme_type: parsed.phoneme_type,
             num_speakers: parsed.num_speakers.max(1),
             speaker_id_map: parsed.speaker_id_map,
             phoneme_id_map: parsed.phoneme_id_map,
+            // Piper 1.3+ inserts a pad after BOS. Preserve the original 1.2 format.
+            pad_after_bos: parsed
+                .piper_version
+                .trim_start_matches('v')
+                .split_once('.')
+                .and_then(|(major, rest)| {
+                    Some((
+                        major.parse::<u32>().ok()?,
+                        rest.split('.').next()?.parse::<u32>().ok()?,
+                    ))
+                })
+                .is_some_and(|version| version >= (1, 3))
+                || !parsed.vowel_clusters.is_empty(),
+            phoneme_counts: parsed.phoneme_counts,
+            vowel_clusters: parsed.vowel_clusters,
         })
     }
 
@@ -146,6 +179,12 @@ impl PiperVoiceMeta {
         }
         name.parse::<i64>().unwrap_or(0)
     }
+
+    /// Whether a phoneme symbol was actually observed during training (if `phoneme_counts` is
+    /// present in `.onnx.json`, zero-count symbols have untrained embeddings and must be remapped).
+    pub fn is_trained(&self, sym: &str) -> bool {
+        self.phoneme_counts.is_empty() || self.phoneme_counts.get(sym).copied().unwrap_or(0) > 0
+    }
 }
 
 pub fn find_piper_config_json(model_path: &Path) -> Option<PathBuf> {
@@ -154,22 +193,29 @@ pub fn find_piper_config_json(model_path: &Path) -> Option<PathBuf> {
         return Some(direct);
     }
     let dir = model_path.parent()?;
-    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+    let mut configs = std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| {
         let p = entry.path();
         p.file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.ends_with(".onnx.json"))
             .then_some(p)
-    })
+    });
+    let only = configs.next()?;
+    configs.next().is_none().then_some(only)
 }
 
+#[derive(Clone)]
 pub struct PiperTts {
     pub onnx_dylib: Option<PathBuf>,
     pub model_path: Option<PathBuf>,
     pub speaker: Option<String>,
+    pub use_model_defaults: bool,
     pub length_scale: f32,
     pub noise_scale: f32,
+    pub noise_w: f32,
+    pub sentence_silence_ms: u32,
     pub prefer_gpu: bool,
+    pub phonemizer: PhonemizerOptions,
 }
 
 impl PiperTts {
@@ -208,37 +254,28 @@ impl PiperTts {
         if trimmed.is_empty() {
             return Err(TtsError::Synthesis("Enter text to speak.".into()));
         }
-        let dylib = self.onnx_dylib.clone().unwrap();
-        let model_path = self.model_path.clone().unwrap();
-        let speaker = self.speaker.clone();
-        let length_scale = self.length_scale.clamp(0.4, 2.5);
-        let noise_scale = self.noise_scale.clamp(0.0, 1.5);
-        let speed = speed.clamp(0.5, 2.0);
-        let prefer_gpu = self.prefer_gpu;
-        let text_owned = trimmed.to_string();
-
-        tokio::task::spawn_blocking(move || {
-            synthesize_sync(
-                &dylib,
-                &model_path,
-                speaker.as_deref(),
-                &text_owned,
-                length_scale,
-                noise_scale,
-                speed,
-                prefer_gpu,
-            )
-        })
-        .await
-        .map_err(|e| TtsError::Synthesis(e.to_string()))?
+        let engine = self.clone();
+        let text_owned = trimmed.to_owned();
+        tokio::task::spawn_blocking(move || synthesize_sync(&engine, &text_owned, speed))
+            .await
+            .map_err(|e| TtsError::Synthesis(e.to_string()))?
     }
 }
 
 fn split_piper_sentences(text: &str) -> Vec<String> {
     let mut sentences = Vec::new();
     let mut cur = String::new();
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let numeric = ch == '.'
+            && cur.ends_with(char::is_numeric)
+            && chars.peek().is_some_and(|c| c.is_numeric());
         cur.push(ch);
+        if numeric
+            || (matches!(ch, '.' | '?' | '!') && matches!(chars.peek(), Some('.' | '?' | '!')))
+        {
+            continue;
+        }
         if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | '\n') {
             let trimmed = cur.trim();
             if !trimmed.is_empty() {
@@ -257,128 +294,78 @@ fn split_piper_sentences(text: &str) -> Vec<String> {
     sentences
 }
 
-fn ipa_to_piper_ids(ipa: &str, meta: &PiperVoiceMeta) -> Vec<i64> {
-    let pad = meta
-        .phoneme_id_map
-        .get("_")
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(0);
-    let bos = meta
-        .phoneme_id_map
-        .get("^")
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(1);
-    let eos = meta
-        .phoneme_id_map
-        .get("$")
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(2);
+mod tokens;
+use tokens::ipa_to_piper_ids;
 
-    // Matches official rhasspy/piper `voice.py`: BOS, then (phoneme + PAD) per symbol, then EOS.
-    let mut phoneme_ids = Vec::<i64>::with_capacity(ipa.len() * 2 + 4);
-    phoneme_ids.push(bos);
-    let mut push_sym = |sym: &str| -> bool {
-        if let Some(ids) = meta.phoneme_id_map.get(sym) {
-            phoneme_ids.extend_from_slice(ids);
-            phoneme_ids.push(pad);
-            true
-        } else {
-            false
-        }
-    };
-    for ch in ipa.chars() {
-        let mut buf = [0u8; 4];
-        let key = ch.encode_utf8(&mut buf);
-        if push_sym(key) {
-            continue;
-        }
-        match ch {
-            'ʥ' => {
-                let _ = push_sym("d");
-                let _ = push_sym("ʑ") || push_sym("ʒ");
-            }
-            'ʨ' => {
-                let _ = push_sym("t");
-                let _ = push_sym("ɕ") || push_sym("ʃ");
-            }
-            'ʦ' => {
-                let _ = push_sym("t");
-                let _ = push_sym("s");
-            }
-            'ʧ' => {
-                let _ = push_sym("t");
-                let _ = push_sym("ʃ") || push_sym("ɕ");
-            }
-            'ʤ' => {
-                let _ = push_sym("d");
-                let _ = push_sym("ʒ") || push_sym("ʑ");
-            }
-            'ɡ' => {
-                let _ = push_sym("g");
-            }
-            'g' => {
-                let _ = push_sym("ɡ");
-            }
-            'ɲ' => {
-                let _ = push_sym("n");
-                let _ = push_sym("ʲ");
-            }
-            'ɕ' => {
-                let _ = push_sym("ʃ") || push_sym("s");
-            }
-            'ʑ' => {
-                let _ = push_sym("ʒ") || push_sym("z");
-            }
-            'ɯ' => {
-                let _ = push_sym("u");
-            }
-            'ɴ' => {
-                let _ = push_sym("n");
-            }
-            'ɾ' => {
-                let _ = push_sym("r");
-            }
-            'ɸ' => {
-                let _ = push_sym("f") || push_sym("h");
-            }
-            _ => {}
-        }
-    }
-    phoneme_ids.push(eos);
-    phoneme_ids
-}
-
-#[allow(clippy::too_many_arguments)]
 fn synthesize_sync(
-    dylib: &Path,
-    model_path: &Path,
-    speaker: Option<&str>,
+    engine: &PiperTts,
     text: &str,
-    length_scale: f32,
-    noise_scale: f32,
     speed: f32,
-    prefer_gpu: bool,
 ) -> Result<SynthesizedAudio, TtsError> {
+    let (Some(dylib), Some(model_path)) = (&engine.onnx_dylib, &engine.model_path) else {
+        return Err(TtsError::ModelNotInstalled("Piper".into()));
+    };
+    let speaker = engine.speaker.as_deref();
+    let phonemizer = &engine.phonemizer;
+    let prefer_gpu = engine.prefer_gpu;
+    let sentence_silence_ms = engine.sentence_silence_ms.min(1500);
     let meta = PiperVoiceMeta::load_for_onnx(model_path).ok_or_else(|| {
         TtsError::Synthesis("Failed to parse Piper .onnx.json configuration.".into())
     })?;
 
+    let ptype = meta.phoneme_type.trim().to_ascii_lowercase();
+    if !matches!(ptype.as_str(), "espeak" | "text" | "japanese") {
+        return Err(TtsError::Synthesis(format!(
+            "This Piper model requires the unsupported '{ptype}' phonemizer. Choose an eSpeak, text or Japanese model."
+        )));
+    }
     let lang_hint = if meta.espeak_voice.is_empty() {
-        "en-us"
+        if ptype == "japanese" { "ja" } else { "en-us" }
     } else {
         &meta.espeak_voice
     };
+
+    if ptype == "espeak"
+        && phonemizer.backend == PhonemizerBackend::EspeakNg
+        && !crate::phonemizer::espeak_ng_available_for(phonemizer)
+    {
+        return Err(TtsError::Synthesis(
+            "eSpeak NG phonemizer is selected, but espeak-ng was not found. Install the eSpeak NG runtime pack above or switch Phonemizer to Auto.".into(),
+        ));
+    }
 
     // Synthesize sentence-by-sentence just like official rhasspy/piper for clean prosody & timing.
     let sentences = split_piper_sentences(text);
     let mut sentence_ids: Vec<Vec<i64>> = Vec::with_capacity(sentences.len());
     for sent in &sentences {
-        let ipa = text_to_ipa(sent, lang_hint);
-        let ids = ipa_to_piper_ids(&ipa, &meta);
-        if ids.len() > 2 {
+        let phonemes = if ptype == "text" {
+            // Text-codepoint Piper models (e.g. Swahili/Nepali) take raw NFD characters directly.
+            sent.clone()
+        } else if ptype == "japanese" {
+            let mut ja_opts = phonemizer.clone();
+            if ja_opts.backend == PhonemizerBackend::Auto {
+                ja_opts.backend = PhonemizerBackend::Builtin;
+            }
+            text_to_ipa_with_options(sent, "ja", &ja_opts)
+        } else {
+            text_to_ipa_with_options(sent, lang_hint, phonemizer)
+        };
+        if phonemes.trim().is_empty() && sent.chars().any(char::is_alphanumeric) {
+            return Err(TtsError::Synthesis(format!(
+                "No pronunciation for '{lang_hint}'. Check the selected eSpeak NG binary, language and data files."
+            )));
+        }
+        let ids = ipa_to_piper_ids(&phonemes, &meta);
+        tracing::debug!(
+            target: "st_tts::piper",
+            lang_hint,
+            phoneme_type = %meta.phoneme_type,
+            espeak_ng = crate::phonemizer::espeak_ng_available_for(phonemizer),
+            symbol_count = phonemes.chars().count(),
+            token_count = ids.len(),
+            "Prepared Piper phoneme sequence"
+        );
+        if ids.len() > 2 && phonemes.chars().any(char::is_alphanumeric) {
             sentence_ids.push(ids);
         }
     }
@@ -388,12 +375,13 @@ fn synthesize_sync(
             target: "st_tts::piper",
             model = %model_path.display(),
             lang_hint,
-            espeak_ng = crate::phonemizer::espeak_ng_available(),
+            phoneme_type = %meta.phoneme_type,
+            espeak_ng = crate::phonemizer::espeak_ng_available_for(phonemizer),
             "Piper phonemizer produced zero matching vocabulary tokens"
         );
         return Err(TtsError::Synthesis(format!(
             "No speakable phonemes matched this Piper voice's vocabulary (lang='{lang_hint}', espeak-ng={}).",
-            if crate::phonemizer::espeak_ng_available() {
+            if crate::phonemizer::espeak_ng_available_for(phonemizer) {
                 "installed"
             } else {
                 "not installed"
@@ -401,17 +389,19 @@ fn synthesize_sync(
         )));
     }
 
-    let effective_length_scale = (length_scale / speed).clamp(0.25, 3.0);
-    // Respect each model's own trained noise_scale (e.g. 0.333 for Dutch MLS vs 0.667 for US Lessac)
-    // when the user's slider is still at the generic app default (~0.667).
-    let effective_noise_scale = if (noise_scale - 0.667).abs() < 0.015 {
-        meta.noise_scale
+    let (length, noise, noise_w) = if engine.use_model_defaults {
+        (meta.length_scale, meta.noise_scale, meta.noise_w)
     } else {
-        noise_scale
+        (engine.length_scale, engine.noise_scale, engine.noise_w)
     };
-    let scales = vec![effective_noise_scale, effective_length_scale, meta.noise_w];
+    let scales = vec![
+        noise.clamp(0.0, 1.5),
+        (length / speed.clamp(0.5, 2.0)).clamp(0.25, 3.0),
+        noise_w.clamp(0.0, 1.5),
+    ];
     let speaker_id = meta.resolve_speaker_id(speaker);
-    let pause_samples = (meta.sample_rate as usize * 14) / 100; // 140ms natural sentence pause
+    let pause_samples = (meta.sample_rate as usize * sentence_silence_ms as usize) / 1000;
+    let total_sents = sentence_ids.len();
 
     let pcm_mono = with_cached_session(dylib, model_path, prefer_gpu, |session| {
         let has_sid = session.inputs().iter().any(|o| o.name() == "sid");
@@ -454,7 +444,7 @@ fn synthesize_sync(
                 .try_extract_tensor::<f32>()
                 .map_err(|e| TtsError::Synthesis(format!("Piper audio output error: {e}")))?;
             out_pcm.extend_from_slice(samples);
-            if idx + 1 < sentences.len() {
+            if idx + 1 < total_sents && pause_samples > 0 {
                 out_pcm.resize(out_pcm.len() + pause_samples, 0.0);
             }
         }
@@ -472,12 +462,135 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserve_numbers_and_group_sentence_punctuation() {
+        assert_eq!(
+            split_piper_sentences("3.14?! Yes... 本当？"),
+            ["3.14?!", "Yes...", "本当？"]
+        );
+    }
+
+    #[test]
+    fn piper_1_5_matches_multi_char_vowel_clusters_and_avoids_untrained_tokens() {
+        let mut id_map = BTreeMap::new();
+        id_map.insert("_".into(), vec![0]);
+        id_map.insert("^".into(), vec![1]);
+        id_map.insert("$".into(), vec![2]);
+        id_map.insert(" ".into(), vec![3]);
+        id_map.insert("a".into(), vec![14]);
+        id_map.insert("e".into(), vec![18]);
+        id_map.insert("h".into(), vec![20]);
+        id_map.insert("l".into(), vec![24]);
+        id_map.insert("m".into(), vec![25]);
+        id_map.insert("o".into(), vec![27]);
+        id_map.insert("r".into(), vec![30]);
+        id_map.insert("ə".into(), vec![59]);
+        id_map.insert("ɪ".into(), vec![74]);
+        id_map.insert("ɹ".into(), vec![88]);
+        id_map.insert("ʊ".into(), vec![100]);
+        id_map.insert("ˈ".into(), vec![120]);
+        id_map.insert("aɪ".into(), vec![161]);
+        id_map.insert("oʊ".into(), vec![165]);
+
+        // Mirror real en_US-amy-medium.onnx.json: `a`, `e`, `o`, `r` have count 0!
+        let mut counts = BTreeMap::new();
+        for k in [" ", "h", "l", "m", "ə", "ɪ", "ɹ", "ʊ", "ˈ", "aɪ", "oʊ"] {
+            counts.insert(k.to_string(), 100);
+        }
+
+        let meta = PiperVoiceMeta {
+            sample_rate: 22_050,
+            noise_scale: 0.5,
+            length_scale: 1.0,
+            noise_w: 0.333,
+            espeak_voice: "en-us".into(),
+            phoneme_type: "espeak".into(),
+            num_speakers: 1,
+            speaker_id_map: BTreeMap::new(),
+            phoneme_id_map: id_map,
+            pad_after_bos: true,
+            phoneme_counts: counts,
+            vowel_clusters: vec![vec!["a".into(), "ɪ".into()], vec!["o".into(), "ʊ".into()]],
+        };
+
+        let ids = ipa_to_piper_ids("həlˈoʊ maɪ r", &meta);
+        assert_eq!(&ids[..4], &[1, 0, 20, 0]);
+        assert!(ipa_to_piper_ids("☃", &meta).is_empty());
+        assert!(
+            ids.contains(&165),
+            "must match oʊ cluster token 165: {ids:?}"
+        );
+        assert!(
+            ids.contains(&161),
+            "must match aɪ cluster token 161: {ids:?}"
+        );
+        assert!(
+            ids.contains(&88),
+            "untrained 'r' must remap to trained 'ɹ' (88): {ids:?}"
+        );
+        assert!(
+            !ids.contains(&14),
+            "must never emit untrained 'a' (14): {ids:?}"
+        );
+        assert!(
+            !ids.contains(&27),
+            "must never emit untrained 'o' (27): {ids:?}"
+        );
+        assert!(
+            !ids.contains(&30),
+            "must never emit untrained 'r' (30): {ids:?}"
+        );
+    }
+
+    #[test]
+    fn piper_nfd_decomposes_cedilla_and_remaps_german_r() {
+        let mut id_map = BTreeMap::new();
+        id_map.insert("_".into(), vec![0]);
+        id_map.insert("^".into(), vec![1]);
+        id_map.insert("$".into(), vec![2]);
+        id_map.insert("c".into(), vec![16]);
+        id_map.insert("r".into(), vec![30]);
+        id_map.insert("ç".into(), vec![40]);
+        id_map.insert("ʁ".into(), vec![94]);
+        id_map.insert("\u{0327}".into(), vec![140]);
+
+        let mut counts = BTreeMap::new();
+        counts.insert("c".into(), 8648);
+        counts.insert("\u{0327}".into(), 8648);
+        counts.insert("r".into(), 13098);
+
+        let meta = PiperVoiceMeta {
+            sample_rate: 22_050,
+            noise_scale: 0.5,
+            length_scale: 1.0,
+            noise_w: 0.333,
+            espeak_voice: "de".into(),
+            phoneme_type: "espeak".into(),
+            num_speakers: 1,
+            speaker_id_map: BTreeMap::new(),
+            phoneme_id_map: id_map,
+            pad_after_bos: true,
+            phoneme_counts: counts,
+            vowel_clusters: Vec::new(),
+        };
+
+        let ids = ipa_to_piper_ids("çʁ", &meta);
+        assert!(
+            ids.contains(&16) && ids.contains(&140),
+            "ç must NFD-decompose to c + combining cedilla: {ids:?}"
+        );
+        assert!(
+            ids.contains(&30),
+            "untrained ʁ must remap to trained r (30): {ids:?}"
+        );
+        assert!(!ids.contains(&40) && !ids.contains(&94));
+    }
+
+    #[test]
     fn japanese_text_maps_against_piper_ja_kokoro_vocab() {
-        let ipa = text_to_ipa(
+        let ipa = crate::phonemizer::text_to_ipa(
             "こんにちは。私の声はこのように聞こえます。いかがですか？",
             "ja",
         );
-        // Core phoneme symbols present in rhasspy/piper-voices `ja_JP-kokoro-medium.onnx.json`
         let ja_vocab = [
             "a", "b", "d", "e", "h", "i", "j", "k", "m", "n", "o", "p", "s", "t", "v", "w", "z",
             "ɕ", "ɡ", "ɯ", "ɴ", "ɸ", "ɾ", "ʑ", "ʔ", "ʲ", ".", ",", "?", "!", " ",

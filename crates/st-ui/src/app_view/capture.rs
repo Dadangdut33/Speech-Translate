@@ -178,7 +178,18 @@ impl SpeechTranslateApp {
                             .unwrap_or_default();
                         (
                             text,
-                            pages::s2s::SpeechOutput::selected(&s),
+                            pages::s2s::SpeechOutput::selected(&s).map(|voice| {
+                                let translated = s
+                                    .live_transcript
+                                    .segments
+                                    .last()
+                                    .is_some_and(|seg| seg.translated_text.is_some());
+                                voice.with_language(if translated {
+                                    &s.config.target_language
+                                } else {
+                                    &s.config.source_language
+                                })
+                            }),
                             s.config.s2s.speed,
                             s.config.s2s.output_device.clone(),
                             s.tokio_rt.clone(),

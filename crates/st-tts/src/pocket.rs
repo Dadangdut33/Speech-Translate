@@ -357,6 +357,14 @@ pub struct PocketTts {
     pub model: String,
     pub voice: String,
     pub quantize: bool,
+    /// Sampling temperature passed via `--temperature` (upstream default: `0.3`).
+    pub temperature: f32,
+    /// Sampler decode steps passed via `--sampler-decode-steps` (upstream default: `1`).
+    pub decode_steps: u32,
+    /// EOS threshold passed via `--eos-threshold` (upstream default: `-4.0`).
+    pub eos_threshold: f32,
+    /// Optional extra frames generated after EOS (`0` uses model default).
+    pub frames_after_eos: u32,
     pub proxy: Option<String>,
     /// Optional custom Hugging Face endpoint mirror (e.g. `https://hf-mirror.com`).
     pub hf_mirror: Option<String>,
@@ -478,6 +486,24 @@ impl PocketTts {
         if self.quantize && (self.config_path.is_some() || supports_int8(&self.model)) {
             cmd.arg("--quantize");
         }
+        let temp = self.temperature.clamp(0.0, 1.5);
+        if (temp - 0.3).abs() > 0.005 {
+            cmd.args(["--temperature", &format!("{temp:.2}")]);
+        }
+        let steps = self.decode_steps.clamp(1, 16);
+        if steps > 1 {
+            cmd.args(["--sampler-decode-steps", &steps.to_string()]);
+        }
+        let eos = self.eos_threshold.clamp(-10.0, 0.0);
+        if (eos - (-4.0)).abs() > 0.05 {
+            cmd.args(["--eos-threshold", &format!("{eos:.2}")]);
+        }
+        if self.frames_after_eos > 0 {
+            cmd.args([
+                "--frames-after-eos",
+                &self.frames_after_eos.min(20).to_string(),
+            ]);
+        }
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let result = tokio::time::timeout(Duration::from_secs(600), async {
@@ -591,6 +617,10 @@ mod tests {
             model: "english".into(),
             voice: voice.into(),
             quantize: false,
+            temperature: 0.3,
+            decode_steps: 1,
+            eos_threshold: -4.0,
+            frames_after_eos: 0,
             proxy: None,
             hf_mirror: None,
             config_path: cfg.map(str::to_string),

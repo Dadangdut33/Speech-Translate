@@ -10,6 +10,31 @@ use st_audio::AudioDeviceKind;
 use st_core::S2sSpeakSource;
 use std::sync::Arc;
 
+/// Resolve phonemizer options (backend mode + managed/custom/system `espeak-ng` path).
+pub(crate) fn phonemizer_options_for(
+    s: &AppState,
+    t: &st_core::TtsStudioSettings,
+) -> st_tts::phonemizer::PhonemizerOptions {
+    let backend = st_tts::phonemizer::PhonemizerBackend::from_str_id(&t.phonemizer_backend);
+    let custom = t.espeak_custom_path.trim();
+    // The runtime scan already respects the user's app/system resolution mode.
+    let espeak_bin = if custom.is_empty() {
+        s.runtime_packs
+            .iter()
+            .find(|pack| pack.id == "espeak-ng" && pack.ready)
+            .and_then(|pack| pack.primary_file.as_deref())
+            .map(std::path::PathBuf::from)
+    } else {
+        Some(std::path::PathBuf::from(custom))
+    };
+    st_tts::phonemizer::PhonemizerOptions {
+        backend,
+        espeak_bin,
+        restrict_to_selected: true,
+        ..Default::default()
+    }
+}
+
 /// Resolve the selected Pocket runtime from the app's last scan. A missing binary
 /// keeps the selection intact and produces a setup error instead of using OS speech.
 pub(crate) fn pocket_tts_for(
@@ -62,6 +87,10 @@ pub(crate) fn pocket_tts_for(
         voice: t.pocket_voice.clone(),
         home: s.paths.models_dir.join("tts").join("pocket-tts"),
         quantize: t.pocket_quantize,
+        temperature: t.pocket_temperature,
+        decode_steps: t.pocket_decode_steps,
+        eos_threshold: t.pocket_eos_threshold,
+        frames_after_eos: t.pocket_frames_after_eos,
         proxy: s
             .config
             .proxy
@@ -125,7 +154,9 @@ pub(crate) fn kokoro_tts_for(
             .first_proxy_url(&s.config.proxy.asr_downloads),
         voice: t.default_voice.clone(),
         phonemizer_lang: t.phonemizer_lang.clone(),
+        auto_match_voice: t.kokoro_auto_match_voice,
         prefer_gpu,
+        phonemizer: phonemizer_options_for(s, t),
     })
 }
 
@@ -161,9 +192,13 @@ pub(crate) fn piper_tts_for(
         onnx_dylib,
         model_path,
         speaker: (!t.piper_speaker.trim().is_empty()).then(|| t.piper_speaker.clone()),
+        use_model_defaults: t.piper_use_model_defaults,
         length_scale: t.piper_length_scale,
         noise_scale: t.piper_noise_scale,
+        noise_w: t.piper_noise_w,
+        sentence_silence_ms: t.piper_sentence_silence_ms,
         prefer_gpu,
+        phonemizer: phonemizer_options_for(s, t),
     })
 }
 
@@ -173,6 +208,7 @@ pub(crate) enum SpeechOutput {
     Piper(st_tts::piper::PiperTts),
     System {
         voice: String,
+        language: Option<String>,
     },
     Cloud {
         provider: String,
@@ -192,6 +228,7 @@ impl SpeechOutput {
             }
             st_core::TtsBackendTab::System => Some(Self::System {
                 voice: settings.system_voice,
+                language: None,
             }),
             st_core::TtsBackendTab::Cloud => {
                 let provider = if settings.cloud_provider == "elevenlabs" {
@@ -235,12 +272,28 @@ impl SpeechOutput {
         }
     }
 
+    pub(crate) fn with_language(mut self, lang: &str) -> Self {
+        if !lang.is_empty() && lang != "auto" {
+            match &mut self {
+                Self::Kokoro(engine)
+                    if engine.phonemizer_lang.starts_with("Automatic")
+                        || engine.phonemizer_lang.is_empty() =>
+                {
+                    engine.phonemizer_lang = lang.to_owned();
+                }
+                Self::System { language, .. } => *language = Some(lang.to_owned()),
+                _ => {}
+            }
+        }
+        self
+    }
+
     pub(crate) fn voice(&self) -> &str {
         match self {
             Self::Pocket(engine) => &engine.voice,
             Self::Kokoro(engine) => &engine.voice,
             Self::Piper(engine) => engine.speaker.as_deref().unwrap_or("Piper"),
-            Self::System { voice } => voice,
+            Self::System { voice, .. } => voice,
             Self::Cloud { voice, .. } => voice,
         }
     }
@@ -255,8 +308,18 @@ impl SpeechOutput {
             Self::Pocket(engine) => engine.speak(text, speed, output).await,
             Self::Kokoro(engine) => engine.speak(text, speed, output).await,
             Self::Piper(engine) => engine.speak(text, speed, output).await,
-            Self::System { voice } => {
-                st_tts::preview_voice("system", "", text, voice, "", speed, output).await
+            Self::System { voice, language } => {
+                let audio = st_tts::synthesize_preview_audio_with_lang(
+                    "system",
+                    "",
+                    text,
+                    voice,
+                    "",
+                    speed,
+                    language.as_deref(),
+                )
+                .await?;
+                st_tts::play_speech(audio, output).await
             }
             Self::Cloud {
                 provider,
