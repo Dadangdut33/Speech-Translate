@@ -16,7 +16,7 @@ mod warm_server {
         pub server_exe: PathBuf,
         pub model_path: PathBuf,
         pub prefer_gpu: bool,
-        pub cpu_threads: u32,
+        pub startup: Vec<String>,
     }
 
     pub struct ManagedServer {
@@ -73,11 +73,12 @@ mod warm_server {
         drop(server);
     }
 
-    pub fn is_warm(model_path: &Path, prefer_gpu: bool) -> bool {
+    pub fn is_warm(model_path: &Path, prefer_gpu: bool, startup: &[String]) -> bool {
         let mut guard = WARM_SERVER.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(ref mut existing) = *guard {
             if existing.key.model_path == model_path
                 && existing.key.prefer_gpu == prefer_gpu
+                && existing.key.startup == startup
                 && existing.child.try_wait().ok().flatten().is_none()
             {
                 return true;
@@ -91,13 +92,13 @@ mod warm_server {
         model_path: &Path,
         dev_label: &str,
         prefer_gpu: bool,
-        cpu_threads: u32,
+        startup: &[String],
     ) -> Result<ServerLease, String> {
         let key = ServerKey {
             server_exe: server_exe.to_path_buf(),
             model_path: model_path.to_path_buf(),
             prefer_gpu,
-            cpu_threads,
+            startup: startup.to_vec(),
         };
         acquire(key, dev_label, |port| {
             let mut cmd = Command::new(server_exe);
@@ -120,9 +121,7 @@ mod warm_server {
             if !prefer_gpu {
                 cmd.arg("-ng");
             }
-            if cpu_threads > 0 {
-                cmd.arg("-t").arg(cpu_threads.to_string());
-            }
+            cmd.args(startup);
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
@@ -207,8 +206,7 @@ mod warm_server {
         wav_bytes: Vec<u8>,
         language: &str,
         translate: bool,
-        temperature: f32,
-        prompt: Option<&str>,
+        fields: &[(String, String)],
     ) -> Result<serde_json::Value, String> {
         let part = reqwest::multipart::Part::bytes(wav_bytes)
             .file_name("chunk.wav")
@@ -217,7 +215,6 @@ mod warm_server {
         let mut form = reqwest::multipart::Form::new()
             .part("file", part)
             .text("response_format", "verbose_json")
-            .text("temperature", format!("{temperature:.2}"))
             .text(
                 "language",
                 if language.trim().is_empty() {
@@ -227,10 +224,8 @@ mod warm_server {
                 },
             )
             .text("translate", if translate { "true" } else { "false" });
-        if let Some(p) = prompt {
-            if !p.trim().is_empty() {
-                form = form.text("prompt", p.trim().to_string());
-            }
+        for (name, value) in fields {
+            form = form.text(name.clone(), value.clone());
         }
         let url = format!("http://127.0.0.1:{}/inference", server.port);
         let resp = local_client()?
@@ -310,10 +305,14 @@ mod warm_server {
                 if !headers_ok {
                     continue;
                 }
-                if length > 0 && reader.read_exact(&mut vec![0; length]).is_err() {
+                let mut payload = vec![0; length];
+                if length > 0 && reader.read_exact(&mut payload).is_err() {
                     continue;
                 }
                 let body = if request.starts_with("POST /inference ") {
+                    let payload = String::from_utf8_lossy(&payload);
+                    assert!(payload.contains("name=\"beam_size\"\r\n\r\n2"));
+                    assert!(payload.contains("name=\"prompt\"\r\n\r\nNew York"));
                     r#"{"text":"hello"}"#
                 } else {
                     "ready"
@@ -346,7 +345,7 @@ mod warm_server {
                 server_exe: exe.clone(),
                 model_path: "test-model".into(),
                 prefer_gpu: false,
-                cpu_threads: 1,
+                startup: vec!["--threads".into(), "1".into()],
             };
             let warmup = async {
                 let mut last_err = String::new();
@@ -379,7 +378,12 @@ mod warm_server {
                 let server = acquire(key.clone(), "CPU", |_| panic!("duplicate launch"))
                     .await
                     .unwrap();
-                let result = infer_wav(&server, vec![0; 64], "en", false, 0., None)
+                let options = crate::arguments::whisper(&st_core::ModelInferenceParams {
+                    runtime_args: "-bs 2 --prompt 'New York'".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+                let result = infer_wav(&server, vec![0; 64], "en", false, &options.fields)
                     .await
                     .unwrap();
                 assert_eq!(result["text"], "hello");
@@ -399,14 +403,19 @@ pub fn stop_whisper_server() {
 }
 
 /// Returns true if the requested Whisper model is already loaded in the warm `whisper-server` process.
-pub fn is_whisper_model_warm(model_path: &Path, prefer_gpu: bool) -> bool {
+pub fn is_whisper_model_warm(
+    model_path: &Path,
+    prefer_gpu: bool,
+    params: &st_core::ModelInferenceParams,
+) -> bool {
     #[cfg(not(feature = "whisper-cpp"))]
     {
-        warm_server::is_warm(model_path, prefer_gpu)
+        crate::arguments::whisper(params)
+            .is_ok_and(|opts| warm_server::is_warm(model_path, prefer_gpu, &opts.startup))
     }
     #[cfg(feature = "whisper-cpp")]
     {
-        let _ = (model_path, prefer_gpu);
+        let _ = (model_path, prefer_gpu, params);
         true
     }
 }
@@ -418,7 +427,7 @@ pub async fn warm_whisper_server(
     runtime_dir: &Path,
     runtime_mode: st_core::RuntimeResolutionMode,
     prefer_gpu: bool,
-    cpu_threads: u32,
+    params: &st_core::ModelInferenceParams,
 ) -> Result<String, AsrError> {
     #[cfg(not(feature = "whisper-cpp"))]
     {
@@ -430,7 +439,7 @@ pub async fn warm_whisper_server(
                 model_path,
                 &dev_label,
                 prefer_gpu,
-                cpu_threads,
+                &crate::arguments::whisper(params)?.startup,
             )
             .await
             .map_err(AsrError::Inference)?;
@@ -440,13 +449,7 @@ pub async fn warm_whisper_server(
     }
     #[cfg(feature = "whisper-cpp")]
     {
-        let _ = (
-            model_path,
-            runtime_dir,
-            runtime_mode,
-            prefer_gpu,
-            cpu_threads,
-        );
+        let _ = (model_path, runtime_dir, runtime_mode, prefer_gpu, params);
         Ok("embedded".into())
     }
 }
@@ -488,10 +491,14 @@ pub async fn transcribe_whisper_cpp(
     let model_path = model_path.to_path_buf();
     let pcm = pcm_16khz.to_vec();
     let req = req.clone();
+    let options = crate::arguments::embedded(&req.params)?;
 
     tokio::task::spawn_blocking(move || {
         let mut ctx_params = WhisperContextParameters::default();
         ctx_params.use_gpu(!matches!(req.params.device, st_core::ComputeDevice::Cpu));
+        if options.contains_key("--flash-attn") || options.contains_key("--no-flash-attn") {
+            ctx_params.flash_attn(options.contains_key("--flash-attn"));
+        }
         let ctx =
             WhisperContext::new_with_params(model_path.to_string_lossy().as_ref(), ctx_params)
                 .map_err(|e| AsrError::Inference(format!("whisper.cpp load error: {e}")))?;
@@ -500,33 +507,77 @@ pub async fn transcribe_whisper_cpp(
             .create_state()
             .map_err(|e| AsrError::Inference(format!("whisper.cpp state error: {e}")))?;
 
-        let strategy = if req.params.beam_size > 1 {
+        let int = |name: &str| options.get(name).and_then(|v| v.parse::<i32>().ok());
+        let float = |name: &str| options.get(name).and_then(|v| v.parse::<f32>().ok());
+        let beam_size = int("--beam-size").unwrap_or(req.params.beam_size as i32);
+        let strategy = if beam_size > 1 {
             SamplingStrategy::BeamSearch {
-                beam_size: req.params.beam_size as i32,
+                beam_size,
                 patience: 1.0,
             }
         } else {
             SamplingStrategy::Greedy {
-                best_of: req.params.best_of.max(1) as i32,
+                best_of: int("--best-of").unwrap_or(req.params.best_of.max(1) as i32),
             }
         };
-
         let mut params = FullParams::new(strategy);
-        if req.params.cpu_threads > 0 {
-            params.set_n_threads(req.params.cpu_threads as i32);
+        let threads = int("--threads").unwrap_or(req.params.cpu_threads as i32);
+        if threads > 0 {
+            params.set_n_threads(threads);
         }
         params.set_translate(req.translate_to_english);
         if req.source_language != "auto" && !req.source_language.is_empty() {
             params.set_language(Some(&req.source_language));
         }
-        params.set_temperature(req.params.temperature);
-        params.set_no_speech_thold(req.params.no_speech_threshold);
+        params.set_temperature(float("--temperature").unwrap_or(req.params.temperature));
+        params.set_no_speech_thold(
+            float("--no-speech-thold").unwrap_or(req.params.no_speech_threshold),
+        );
         params.set_suppress_blank(req.params.suppress_blank);
-        params.set_token_timestamps(req.params.word_timestamps);
-        if let Some(prompt) = &req.params.initial_prompt {
-            if !prompt.trim().is_empty() {
-                params.set_initial_prompt(prompt);
+        params.set_token_timestamps(
+            req.params.word_timestamps || int("--max-len").is_some_and(|n| n > 0),
+        );
+        if let Some(prompt) = options
+            .get("--prompt")
+            .or(req.params.initial_prompt.as_ref())
+            .filter(|p| !p.trim().is_empty())
+        {
+            if prompt.contains('\0') {
+                return Err(AsrError::Inference(
+                    "Invalid character in Whisper prompt.".into(),
+                ));
             }
+            params.set_initial_prompt(prompt);
+        }
+        if let Some(n) = int("--max-context").filter(|n| *n >= 0) {
+            params.set_n_max_text_ctx(n);
+        }
+        if let Some(n) = int("--max-len") {
+            params.set_max_len(n);
+        }
+        if let Some(n) = int("--audio-ctx") {
+            params.set_audio_ctx(n);
+        }
+        if let Some(n) = float("--word-thold") {
+            params.set_thold_pt(n);
+        }
+        if let Some(n) = float("--entropy-thold") {
+            params.set_entropy_thold(n);
+        }
+        if let Some(n) = float("--logprob-thold") {
+            params.set_logprob_thold(n);
+        }
+        if let Some(n) = float("--temperature-inc") {
+            params.set_temperature_inc(n);
+        }
+        if options.contains_key("--no-fallback") {
+            params.set_temperature_inc(0.);
+        }
+        if options.contains_key("--split-on-word") {
+            params.set_split_on_word(true);
+        }
+        if options.contains_key("--suppress-nst") {
+            params.set_suppress_nst(true);
         }
 
         state
@@ -583,6 +634,7 @@ pub async fn transcribe_whisper_cpp(
     use st_models::{find_managed_whisper_cli, find_managed_whisper_server};
     use std::process::Stdio;
 
+    let options = crate::arguments::whisper(&req.params)?;
     let prefer_gpu = !matches!(req.params.device, st_core::ComputeDevice::Cpu);
     let rt_dir = req
         .runtime_dir
@@ -598,7 +650,7 @@ pub async fn transcribe_whisper_cpp(
             model_path,
             &dev_label,
             prefer_gpu,
-            req.params.cpu_threads,
+            &options.startup,
         )
         .await
         {
@@ -613,8 +665,7 @@ pub async fn transcribe_whisper_cpp(
                 wav_bytes,
                 lang,
                 req.translate_to_english,
-                req.params.temperature,
-                req.params.initial_prompt.as_deref(),
+                &options.fields,
             )
             .await
             {
@@ -736,20 +787,7 @@ pub async fn transcribe_whisper_cpp(
     if !prefer_gpu {
         cmd.arg("-ng");
     }
-    if req.params.cpu_threads > 0 {
-        cmd.arg("-t").arg(req.params.cpu_threads.to_string());
-    }
-    if req.params.beam_size > 1 {
-        cmd.arg("-bs").arg(req.params.beam_size.to_string());
-    } else if req.params.best_of > 1 {
-        cmd.arg("-bo").arg(req.params.best_of.to_string());
-    }
-    cmd.arg("-tp").arg(format!("{:.2}", req.params.temperature));
-    if let Some(ref prompt) = req.params.initial_prompt {
-        if !prompt.trim().is_empty() {
-            cmd.arg("--prompt").arg(prompt.trim());
-        }
-    }
+    cmd.args(&options.cli);
     #[cfg(target_os = "windows")]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

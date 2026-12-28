@@ -427,15 +427,6 @@ pub(super) fn render_preprocessing_and_diarization(
         })
         // Per-ASR Profile Speaker Diarization Tuning Card (applies live & in batch!)
         .when(has_tab_profile, |outer| outer.child({
-            if app.last_diar_synced_profile_id != selected_prof.id {
-                app.last_diar_synced_profile_id = selected_prof.id.clone();
-                let max_spk = selected_prof.diarization.max_speakers as f64;
-                let sens = selected_prof.diarization.similarity_threshold as f64;
-                app.asr_diar_max_speakers_spin
-                    .update(cx, |sp, cx| sp.set_value(max_spk, cx));
-                app.asr_diar_sensitivity_spin
-                    .update(cx, |sp, cx| sp.set_value(sens, cx));
-            }
             let diar_cfg = selected_prof.diarization.clone();
             let diar_enabled = selected_prof.enable_diarization;
             let diar_prof_id_en = selected_prof.id.clone();

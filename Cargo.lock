@@ -6407,6 +6407,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "shlex 2.0.1",
  "st-audio",
  "st-core",
  "st-models",

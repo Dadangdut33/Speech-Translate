@@ -265,7 +265,10 @@ pub struct ModelInferenceParams {
     pub word_timestamps: bool,
     #[serde(default = "default_true")]
     pub fp16: bool,
-    /// Open-ended key/value extra runtime arguments exposed transparently in the UI.
+    /// Optional per-profile ASR options. Validated against the selected backend before use.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runtime_args: String,
+    /// Structured execution provider options (CUDA version, OpenVINO, etc.).
     #[serde(default)]
     pub extra_args: BTreeMap<String, String>,
 }
@@ -308,6 +311,7 @@ impl Default for ModelInferenceParams {
             suppress_blank: true,
             word_timestamps: true,
             fp16: true,
+            runtime_args: String::new(),
             extra_args: BTreeMap::new(),
         }
     }

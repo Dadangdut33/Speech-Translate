@@ -1566,6 +1566,46 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         app.navigate_to_settings_section(SettingsSection::SpeechAsr, cx);
     });
     vcx.refresh().expect("render whisper diarization");
+    assert!(vcx.debug_bounds("asr-runtime-args").is_some());
+    let help = vcx.debug_bounds("asr-options-help").unwrap();
+    app_view.update(vcx, |app, cx| {
+        let scroll = &app.settings_scroll_handle;
+        let y = scroll.offset().y + scroll.bounds().top() - help.top() + gpui::px(50.);
+        scroll.set_offset(gpui::point(gpui::px(0.), y.min(gpui::px(0.))));
+        cx.notify();
+    });
+    vcx.refresh().unwrap();
+    for visible in [true, false] {
+        let button = vcx.debug_bounds("asr-options-help").unwrap().center();
+        vcx.simulate_click(button, Default::default());
+        vcx.refresh().unwrap();
+        assert_eq!(vcx.debug_bounds("asr-supported-options").is_some(), visible);
+    }
+    app_view.update(vcx, |app, cx| {
+        app.asr_prof_args_input
+            .update(cx, |i, cx| i.set_value("--prompt 'New York'", cx));
+        assert!(app.save_asr_profile_inputs(cx));
+        app.asr_prof_args_input
+            .update(cx, |i, cx| i.set_value("--model invalid", cx));
+        assert!(!app.save_asr_profile_inputs(cx));
+        app.load_selected_settings_profiles_into_inputs(cx);
+        assert_eq!(
+            app.asr_prof_args_input.read(cx).value(),
+            "--prompt 'New York'"
+        );
+        app.asr_prof_args_input
+            .update(cx, |i, cx| i.set_value("", cx));
+        assert!(app.save_asr_profile_inputs(cx));
+        assert!(
+            app.state.lock().profiles.asr_profiles[0]
+                .params
+                .runtime_args
+                .is_empty()
+        );
+        app.asr_prof_args_input
+            .update(cx, |i, cx| i.set_value("--temperature 0.2", cx));
+        assert!(app.save_asr_profile_inputs(cx));
+    });
     assert!(vcx.debug_bounds("asr-helpers").is_some());
     assert!(vcx.debug_bounds("helper-get-wav2vec2-align-en").is_some());
     assert!(
@@ -1743,11 +1783,12 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         s.settings_asr_tab = AsrBackendTab::OnnxLocal;
         s.settings_selected_asr_profile_id = "asr-o".into();
         drop(s);
-        app.load_selected_settings_profiles_into_inputs(cx);
+        // A native dropdown callback only updates the selected ID.
         cx.notify();
     });
     vcx.refresh().expect("render onnx diarization");
     app_view.update(vcx, |app, cx| {
+        assert!(app.asr_prof_args_input.read(cx).value().is_empty());
         assert_eq!(app.asr_diar_max_speakers_spin.read(cx).value(), 3.0);
         assert!((app.asr_diar_sensitivity_spin.read(cx).value() - 0.92).abs() < 1e-4);
     });

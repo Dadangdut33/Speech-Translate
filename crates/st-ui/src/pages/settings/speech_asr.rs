@@ -2,6 +2,7 @@ mod preprocessing;
 use preprocessing::render_preprocessing_and_diarization;
 
 mod actions;
+mod arguments;
 pub(super) mod header;
 mod helper_controls;
 mod model_use;
@@ -219,6 +220,13 @@ pub(super) fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
+    // Native dropdown callbacks change the selected ID outside the view.
+    if app.last_asr_synced_profile_id != selected_prof.id {
+        app.last_asr_synced_profile_id = selected_prof.id.clone();
+        if has_tab_profile {
+            app.load_asr_inputs(selected_prof.clone(), cx);
+        }
+    }
     let asr_prof_opts: Vec<DropdownOption> = tab_profiles
         .iter()
         .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == selected_prof.id))
@@ -1471,157 +1479,7 @@ pub(super) fn render_speech_asr(
                 )
                 .when(matches!(tab, AsrBackendTab::WhisperCpp | AsrBackendTab::OnnxLocal), |d|
                     d.child(helper_controls::render(app, t, &selected_prof, &models, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .when(tab.engine().is_none(), |row|row.child(
-                            div().locate(app,t,"beam-size")
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().text_xs().text_color(t.text_secondary).child("Beam size:"))
-                                .child({
-                                    let cur_beam = selected_prof.params.beam_size;
-                                    let beam_opts: Vec<DropdownOption> = (1..=8u32)
-                                        .map(|b| {
-                                            DropdownOption::simple(
-                                                b.to_string(),
-                                                format!("Beam {b}"),
-                                                b == cur_beam,
-                                            )
-                                        })
-                                        .collect();
-                                    combo_trigger(t, format!("Beam {cur_beam}"), false)
-                                        .id("asr-beam-cb")
-                                        .w(px(110.0))
-                                        .h(px(28.0))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                                cx.stop_propagation();
-                                                let st = this.state.clone();
-                                                let st_cb = st.clone();
-                                                DropdownPopupWindow::open(
-                                                    st,
-                                                    DropdownRequest {
-                                                        screen_origin: popup_anchor_below_click(
-                                                            win,
-                                                            ev.position,
-                                                            140.0,
-                                                        ),
-                                                        width: 140.0,
-                                                        max_height: 260.0,
-                                                        searchable: false,
-                                                        options: beam_opts.clone(),
-                                                        on_select: Arc::new(move |val| {
-                                                            if let Ok(b) = val.parse::<u32>() {
-                                                                let mut s = st_cb.lock();
-                                                                let sel = s.settings_selected_asr_profile_id.clone();
-                                                                if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                                                    p.params.beam_size = b;
-                                                                }
-                                                                s.save_all();
-                                                            }
-                                                        }),
-                                                    },
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                })
-                                .child(div().text_xs().text_color(t.text_secondary).child("CPU threads:").locate(app,t,"cpu-threads"))
-                                .child({
-                                    let cur_thr = selected_prof.params.cpu_threads;
-                                    let thr_opts: Vec<DropdownOption> = [0u32, 2, 4, 6, 8, 12, 16]
-                                        .into_iter()
-                                        .map(|th| {
-                                            DropdownOption::simple(
-                                                th.to_string(),
-                                                if th == 0 { "Auto".into() } else { format!("{th} threads") },
-                                                th == cur_thr,
-                                            )
-                                        })
-                                        .collect();
-                                    combo_trigger(
-                                        t,
-                                        if cur_thr == 0 { "Auto".into() } else { format!("{cur_thr} threads") },
-                                        false,
-                                    )
-                                    .id("asr-threads-cb")
-                                    .w(px(120.0))
-                                    .h(px(28.0))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                            cx.stop_propagation();
-                                            let st = this.state.clone();
-                                            let st_cb = st.clone();
-                                            DropdownPopupWindow::open(
-                                                st,
-                                                DropdownRequest {
-                                                    screen_origin: popup_anchor_below_click(
-                                                        win,
-                                                        ev.position,
-                                                        150.0,
-                                                    ),
-                                                    width: 150.0,
-                                                    max_height: 240.0,
-                                                    searchable: false,
-                                                    options: thr_opts.clone(),
-                                                    on_select: Arc::new(move |val| {
-                                                        if let Ok(th) = val.parse::<u32>() {
-                                                            let mut s = st_cb.lock();
-                                                            let sel = s.settings_selected_asr_profile_id.clone();
-                                                            if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == sel) {
-                                                                p.params.cpu_threads = th;
-                                                            }
-                                                            s.save_all();
-                                                        }
-                                                    }),
-                                                },
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                }),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .when(tab == AsrBackendTab::CloudOpenAi, |d| {
-                                    d.child(
-                                        guarded_btn(
-                                            t,
-                                            "asr-cloud-test",
-                                            true,
-                                            ActionGuard::check(
-                                                !cloud_testing,
-                                                "Test connection against {base_url}/models and mark profile Ready on success",
-                                                "Connection test is already running",
-                                            ),
-                                            cx.listener(|this, _, _, cx| {
-                                                this.test_cloud_asr_connection(cx);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(if cloud_testing { "Testing..." } else { "Test connection" }),
-                                    )
-                                })
-                                .child(
-                                    fluent_btn(t, tab != AsrBackendTab::CloudOpenAi)
-                                        .id("asr-prof-save")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_asr_profile_inputs(cx);
-                                            cx.notify();
-                                        }))
-                                        .child("Save Profile"),
-                                ),
-                        ),
-                )
+                .child(arguments::render(app,t,&selected_prof,bound_spec.as_ref().map(|m|&m.runtime),cloud_testing,cx))
                 .when(tab == AsrBackendTab::CloudOpenAi && !cloud_status.is_empty(), |d| {
                     d.child(
                         div()

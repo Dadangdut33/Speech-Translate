@@ -51,10 +51,8 @@ pub async fn transcribe_openai_compat(
     {
         form = form.text("language", req.source_language.clone());
     }
-    if let Some(prompt) = &req.params.initial_prompt {
-        if !prompt.trim().is_empty() {
-            form = form.text("prompt", prompt.clone());
-        }
+    for (name, value) in crate::arguments::cloud(&req.params)? {
+        form = form.text(name.trim_start_matches('-'), value);
     }
 
     let client = reqwest::Client::new();

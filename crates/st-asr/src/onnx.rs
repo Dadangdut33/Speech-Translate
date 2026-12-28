@@ -100,9 +100,11 @@ pub async fn transcribe_onnx_asr(
         }
         cmd.arg(format!("--{role}={}", path.display()));
     }
-    if req.params.cpu_threads > 0 {
-        cmd.arg(format!("--num-threads={}", req.params.cpu_threads));
-    }
+    cmd.args(crate::arguments::command(
+        st_core::AsrBackendTab::OnnxLocal,
+        Some(&spec.runtime),
+        &req.params,
+    )?);
     let scratch = root
         .join("sherpa")
         .join("scratch")

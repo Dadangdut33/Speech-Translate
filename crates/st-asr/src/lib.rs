@@ -1,3 +1,4 @@
+pub mod arguments;
 pub mod batch;
 pub mod cloud;
 pub mod diarization;

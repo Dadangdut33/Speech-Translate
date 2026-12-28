@@ -467,6 +467,12 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         SpeechAsr,
+        "asr-arguments",
+        "ASR runtime arguments",
+        "Per-profile CLI options, decoding, prompt and temperature for live and batch speech.",
+    ),
+    Item(
+        SpeechAsr,
         "beam-size",
         "Beam size",
         "Set the number of decoding candidates.",

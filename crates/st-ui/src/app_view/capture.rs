@@ -498,7 +498,7 @@ impl SpeechTranslateApp {
             kyutai_model_dir,
             asr_device,
             prefer_gpu,
-            cpu_threads,
+            warm_params,
             rt_dir,
             rt_mode,
             diar_cfg,
@@ -565,7 +565,7 @@ impl SpeechTranslateApp {
                 kyutai_dir,
                 asr_device,
                 prefer_gpu,
-                asr.params.cpu_threads,
+                asr.params.clone(),
                 s.paths.runtimes_dir.clone(),
                 s.config.runtime_resolution_mode,
                 asr.diarization.clone(),
@@ -579,7 +579,7 @@ impl SpeechTranslateApp {
         let whisper_needs_warm = warm_enabled
             && asr_model_path
                 .as_ref()
-                .is_some_and(|p| !st_asr::is_whisper_model_warm(p, prefer_gpu));
+                .is_some_and(|p| !st_asr::is_whisper_model_warm(p, prefer_gpu, &warm_params));
         let kyutai_needs_warm = warm_enabled
             && kyutai_model_dir
                 .as_ref()
@@ -842,7 +842,7 @@ impl SpeechTranslateApp {
                             &rt_dir_w,
                             rt_mode,
                             prefer_gpu,
-                            cpu_threads,
+                            &warm_params,
                         );
                         tokio::select! {
                             _ = warm_cancel.cancelled() => return,

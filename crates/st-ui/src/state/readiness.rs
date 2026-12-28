@@ -198,6 +198,18 @@ impl AppState {
         }
     }
 
+    pub(crate) fn validate_asr_options(
+        &self,
+        profile: &st_core::AsrEngineProfile,
+        raw: &str,
+    ) -> Result<(), String> {
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let runtime = self.registry.spec(&profile.model_id).map(|s| &s.runtime);
+        st_asr::arguments::validate(profile.backend, runtime, raw)
+    }
+
     /// Returns only ASR profiles that are actually usable in the main ComboBox:
     /// local models MUST be downloaded on disk before appearing; cloud API profiles appear when configured.
     pub fn ready_asr_profiles(&self) -> Vec<st_core::AsrEngineProfile> {
@@ -205,6 +217,12 @@ impl AppState {
             .asr_profiles
             .iter()
             .filter(|p| {
+                if self
+                    .validate_asr_options(p, &p.params.runtime_args)
+                    .is_err()
+                {
+                    return false;
+                }
                 if p.backend == AsrBackendTab::CloudOpenAi {
                     p.verified && !p.base_url.trim().is_empty() && !p.remote_model.trim().is_empty()
                 } else if !self.asr_profile_runtime_ready(p) {
@@ -353,6 +371,12 @@ impl AppState {
                 "No ASR profile configured yet. Add a profile and download a model in Settings → STT / ASR.".into(),
             );
         };
+        if let Err(error) = self.validate_asr_options(active, &active.params.runtime_args) {
+            return Some(format!(
+                "Check the options for '{}' in Settings → STT / ASR. {error}",
+                active.name
+            ));
+        }
         if active.backend != AsrBackendTab::CloudOpenAi && active.runtime_pack_id.trim().is_empty()
         {
             return Some(format!(

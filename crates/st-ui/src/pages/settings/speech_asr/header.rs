@@ -36,6 +36,7 @@ struct Header {
     model: bool,
     ready: bool,
     has_profile: bool,
+    invalid_options: bool,
 }
 
 impl Header {
@@ -97,6 +98,8 @@ impl Header {
             model,
             ready,
             has_profile: edited.is_some(),
+            invalid_options: edited
+                .is_some_and(|p| s.validate_asr_options(p, &p.params.runtime_args).is_err()),
         }
     }
 
@@ -123,6 +126,8 @@ impl Header {
         };
         let status = if !has_profile {
             "Add a profile below"
+        } else if self.invalid_options {
+            "Check profile options below"
         } else if ready {
             "Available in Live and Batch"
         } else if !runtime || !model {

@@ -61,6 +61,12 @@ pub async fn recognize(
             "Select a separate translator for this speech engine. Native Whisper translation is unavailable.",
         ));
     }
+    let tab = match engine {
+        RustEngine::Kyutai => st_core::AsrBackendTab::Kyutai,
+        RustEngine::Qwen => st_core::AsrBackendTab::Qwen,
+        RustEngine::Trit => st_core::AsrBackendTab::Trit,
+    };
+    let options = crate::arguments::command(tab, None, &req.params)?;
     let root = req
         .runtime_dir
         .as_deref()
@@ -107,6 +113,7 @@ pub async fn recognize(
             .args(["--device", mode, "--format", "text"])
             .env_remove("TRIT_DEVICE");
     }
+    command.args(options);
     if let Some(lang) = language_argument(engine, &req.source_language) {
         command.arg("--language").arg(lang);
     }

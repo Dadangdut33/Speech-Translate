@@ -142,6 +142,7 @@ impl Render for SpeechTranslateApp {
                 &self.asr_prof_url_input,
                 &self.asr_prof_key_input,
                 &self.asr_prof_remote_model_input,
+                &self.asr_prof_args_input,
                 &self.tl_prof_name_input,
                 &self.tl_prof_url_input,
                 &self.tl_prof_key_input,

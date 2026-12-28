@@ -313,6 +313,25 @@ impl SpeechTranslateApp {
         .detach();
     }
 
+    pub(crate) fn load_asr_inputs(&self, asr: st_core::AsrEngineProfile, cx: &mut Context<Self>) {
+        self.asr_prof_args_input
+            .update(cx, |i, cx| i.set_value(asr.params.runtime_args, cx));
+        self.asr_prof_name_input
+            .update(cx, |i, cx| i.set_value(asr.name, cx));
+        self.asr_prof_url_input
+            .update(cx, |i, cx| i.set_value(asr.base_url, cx));
+        self.asr_prof_key_input
+            .update(cx, |i, cx| i.set_value(asr.api_key, cx));
+        self.asr_prof_remote_model_input
+            .update(cx, |i, cx| i.set_value(asr.remote_model, cx));
+        self.asr_diar_max_speakers_spin.update(cx, |sp, cx| {
+            sp.set_value(asr.diarization.max_speakers as f64, cx)
+        });
+        self.asr_diar_sensitivity_spin.update(cx, |sp, cx| {
+            sp.set_value(asr.diarization.similarity_threshold as f64, cx)
+        });
+    }
+
     pub fn load_selected_settings_profiles_into_inputs(&self, cx: &mut Context<Self>) {
         let (asr_opt, tl_opt, tts_opt) = {
             let s = self.state.lock();
@@ -359,20 +378,7 @@ impl SpeechTranslateApp {
         };
 
         if let Some(asr) = asr_opt {
-            self.asr_prof_name_input
-                .update(cx, |i, cx| i.set_value(asr.name, cx));
-            self.asr_prof_url_input
-                .update(cx, |i, cx| i.set_value(asr.base_url, cx));
-            self.asr_prof_key_input
-                .update(cx, |i, cx| i.set_value(asr.api_key, cx));
-            self.asr_prof_remote_model_input
-                .update(cx, |i, cx| i.set_value(asr.remote_model, cx));
-            self.asr_diar_max_speakers_spin.update(cx, |sp, cx| {
-                sp.set_value(asr.diarization.max_speakers as f64, cx)
-            });
-            self.asr_diar_sensitivity_spin.update(cx, |sp, cx| {
-                sp.set_value(asr.diarization.similarity_threshold as f64, cx)
-            });
+            self.load_asr_inputs(asr, cx);
         }
         if let Some(tl) = tl_opt {
             self.tl_prof_name_input
@@ -439,7 +445,8 @@ impl SpeechTranslateApp {
         }
     }
 
-    pub fn save_asr_profile_inputs(&self, cx: &App) {
+    pub fn save_asr_profile_inputs(&self, cx: &App) -> bool {
+        let raw = self.asr_prof_args_input.read(cx).value().trim().to_owned();
         let name = self.asr_prof_name_input.read(cx).value().trim().to_string();
         let url = self.asr_prof_url_input.read(cx).value().trim().to_string();
         let key = self.asr_prof_key_input.read(cx).value().trim().to_string();
@@ -452,28 +459,39 @@ impl SpeechTranslateApp {
 
         let mut s = self.state.lock();
         let sel_id = s.settings_selected_asr_profile_id.clone();
-        if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|p| p.id == sel_id) {
-            if !name.is_empty() {
-                p.name = name;
-            }
-            let conn_changed = p.base_url != url || p.api_key != key || p.remote_model != remote;
-            p.base_url = url;
-            p.api_key = key;
-            p.remote_model = remote;
-            if p.backend == st_core::AsrBackendTab::CloudOpenAi && conn_changed {
-                p.verified = false;
-                s.cloud_asr_test_status =
-                    "Connection settings changed — click Test connection to verify.".into();
-            }
-            s.save_all();
-            s.set_notice(InfoSeverity::Success, "Saved ASR profile settings.");
+        let Some(index) = s.profiles.asr_profiles.iter().position(|p| p.id == sel_id) else {
+            return false;
+        };
+        let profile = &s.profiles.asr_profiles[index];
+        if let Err(error) = s.validate_asr_options(profile, &raw) {
+            s.set_notice(InfoSeverity::Error, error);
+            return false;
         }
+        let p = &mut s.profiles.asr_profiles[index];
+        p.params.runtime_args = raw;
+        if !name.is_empty() {
+            p.name = name;
+        }
+        let conn_changed = p.base_url != url || p.api_key != key || p.remote_model != remote;
+        p.base_url = url;
+        p.api_key = key;
+        p.remote_model = remote;
+        if p.backend == st_core::AsrBackendTab::CloudOpenAi && conn_changed {
+            p.verified = false;
+            s.cloud_asr_test_status =
+                "Connection settings changed — click Test connection to verify.".into();
+        }
+        s.save_all();
+        s.set_notice(InfoSeverity::Success, "Saved ASR profile settings.");
+        true
     }
 
     /// Tests a Cloud / OpenAI-Compatible ASR profile endpoint (`/models`) off-thread.
     /// A Cloud ASR profile is marked `verified = true` (Ready) ONLY after this live test passes!
     pub fn test_cloud_asr_connection(&self, cx: &App) {
-        self.save_asr_profile_inputs(cx);
+        if !self.save_asr_profile_inputs(cx) {
+            return;
+        }
         let (prof_id, base_url, api_key, remote_model, proxy_url, rt) = {
             let mut s = self.state.lock();
             let sel_id = s.settings_selected_asr_profile_id.clone();

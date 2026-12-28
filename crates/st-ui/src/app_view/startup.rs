@@ -178,6 +178,19 @@ impl SpeechTranslateApp {
                 cx,
             )
         });
+        let asr_prof_args_input = cx.new(|cx| {
+            FluentTextInput::new(
+                init_asr
+                    .as_ref()
+                    .map(|a| a.params.runtime_args.clone())
+                    .unwrap_or_default(),
+                "Optional. Leave blank to use the profile settings.",
+                false,
+                cx,
+            )
+        });
+        cx.observe(&asr_prof_args_input, |_, _, cx| cx.notify())
+            .detach();
         let init_diar = init_asr
             .as_ref()
             .map(|a| a.diarization.clone())
@@ -289,7 +302,7 @@ impl SpeechTranslateApp {
             )
             .detach();
         }
-        let last_diar_synced_profile_id =
+        let last_asr_synced_profile_id =
             init_asr.as_ref().map(|a| a.id.clone()).unwrap_or_default();
 
         let tl_prof_name_input = cx.new(|cx| {
@@ -1002,9 +1015,11 @@ impl SpeechTranslateApp {
             asr_prof_url_input,
             asr_prof_key_input,
             asr_prof_remote_model_input,
+            asr_prof_args_input,
+            show_asr_options: false,
             asr_diar_max_speakers_spin,
             asr_diar_sensitivity_spin,
-            last_diar_synced_profile_id,
+            last_asr_synced_profile_id,
             tl_prof_name_input,
             tl_prof_url_input,
             tl_prof_key_input,
