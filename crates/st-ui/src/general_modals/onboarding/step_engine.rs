@@ -283,29 +283,41 @@ impl OnboardingWindow {
                 })
                 .collect();
             let rt_installing = sel_pack_prog.is_some();
-            let rt_can_install = sel_pack_info
-                .as_ref()
-                .is_some_and(|p| p.has_official_prebuilt && !p.ready && !rt_installing);
+            let cuda_selected = self.backend == AsrBackendTab::Kyutai
+                && self.selected_runtime_id == st_models::kyutai::INSTALL_ID;
+            let cuda_available =
+                cuda_selected && kyutai_ready && self.state.lock().kyutai.cuda_worker;
+            let rt_can_install = cuda_available
+                || sel_pack_info
+                    .as_ref()
+                    .is_some_and(|p| p.has_official_prebuilt && !p.ready && !rt_installing);
             let rt_install_id = self.selected_runtime_id.clone();
-            let rt_install_lbl = sel_pack_info
-                .as_ref()
-                .filter(|p| p.approx_size_mb > 0)
-                .map(|p| format!("Install (~{} MB)", p.approx_size_mb))
-                .unwrap_or_else(|| "Install Runtime".into());
+            let rt_install_lbl = if cuda_available {
+                format!(
+                    "Install CUDA (~{} MB)",
+                    st_models::kyutai::DOWNLOAD_BYTES.div_ceil(1_000_000)
+                )
+            } else {
+                sel_pack_info
+                    .as_ref()
+                    .filter(|p| p.approx_size_mb > 0)
+                    .map(|p| format!("Install (~{} MB)", p.approx_size_mb))
+                    .unwrap_or_else(|| "Install Runtime".into())
+            };
             let rt_guidance: Option<(&str, &str)> =
                 st_models::RuntimePackId::from_str_id(&self.selected_runtime_id)
                     .and_then(|id| id.unavailable_guidance())
                     .or_else(|| match self.backend {
                         AsrBackendTab::Kyutai if !rt_sel_ready => {
-                            if self.selected_runtime_id == "kyutai-cuda" {
+                            if cuda_available {None} else if cuda_selected {
                                 Some((
-                                    "Kyutai CUDA GPU addon is not installed yet.",
-                                    "Install it in Settings -> STT / ASR -> Kyutai, or choose Kyutai Worker (CPU).",
+                                    "The Kyutai GPU worker is missing from this build.",
+                                    "Choose CPU or install a package that includes the GPU worker.",
                                 ))
                             } else {
                                 Some((
-                                    "Bundled Kyutai worker binary was not found in the runtimes directory.",
-                                    "Inspect or install the worker in Settings -> STT / ASR -> Kyutai.",
+                                    "The Kyutai worker is missing beside the desktop app.",
+                                    "Use the complete package or run python scripts/build_local.py dev-kyutai.",
                                 ))
                             }
                         }
@@ -448,10 +460,14 @@ impl OnboardingWindow {
                                     let inst_id = rt_install_id.clone();
                                     fluent_btn(t, true)
                                         .id("ob-rt-install")
+                                        .debug_selector(||"ob-rt-install".into())
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(pack_enum) = st_models::RuntimePackId::from_str_id(&inst_id) {
+                                            if cuda_available {
+                                                crate::pages::runtimes_ui::install_kyutai_cuda(this.state.clone(), false);
+                                                cx.notify();
+                                            } else if let Some(pack_enum) = st_models::RuntimePackId::from_str_id(&inst_id) {
                                                 crate::pages::runtimes_ui::spawn_runtime_install(
                                                     this.state.clone(),
                                                     pack_enum,
@@ -465,7 +481,7 @@ impl OnboardingWindow {
                                         .child(rt_install_lbl)
                                         .into_any_element()
                                 } else {
-                                    badge(rgba(0xf59e0b22), t.warning, "Manual setup").into_any_element()
+                                    badge(rgba(0xf59e0b22), t.warning, if self.backend==AsrBackendTab::Kyutai {"Worker missing"} else {"Manual setup"}).into_any_element()
                                 }),
                         )
                         .when_some(sel_pack_prog.as_ref(), |d, prog| {

@@ -28,18 +28,23 @@ Select **CPU** or **GPU** for each Kyutai profile. If GPU acceleration fails, th
 
 The bundled worker follows [Kyutai’s Rust implementation](https://github.com/kyutai-labs/delayed-streams-modeling/tree/4c4f65e147df056adf3346290d64c7b9649b18c9/stt-rs). It keeps weights loaded between requests and honors the ASR idle timeout in **Performance**. Each preview or completed segment is a separate audio window. The worker resets the decoder between windows to avoid repeating overlapping audio.
 
-#### Building Kyutai GPU runtime from source
+#### Building Kyutai from source
 
-> [!NOTE]
-> This section is for those who need to build Kyutai GPU runtime from source. On release builds, the app downloads an already built worker.
+Packaged releases include the Kyutai workers. On Windows and Linux x64, select **Install CUDA** during setup or **Install CUDA and use GPU** in Settings to download the runtime libraries and test your GPU.
 
-Install Rust, CMake, a C++ compiler and Python 3. On Windows use an x64 Visual Studio 2022 developer shell with Ninja on PATH. Run from the repository root.
+For local builds, install Rust, Python 3.11 or newer, CMake and a C++ compiler. On Windows install Visual Studio C++ Build Tools with CMake and Ninja. Run one of these commands from the repository root.
 
 ```sh
-python scripts/build_kyutai.py target/debug
+# Build the desktop release and stage the workers together
+python scripts/build_local.py release --locked --zip
+
+# Add workers beside a development build made with Cargo
+python scripts/build_local.py dev-kyutai
 ```
 
-On Apple Silicon the same command enables Metal. For Windows or Linux x64 with the CUDA 12.6 toolkit installed, append `--cuda` to build both workers. Replace `target/debug` with the directory containing the installed desktop executable for a release or Cargo installation. Keep the executables together. The app only starts its sibling binaries and ignores PATH for Kyutai.
+On Windows, append `--installer` to the release command to build an installer with Inno Setup. For an existing Cargo release build, use `dev-kyutai --release`. Cargo alone skips the workers. Keep them beside the desktop executable.
+
+On Windows and Linux x64 both commands build CPU and CUDA workers by default. If CUDA 12.6 is unavailable, the build downloads about 750 MB of checksum-verified tools into `runtimes/kyutai/target/cuda-12.6.3`. With Visual Studio 2026, the CUDA compiler uses private Visual Studio 2022 standard library headers. These downloads leave the system toolchain unchanged. Pass `--cpu-only` to skip CUDA. On Apple Silicon the worker uses Metal.
 
 ### Trit and Qwen ASR
 

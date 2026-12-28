@@ -43,7 +43,7 @@ pub(super) fn kyutai_card(
         RuntimePackId::Speech(st_core::RustEngine::Kyutai),
     );
     let cpu_dir_open = cpu_dir.clone();
-    let cuda_dir = root_dir.join("rust-asr").join("kyutai-cuda");
+    let cuda_dir = st_models::kyutai::cuda_dir(&root_dir);
     let cuda_dir_open = cuda_dir.clone();
     let cuda_path_copy = cuda_dir.display().to_string();
     let cpu_path_copy = cpu_dir.display().to_string();
@@ -98,7 +98,9 @@ pub(super) fn kyutai_card(
             t.warning,
             t.warning,
             Some("This build of Speech Translate does not include the CUDA GPU worker.".into()),
-            Some("Use CPU mode in your Kyutai profile, or rebuild with CUDA support enabled."),
+            Some(
+                "Install the full package or run python scripts/build_local.py dev-kyutai for a local build.",
+            ),
         )
     };
 
@@ -474,7 +476,7 @@ pub(super) fn kyutai_card(
                                                 move |s| {
                                                     if let Some(state) = state.upgrade() {
                                                         s.tokio_rt.spawn(async move {
-                                                            install_kyutai_cuda(state);
+                                                            install_kyutai_cuda(state, true);
                                                         });
                                                     }
                                                 },
@@ -655,7 +657,7 @@ pub(super) fn kyutai_card(
                                                 move |s| {
                                                     if let Some(state) = state.upgrade() {
                                                         s.tokio_rt.spawn(async move {
-                                                            install_kyutai_cuda(state);
+                                                            install_kyutai_cuda(state, true);
                                                         });
                                                     }
                                                 },
@@ -899,6 +901,7 @@ fn request_kyutai_cuda_delete(state: Arc<parking_lot::Mutex<crate::state::AppSta
                         for p in &mut s.profiles.asr_profiles {
                             if p.backend == st_core::AsrBackendTab::Kyutai {
                                 p.params.device = st_core::ComputeDevice::Cpu;
+                                p.runtime_pack_id="kyutai-cpu".into();
                             }
                         }
                         s.save_all();
@@ -916,7 +919,10 @@ fn request_kyutai_cuda_delete(state: Arc<parking_lot::Mutex<crate::state::AppSta
     );
 }
 
-fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
+pub(crate) fn install_kyutai_cuda(
+    state: Arc<parking_lot::Mutex<crate::state::AppState>>,
+    select_profile: bool,
+) {
     use st_models::kyutai::{self, INSTALL_ID};
     let token = CancellationToken::new();
     let (rt, root, proxy, profile) = {
@@ -964,13 +970,11 @@ fn install_kyutai_cuda(state: Arc<parking_lot::Mutex<crate::state::AppState>>) {
         match result {
             Ok(()) if s.paths.runtimes_dir == root && availability.gpu_ready => {
                 s.kyutai = availability;
-                if let Some(p) = s
-                    .profiles
-                    .asr_profiles
-                    .iter_mut()
-                    .find(|p| p.id == profile && p.backend == st_core::AsrBackendTab::Kyutai)
-                {
+                if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|p| {
+                    select_profile && p.id == profile && p.backend == st_core::AsrBackendTab::Kyutai
+                }) {
                     p.params.device = st_core::ComputeDevice::Gpu;
+                    p.runtime_pack_id = INSTALL_ID.into();
                     s.save_all();
                 }
                 s.set_runtime_notice(InfoSeverity::Success, "Kyutai CUDA is ready.");

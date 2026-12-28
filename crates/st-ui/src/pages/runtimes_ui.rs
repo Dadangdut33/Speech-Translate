@@ -6,6 +6,7 @@ mod packs;
 mod tests;
 
 pub(crate) use actions::spawn_runtime_install;
+pub(crate) use kyutai::install_kyutai_cuda;
 
 pub(crate) fn install_helper_runtime(app: &SpeechTranslateApp) {
     let pack = RuntimePackId::OnnxCpu;

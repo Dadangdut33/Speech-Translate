@@ -4,13 +4,13 @@
 Examples:
   # Stage bundled Kyutai worker(s) next to target/debug for `cargo run -p st-app`:
   python scripts/build_local.py dev-kyutai
-  python scripts/build_local.py dev-kyutai --cuda
+  python scripts/build_local.py dev-kyutai --cpu-only
 
   # Build release binaries + portable folder + Windows Inno Setup installer:
   python scripts/build_local.py release --installer
 
   # Full local release matching CI (binaries + Kyutai + zip + wheel + installer):
-  python scripts/build_local.py release --kyutai --zip --wheel --installer --version 2.0.0-alpha.1
+  python scripts/build_local.py release --zip --wheel --installer --version 2.0.0-alpha.1
 """
 
 from __future__ import annotations
@@ -64,13 +64,29 @@ def find_iscc() -> str | None:
     return None
 
 
-def cmd_dev_kyutai(args: argparse.Namespace) -> None:
-    out_dir = ROOT / "target" / ("release" if args.release else "debug")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, str(ROOT / "scripts" / "build_kyutai.py"), str(out_dir)]
-    if args.cuda:
+def use_cuda(args: argparse.Namespace) -> bool:
+    supported = sys.platform in ("win32", "linux") and platform.machine().lower() in ("amd64", "x86_64")
+    if args.cuda and not supported:
+        raise SystemExit("Kyutai CUDA requires Windows or Linux x64")
+    return supported and not args.cpu_only
+
+
+def build_workers(out_dir: Path, cuda: bool) -> None:
+    cmd = [sys.executable, "-B", str(ROOT / "scripts" / "build_kyutai.py"), str(out_dir)]
+    if cuda:
         cmd.append("--cuda")
     run(cmd)
+
+
+def worker_options(parser: argparse.ArgumentParser) -> None:
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--cpu-only", action="store_true", help="Skip the optional CUDA worker and toolkit download")
+    choice.add_argument("--cuda", action="store_true", help="Require CUDA (default on Windows and Linux x64)")
+
+
+def cmd_dev_kyutai(args: argparse.Namespace) -> None:
+    out_dir = ROOT / "target" / ("release" if args.release else "debug")
+    build_workers(out_dir, use_cuda(args))
     print(f"\nStaged Kyutai worker(s) into {out_dir}")
 
 
@@ -79,6 +95,8 @@ def cmd_release(args: argparse.Namespace) -> None:
     version = args.version or workspace_version()
     stage = ROOT / "dist" / f"speech-translate-{target_name}"
 
+    if args.cpu_only and args.wheel and wheel_platform in ("win_amd64","linux_x86_64"):
+        raise SystemExit("The x64 wheel includes the CUDA worker. Omit --cpu-only to build it.")
     if args.clean and stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True, exist_ok=True)
@@ -97,24 +115,19 @@ def cmd_release(args: argparse.Namespace) -> None:
             raise SystemExit("bash not found on PATH (use MSYS2 UCRT64 on Windows for --media-tools)")
         run([bash, str(ROOT / "scripts" / "bundle-media-tools.sh"), str(stage)])
 
-    # 3. Optional Kyutai workers
-    if args.kyutai:
-        kcmd = [sys.executable, str(ROOT / "scripts" / "build_kyutai.py"), str(stage)]
-        if args.cuda:
-            kcmd.append("--cuda")
-        run(kcmd)
-    else:
-        # Copy prebuilt local Kyutai worker if present so local tests have Kyutai ready
-        prebuilt = ROOT / "runtimes" / "kyutai" / "target" / "release" / f"st-kyutai{bin_ext}"
-        if prebuilt.is_file():
-            shutil.copy2(prebuilt, stage / prebuilt.name)
-            lic = ROOT / "runtimes" / "kyutai" / "LICENSE-MIT"
-            if lic.is_file():
-                shutil.copy2(lic, stage / "LICENSE-Kyutai.txt")
-            print(f"Copied prebuilt Kyutai worker from {prebuilt}")
+    # Build beside the desktop executable, then copy both workers into the package.
+    rel_dir = ROOT / "target" / "release"
+    cuda = use_cuda(args)
+    build_workers(rel_dir, cuda)
+    for name in ("st-kyutai", "st-kyutai-cuda"):
+        dest = stage / f"{name}{bin_ext}"
+        if name == "st-kyutai-cuda" and not cuda:
+            dest.unlink(missing_ok=True)
+        else:
+            shutil.copy2(rel_dir / dest.name, dest)
+    shutil.copy2(rel_dir / "LICENSE-Kyutai.txt", stage / "LICENSE-Kyutai.txt")
 
     # 4. Stage binaries, assets, and license
-    rel_dir = ROOT / "target" / "release"
     for name in ("speech-translate", "stctl", "st-worker"):
         src = rel_dir / f"{name}{bin_ext}"
         if not src.is_file():
@@ -179,7 +192,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_dev = sub.add_parser("dev-kyutai", help="Build and copy st-kyutai worker(s) into target/debug (or target/release)")
-    p_dev.add_argument("--cuda", action="store_true", help="Also build st-kyutai-cuda worker (requires CUDA 12.6 toolkit)")
+    worker_options(p_dev)
     p_dev.add_argument("--release", action="store_true", help="Copy into target/release instead of target/debug")
     p_dev.set_defaults(func=cmd_dev_kyutai)
 
@@ -188,8 +201,8 @@ def main() -> None:
     p_rel.add_argument("--locked", action="store_true", help="Pass --locked to cargo build")
     p_rel.add_argument("--skip-cargo", action="store_true", help="Skip cargo build and reuse existing target/release binaries")
     p_rel.add_argument("--clean", action="store_true", help="Clean dist staging folder before copying")
-    p_rel.add_argument("--kyutai", action="store_true", help="Build Kyutai worker(s) from runtimes/kyutai")
-    p_rel.add_argument("--cuda", action="store_true", help="With --kyutai, also build the CUDA worker")
+    p_rel.add_argument("--kyutai", action="store_true", help=argparse.SUPPRESS)  # legacy spelling
+    worker_options(p_rel)
     p_rel.add_argument("--media-tools", action="store_true", help="Run scripts/bundle-media-tools.sh (requires MSYS2 on Windows)")
     p_rel.add_argument("--zip", action="store_true", help="Create portable .zip (Windows) or .tar.gz (Linux/macOS)")
     p_rel.add_argument("--wheel", action="store_true", help="Build Python wheel via scripts/build_wheel.py")

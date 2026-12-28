@@ -1,12 +1,16 @@
 """Build native Kyutai workers next to Speech Translate. No model or CUDA DLLs are copied."""
 
 import argparse
-import os
 import platform
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+if __package__:
+    from .kyutai_toolchain import build_env, cuda_env
+else:
+    from kyutai_toolchain import build_env, cuda_env
 
 PROJECT = Path(__file__).resolve().parents[1] / "runtimes" / "kyutai"
 
@@ -17,11 +21,7 @@ def build(output: Path, cuda: bool) -> None:
     if cuda and (sys.platform not in ("win32", "linux") or machine not in ("x86_64", "amd64")):
         raise SystemExit("CUDA builds require Windows x64 or Linux x64")
     output.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env.setdefault("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
-    env["CUDA_COMPUTE_CAP"] = "80"
-    if sys.platform == "win32":
-        env.setdefault("CMAKE_GENERATOR", "Ninja")
+    env = build_env()
     ext = ".exe" if sys.platform == "win32" else ""
     target = PROJECT / "target"
     cmd = [
@@ -35,7 +35,11 @@ def build(output: Path, cuda: bool) -> None:
     subprocess.run([str(cpu.resolve()), "cpu", "--probe"], check=True)
     shutil.copy2(PROJECT / "LICENSE-MIT", output / "LICENSE-Kyutai.txt")
     if cuda:
-        subprocess.run(cmd + ["--features", "cuda"], env=env, check=True)
+        # Use a separate target so a CUDA build never overwrites the CPU worker.
+        env = cuda_env(env, target / "cuda-12.6.3")
+        cuda_target = target / "cuda-worker"
+        source = cuda_target / "release" / source.name
+        subprocess.run(cmd[:-1] + [str(cuda_target), "--features", "cuda"], env=env, check=True)
         # Release runners have no GPU. Check dependencies without loading the driver.
         if sys.platform == "linux":
             deps = subprocess.check_output(["readelf", "-d", str(source)], text=True)

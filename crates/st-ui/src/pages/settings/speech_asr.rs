@@ -1299,6 +1299,10 @@ pub(super) fn render_speech_asr(
                                                                     {
                                                                         p.params.device = dev.clone();
                                                                     }
+                                                                    if tab == AsrBackendTab::Kyutai {
+                                                                        s.selected_runtime_cards.insert("kyutai".into(),val.clone());
+                                                                        s.expanded_runtime_packs.insert(val);
+                                                                    }
                                                                     s.save_all();
                                                                 }
                                                                 s.notify_ui();
