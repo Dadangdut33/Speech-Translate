@@ -102,6 +102,28 @@ impl AudioCaptureHandle {
         streaming: (bool, u32),
         merge_both: bool,
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
+        Self::start_with_detectors(
+            mode,
+            preferred_device_name,
+            loopback,
+            vad_cfg,
+            preprocess_cfg,
+            streaming,
+            merge_both,
+            [None, None],
+        )
+    }
+
+    pub fn start_with_detectors(
+        mode: AudioCaptureMode,
+        preferred_device_name: Option<&str>,
+        loopback: Option<&str>,
+        vad_cfg: VadConfig,
+        preprocess_cfg: VoicePreprocessingConfig,
+        streaming: (bool, u32),
+        merge_both: bool,
+        detectors: [Option<crate::vad::VoiceDetector>; 2],
+    ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
         Self::start_inner(
             mode,
             preferred_device_name,
@@ -110,6 +132,7 @@ impl AudioCaptureHandle {
             preprocess_cfg,
             Some(streaming),
             merge_both,
+            detectors,
         )
     }
 
@@ -130,6 +153,7 @@ impl AudioCaptureHandle {
             preprocess_cfg,
             None,
             true,
+            [None, None],
         )?;
         Ok(handle)
     }
@@ -142,6 +166,7 @@ impl AudioCaptureHandle {
         preprocess_cfg: VoicePreprocessingConfig,
         live_streaming: Option<(bool, u32)>,
         merge_both: bool,
+        detectors: [Option<crate::vad::VoiceDetector>; 2],
     ) -> Result<(Self, mpsc::UnboundedReceiver<CapturedSegment>), CaptureError> {
         let monitor_only = live_streaming.is_none();
         let (streaming_enabled, streaming_interval_ms) = live_streaming.unwrap_or((false, 850));
@@ -212,6 +237,11 @@ impl AudioCaptureHandle {
                     split.then_some(AudioCaptureMode::Microphone),
                     segment_tx,
                 );
+                let [first_detector, second_detector] = detectors;
+                primary.vad.set_detector(first_detector);
+                if let Some(other) = secondary.as_mut() {
+                    other.vad.set_detector(second_detector);
+                }
                 let mut raw_buf = Vec::with_capacity(4096);
                 let mut was_paused = false;
                 let mut gaps_since_warning = 0_u32;

@@ -11,10 +11,14 @@ pub struct VadFrameResult {
     pub is_speech: bool,
 }
 
+/// A stateful probability estimator owned by one audio stream.
+pub type VoiceDetector = Box<dyn FnMut(&[f32]) -> Result<f32, String> + Send>;
+
 /// Buffers arbitrary incoming 16kHz PCM chunks into exact 512-sample frames,
 /// applies VAD gating + hangover, and emits speech segments ready for ASR.
 pub struct SpeechSegmenter {
     cfg: VadConfig,
+    detector: Option<VoiceDetector>,
     pending_frame: Vec<f32>,
     speech_buffer: Vec<f32>,
     in_speech: bool,
@@ -29,6 +33,7 @@ impl SpeechSegmenter {
     pub fn new(cfg: VadConfig) -> Self {
         Self {
             cfg,
+            detector: None,
             pending_frame: Vec::with_capacity(VAD_FRAME_SAMPLES * 2),
             speech_buffer: Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 15),
             in_speech: false,
@@ -38,6 +43,10 @@ impl SpeechSegmenter {
             elapsed_samples: 0,
             segment_start_ms: 0,
         }
+    }
+
+    pub fn set_detector(&mut self, detector: Option<VoiceDetector>) {
+        self.detector = detector;
     }
 
     pub fn update_config(&mut self, cfg: VadConfig) {
@@ -65,8 +74,18 @@ impl SpeechSegmenter {
             self.elapsed_samples += VAD_FRAME_SAMPLES as u64;
 
             let rms_db = compute_rms_db(&frame);
-            // Smooth energy-based probability mapping (upgraded seamlessly when Silero ONNX model is loaded).
-            let prob = db_to_speech_prob(rms_db, self.cfg.energy_gate_db);
+            let energy = db_to_speech_prob(rms_db, self.cfg.energy_gate_db);
+            let prob = match &mut self.detector {
+                Some(detector) if self.cfg.enabled => match detector(&frame) {
+                    Ok(score) => score,
+                    Err(error) => {
+                        tracing::warn!(%error, "Silero failed, using energy-based speech detection");
+                        self.detector = None;
+                        energy
+                    }
+                },
+                _ => energy,
+            };
             let is_speech = !self.cfg.enabled || prob >= self.cfg.threshold;
             latest = Some(VadFrameResult {
                 rms_db,
@@ -158,12 +177,25 @@ impl SpeechSegmenter {
 
 /// Split an entire decoded 16kHz audio file on silence boundaries (WhisperX-style VAD chunking).
 pub fn segment_decoded_audio(pcm_16khz: &[f32], cfg: VadConfig) -> Vec<(u64, u64, Vec<f32>)> {
+    segment_with_detector(pcm_16khz, cfg, None)
+}
+
+pub fn segment_with_detector(
+    pcm_16khz: &[f32],
+    cfg: VadConfig,
+    detector: Option<VoiceDetector>,
+) -> Vec<(u64, u64, Vec<f32>)> {
     let mut seg = SpeechSegmenter::new(cfg);
-    let (_, mut chunks) = seg.push_samples(pcm_16khz);
+    seg.set_detector(detector);
+    // Keep the pending frame buffer small even for hour-long recordings.
+    let mut chunks = Vec::new();
+    for block in pcm_16khz.chunks(VAD_FRAME_SAMPLES * 16) {
+        chunks.extend(seg.push_samples(block).1);
+    }
     if let Some(rem) = seg.flush() {
         chunks.push(rem);
     }
-    if chunks.is_empty() && !pcm_16khz.is_empty() {
+    if seg.detector.is_none() && chunks.is_empty() && !pcm_16khz.is_empty() {
         let dur_ms = (pcm_16khz.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
         chunks.push((0, dur_ms, pcm_16khz.to_vec()));
     }
@@ -191,6 +223,24 @@ fn db_to_speech_prob(rms_db: f32, gate_db: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detector_can_reject_loud_noise_and_degrade_to_energy_after_failure() {
+        let noise = vec![0.75; VAD_FRAME_SAMPLES * 24];
+        let chunks =
+            segment_with_detector(&noise, VadConfig::default(), Some(Box::new(|_| Ok(0.))));
+        assert!(chunks.is_empty());
+        let fallback = segment_with_detector(
+            &noise,
+            VadConfig::default(),
+            Some(Box::new(|_| Err("invalid graph".into()))),
+        );
+        assert_eq!(
+            fallback,
+            segment_decoded_audio(&noise, VadConfig::default())
+        );
+        assert_eq!(fallback.len(), 1);
+    }
 
     #[test]
     fn handles_arbitrary_short_chunks_without_crashing() {
