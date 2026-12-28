@@ -1,6 +1,6 @@
 use crate::diarization::OnlineSpeakerClusterer;
 use crate::{AsrError, AsrRequest, transcribe_with_spec};
-use st_audio::{DecodedAudio, decode_file_to_16khz_mono, segment_decoded_audio};
+use st_audio::{DecodedAudio, decode_file_to_16khz_mono, vad::segment_with_detector};
 use st_core::{
     AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilterPack, ModelSource, Transcript,
     TranslatorKind, TranslatorProfile, export_transcript_to_file, is_hallucination_in_packs,
@@ -25,6 +25,7 @@ pub struct BatchFileResult {
     pub transcript: Transcript,
     pub decoded_audio: DecodedAudio,
     pub exported_paths: Vec<PathBuf>,
+    pub helper_warnings: Vec<String>,
 }
 
 /// Complete WhisperX-style VAD-chunked batch audio/video pipeline using the selected
@@ -108,7 +109,27 @@ pub async fn process_media_file(
         .preprocessing
         .to_live_vad_config(asr_profile.enable_vad);
     vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.max(25);
-    let chunks = segment_decoded_audio(&processed_pcm, vad_cfg);
+    let mut options = asr_profile.helpers;
+    options.silero &= asr_profile.enable_vad;
+    options.pyannote &= asr_profile.enable_diarization;
+    options.wav2vec2 &= asr_profile.enable_forced_alignment;
+    let mut helpers = crate::helpers::SpeechHelpers::load(
+        registry,
+        options,
+        &config.paths().runtimes_dir,
+        config.runtime_resolution_mode,
+        false,
+    );
+    let raw = segment_with_detector(&processed_pcm, vad_cfg, helpers.detectors[0].take());
+    let mut chunks = Vec::new();
+    for (start, _, pcm) in raw {
+        if cancel.is_cancelled() {
+            return Err(AsrError::Inference("Cancelled".into()));
+        }
+        for (index, (ms, turn)) in helpers.split_turns(start, pcm).into_iter().enumerate() {
+            chunks.push((ms, index > 0, turn));
+        }
+    }
     let total_chunks = chunks.len().max(1);
 
     let title = path
@@ -158,7 +179,7 @@ pub async fn process_media_file(
     );
     let params = asr_profile.params.clone();
 
-    for (i, (start_ms, _end_ms, pcm_chunk)) in chunks.into_iter().enumerate() {
+    for (i, (start_ms, changed, pcm_chunk)) in chunks.into_iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(AsrError::Inference("Cancelled".into()));
         }
@@ -182,7 +203,7 @@ pub async fn process_media_file(
         run.accelerator = format!("{:?}", out.accelerator);
         let sp_id = if asr_profile.enable_diarization {
             let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&pcm_chunk);
-            let id = diarizer.assign(&sig);
+            let id = diarizer.assign_turn(&sig, changed);
             transcript.ensure_speaker(&id);
             Some(id)
         } else {
@@ -193,6 +214,7 @@ pub async fn process_media_file(
             .detected_language
             .as_deref()
             .unwrap_or(&config.source_language);
+        let first = transcript.segments.len();
         for mut seg in out.segments {
             let cleaned = st_core::apply_text_processing(&seg.text, &config.text_processing);
             if cleaned.is_empty()
@@ -212,6 +234,13 @@ pub async fn process_media_file(
             }
             transcript.segments.push(seg);
         }
+        helpers.align(
+            &mut transcript.segments[first..],
+            &pcm_chunk,
+            start_ms,
+            language,
+            req.translate_to_english,
+        );
     }
 
     if config.enable_repetition_removal {
@@ -275,6 +304,7 @@ pub async fn process_media_file(
         transcript,
         decoded_audio,
         exported_paths,
+        helper_warnings: helpers.warnings,
     })
 }
 

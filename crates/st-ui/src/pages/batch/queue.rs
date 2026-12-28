@@ -170,6 +170,9 @@ fn start_batch(app: &SpeechTranslateApp) {
                         s.batch_queue[idx].status = "Cancelled".into();
                         break;
                     }
+                    for warning in res.helper_warnings.drain(..) {
+                        s.push_log("WARN", "st_asr::helpers", warning);
+                    }
                     let cue_count = res.transcript.segments.len();
                     let fname = item.title.clone();
                     let exp_strs: Vec<String> = res

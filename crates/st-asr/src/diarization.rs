@@ -6,6 +6,7 @@ pub struct OnlineSpeakerClusterer {
     centroids: Vec<(String, Vec<f32>, usize)>,
     similarity_threshold: f32,
     max_speakers: usize,
+    last: Option<usize>,
 }
 
 impl OnlineSpeakerClusterer {
@@ -14,15 +15,23 @@ impl OnlineSpeakerClusterer {
             centroids: Vec::new(),
             similarity_threshold: similarity_threshold.clamp(0.1, 0.99),
             max_speakers: max_speakers.max(1),
+            last: None,
         }
     }
 
     pub fn reset(&mut self) {
         self.centroids.clear();
+        self.last = None;
     }
 
     /// Assign an incoming audio segment's embedding to an existing or newly created speaker ID.
     pub fn assign(&mut self, embedding: &[f32]) -> String {
+        self.assign_turn(embedding, false)
+    }
+
+    /// A sustained Pyannote change rules out the immediately preceding
+    /// speaker. Keep matching earlier speakers by their acoustic signatures.
+    pub fn assign_turn(&mut self, embedding: &[f32], changed: bool) -> String {
         if embedding.is_empty() {
             return "SPEAKER_00".into();
         }
@@ -31,6 +40,9 @@ impl OnlineSpeakerClusterer {
         let mut best_idx = None;
         let mut best_sim = -1.0f32;
         for (idx, (_, centroid, _)) in self.centroids.iter().enumerate() {
+            if changed && self.max_speakers > 1 && Some(idx) == self.last {
+                continue;
+            }
             let sim = cosine_similarity(&norm_emb, centroid);
             if sim > best_sim {
                 best_sim = sim;
@@ -47,11 +59,13 @@ impl OnlineSpeakerClusterer {
                     *c = *c * (1.0 - w) + v * w;
                 }
                 *centroid = l2_normalize(centroid);
+                self.last = Some(idx);
                 return id.clone();
             }
         }
 
         let id = format!("SPEAKER_{:02}", self.centroids.len());
+        self.last = Some(self.centroids.len());
         self.centroids.push((id.clone(), norm_emb, 1));
         id
     }
@@ -95,6 +109,17 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_distinguish_similar_voices_and_respect_the_speaker_limit() {
+        let mut c = OnlineSpeakerClusterer::new(0.8, 2);
+        let voice = [1., 0.];
+        let a = c.assign(&voice);
+        assert_ne!(a, c.assign_turn(&voice, true));
+        assert_eq!(a, c.assign_turn(&voice, true));
+        let mut one = OnlineSpeakerClusterer::new(0.8, 1);
+        assert_eq!(one.assign(&voice), one.assign_turn(&voice, true));
+    }
 
     #[test]
     fn clusters_distinct_speakers() {

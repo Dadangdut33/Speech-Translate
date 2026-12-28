@@ -195,6 +195,8 @@ pub(super) async fn process_live_segment(
     diarizer: &mut OnlineSpeakerClusterer,
     captured: st_audio::CapturedSegment,
     cancel: &CancellationToken,
+    helpers: &mut st_asr::helpers::SpeechHelpers,
+    changed: bool,
 ) {
     let dictation = state.lock().dictation.clone();
     let initial_destination = dictation.destination_at_start().await;
@@ -307,7 +309,7 @@ pub(super) async fn process_live_segment(
 
     let speaker_id = if asr_profile.enable_diarization {
         let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&captured.pcm_16khz);
-        let id = diarizer.assign(&sig);
+        let id = diarizer.assign_turn(&sig, changed);
         Some(match captured.input_source {
             Some(AudioCaptureMode::Microphone) => format!("mic-{id}"),
             Some(AudioCaptureMode::SystemLoopback) => format!("system-{id}"),
@@ -372,6 +374,15 @@ pub(super) async fn process_live_segment(
                 return;
             }
 
+            if asr_profile.enable_forced_alignment && asr_profile.helpers.wav2vec2 {
+                helpers.align(
+                    &mut segments,
+                    &captured.pcm_16khz,
+                    captured.start_ms,
+                    out.detected_language.as_deref().unwrap_or(&source_lang),
+                    req.translate_to_english,
+                );
+            }
             if enable_translate && tl_profile.kind != TranslatorKind::WhisperNativeToEnglish {
                 {
                     let mut s = state.lock();
@@ -438,6 +449,9 @@ pub(super) async fn process_live_segment(
                     if let Some(ref sid) = speaker_id {
                         s.live_transcript.ensure_speaker(sid);
                         seg.speaker_id = Some(sid.clone());
+                        for word in &mut seg.words {
+                            word.speaker_id = Some(sid.clone());
+                        }
                     }
                     let speaker_lbl = s.live_transcript.segment_label(&seg);
                     let broadcast_line = seg

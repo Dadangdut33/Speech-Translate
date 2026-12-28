@@ -1,6 +1,7 @@
 pub mod batch;
 pub mod cloud;
 pub mod diarization;
+pub mod helpers;
 mod kyutai;
 pub mod onnx;
 mod rust_asr;
@@ -16,7 +17,9 @@ pub use kyutai::{
 pub use whisper_cpp::{is_whisper_model_warm, stop_whisper_server, warm_whisper_server};
 
 pub const WHISPER_CPP_ENABLED: bool = cfg!(feature = "whisper-cpp");
-pub const ONNX_ENABLED: bool = cfg!(feature = "onnx-runtime");
+/// Passed to runtime inspection as the *embedded* flag. The ort dependency
+/// loads a shared library dynamically, even with the legacy onnx-runtime flag.
+pub const ONNX_ENABLED: bool = false;
 
 use async_trait::async_trait;
 use st_core::{ModelInferenceParams, ModelRuntime, ModelSource, ModelSpec, Segment};

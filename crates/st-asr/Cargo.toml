@@ -10,7 +10,8 @@ whisper-cpp = ["dep:whisper-rs"]
 whisper-vulkan = ["whisper-cpp", "whisper-rs/vulkan"]
 whisper-cuda = ["whisper-cpp", "whisper-rs/cuda"]
 whisper-metal = ["whisper-cpp", "whisper-rs/metal"]
-onnx-runtime = ["dep:ort"]
+# Compatibility flag. Speech helpers always use the dynamically loaded runtime.
+onnx-runtime = []
 
 [dependencies]
 st-core.workspace = true
@@ -28,4 +29,4 @@ tracing.workspace = true
 hound.workspace = true
 uuid.workspace = true
 whisper-rs = { workspace = true, optional = true }
-ort = { workspace = true, optional = true }
+ort.workspace = true

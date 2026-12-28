@@ -608,7 +608,20 @@ impl SpeechTranslateApp {
                 if cancel.is_cancelled() {
                     return;
                 }
-                match AudioCaptureHandle::start(
+                let (registry, options) = {
+                    let s = st_cap.lock();
+                    let options = s.profiles.active_asr().map(|p| p.helpers).unwrap_or_default();
+                    (s.registry.clone(), options)
+                };
+                let mut helpers = st_asr::helpers::SpeechHelpers::load(
+                    &registry, options, &rt_dir_cap, rt_mode,
+                    mode == AudioCaptureMode::Both && !merge_both,
+                );
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let detectors = std::mem::take(&mut helpers.detectors);
+                match AudioCaptureHandle::start_with_detectors(
                     mode,
                     pref_dev.as_deref(),
                     loopback.as_deref(),
@@ -616,6 +629,7 @@ impl SpeechTranslateApp {
                     pp_cfg,
                     (stream_on, stream_ms),
                     merge_both,
+                    detectors,
                 ) {
                     Ok((handle, mut seg_rx)) => {
                         let dev_name = handle.device_name.clone();
@@ -625,6 +639,9 @@ impl SpeechTranslateApp {
                             let mut s = st_cap.lock();
                             if cancel.is_cancelled() || s.quitting {
                                 return;
+                            }
+                            for warning in helpers.warnings.drain(..) {
+                                s.push_log("WARN", "st_asr::helpers", warning);
                             }
                             handle.set_paused(s.is_paused);
                             let _ = s.worker_manager.ensure_worker(
@@ -745,13 +762,28 @@ impl SpeechTranslateApp {
                                     } else {
                                         &mut diarizer
                                     };
-                                    process_live_segment(
-                                        &state_worker,
-                                        clusterer,
-                                        captured,
-                                        &cancel,
-                                    )
-                                    .await;
+                                    let turns = if options.pyannote && state_worker.lock().effective_diarization() {
+                                        helpers.split_turns(captured.start_ms, captured.pcm_16khz)
+                                    } else {
+                                        vec![(captured.start_ms, captured.pcm_16khz)]
+                                    };
+                                    for (index, (start_ms, pcm_16khz)) in turns.into_iter().enumerate() {
+                                        if cancel.is_cancelled() {
+                                            break;
+                                        }
+                                        let turn = st_audio::CapturedSegment {
+                                            start_ms,
+                                            end_ms: start_ms + pcm_16khz.len() as u64 / 16,
+                                            pcm_16khz,
+                                            ..captured
+                                        };
+                                        process_live_segment(
+                                            &state_worker, clusterer, turn, &cancel, &mut helpers, index > 0,
+                                        ).await;
+                                    }
+                                    for warning in helpers.warnings.drain(..) {
+                                        state_worker.lock().push_log("WARN", "st_asr::helpers", warning);
+                                    }
                                 }
                             }
                             let mut s = state_worker.lock();
