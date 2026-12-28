@@ -13,7 +13,6 @@ struct CachedSession {
     session: Session,
 }
 
-static ORT_ENV: Mutex<Option<(PathBuf, Environment)>> = Mutex::new(None);
 static TTS_SESSION: Mutex<Option<CachedSession>> = Mutex::new(None);
 
 /// Ensure ONNX Runtime is dynamically initialized from `dylib_path` and kept alive for the process.
@@ -24,26 +23,7 @@ pub fn ensure_ort_initialized(dylib_path: &Path) -> Result<Environment, TtsError
             dylib_path.display()
         )));
     }
-    let mut env_guard = ORT_ENV.lock();
-    if let Some((_, env)) = env_guard.as_ref() {
-        return Ok(env.clone());
-    }
-    let env = ort::init_from(dylib_path)
-        .map_err(|e| {
-            TtsError::Synthesis(format!(
-                "Failed to load ONNX Runtime from {}: {e}",
-                dylib_path.display()
-            ))
-        })?
-        .with_name("speech-translate-tts")
-        .build()
-        .map_err(|e| TtsError::Synthesis(format!("Failed to initialize ONNX Runtime: {e}")))?;
-    tracing::info!(
-        path = %dylib_path.display(),
-        "Initialized ONNX Runtime for local TTS"
-    );
-    *env_guard = Some((dylib_path.to_path_buf(), env.clone()));
-    Ok(env)
+    st_models::onnx_environment(dylib_path).map_err(TtsError::Synthesis)
 }
 
 /// Clear any cached ONNX TTS session (e.g. when switching runtimes or unloading models).

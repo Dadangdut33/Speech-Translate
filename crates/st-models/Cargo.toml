@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 st-core.workspace = true
+ort.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
