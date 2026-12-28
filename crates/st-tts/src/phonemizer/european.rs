@@ -18,16 +18,33 @@ pub(super) fn word_to_ipa(word: &str, voice: &str) -> String {
 
 /// Convert standard eSpeak-style IPA into the official Kokoro-82M v1.0 Misaki phoneme
 /// alphabet (`hexgrad/misaki/misaki/espeak.py`). Without this mapping, English diphthongs
-/// (`aɪ`, `aʊ`, `eɪ`, `oʊ`, `ɔɪ`) and affricates are mispronounced by Kokoro-82M.
+/// (`aɪ`, `aʊ`, `eɪ`, `oʊ`, `ɔɪ`), syllabic consonants, and affricates are mispronounced.
 pub(super) fn ipa_to_kokoro_misaki(ipa: &str, voice: &str) -> String {
     let mut ps = ipa.to_string();
     let is_en = voice.starts_with("en");
     let is_gb = voice.eq_ignore_ascii_case("en-gb");
 
+    // Normalize French/Portuguese precomposed nasal vowels into vowel + U+0303 (Kokoro token 17)
+    // before English-specific stripping.
+    if !is_en {
+        for &(pre, nfd) in &[
+            ("ã", "a\u{0303}"),
+            ("õ", "o\u{0303}"),
+            ("ẽ", "e\u{0303}"),
+            ("ĩ", "i\u{0303}"),
+            ("ũ", "u\u{0303}"),
+        ] {
+            if ps.contains(pre) {
+                ps = ps.replace(pre, nfd);
+            }
+        }
+    }
+
     // Longest-first diphthongs & affricates (handles both espeak `--tie=^` and untied IPA).
     const SHARED_E2M: &[(&str, &str)] = &[
-        ("ʔˌn\u{0329}", "ʔn"),
-        ("ʔn\u{0329}", "ʔn"),
+        ("ʔˌn\u{0329}", "tᵊn"),
+        ("ʔn\u{0329}", "tᵊn"),
+        ("ʔn", "tᵊn"),
         ("a^ɪ", "I"),
         ("aɪ", "I"),
         ("a^ʊ", "W"),
@@ -51,20 +68,6 @@ pub(super) fn ipa_to_kokoro_misaki(ipa: &str, voice: &str) -> String {
     }
 
     if is_en {
-        for &(old, new) in &[
-            ("ʲo", "jo"),
-            ("ʲə", "jə"),
-            ("ʲ", ""),
-            ("ɚ", "əɹ"),
-            ("r", "ɹ"),
-            ("ɐ", "ə"),
-            ("ɬ", "l"),
-            ("\u{0303}", ""),
-        ] {
-            if ps.contains(old) {
-                ps = ps.replace(old, new);
-            }
-        }
         if is_gb {
             ps = ps
                 .replace("e^ə", "ɛː")
@@ -78,14 +81,64 @@ pub(super) fn ipa_to_kokoro_misaki(ipa: &str, voice: &str) -> String {
             ps = ps
                 .replace("o^ʊ", "O")
                 .replace("oʊ", "O")
+                .replace("ə^ʊ", "O")
+                .replace("əʊ", "O")
+                .replace("ɜː^ɹ", "ɜɹ")
                 .replace("ɜːɹ", "ɜɹ")
                 .replace("ɜː", "ɜɹ")
-                .replace("ɪə", "iə")
-                .replace('ː', "")
-                .replace('ɾ', "T")
-                .replace('ʔ', "t");
+                .replace("ɑː^ɹ", "ɑɹ")
+                .replace("ɔː^ɹ", "ɔɹ")
+                .replace("ɪə", "iə");
         }
+        // Official hexgrad/misaki `FROM_ESPEAKS` English cleanup
+        for &(old, new) in &[
+            ("ʲO", "jO"),
+            ("ʲQ", "jQ"),
+            ("ʲo", "jo"),
+            ("ʲə", "jə"),
+            ("ʲ", ""),
+            ("ɚ", "əɹ"),
+            ("r", "ɹ"),
+            ("ɐ", "ə"),
+            ("ɬ", "l"),
+            ("x", "k"),
+            ("ç", "k"),
+            ("\u{0303}", ""),
+        ] {
+            if ps.contains(old) {
+                ps = ps.replace(old, new);
+            }
+        }
+        // Syllabic consonant diacritic `(\S)\u{0329}` -> `ᵊ\1` (matches misaki `from_espeak`)
+        if ps.contains('\u{0329}') {
+            let mut rebuilt = String::with_capacity(ps.len() + 8);
+            let chars: Vec<char> = ps.chars().collect();
+            let mut idx = 0;
+            while idx < chars.len() {
+                if idx + 1 < chars.len()
+                    && chars[idx + 1] == '\u{0329}'
+                    && !chars[idx].is_whitespace()
+                {
+                    rebuilt.push('ᵊ');
+                    rebuilt.push(chars[idx]);
+                    idx += 2;
+                } else if chars[idx] == '\u{0329}' {
+                    idx += 1;
+                } else {
+                    rebuilt.push(chars[idx]);
+                    idx += 1;
+                }
+            }
+            ps = rebuilt;
+        }
+        // Standalone `e` in English eSpeak output maps to Misaki `A`
+        ps = ps.replace('e', "A");
+        if !is_gb {
+            ps = ps.replace('ː', "").replace('ɾ', "T").replace('ʔ', "t");
+        }
+        ps = ps.replace('-', "");
     } else {
+        // Non-English Kokoro languages (French, Spanish, Italian, Portuguese, Hindi, Chinese, Japanese)
         ps = ps
             .replace("o^ʊ", "O")
             .replace("ə^ʊ", "Q")
