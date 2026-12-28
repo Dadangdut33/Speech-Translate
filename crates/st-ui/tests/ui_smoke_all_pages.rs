@@ -260,7 +260,15 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             compute_util_pct: None,
             accelerator: st_models::RuntimeAccelerator::Cuda,
         }];
-        state.lock().telemetry_snapshot.ram_total_mb = 8192;
+        if cfg!(target_os = "macos") {
+            state.lock().telemetry_snapshot.gpus[0].accelerator =
+                st_models::RuntimeAccelerator::Metal;
+        }
+        state.lock().telemetry_snapshot.ram_total_mb = if cfg!(target_os = "macos") {
+            12288
+        } else {
+            8192
+        };
         state.lock().telemetry_snapshot.ram_used_mb = 4096;
         state.lock().config.source_language = "en".into();
         vcx.refresh().expect("render recommendations trigger");
@@ -272,8 +280,37 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             vcx.debug_bounds("recommend-whisper-large-v3-turbo")
                 .is_some()
         );
-        let cpu = vcx.debug_bounds("rec-cpu").unwrap().center();
-        vcx.simulate_click(cpu, Default::default());
+        assert!(vcx.debug_bounds("recommend-trit-parakeet").is_some());
+        let batch = vcx.debug_bounds("rec-batch").unwrap().center();
+        vcx.simulate_click(batch, Default::default());
+        vcx.refresh().unwrap();
+        let batch_cpu = if cfg!(target_os = "macos") {
+            "recommend-whisper-large-v3"
+        } else {
+            "recommend-whisper-medium"
+        };
+        assert!(vcx.debug_bounds(batch_cpu).is_some());
+        let runtime = if cfg!(target_os = "macos") {
+            "whisper-metal"
+        } else {
+            "whisper-cuda"
+        };
+        let target = vcx
+            .debug_bounds(if cfg!(target_os = "macos") {
+                "recommend-runtime-whisper-metal"
+            } else {
+                "recommend-runtime-whisper-cuda"
+            })
+            .unwrap()
+            .center();
+        vcx.simulate_click(target, Default::default());
+        vcx.refresh().unwrap();
+        assert_eq!(
+            state.lock().selected_runtime_cards["asr-rt:whisper"],
+            runtime
+        );
+        assert!(state.lock().expanded_runtime_packs.contains(runtime));
+        vcx.simulate_click(open, Default::default());
         vcx.refresh().unwrap();
         let view = vcx
             .debug_bounds("recommend-trit-parakeet")
@@ -1483,6 +1520,8 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         vcx.debug_bounds("helper-get-mms-align-multilingual")
             .is_some()
     );
+    let header = vcx.debug_bounds("asr-frozen-header").unwrap();
+    let picker = vcx.debug_bounds("asr-ready-profiles").unwrap();
     {
         let mut s = state.lock();
         s.runtime_packs
@@ -1508,6 +1547,12 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         cx.notify();
     });
     vcx.refresh().unwrap();
+    assert_eq!(vcx.debug_bounds("asr-frozen-header").unwrap(), header);
+    assert_eq!(vcx.debug_bounds("asr-ready-profiles").unwrap(), picker);
+    app_view.update(vcx, |app, _| {
+        assert!(app.settings_scroll_handle.offset().y < gpui::px(0.));
+        assert!(app.settings_scroll_handle.bounds().top() >= header.bottom());
+    });
     let pos = vcx.debug_bounds(control).unwrap().center();
     vcx.simulate_click(pos, Default::default());
     vcx.refresh().unwrap();
@@ -1537,6 +1582,33 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         assert_eq!(app.asr_diar_max_speakers_spin.read(cx).value(), 17.0);
         assert!((app.asr_diar_sensitivity_spin.read(cx).value() - 0.73).abs() < 1e-4);
     });
+
+    // Only verified, usable profiles can be selected, even if a popup goes stale.
+    {
+        let mut s = state.lock();
+        let mut cloud = s.profiles.asr_profiles[0].clone();
+        cloud.backend = AsrBackendTab::CloudOpenAi;
+        cloud.base_url = "https://example.invalid/v1".into();
+        cloud.remote_model = "test".into();
+        cloud.id = "unverified".into();
+        s.profiles.add_asr_profile(cloud.clone());
+        cloud.verified = true;
+        cloud.id = "ready".into();
+        s.profiles.add_asr_profile(cloud);
+        s.runtime_asr_overrides.enable_vad = Some(false);
+    }
+    app_view.update(vcx, |app, cx| {
+        app.select_ready_asr_profile("ready", cx);
+        app.select_ready_asr_profile("unverified", cx);
+    });
+    vcx.refresh().unwrap();
+    {
+        let s = state.lock();
+        assert_eq!(s.settings_asr_tab, AsrBackendTab::CloudOpenAi);
+        assert_eq!(s.settings_selected_asr_profile_id, "ready");
+        assert_eq!(s.profiles.active_asr().unwrap().id, "ready");
+        assert!(!s.runtime_asr_overrides.has_any());
+    }
 
     // 2. Switch to ONNX profile -> spinboxes sync independently to (3, 0.92)
     app_view.update(vcx, |app, cx| {

@@ -313,34 +313,47 @@ pub fn render_settings_page(
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
+                .flex()
+                .flex_col()
+                .when(
+                    section == SettingsSection::SpeechAsr && query.is_empty(),
+                    |d| d.child(speech_asr::header::render(app, t, cx)),
+                )
                 .child(
                     div()
-                        .id("settings-body-scroll")
-                        .track_scroll(&app.settings_scroll_handle)
-                        .size_full()
-                        .overflow_scroll()
-                        .on_scroll(move |ev, win, cx| {
-                            handle_fluent_scroll_event(
-                                "st-settings-body",
-                                &body_scroll,
-                                ev,
-                                win,
-                                cx,
-                                t,
-                                None,
-                                true,
-                                true,
-                            );
-                        })
-                        .opacity(0.4 + 0.6 * sec_p)
-                        .pt(px(16.0 + sec_slide))
-                        .pl(px(16.0))
-                        .pr(px(22.0))
-                        .pb(px(24.0))
-                        .child(content.min_w(px(720.0))),
-                )
-                .child(fluent_v_scrollbar(t, &app.settings_scroll_handle))
-                .child(fluent_h_scrollbar(t, &app.settings_scroll_handle)),
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .child(
+                            div()
+                                .id("settings-body-scroll")
+                                .track_scroll(&app.settings_scroll_handle)
+                                .size_full()
+                                .overflow_scroll()
+                                .on_scroll(move |ev, win, cx| {
+                                    handle_fluent_scroll_event(
+                                        "st-settings-body",
+                                        &body_scroll,
+                                        ev,
+                                        win,
+                                        cx,
+                                        t,
+                                        None,
+                                        true,
+                                        true,
+                                    );
+                                })
+                                .opacity(0.4 + 0.6 * sec_p)
+                                .pt(px(16.0 + sec_slide))
+                                .pl(px(16.0))
+                                .pr(px(22.0))
+                                .pb(px(24.0))
+                                .child(content.min_w(px(720.0))),
+                        )
+                        .child(fluent_v_scrollbar(t, &app.settings_scroll_handle))
+                        .child(fluent_h_scrollbar(t, &app.settings_scroll_handle)),
+                ),
         )
 }
 

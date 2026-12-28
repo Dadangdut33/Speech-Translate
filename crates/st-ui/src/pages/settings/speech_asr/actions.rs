@@ -135,6 +135,35 @@ pub(in crate::pages) fn switch_asr_tab(
     tab: AsrBackendTab,
     cx: &mut Context<SpeechTranslateApp>,
 ) {
+    show_tab(app, tab, None, cx);
+}
+
+impl SpeechTranslateApp {
+    pub fn select_ready_asr_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let tab = {
+            let mut s = self.state.lock();
+            let Some(profile) = s.ready_asr_profiles().into_iter().find(|p| p.id == id) else {
+                return;
+            };
+            if s.profiles.set_active_asr(id).is_err() {
+                return;
+            }
+            s.runtime_asr_overrides.clear();
+            s.ensure_source_language();
+            s.save_all();
+            profile.backend
+        };
+        show_tab(self, tab, Some(id), cx);
+    }
+}
+
+fn show_tab(
+    app: &mut SpeechTranslateApp,
+    tab: AsrBackendTab,
+    selected: Option<&str>,
+    cx: &mut Context<SpeechTranslateApp>,
+) {
+    app.settings_scroll_handle.set_offset(point(px(0.), px(0.)));
     refresh_listing(app, tab, false);
     app.model_search_input
         .update(cx, |i, cx| i.set_value("", cx));
@@ -144,7 +173,9 @@ pub(in crate::pages) fn switch_asr_tab(
         s.models_table_page = 0;
         s.model_lang_filter = "all".into();
         s.open_dropdown = None;
-        if let Some(first) = s
+        if let Some(id) = selected {
+            s.settings_selected_asr_profile_id = id.to_owned();
+        } else if let Some(first) = s
             .profiles
             .asr_profiles
             .iter()

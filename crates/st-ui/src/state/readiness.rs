@@ -218,13 +218,17 @@ impl AppState {
                                     && self.onnx_asr_ready(&p.params)
                             }
                             st_core::ModelRuntime::RustAsr(engine) => {
-                                self.rust_runtimes.contains_key(&engine)
+                                p.backend.engine() == Some(engine)
+                                    && self.rust_runtimes.contains_key(&engine)
                                     && (matches!(
                                         p.params.device,
                                         st_core::ComputeDevice::Cpu | st_core::ComputeDevice::Auto
                                     ) || !self.cpu_only_pack(engine))
                             }
-                            _ => true,
+                            st_core::ModelRuntime::WhisperCpp => {
+                                p.backend == AsrBackendTab::WhisperCpp
+                            }
+                            _ => false,
                         }
                 } else {
                     false

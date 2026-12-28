@@ -192,14 +192,15 @@ Callers import from the facade (for example `st_core::AppConfig` or `pages::sett
 - `settings.rs` + `settings/`:
   - `general.rs` (`General`, `Startup`, `Appearance`)
   - `transcription.rs` (`Transcription`, `Audio & VAD`)
-  - `speech_asr.rs` + `speech_asr/{actions,preprocessing}.rs` (`STT / ASR` tabs, profiles, models, languages, preprocessing, diarization)
+  - `speech_asr.rs` + `speech_asr/{header,actions,helper_controls,model_use,preprocessing}.rs` (`STT / ASR` tabs, profiles, models, languages, preprocessing, diarization)
   - `translation.rs` + `translation/{web_tab,nmt_tab,api_tab}.rs` (`Translation` tabs, DeepL quota, NMT, web pool)
   - `hotkeys.rs`, `overlays.rs`, `ipc.rs`, `storage.rs`, `diagnostics.rs`
 - `settings_more.rs` + `settings_more/`:
   - `sound.rs`, `key_overrides.rs`, `proxy.rs`, `custom_model_modal.rs`, `translator_tester.rs`
   - `tts_studio.rs` + `tts_studio/{preview,pocket,engines}.rs`
 - `settings_extra.rs` + `settings_extra/{animations,performance,hallucination_filters,overlay_toolbar}.rs`.
-- `about.rs`, `backup_ui.rs`, `history.rs`, `lang_override_ui.rs`, `log.rs`, `recommendations.rs`, `s2s.rs`, `tools.rs`, `settings_search.rs`.
+- `recommendations.rs` and `recommendations/ranking.rs` share the hardware and language checks between the live and batch dialog and the model table. `settings.rs` keeps the ASR header above its scroll container. The header uses the same ready profiles as Live and Batch.
+- `about.rs`, `backup_ui.rs`, `history.rs`, `lang_override_ui.rs`, `log.rs`, `s2s.rs`, `tools.rs`, `settings_search.rs`.
 
 ---
 

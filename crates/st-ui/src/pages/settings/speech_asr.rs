@@ -2,6 +2,7 @@ mod preprocessing;
 use preprocessing::render_preprocessing_and_diarization;
 
 mod actions;
+pub(super) mod header;
 mod helper_controls;
 mod model_use;
 
@@ -108,7 +109,6 @@ pub(super) fn render_speech_asr(
 ) -> Div {
     let (
         tab,
-        active_asr_label,
         tab_profiles,
         selected_prof,
         has_tab_profile,
@@ -122,12 +122,6 @@ pub(super) fn render_speech_asr(
         lang_page,
         cloud_testing,
         cloud_status,
-        whisper_rt_installed,
-        whisper_gpu_installed,
-        onnx_rt_installed,
-        trit_rt_installed,
-        kyutai_cpu_installed,
-        kyutai_gpu_installed,
     ) = {
         let s = app.state.lock();
         let tab = s.settings_asr_tab;
@@ -196,31 +190,8 @@ pub(super) fn render_speech_asr(
             AsrBackendTab::CloudOpenAi => false,
         });
 
-        let whisper_installed = s.whisper_runtime_ready();
-        let whisper_gpu = s.runtime_packs.iter().any(|p| {
-            matches!(
-                p.id.as_str(),
-                "whisper-cuda" | "whisper-vulkan" | "whisper-metal"
-            ) && p.ready
-        });
-        let onnx_installed = s.onnx_asr_ready(&sel.params);
-        let trit_installed = s.rust_runtimes.contains_key(&st_core::RustEngine::Trit);
-        let kyutai_cpu = s.rust_runtimes.contains_key(&st_core::RustEngine::Kyutai);
-        let kyutai_gpu = s.kyutai.gpu_ready;
-        let active_ready = s.asr_readiness_reason().is_none();
-        let active_lbl = if let Some(active) = s.profiles.active_asr() {
-            if active_ready {
-                active.dropdown_label()
-            } else {
-                format!("{} (Not ready)", active.name)
-            }
-        } else {
-            "No ASR profile yet".into()
-        };
-
         (
             tab,
-            active_lbl,
             matching,
             sel,
             has_tab_profile,
@@ -234,12 +205,6 @@ pub(super) fn render_speech_asr(
             s.model_lang_page,
             s.cloud_asr_testing,
             s.cloud_asr_test_status.clone(),
-            whisper_installed,
-            whisper_gpu,
-            onnx_installed,
-            trit_installed,
-            kyutai_cpu,
-            kyutai_gpu,
         )
     };
 
@@ -254,13 +219,6 @@ pub(super) fn render_speech_asr(
                 .unwrap_or_else(|| "Built-in list".to_owned()),
         )
     };
-    let _ = (
-        whisper_gpu_installed,
-        onnx_rt_installed,
-        trit_rt_installed,
-        kyutai_cpu_installed,
-        kyutai_gpu_installed,
-    );
     let asr_prof_opts: Vec<DropdownOption> = tab_profiles
         .iter()
         .map(|p| DropdownOption::simple(p.id.clone(), p.dropdown_label(), p.id == selected_prof.id))
@@ -328,6 +286,12 @@ pub(super) fn render_speech_asr(
         .map(|sc| DropdownOption::simple(sc.id(), sc.label(), sc == model_scope))
         .collect();
 
+    let recommendations = if matches!(tab, AsrBackendTab::WhisperCpp | AsrBackendTab::Trit) {
+        crate::pages::recommendations::model_labels(&app.state.lock())
+    } else {
+        Default::default()
+    };
+
     // Paginated Models Table (10 per page)
     let models_per_page = 10usize;
     let search = app.model_search_query.clone();
@@ -339,7 +303,8 @@ pub(super) fn render_speech_asr(
             let scope_ok = match model_scope {
                 crate::state::ModelListScope::All => true,
                 crate::state::ModelListScope::Recommended => {
-                    spec.kind == ModelKind::Asr && (spec.tags.iter().any(|t| t == "recommended")
+                    spec.kind == ModelKind::Asr && (recommendations.contains_key(spec.id.as_str())
+                        || spec.tags.iter().any(|t| t == "recommended")
                         || spec.id == selected_prof.model_id
                         || item.state.is_ready()
                         || spec.is_user_defined)
@@ -528,6 +493,9 @@ pub(super) fn render_speech_asr(
                                     d.child(badge(rgba(0x22d3ee1f), t.accent, "Custom"))
                                 }),
                         )
+                        .when_some(recommendations.get(spec.id.as_str()), |d,label| {
+                            d.child(div().text_size(px(11.)).text_color(t.accent).child(label.clone()))
+                        })
                         .when(spec.kind != ModelKind::Asr, |d| d.child(model_use::file_note(t, spec)))
                         .child(match source_url_opt {
                             Some(url) => {
@@ -951,219 +919,16 @@ pub(super) fn render_speech_asr(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(
-            div().flex().items_center().justify_between()
-                .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(t.text_primary).child("STT / ASR").locate(app,t,"recommendations"))
-                .child(fluent_btn(t,false).id("asr-recommendations").debug_selector(||"asr-recommendations".into())
-                    .child(fluent_icon("cpu",15.,t.text_primary)).child("Model recommendations")
-                    .on_click(cx.listener(|this,_,_,cx|{
-                        this.recommendations_scroll = ScrollHandle::new();
-                        this.recommend_gpu=!this.state.lock().telemetry_snapshot.gpus.is_empty();
-                        this.recommendations_open = true;
-                        cx.notify();
-                    }))),
-        )
-        // Top Active ASR Backend Summary (Image #11)
-        .child(setting_card(
-            t,
-            "waveform",
-            "Active ASR Engine Profile",
-            "Profiles appear in Live and Batch when their model and runtime are ready.",
-            badge(t.bg_control, t.accent, active_asr_label),
-        ).locate(app,t,"active-asr-engine-profile"))
-        // Horizontal Provider Pivot Tabs (Image #11)
-        .child(
-            div()
-                .flex().flex_wrap()
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .child(
-                    pivot_tab(t, "whisper.cpp", tab == AsrBackendTab::WhisperCpp)
-                        .id("asr-tab-wcpp")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            switch_asr_tab(this, AsrBackendTab::WhisperCpp, cx);
-                        })),
-                )
-                .child(
-                    pivot_tab(t, "ONNX", tab == AsrBackendTab::OnnxLocal)
-                        .id("asr-tab-onnx")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            switch_asr_tab(this, AsrBackendTab::OnnxLocal, cx);
-                        })),
-                )
-                .children(AsrBackendTab::SPEECH_ENGINES.map(|engine| {
-                    pivot_tab(t, engine.label(), tab == engine)
-                        .id(SharedString::from(format!("asr-tab-{engine:?}")))
-                        .on_click(cx.listener(move |this, _, _, cx| switch_asr_tab(this, engine, cx)))
-                }))
-                .child(
-                    pivot_tab(t, "Cloud", tab == AsrBackendTab::CloudOpenAi)
-                        .id("asr-tab-cloud")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            switch_asr_tab(this, AsrBackendTab::CloudOpenAi, cx);
-                        })),
-                ),
-        )
-        .child({
-            let (title, description, source, url) = match tab {
-                AsrBackendTab::WhisperCpp => (
-                    "whisper.cpp",
-                    "Port of OpenAI’s Whisper model in C/C++.",
-                    "ggml-org/whisper.cpp",
-                    "https://github.com/ggml-org/whisper.cpp",
-                ),
-                AsrBackendTab::OnnxLocal => (
-                    "ONNX ASR",
-                    "ONNX Runtime is a cross-platform accelerator for machine learning inference and training.",
-                    "microsoft/onnxruntime",
-                    "https://github.com/microsoft/onnxruntime",
-                ),
-                AsrBackendTab::Qwen => (
-                    "Qwen3-ASR",
-                    "Supports language identification and speech recognition for 30 languages and 22 Chinese dialects.",
-                    "QwenLM/Qwen3-ASR",
-                    "https://github.com/QwenLM/Qwen3-ASR",
-                ),
-                AsrBackendTab::Kyutai => (
-                    "Kyutai STT",
-                    "A model for streaming speech-to-text optimized for real-time usage.",
-                    "kyutai-labs/delayed-streams-modeling",
-                    "https://github.com/kyutai-labs/delayed-streams-modeling",
-                ),
-                AsrBackendTab::Trit => (
-                    "Trit",
-                    "Offline speech-to-text and text-to-speech engine written in Rust.",
-                    "Hi9841/trit",
-                    "https://github.com/Hi9841/trit",
-                ),
-                AsrBackendTab::CloudOpenAi => (
-                    "Cloud / OpenAI-Compatible STT/ASR API",
-                    "Transcribe audio using a self-hosted or OpenAI-compatible speech API.",
-                    "OpenAI speech-to-text guide",
-                    "https://platform.openai.com/docs/guides/speech-to-text",
-                ),
-            };
-            group_box(t)
-                .w_full()
-                .min_w(px(0.0))
-                .border_l_2()
-                .border_color(t.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .flex()
-                        .items_start()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .id("asr-engine-source")
-                                .debug_selector(|| "asr-engine-source".into())
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_xs()
-                                .text_color(t.accent)
-                                .cursor_pointer()
-                                .hover(move |style| style.text_color(t.accent_hover))
-                                .on_click(move |_, _, cx| cx.open_url(url))
-                                .child(fluent_icon("globe", 12.0, t.accent))
-                                .child(source),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child(description),
-                )
-        })
-        // Unified 3-Step Setup Flow + Runtime & Compute Device + Managed Directory card
         .when(tab != AsrBackendTab::CloudOpenAi, |d| {
-            let (backend, rt_ready) = match tab {
-                AsrBackendTab::WhisperCpp => ("whisper", whisper_rt_installed),
-                AsrBackendTab::OnnxLocal => ("sherpa", onnx_rt_installed),
+            let backend = match tab {
+                AsrBackendTab::WhisperCpp => "whisper",
+                AsrBackendTab::OnnxLocal => "sherpa",
                 _ => {
-                    let engine = bound_spec.as_ref().and_then(|spec| match spec.runtime {
-                        ModelRuntime::RustAsr(engine) => Some(engine),
-                        _ => None,
-                    }).or_else(|| tab.engine());
-                    let Some(engine) = engine else { return d; };
-                    (engine.family(), app.state.lock().rust_runtimes.contains_key(&engine))
+                    let Some(engine) = tab.engine() else { return d; };
+                    engine.family()
                 }
             };
-            let model_ready = models.iter().any(|m| m.spec.kind == ModelKind::Asr && m.spec.id == selected_prof.model_id && m.state.is_ready());
-            let rt_sub: SharedString = if rt_ready {
-                "Runtime verified".into()
-            } else if tab == AsrBackendTab::Kyutai {
-                "Bundled worker missing".into()
-            } else if tab.engine().is_some_and(|engine| !st_models::RuntimePackId::Speech(engine).has_official_prebuilt()) {
-                "Build or import below".into()
-            } else {
-                "Set up runtime below".into()
-            };
-            let mdl_sub: SharedString = if model_ready {
-                "Selected model installed".into()
-            } else {
-                "Download a model below".into()
-            };
-            let all_ok = rt_ready && model_ready;
-            d.child(setup_flow_banner(
-                t,
-                vec![
-                    SetupFlowStep {
-                        number: 1,
-                        title: "Runtime".into(),
-                        subtitle: rt_sub,
-                        status: if rt_ready {
-                            SetupStepStatus::Done
-                        } else {
-                            SetupStepStatus::Active
-                        },
-                    },
-                    SetupFlowStep {
-                        number: 2,
-                        title: "Models".into(),
-                        subtitle: mdl_sub,
-                        status: if model_ready {
-                            SetupStepStatus::Done
-                        } else if rt_ready {
-                            SetupStepStatus::Active
-                        } else {
-                            SetupStepStatus::Pending
-                        },
-                    },
-                    SetupFlowStep {
-                        number: 3,
-                        title: "Ready".into(),
-                        subtitle: if all_ok {
-                            "Available in Live Transcribe".into()
-                        } else {
-                            "Complete steps 1 & 2".into()
-                        },
-                        status: if all_ok {
-                            SetupStepStatus::Done
-                        } else {
-                            SetupStepStatus::Pending
-                        },
-                    },
-                ],
-            ))
-            .child(crate::pages::runtimes_ui::render_runtime_packs_section(
+            d            .child(crate::pages::runtimes_ui::render_runtime_packs_section(
                 app,
                 t,
                 Some(backend),
@@ -2057,7 +1822,7 @@ pub(super) fn render_speech_asr(
                     .child(div().flex().items_center().justify_between().gap(px(8.0))
                         .child(div().text_xs().text_color(t.text_muted).child(if refreshing {"Checking catalog & Hugging Face…".into()}else{catalog_label}))
                         .child(div().text_xs().text_color(t.text_secondary).child(format!("{total_models} of {}",models.len())))))
-                .child(div().text_xs().text_color(t.text_muted).child("Recommended models are shown by default. Switch to All models after Refresh to browse additional Hugging Face models. VRAM estimates are model references."))
+                .child(div().text_xs().text_color(t.text_muted).child("Live and Batch labels show hardware recommendations. This list also includes curated, selected, installed and custom models. Choose All models for the full catalog."))
                 .when(!downloads.is_empty(), |d| d.child(dl_cards))
                 .child(
                     div()

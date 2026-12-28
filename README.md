@@ -124,7 +124,9 @@ Typical `whisper.cpp` GGML model footprints (quantized Q5/Q8 variants use substa
 | medium | 769 M | ~5 GB | ~2x |
 | large | 1550 M | ~10 GB | 1x |
 
-Exact file sizes, estimated memory usage, and recommended hardware fits are shown live inside **Settings → STT / ASR** and **Model recommendations**.
+Open **Settings → STT / ASR → Model recommendations** to compare **Live capture** and **Batch processing**. Live favors responsiveness. Batch favors larger models when memory permits. Each suggestion includes a CPU or GPU, a runtime, and a model. The estimates use the selected source language, CPU thread count, available RAM and detected GPU memory. Actual speed depends on your device and recording.
+
+Use **View runtime** and **View model** to find the suggested downloads, then select the runtime and model on your profile. The **Available profiles** dropdown lists profiles ready for Live and Batch. Selecting one also opens its settings. The tabs and readiness checks stay visible while you scroll.
 
 # 🔧 Installation
 

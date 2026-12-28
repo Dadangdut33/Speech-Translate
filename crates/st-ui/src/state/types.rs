@@ -360,6 +360,7 @@ impl Default for UpdaterState {
 
 #[derive(Debug, Clone)]
 pub enum UiEvent {
+    SelectReadyAsr(String),
     Refresh,
     RecordStart,
     RecordStop,

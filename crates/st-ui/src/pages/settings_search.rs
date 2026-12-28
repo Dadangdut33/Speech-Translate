@@ -462,8 +462,8 @@ const ITEMS: &[Item] = &[
     Item(
         SpeechAsr,
         "active-asr-engine-profile",
-        "Active ASR Engine Profile",
-        "Profiles appear in Live and Batch when their model and runtime are ready.",
+        "Available ASR profiles",
+        "Select a ready engine profile to make it active in Live and Batch.",
     ),
     Item(
         SpeechAsr,
@@ -511,7 +511,7 @@ const ITEMS: &[Item] = &[
         SpeechAsr,
         "recommendations",
         "Model recommendations",
-        "Compare speech models for the available CPU, RAM and GPU memory.",
+        "Compare live capture and batch processing models and runtimes for your CPU, RAM and GPU memory.",
     ),
     Item(
         SpeechAsr,

@@ -717,6 +717,7 @@ impl SpeechTranslateApp {
                                 for ev in events {
                                     match ev {
                                         UiEvent::Refresh => {}
+                                        UiEvent::SelectReadyAsr(id) => this.select_ready_asr_profile(&id,cx),
                                         UiEvent::CopyDictation(ticket, text) => this.copy_dictation(ticket,text,cx),
                                         UiEvent::CapturePressed(mode) => this.request_capture(mode, cx),
                                         UiEvent::CaptureConfirmed(mode, skip) => {
@@ -1048,7 +1049,7 @@ impl SpeechTranslateApp {
             tts_model_search_input,
             tts_model_search_query: String::new(),
             model_list_anchor: ScrollAnchor::for_handle(settings_scroll_handle.clone()),
-            recommend_gpu: false,
+            recommend_batch: false,
             recommendations_open: false,
             recommendations_scroll: ScrollHandle::new(),
             model_lang_search_input,
