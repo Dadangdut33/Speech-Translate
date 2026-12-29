@@ -57,6 +57,7 @@ pub fn render_transcribe_page(
         segments,
         partial_text,
         partial_tl,
+        translate_predictions,
         max_visible_segs,
         max_words_per_line,
         true_live_on,
@@ -219,10 +220,11 @@ pub fn render_transcribe_page(
             s.live_transcript.segments.clone(),
             s.live_partial_text.clone(),
             s.live_partial_translated.clone(),
+            s.config.translate_predictions,
             s.config.main_max_visible_segments,
             s.config.main_max_words_per_line,
             s.config.true_live_streaming,
-            s.config.streaming_interval_ms,
+            st_core::config::stream_interval_ms(s.config.streaming_interval_ms),
             s.live_transcript.speakers.clone(),
             s.editing_speaker_id.clone(),
             s.config.enable_translate,
@@ -521,9 +523,11 @@ pub fn render_transcribe_page(
                                 .italic()
                                 .text_color(t.text_muted)
                                 .child(st_core::wrap_words(
-                                    partial_tl
-                                        .as_deref()
-                                        .unwrap_or("Translating when pause detected..."),
+                                    partial_tl.as_deref().unwrap_or(if translate_predictions {
+                                        "Waiting for a translation preview…"
+                                    } else {
+                                        "Translation follows the completed utterance."
+                                    }),
                                     max_words_per_line,
                                 )),
                         ),
@@ -675,7 +679,7 @@ pub fn render_transcribe_page(
                     }),
                     cx.listener(|this, _, _, cx| {
                         let mut s = this.state.lock();
-                        s.config.enable_translate = !s.config.enable_translate;
+                        s.toggle_translation();
                         let on = s.config.enable_translate;
                         s.save_all();
                         s.set_notice(

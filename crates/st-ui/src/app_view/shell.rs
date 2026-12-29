@@ -193,6 +193,7 @@ impl Render for SpeechTranslateApp {
                 input.update(cx, |inp, cx| inp.set_theme(t, cx));
             }
             for spin in [
+                &self.stream_interval_spin,
                 &self.asr_diar_max_speakers_spin,
                 &self.asr_diar_sensitivity_spin,
             ] {

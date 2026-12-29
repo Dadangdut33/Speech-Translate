@@ -332,6 +332,7 @@ impl SpeechTranslateApp {
             h.set_paused(next);
         }
         if next {
+            s.partial(None, None, false);
             s.dictation.disarm();
             s.live_stage = Some("Paused — click Resume to continue".into());
             s.set_notice(InfoSeverity::Info, "Live capture paused.");
@@ -739,23 +740,30 @@ impl SpeechTranslateApp {
                                         .profiles
                                         .active_asr()
                                         .is_some_and(|a| a.backend.engine().is_some());
+                                    let input = captured.input_source;
+                                    let provisional = cancel.child_token();
                                     let prediction =
-                                        process_live_partial(&state_worker, captured, &cancel);
+                                        process_live_partial(&state_worker, captured, &provisional);
                                     tokio::pin!(prediction);
                                     loop {
                                         tokio::select! {
                                             _ = cancel.cancelled() => break,
                                             _ = &mut prediction => break,
-                                            Some(chunk) = seg_rx.recv(), if external => {
+                                            Some(chunk) = seg_rx.recv() => {
                                                 let completed = !chunk.is_partial;
+                                                if completed {
+                                                    state_worker.lock().finish_prediction(chunk.input_source);
+                                                    if chunk.input_source == input { provisional.cancel(); }
+                                                }
                                                 enqueue_speech(&mut queue, chunk);
-                                                // External helpers load weights per invocation. Drop the preview
-                                                // (kill_on_drop) instead of delaying a finalized utterance.
-                                                if completed { break; }
+                                                // External helpers support kill_on_drop. In-process engines
+                                                // finish their current call but cannot publish an obsolete preview.
+                                                if completed && external { break; }
                                             }
                                         }
                                     }
                                 } else {
+                                    state_worker.lock().finish_prediction(captured.input_source);
                                     let clusterer = if captured.input_source
                                         == Some(AudioCaptureMode::SystemLoopback)
                                     {

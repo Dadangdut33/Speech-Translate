@@ -145,7 +145,15 @@ impl SpeechSegmenter {
             return None;
         }
         let min_samples = (min_speech_ms as usize * TARGET_SAMPLE_RATE as usize) / 1000;
-        let interval_samples = (interval_ms.max(350) as usize * TARGET_SAMPLE_RATE as usize) / 1000;
+        // A short sound discarded by VAD will never have a final segment to clear
+        // its preview. Wait for enough voiced frames before the first prediction.
+        if self.speech_frames * VAD_FRAME_SAMPLES
+            < self.cfg.min_speech_ms as usize * (TARGET_SAMPLE_RATE as usize / 1000)
+        {
+            return None;
+        }
+        let interval_samples = st_core::config::stream_interval_ms(interval_ms) as usize
+            * (TARGET_SAMPLE_RATE as usize / 1000);
         if self.speech_buffer.len() < min_samples || self.samples_since_partial < interval_samples {
             return None;
         }
@@ -257,6 +265,22 @@ mod tests {
             emitted.append(&mut out);
         }
         assert!(!emitted.is_empty());
+    }
+
+    #[test]
+    fn short_preview_intervals_follow_audio_frames_after_voice_confirmation() {
+        let mut seg = SpeechSegmenter::new(VadConfig {
+            min_speech_ms: 300,
+            ..Default::default()
+        });
+        let mut times = Vec::new();
+        for _ in 0..24 {
+            seg.push_samples(&[0.25; VAD_FRAME_SAMPLES]);
+            if let Some((_, end, _)) = seg.take_partial_snapshot(150, 150, 6) {
+                times.push(end);
+            }
+        }
+        assert_eq!(times, [320, 480, 640]);
     }
 
     #[test]

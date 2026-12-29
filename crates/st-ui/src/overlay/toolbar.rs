@@ -192,7 +192,7 @@ impl OverlayToolbarWindow {
             }
             OverlayToolbarAction::ToggleTranslate => {
                 let mut s = self.state.lock();
-                s.config.enable_translate = !s.config.enable_translate;
+                s.toggle_translation();
                 s.save_all();
                 s.notify_ui();
             }

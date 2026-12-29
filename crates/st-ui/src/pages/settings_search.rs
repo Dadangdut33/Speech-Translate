@@ -630,9 +630,15 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         Transcription,
+        "translate-live-predictions",
+        "Translate live predictions",
+        "Translate partial speech previews while you speak. Final translations take priority.",
+    ),
+    Item(
+        Transcription,
         "live-output",
         "Live output",
-        "Set the preview interval for streaming transcription before a sentence ends.",
+        "Set a custom preview interval in milliseconds (100–2500 ms) for live transcription.",
     ),
     Item(
         Transcription,
@@ -832,8 +838,12 @@ pub fn results(
             }
         };
         let status = match key {
+            "translate-live-predictions" => Some(toggle(cfg.translate_predictions)),
             "live-output" => Some(if cfg.true_live_streaming {
-                format!("{} ms", cfg.streaming_interval_ms)
+                format!(
+                    "{} ms",
+                    st_core::config::stream_interval_ms(cfg.streaming_interval_ms)
+                )
             } else {
                 toggle(false)
             }),
@@ -857,6 +867,7 @@ pub fn results(
             } else {
                 "Skin default".to_string()
             }),
+            #[cfg(windows)]
             "administrator-mode" => Some(
                 match crate::platform::windows_elevation() {
                     Some(true) => "Elevated",

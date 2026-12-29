@@ -144,6 +144,7 @@ pub struct SpeechTranslateApp {
     pub history_search_input: Entity<FluentTextInput>,
     pub speaker_rename_input: Entity<FluentTextInput>,
     pub tp_newline_repl_input: Entity<FluentTextInput>,
+    pub(crate) stream_interval_spin: Entity<FluentSpinBox>,
     pub main_max_rows_input: Entity<FluentTextInput>,
     pub main_max_words_input: Entity<FluentTextInput>,
     pub perf_idle_timeout_input: Entity<FluentTextInput>,

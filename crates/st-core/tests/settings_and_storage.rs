@@ -534,3 +534,22 @@ fn desktop_console_is_opt_in_for_new_and_existing_configs() {
     assert!(saved.logging.show_console);
     assert!(!saved.logging.write_to_disk);
 }
+
+#[test]
+fn live_translation_previews_are_opt_in_and_preserve_custom_intervals() {
+    let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("translate_predictions");
+    let mut cfg: AppConfig = serde_json::from_value(legacy).unwrap();
+    assert!(!cfg.translate_predictions);
+    assert_eq!(cfg.streaming_interval_ms, 850);
+    cfg.translate_predictions = true;
+    cfg.streaming_interval_ms = 173;
+    let saved: AppConfig = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+    assert!(saved.translate_predictions);
+    assert_eq!(saved.streaming_interval_ms, 173);
+    assert_eq!(st_core::config::stream_interval_ms(0), 100);
+    assert_eq!(st_core::config::stream_interval_ms(u32::MAX), 2500);
+}

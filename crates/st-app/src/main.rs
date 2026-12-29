@@ -33,6 +33,8 @@ fn main() -> anyhow::Result<()> {
     if crash::show_if_requested() {
         return Ok(());
     }
+    #[cfg(windows)]
+    st_ui::platform::accept_elevation()?;
     crash::install();
     let boot = st_core::AppPaths::resolve(None, None);
     let startup_cfg = st_core::AppConfig::load_or_create(&boot.config_file());
@@ -110,6 +112,19 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Check for an existing instance first so opening a shortcut twice doesn't prompt again.
+    #[cfg(windows)]
+    let elevation_warning = if startup_cfg.admin.always_request_admin
+        && st_ui::platform::windows_elevation() == Some(false)
+    {
+        match st_ui::platform::restart_as_admin(start_minimized) {
+            Ok(()) => return Ok(()),
+            Err(message) => Some(message),
+        }
+    } else {
+        None
+    };
+
     // The GUI subsystem prevents a console flash, including for secondary launches.
     // Allocate one only for the primary instance when the user opts in.
     #[cfg(windows)]
@@ -124,6 +139,12 @@ fn main() -> anyhow::Result<()> {
     }
 
     let state = AppState::init(tokio_rt.handle().clone());
+    #[cfg(windows)]
+    if let Some(message) = elevation_warning {
+        state
+            .lock()
+            .set_notice(st_ui::state::InfoSeverity::Warning, message);
+    }
     install_shutdown_signal_handler(&tokio_rt, state.clone());
     let state_for_cleanup = state.clone();
 

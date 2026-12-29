@@ -210,7 +210,7 @@ impl AudioCaptureHandle {
             Arc::new(Mutex::new(None));
         let streaming_cfg = Arc::new(Mutex::new((
             streaming_enabled,
-            streaming_interval_ms.clamp(400, 2500),
+            st_core::config::stream_interval_ms(streaming_interval_ms),
         )));
 
         let running_w = Arc::clone(&running);
@@ -374,7 +374,7 @@ impl AudioCaptureHandle {
     }
 
     pub fn update_streaming(&self, enabled: bool, interval_ms: u32) {
-        *self.streaming_cfg.lock() = (enabled, interval_ms.clamp(400, 2500));
+        *self.streaming_cfg.lock() = (enabled, st_core::config::stream_interval_ms(interval_ms));
     }
 }
 
@@ -468,7 +468,9 @@ impl Channel {
         m.speech_probability = self.probability;
         if emitted.is_empty()
             && stream
-            && let Some(chunk) = self.vad.take_partial_snapshot(420, interval, 6)
+            && let Some(chunk) = self
+                .vad
+                .take_partial_snapshot(interval.min(420), interval, 6)
         {
             self.emit(chunk, true);
         }

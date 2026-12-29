@@ -16,6 +16,13 @@ use std::path::{Path, PathBuf};
 /// Embedded `.github/FUNDING.yml` so the About page's Support This Project button links directly to your funding platforms.
 pub const FUNDING_YML: &str = include_str!("../../../.github/FUNDING.yml");
 
+pub const MIN_STREAM_INTERVAL_MS: u32 = 100;
+pub const MAX_STREAM_INTERVAL_MS: u32 = 2500;
+
+pub fn stream_interval_ms(value: u32) -> u32 {
+    value.clamp(MIN_STREAM_INTERVAL_MS, MAX_STREAM_INTERVAL_MS)
+}
+
 fn default_stream_interval_ms() -> u32 {
     850
 }
@@ -238,6 +245,9 @@ pub struct AppConfig {
     pub auto_pip_quick_control: bool,
     #[serde(default = "default_true_cfg")]
     pub true_live_streaming: bool,
+    /// Send provisional text to the active translator in addition to finalized speech.
+    #[serde(default)]
+    pub translate_predictions: bool,
     #[serde(default = "default_true_cfg")]
     pub enable_model_warming: bool,
     #[serde(default = "default_stream_interval_ms")]
@@ -323,6 +333,7 @@ impl Default for AppConfig {
             quick_control_always_on_top: true,
             auto_pip_quick_control: true,
             true_live_streaming: true,
+            translate_predictions: false,
             enable_model_warming: true,
             streaming_interval_ms: default_stream_interval_ms(),
             main_max_visible_segments: default_main_max_segments(),

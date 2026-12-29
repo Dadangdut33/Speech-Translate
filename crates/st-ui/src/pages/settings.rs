@@ -4,13 +4,14 @@ mod hotkeys;
 mod ipc;
 mod overlays;
 mod speech_asr;
+mod startup;
 mod status_bar;
 mod storage;
 mod transcription;
 mod translation;
 
 use diagnostics::{render_hardware_debug, render_logging};
-use general::{render_appearance, render_general, render_startup};
+use general::{render_appearance, render_general};
 use hotkeys::render_hotkeys;
 use ipc::render_ipc;
 use overlays::render_overlays;
@@ -19,6 +20,7 @@ pub(super) use speech_asr::{
     ModelAction, confirm_model_action, model_language_summary, switch_asr_tab,
 };
 pub(crate) use speech_asr::{download_model, read_cached_listings, refresh_listing};
+use startup::render_startup;
 pub(crate) use storage::StorageChart;
 use storage::render_storage;
 use transcription::{render_audio_vad, render_transcription};

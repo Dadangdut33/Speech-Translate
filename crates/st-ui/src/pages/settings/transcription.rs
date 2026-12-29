@@ -23,6 +23,11 @@ pub(super) fn render_transcription(
             s.pending_max_words_input_sync.take(),
         )
     };
+    let interval = st_core::config::stream_interval_ms(cfg.streaming_interval_ms) as f64;
+    if app.stream_interval_spin.read(cx).value() != interval {
+        app.stream_interval_spin
+            .update(cx, |spin, cx| spin.set_value(interval, cx));
+    }
     if let Some(n) = sync_rows {
         app.main_max_rows_input
             .update(cx, |i, cx| i.set_value(n.to_string(), cx));
@@ -57,13 +62,16 @@ pub(super) fn render_transcription(
             t,
             "waveform",
             "Live output",
-            "Preview speech before silence. The interval sets how often previews are requested. Changes take effect on the next recording. Trit and other external engines reload weights for each preview. Use a smaller model if inference takes longer.",
+            "Type a preview interval from 100 to 2500 ms. Changes apply while recording. Speech detection and model speed can delay previews. Short intervals increase processing and API usage.",
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    combo_trigger(t, format!("{} ms", cfg.streaming_interval_ms), false)
+                    div().debug_selector(|| "stream-interval-spin".into()).child(app.stream_interval_spin.clone()),
+                )
+                .child(
+                    combo_trigger(t, "Presets", false)
                         .id("gen-stream-int-cb")
                         .w(px(100.0))
                         .h(px(28.0))
@@ -72,7 +80,7 @@ pub(super) fn render_transcription(
                             cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
                                 cx.stop_propagation();
                                 let cur = this.state.lock().config.streaming_interval_ms;
-                                let opts = [500u32, 850, 1200, 1800]
+                                let opts = [100u32, 200, 350, 500, 850, 1200, 1800, 2500]
                                     .into_iter()
                                     .map(|ms| {
                                         DropdownOption::simple(
@@ -94,10 +102,7 @@ pub(super) fn render_transcription(
                                         options: opts,
                                         on_select: Arc::new(move |val| {
                                             if let Ok(ms) = val.parse::<u32>() {
-                                                let mut s = st_cb.lock();
-                                                s.config.streaming_interval_ms = ms;
-                                                s.sync_live_audio_preprocessing();
-                                                s.save_all();
+                                                st_cb.lock().set_stream_interval(ms);
                                             }
                                         }),
                                     },
@@ -123,6 +128,20 @@ pub(super) fn render_transcription(
                         .child(fluent_switch(t, cfg.true_live_streaming)),
                 ),
         ).locate(app,t,"live-output"))
+        .child(setting_card(
+            t, "translate", "Translate live predictions",
+            "Send unfinished speech to the selected translator during live output. This can increase API usage. Final text takes priority. Whisper’s built-in English translation runs inside the speech model.",
+            div().id("gen-translate-predictions").debug_selector(|| "gen-translate-predictions".into())
+                .cursor_pointer().on_click(cx.listener(|this,_,_,cx| {
+                    {
+                        let mut s=this.state.lock();
+                        s.config.translate_predictions = !s.config.translate_predictions;
+                        if !s.config.translate_predictions { s.stop_prediction_translations(); }
+                        s.mark_save_dirty();
+                    }
+                    cx.notify();
+                })).child(fluent_switch(t,cfg.translate_predictions))
+        ).locate(app,t,"translate-live-predictions"))
         .child(setting_card(
             t,
             "zap",

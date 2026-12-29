@@ -199,6 +199,30 @@ impl SpeechTranslateApp {
             let s = state.lock();
             resolve_app_theme_headless(&s.config)
         };
+        let stream_interval_spin = cx.new(|cx| {
+            let ms = state.lock().config.streaming_interval_ms;
+            FluentSpinBox::new(
+                ms as f64,
+                st_core::config::MIN_STREAM_INTERVAL_MS as f64,
+                st_core::config::MAX_STREAM_INTERVAL_MS as f64,
+                25.,
+                init_theme,
+                cx,
+            )
+            .with_decimals(0)
+            .with_keyboard_input(true)
+            .with_suffix(" ms")
+            .with_width(132.)
+        });
+        cx.subscribe(
+            &stream_interval_spin,
+            |this, _, event: &SpinBoxEvent, cx| {
+                let (SpinBoxEvent::Changed(value) | SpinBoxEvent::Submitted(value)) = *event;
+                this.state.lock().set_stream_interval(value.round() as u32);
+                cx.notify();
+            },
+        )
+        .detach();
         let asr_diar_max_speakers_spin = cx.new(|cx| {
             FluentSpinBox::new(
                 init_diar.max_speakers as f64,
@@ -647,6 +671,9 @@ impl SpeechTranslateApp {
                 });
             }
 
+            #[cfg(windows)]
+            crate::platform::login::start_checks(&state, &rt);
+
             // Background 1-second worker telemetry & idle auto-unload sampler
             let state_perf = Arc::clone(&state);
             rt.spawn(async move {
@@ -1007,6 +1034,7 @@ impl SpeechTranslateApp {
             hotkeys,
             s2s_test_input,
             s2s_default_preview: "",
+            stream_interval_spin,
             main_max_rows_input,
             main_max_words_input,
             perf_idle_timeout_input,

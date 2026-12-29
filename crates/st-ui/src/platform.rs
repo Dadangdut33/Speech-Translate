@@ -201,136 +201,15 @@ pub fn set_overlay_frameless_shadow(window: &Window, disable_shadow_and_border: 
     }
 }
 
-/// Windows UAC elevation applies to the process token, irrespective of group membership.
-pub fn windows_elevation() -> Option<bool> {
-    #[cfg(not(windows))]
-    {
-        None
-    }
-    #[cfg(windows)]
-    {
-        static ELEVATED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-        *ELEVATED.get_or_init(|| unsafe {
-            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-            use windows_sys::Win32::Security::{
-                GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
-            };
-            use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-            let mut token: HANDLE = std::ptr::null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return None;
-            }
-            let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-            let mut ret_len = 0u32;
-            let ok = GetTokenInformation(
-                token,
-                TokenElevation,
-                &mut elevation as *mut _ as *mut _,
-                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-                &mut ret_len,
-            );
-            let _ = CloseHandle(token);
-            (ok != 0 && ret_len as usize == std::mem::size_of::<TOKEN_ELEVATION>())
-                .then_some(elevation.TokenIsElevated != 0)
-        })
-    }
-}
+#[cfg(windows)]
+mod elevation;
+#[cfg(windows)]
+pub(crate) use elevation::elevated_foreground;
+#[cfg(windows)]
+pub use elevation::{accept_elevation, restart_as_admin, windows_elevation};
 
-/// Relaunches the current executable requesting Administrator elevation (Windows UAC `runas`).
-pub fn restart_as_admin() -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let exe_escaped = exe.display().to_string().replace('\'', "''");
-        let ps = format!("Start-Process -FilePath '{exe_escaped}' -Verb RunAs");
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| format!("Failed to trigger elevation: {e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Elevation prompt was cancelled or failed.".into())
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("Administrator relaunch is only applicable on Windows.".into())
-    }
-}
-
-/// Registers or removes Speech Translate from OS login autostart.
-pub fn apply_system_startup(enabled: bool, start_in_background: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        if enabled {
-            let val = if start_in_background {
-                format!("\"{}\" --minimized", exe.display())
-            } else {
-                format!("\"{}\"", exe.display())
-            };
-            let out = std::process::Command::new("reg")
-                .args([
-                    "add",
-                    key,
-                    "/v",
-                    "SpeechTranslate",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &val,
-                    "/f",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| e.to_string())?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-            }
-        } else {
-            let _ = std::process::Command::new("reg")
-                .args(["delete", key, "/v", "SpeechTranslate", "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            Ok(())
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-        let dir = std::path::PathBuf::from(home).join(".config/autostart");
-        let desktop = dir.join("speech-translate.desktop");
-        if enabled {
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let exec_line = if start_in_background {
-                format!("{} --minimized", exe.display())
-            } else {
-                exe.display().to_string()
-            };
-            let content = format!(
-                "[Desktop Entry]\nType=Application\nName=Speech Translate\nExec={exec_line}\nX-GNOME-Autostart-enabled=true\n"
-            );
-            std::fs::write(&desktop, content).map_err(|e| e.to_string())?;
-        } else if desktop.exists() {
-            let _ = std::fs::remove_file(&desktop);
-        }
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        let _ = (exe, enabled, start_in_background);
-        Err("Configure login items in System Settings on macOS.".into())
-    }
-}
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) mod login;
 
 /// Dispatches `SetWindowPos` asynchronously (`SWP_ASYNCWINDOWPOS`) so it NEVER re-enters GPUI's `App` borrow.
 /// Change z-order without turning the main window into a floating tool window.

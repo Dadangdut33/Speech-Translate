@@ -180,3 +180,33 @@ async fn rapid_stop_and_restart_serialize_audio_device_changes() {
     drop(state);
     let _ = std::fs::remove_dir_all(path);
 }
+
+#[gpui::test]
+fn live_preview_controls_accept_custom_milliseconds(cx: &mut gpui::TestAppContext) {
+    let path = std::env::temp_dir().join(format!("st-preview-settings-{}", uuid::Uuid::new_v4()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = AppState::init_in_dir(rt.handle().clone(), Some(path.clone()));
+    state.lock().config.animations.enabled = false;
+    let (app, view) =
+        cx.add_window_view(|_, cx| SpeechTranslateApp::new_headless(state.clone(), cx));
+    app.update(view, |app, cx| {
+        app.navigate_to_settings_section(SettingsSection::Transcription, cx)
+    });
+    view.refresh().unwrap();
+    let input = view.debug_bounds("stream-interval-spin").unwrap().center();
+    view.simulate_click(input, Default::default());
+    view.simulate_keystrokes("ctrl-a 1 7 3 enter");
+    view.run_until_parked();
+    assert_eq!(state.lock().config.streaming_interval_ms, 173);
+    view.refresh().unwrap();
+    let toggle = view
+        .debug_bounds("gen-translate-predictions")
+        .unwrap()
+        .center();
+    view.simulate_click(toggle, Default::default());
+    assert!(state.lock().config.translate_predictions);
+    let _ = std::fs::remove_dir_all(path);
+}

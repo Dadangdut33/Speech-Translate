@@ -532,7 +532,7 @@ impl Render for QuickControlWindow {
                                 }),
                                 cx.listener(|this, _, _, cx| {
                                     let mut s = this.state.lock();
-                                    s.config.enable_translate = !s.config.enable_translate;
+                                    s.toggle_translation();
                                     s.save_all();
                                     cx.notify();
                                 }),

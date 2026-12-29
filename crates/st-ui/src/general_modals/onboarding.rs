@@ -1043,7 +1043,7 @@ impl Render for OnboardingWindow {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let mut s = this.state.lock();
-                                s.config.enable_translate = !s.config.enable_translate;
+                                s.toggle_translation();
                                 s.save_all();
                                 s.notify_ui();
                                 cx.notify();

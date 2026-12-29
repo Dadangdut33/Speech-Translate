@@ -199,7 +199,7 @@ fn details(s: &AppState, t: FluentTheme, mode: Mode, plan: &str) -> Div {
     let stream = if cfg.true_live_streaming {
         format!(
             "Preview interval · {} ms",
-            cfg.streaming_interval_ms.clamp(400, 2500)
+            st_core::config::stream_interval_ms(cfg.streaming_interval_ms)
         )
     } else {
         "Completed segments".into()

@@ -59,6 +59,7 @@ pub(super) async fn process_live_partial(
         rt_dir,
         rt_mode,
         idle_timeout,
+        reset,
     ) = {
         let mut s = state.lock();
         if cancel.is_cancelled() || !s.is_recording || s.is_paused || !s.config.true_live_streaming
@@ -124,6 +125,8 @@ pub(super) async fn process_live_partial(
             s.paths.runtimes_dir.clone(),
             s.config.runtime_resolution_mode,
             s.config.performance.asr_idle_timeout(),
+            s.diarizer_reset_gen
+                .load(std::sync::atomic::Ordering::Relaxed),
         )
     };
 
@@ -172,6 +175,9 @@ pub(super) async fn process_live_partial(
             || !s.is_recording
             || s.is_paused
             || !s.config.true_live_streaming
+            || reset
+                != s.diarizer_reset_gen
+                    .load(std::sync::atomic::Ordering::Relaxed)
             || s.profiles
                 .active_asr()
                 .is_none_or(|a| a.model_id != spec.id)
@@ -183,7 +189,14 @@ pub(super) async fn process_live_partial(
             s.partial(captured.input_source, None, whisper_tr);
             s.live_stage = Some("Listening...".into());
         } else {
-            s.partial(captured.input_source, Some(text), whisper_tr);
+            if whisper_tr {
+                if !s.config.enable_translate {
+                    return;
+                }
+                s.partial(captured.input_source, Some(text), true);
+            } else {
+                s.predict_translation(Arc::downgrade(state), captured.input_source, text, cancel);
+            }
             s.live_stage = Some(format!("Streaming · {} ms", out.inference_ms));
         }
         s.notify_ui();
@@ -199,7 +212,14 @@ pub(super) async fn process_live_segment(
     changed: bool,
     outputs: &super::live_outputs::LiveOutputs,
 ) {
-    let dictation = state.lock().dictation.clone();
+    let dictation = {
+        let mut s = state.lock();
+        if cancel.is_cancelled() {
+            return;
+        }
+        s.finish_prediction(captured.input_source);
+        s.dictation.clone()
+    };
     let initial_destination = dictation.destination_at_start().await;
     let (
         spec,

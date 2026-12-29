@@ -88,6 +88,19 @@ impl AppState {
         self.save_all();
     }
 
+    pub(crate) fn set_stream_interval(&mut self, value: u32) {
+        let ms = st_core::config::stream_interval_ms(value);
+        if ms == self.config.streaming_interval_ms {
+            return;
+        }
+        self.config.streaming_interval_ms = ms;
+        if let Some(h) = &self.capture_handle {
+            h.update_streaming(self.config.true_live_streaming, ms);
+        }
+        self.mark_save_dirty();
+        self.notify_ui();
+    }
+
     pub fn live_vad_config(&self) -> st_core::VadConfig {
         let prep = self
             .profiles

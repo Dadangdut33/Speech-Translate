@@ -232,6 +232,7 @@ pub fn export_backup(
                 for key in [
                     "enable_transcribe",
                     "true_live_streaming",
+                    "translate_predictions",
                     "streaming_interval_ms",
                     "main_max_visible_segments",
                     "main_max_words_per_line",

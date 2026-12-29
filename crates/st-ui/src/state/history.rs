@@ -243,34 +243,6 @@ impl AppState {
         self.selected_history_id = None;
     }
 
-    pub(crate) fn partial(
-        &mut self,
-        input: Option<st_core::AudioCaptureMode>,
-        text: Option<String>,
-        translated: bool,
-    ) {
-        use st_core::AudioCaptureMode::*;
-        if let Some(mode) = input {
-            let index = usize::from(mode == SystemLoopback);
-            self.split_partials[index] = text;
-            let lines = ["Mic", "Speaker"]
-                .into_iter()
-                .zip(&self.split_partials)
-                .filter_map(|(name, text)| text.as_ref().map(|line| format!("{name} · {line}")))
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.live_partial_text = (!lines.is_empty()).then_some(lines);
-        } else {
-            self.split_partials = [None, None];
-            self.live_partial_text = text;
-        }
-        self.live_partial_translated = if translated {
-            self.live_partial_text.clone()
-        } else {
-            None
-        };
-    }
-
     pub fn clear_live_subtitles(&mut self) {
         self.live_transcript.segments.clear();
         self.live_transcript.speakers.clear();

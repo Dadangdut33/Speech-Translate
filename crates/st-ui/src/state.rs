@@ -3,6 +3,7 @@ mod editor;
 mod history;
 mod languages;
 mod persistence;
+mod predictions;
 mod projects;
 mod readiness;
 pub(crate) mod recommendations;
@@ -105,7 +106,7 @@ pub struct AppState {
     pub is_monitoring: bool,
     pub dirty_save_at: Option<std::time::Instant>,
     pub live_transcript: Transcript,
-    split_partials: [Option<String>; 2],
+    predictions: [predictions::Lane; 2],
     pub live_partial_text: Option<String>,
     pub live_partial_translated: Option<String>,
     pub meter_source_override: Option<(st_core::AudioCaptureMode, String)>,
@@ -161,6 +162,8 @@ pub struct AppState {
     pub main_win_bounds: (f32, f32, f32, f32),
     pub main_win_always_on_top: bool,
     pub quitting: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) startup_pending: bool,
     pub combined_overlay_win: Option<AnyWindowHandle>,
     pub source_overlay_win: Option<AnyWindowHandle>,
     pub translated_overlay_win: Option<AnyWindowHandle>,
@@ -443,7 +446,7 @@ impl AppState {
             is_monitoring: false,
             dirty_save_at: None,
             live_transcript: Transcript::new("Live Session", "auto"),
-            split_partials: [None, None],
+            predictions: Default::default(),
             live_partial_text: None,
             live_partial_translated: None,
             meter_source_override: None,
@@ -498,6 +501,8 @@ impl AppState {
             main_win_bounds: (160.0, 120.0, 1240.0, 760.0),
             main_win_always_on_top: false,
             quitting: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            startup_pending: false,
             combined_overlay_win: None,
             source_overlay_win: None,
             translated_overlay_win: None,
