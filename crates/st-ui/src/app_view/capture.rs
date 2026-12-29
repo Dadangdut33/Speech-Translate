@@ -460,6 +460,7 @@ impl SpeechTranslateApp {
             let mut s = self.state.lock();
             let started = s.capture_handle.is_some();
             s.live_translating = false;
+            s.pending_previews = Default::default();
             s.change_audio_device(|_| {});
             if let Some(sid) = s.active_history_session_id.take() {
                 s.end_history_session(&sid);
@@ -586,7 +587,8 @@ impl SpeechTranslateApp {
             && kyutai_model_dir
                 .as_ref()
                 .is_some_and(|d| !st_asr::is_kyutai_model_warm(d, &rt_dir, &asr_device));
-        let needs_pre_warm = whisper_needs_warm || kyutai_needs_warm;
+        let translation = super::translation_warmup::Plan::new(&self.state.lock());
+        let needs_pre_warm = whisper_needs_warm || kyutai_needs_warm || translation.is_some();
 
         let state = self.state.clone();
         let mut s = self.state.lock();
@@ -600,6 +602,8 @@ impl SpeechTranslateApp {
             "Warming up Whisper model…".into()
         } else if kyutai_needs_warm {
             "Warming up Kyutai model…".into()
+        } else if translation.is_some() {
+            "Warming up local translation…".into()
         } else {
             "Opening audio devices…".into()
         });
@@ -850,7 +854,7 @@ impl SpeechTranslateApp {
                     });
                 }
                 rt_for_launch.spawn(async move {
-                    let warm_stage: Option<String> = if let Some(mpath) = asr_model_path {
+                    let warm_stage: Option<String> = if let Some(mpath) = asr_model_path.filter(|_| whisper_needs_warm) {
                         let warm_fut = st_asr::warm_whisper_server(
                             &mpath,
                             &rt_dir_w,
@@ -869,7 +873,7 @@ impl SpeechTranslateApp {
                                 }
                             }
                         }
-                    } else if let Some(mdir) = kyutai_model_dir {
+                    } else if let Some(mdir) = kyutai_model_dir.filter(|_| kyutai_needs_warm) {
                         let warm_fut = st_asr::warm_kyutai_worker(
                             &mdir,
                             &rt_dir_w,
@@ -890,12 +894,12 @@ impl SpeechTranslateApp {
                     } else {
                         None
                     };
-                    if warm_cancel.is_cancelled() {
-                        return;
+                    if let Some(plan) = translation {
+                        plan.run(&st_warm, &warm_cancel).await;
                     }
                     {
                         let mut s = st_warm.lock();
-                        if s.quitting {
+                        if s.quitting || warm_cancel.is_cancelled() {
                             return;
                         }
                         s.is_warming_model = false;

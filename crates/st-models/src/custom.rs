@@ -197,7 +197,12 @@ pub fn custom_model(
     spec.source = source;
     spec.description = notes.into();
     spec.original_url = (!docs.is_empty()).then(|| docs.into());
-    spec.tags = vec!["custom".into(), format!("template:{}", base.id)];
+    let template = if base.runtime == ModelRuntime::OnnxNmt {
+        crate::nmt::template(base)
+    } else {
+        &base.id
+    };
+    spec.tags = vec!["custom".into(), format!("template:{template}")];
     spec.sha256 = None;
     spec.size_mb = 0;
     spec.vram_mb = 0;

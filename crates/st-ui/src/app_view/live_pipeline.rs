@@ -421,6 +421,9 @@ pub(super) async fn process_live_segment(
                 if cancel.is_cancelled() {
                     return;
                 }
+                if pending && let Some(last) = segments.last() {
+                    s.hold_prediction(captured.input_source, last.id);
+                }
                 s.partial(captured.input_source, None, req.translate_to_english);
                 s.live_last_inference_ms = Some(out.inference_ms);
                 s.live_queue_depth = s.live_queue_depth.saturating_sub(1);

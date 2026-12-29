@@ -145,6 +145,8 @@ fn start(s: &mut AppState, state: Arc<parking_lot::Mutex<AppState>>, action: Act
                         .unwrap_or_default();
                 }
                 s.argos_catalog = catalog;
+                s.argos_selected.clear();
+                s.argos_page = 0;
                 if matches!(action, Action::Refresh | Action::Install) {
                     let lang_cache = s.lang_cache.clone();
                     let file = s.paths.cache_dir.join("languages.json");

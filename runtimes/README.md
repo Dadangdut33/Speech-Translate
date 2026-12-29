@@ -1,6 +1,34 @@
+# About runtimes
+
 In order to use the feature of the app you must first install a runtime, create a profile, and then install a model for it. That is all you have to do actually.
 
-# Local speech runtimes
+## Offline translation
+
+Offline translation can be done with either of these:
+
+1. **Offline NMT** (Neural Machine Translation) uses ONNX Runtime to run models locally.
+2. **Argos Translate** uses a Python runtime to run argos translate locally. It supports many language pairs, but each pack translates in one direction only.
+3. **LibreTranslate** is a self-hosted version of argos translate server that can be installed on your local network.
+
+### Offline NMT
+
+Offline translation uses ONNX Runtime to run models locally. The app manages the runtime and model downloads. You can also import a compatible runtime or model from a trusted HTTPS archive link or browse for a local folder.
+
+To add a compatible checkpoint, choose **Import model** and match the architecture and language direction. Paste a Hugging Face repository and click **Fetch info**, or select a local folder. The export must include `config.json`, `tokenizer.json`, `encoder_model_quantized.onnx` and `decoder_model_quantized.onnx`. The two graphs can be in an `onnx` subfolder. You may need to download older models again to get both graphs.
+
+### Argos Translate
+
+Click **Install runtime**. The app manages its own Python environment.
+
+For a pair without a direct pack, install both directions through English and select the desired source and target in Live Transcribe. For example, Japanese to Indonesian uses Japanese to English and English to Indonesian. It might add a slight delay, but it works offline. 
+
+### LibreTranslate
+
+You will need to setup libretranslate by your own (or you can also use a public instance). You can do it by following the instructions on their [GitHub repository](https://github.com/LibreTranslate/LibreTranslate).
+
+After setting it up, you can use it by setting the parameter to connect to your local instance of libretranslate.
+
+## Local speech runtimes
 
 1. In **Settings → STT / ASR**, select the speech engine. Choose **Auto** or **App only** for managed runtimes.
 2. **Install** downloads a compatible upstream release runtime. **Latest** is the default. Use the version selector to pin a different release for this session.
@@ -8,34 +36,7 @@ In order to use the feature of the app you must first install a runtime, create 
 4. After you install or import runtime, create a profile and select a model. The app downloads the model to the configured Models folder. You can also import a model from a trusted HTTPS archive link or browse for a local model.
 5. To tune a profile, choose **Supported options**, enter the arguments and click **Save Profile**. See [ASR profile options](../docs/ASR_ARGUMENTS.md) for examples and model-specific limits.
 
-
-## Offline translation
-
-Open **Settings → Translation**. Setup requires internet access. After installation, both engines translate locally and keep working without a network connection.
-
-### Offline NMT
-
-1. Add a profile or duplicate an existing one. Give it a name and click **Save name**. Model, compute device, beam size and token limit changes are saved with the selected profile. Editing a different profile leaves the active one selected for translation.
-2. Choose **CPU** or **GPU** next to the profile and install the matching ONNX Runtime. Start with CPU and a beam size of 1 for live captions. On Windows and Linux x64, the managed GPU pack requires an NVIDIA driver and includes private CUDA 12 and cuDNN 9 libraries. The Windows download is about 1.9 GB. If an older installation reports missing files such as `cublasLt64_12.dll`, choose **Repair** on **ONNX Runtime (GPU)**. Restart the app if another runtime was already loaded.
-3. In **Models & Weights**, select and download a model. NLLB-200 and M2M-100 support multiple language pairs. Each Opus-MT model works in the direction shown. **Refresh** rechecks local files and looks for additional Opus-MT exports on Hugging Face.
-4. Click **Use profile** to activate the selected profile. A fixed-direction model also sets the source and target languages. Profiles can share downloaded weights. Deleting a profile keeps the files.
-
-To add a compatible checkpoint, choose **Add model** and match the architecture and language direction. Paste a Hugging Face repository and click **Fetch info**, or select a local folder. The export must include `config.json`, `tokenizer.json`, `encoder_model_quantized.onnx` and `decoder_model_quantized.onnx`. The two graphs can be in an `onnx` subfolder. You may need to download older models again to get both graphs.
-
-### Argos Translate
-
-Click **Install runtime**. The app manages its own Python environment. **Open folder** opens the installed runtime directory. Click **Refresh** to update the language pack list.
-
-1. Search for a language or expand a source language to see its destinations. Each pack translates in one direction.
-2. Check individual pairs or use the header checkbox to select all matches across pages. With no filters, this selects the entire catalog. Click **Download selected** and confirm multi-pack downloads. Installed packs are skipped.
-3. Follow progress in the setup log. **Cancel** stops the queue and keeps completed packs.
-4. Choose **Installed only**, check one pair and click **Use pair** to activate it.
-
-For a pair without a direct pack, install both directions through English and select the desired source and target in Live Transcribe. For example, Japanese to Indonesian uses Japanese to English and English to Indonesian. You do not need a LibreTranslate server.
-
-Check a short sentence in the translator tester. Enable translation in Live Transcribe or in your batch job. For short or ambiguous phrases, select the source language explicitly.
-
-## Local voice quality
+### Text-to-speech / speech-to-speech
 
 In **Settings → TTS / S2S**, choose a voice trained for the language you want to hear. Test the same sentence at normal speed when comparing settings.
 
@@ -44,6 +45,7 @@ In **Settings → TTS / S2S**, choose a voice trained for the language you want 
 - **Kokoro** can switch speakers when the preview or live language changes. Turn off automatic speaker matching to keep a particular voice. For Dutch, choose a Dutch Piper or Pocket TTS model.
 - **Pocket TTS** uses its own pronunciation system. Try the recommended voice for the model, then adjust one generation setting at a time. Use **Reset defaults** to return to model settings. Playback speed also changes pitch for this engine.
 
+## Automatic Speech Recognition (ASR) / Speech-to-text (STT)
 
 ### Whisper.cpp
 

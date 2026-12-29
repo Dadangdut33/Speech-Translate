@@ -29,25 +29,32 @@ pub(super) async fn translate(
     let dir = nmt::directory(&paths.models_dir, &model);
     let runtime = paths.runtimes_dir.clone();
     let cfg = cfg.clone();
-    let from = if let Some((language, _)) = nmt::pair(&model)
-        && (from == "auto" || from.is_empty())
-    {
-        language.to_owned()
-    } else {
-        source(from, texts)?
-    };
+    // An empty batch is a local warm-up. Loading both sessions needs no
+    // source language, even with automatic source detection.
     let to = code(to);
-    if let Some((a, b)) = nmt::pair(&model)
-        && (from != a || to != b)
-    {
-        return Err(format!(
-            "{} only translates {a} → {b}. Choose a matching pair or a multilingual model.",
-            model.display_name
-        ));
-    }
-    if from == to {
-        return Ok(texts.to_vec());
-    }
+    let from = if texts.is_empty() {
+        String::new()
+    } else {
+        let from = if let Some((language, _)) = nmt::pair(&model)
+            && (from == "auto" || from.is_empty())
+        {
+            language.to_owned()
+        } else {
+            source(from, texts)?
+        };
+        if let Some((a, b)) = nmt::pair(&model)
+            && (from != a || to != b)
+        {
+            return Err(format!(
+                "{} only translates {a} → {b}. Choose a matching pair or a multilingual model.",
+                model.display_name
+            ));
+        }
+        if from == to {
+            return Ok(texts.to_vec());
+        }
+        from
+    };
     let texts = texts.to_vec();
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();

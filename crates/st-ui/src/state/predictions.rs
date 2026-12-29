@@ -99,6 +99,7 @@ impl AppState {
             lane.translated = None;
         }
         self.live_partial_translated = None;
+        self.pending_previews = Default::default();
     }
 
     pub(crate) fn toggle_translation(&mut self) {
@@ -110,9 +111,14 @@ impl AppState {
 
     pub(crate) fn finish_prediction(&mut self, input: Input) {
         let lane = &mut self.predictions[index(input)];
+        // Cancel the request immediately. Keep the last successful preview visible
+        // during final recognition until the source segment is published.
         lane.worker = None;
-        lane.translated = None;
-        self.refresh_partials(input.is_some());
+    }
+
+    pub(crate) fn hold_prediction(&mut self, input: Input, id: uuid::Uuid) {
+        let i = index(input);
+        self.pending_previews[i] = self.predictions[i].translated.take().map(|text| (id, text));
     }
 
     pub(crate) fn predict_translation(
@@ -135,14 +141,8 @@ impl AppState {
             if lane.source.as_ref() == Some(&text) {
                 return;
             }
-            // Keep the previous translation only while the source grows by extension.
-            if !lane
-                .source
-                .as_ref()
-                .is_some_and(|earlier| text.starts_with(earlier))
-            {
-                lane.translated = None;
-            }
+            // Corrections belong to the same utterance. Keep its last successful
+            // translation until the corrected preview succeeds.
             lane.source = Some(text.clone());
             worker.latest.send_replace(text);
             self.refresh_partials(input.is_some());

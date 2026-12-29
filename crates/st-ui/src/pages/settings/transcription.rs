@@ -160,6 +160,19 @@ pub(super) fn render_transcription(
                 .child(fluent_switch(t, cfg.enable_model_warming)),
         ).locate(app,t,"model-warming"))
         .child(setting_card(
+            t, "translate", "Warm up local translation",
+            "Load Offline NMT or Argos before recording when translation is on. With automatic source detection, Argos loads the language pack after detecting speech.",
+            div().id("warm-local-translation").debug_selector(|| "warm-local-translation".into())
+                .cursor_pointer().on_click(cx.listener(|this,_,_,cx| {
+                    {
+                        let mut s = this.state.lock();
+                        s.config.warm_local_translation = !s.config.warm_local_translation;
+                        s.mark_save_dirty();
+                    }
+                    cx.notify();
+                })).child(fluent_switch(t,cfg.warm_local_translation))
+        ).locate(app,t,"warm-local-translation"))
+        .child(setting_card(
             t,
             "list",
             "Max utterances shown in main window",

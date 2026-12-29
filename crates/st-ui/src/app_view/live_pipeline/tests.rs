@@ -214,6 +214,12 @@ async fn final_transcription_cancels_blocked_preview_and_translates_immediately(
         )
         .await;
         let final_request = request(&tl).await;
+        {
+            let s = state.lock();
+            let seg = &s.live_transcript.segments[0];
+            assert!(seg.translated_text.is_none());
+            assert_eq!(s.pending_previews[0], Some((seg.id, "un".to_owned())));
+        }
         assert!(matches!(blocked.read(&mut [0; 1]).await, Ok(0) | Err(_)));
         reply(final_request, r#"{"translatedText":"un deux trois"}"#).await;
         while state.lock().history[0].result.is_empty() {
@@ -222,6 +228,7 @@ async fn final_transcription_cancels_blocked_preview_and_translates_immediately(
         let s = state.lock();
         assert_eq!(s.history.len(), 1);
         assert_eq!(s.history[0].result, "un deux trois");
+        assert!(s.pending_previews[0].is_none());
         assert!(!s.live_translating);
         assert_eq!(s.live_transcript.segments.len(), 1);
         assert!(s.live_partial_text.is_none() && s.live_partial_translated.is_none());
@@ -268,6 +275,28 @@ async fn microphone_and_speaker_predictions_are_independent_and_clearable() {
     .await
     .unwrap();
     cancel.cancel();
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn local_warmup_follows_capture_mode_and_active_profile() {
+    use super::super::translation_warmup::Plan;
+    let (dir, state, _, _) = local_capture().await;
+    {
+        let mut s = state.lock();
+        assert!(Plan::new(&s).is_none());
+        for id in ["argos-local", "nmt-nllb-600m"] {
+            s.profiles.set_active_translator(id).unwrap();
+            assert!(Plan::new(&s).is_some());
+            s.config.enable_translate = false;
+            assert!(Plan::new(&s).is_none());
+            s.config.enable_translate = true;
+            s.config.warm_local_translation = false;
+            assert!(Plan::new(&s).is_none());
+            s.config.warm_local_translation = true;
+        }
+    }
     drop(state);
     let _ = std::fs::remove_dir_all(dir);
 }

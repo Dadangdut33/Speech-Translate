@@ -264,6 +264,7 @@ pub fn render_custom_model_modal(
                                         s.nmt_files=None;
                                         s.nmt_page=0;
                                         s.nmt_installed_only=false;
+                                        s.nmt_language.clear();
                                     } else if target_tts.is_some() {
                                         s.tts_models_table_page = 0;
                                     } else {

@@ -246,6 +246,7 @@ impl AppState {
     pub fn clear_live_subtitles(&mut self) {
         self.live_transcript.segments.clear();
         self.live_translating = false;
+        self.pending_previews = Default::default();
         self.live_transcript.speakers.clear();
         self.partial(None, None, false);
         self.editing_speaker_id = None;

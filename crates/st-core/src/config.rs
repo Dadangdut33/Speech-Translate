@@ -254,6 +254,8 @@ pub struct AppConfig {
     pub translate_predictions: bool,
     #[serde(default = "default_true_cfg")]
     pub enable_model_warming: bool,
+    #[serde(default = "default_true_cfg")]
+    pub warm_local_translation: bool,
     #[serde(default = "default_stream_interval_ms")]
     pub streaming_interval_ms: u32,
     #[serde(default = "default_main_max_segments")]
@@ -341,6 +343,7 @@ impl Default for AppConfig {
             true_live_streaming: true,
             translate_predictions: false,
             enable_model_warming: true,
+            warm_local_translation: true,
             streaming_interval_ms: default_stream_interval_ms(),
             main_max_visible_segments: default_main_max_segments(),
             main_max_words_per_line: default_main_max_words_per_line(),

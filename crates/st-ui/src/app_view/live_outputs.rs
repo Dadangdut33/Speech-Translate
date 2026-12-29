@@ -167,6 +167,11 @@ pub(super) fn apply_translation(
     let mut success = false;
     let mut results = translated.unwrap_or_default().into_iter();
     for (seg, &id) in segments.iter_mut().zip(history_ids) {
+        for slot in &mut s.pending_previews {
+            if slot.as_ref().is_some_and(|(id, _)| *id == seg.id) {
+                *slot = None;
+            }
+        }
         let result = results.next().filter(|x| !x.trim().is_empty());
         if let Some(ref value) = result {
             if let Some(row) = s.history.iter_mut().find(|r| {

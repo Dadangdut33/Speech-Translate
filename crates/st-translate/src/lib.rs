@@ -45,6 +45,27 @@ pub fn unload_idle(timeout: std::time::Duration) {
     nmt::unload_idle(timeout);
 }
 
+/// Load the same cached engine used by live requests, without translating dummy
+/// text or sending a request to any external translation service.
+pub async fn warm_local_translation(
+    kind: &TranslatorKind,
+    cfg: &TranslatorConfig,
+    from: &str,
+    to: &str,
+) -> Result<(), String> {
+    let Some((paths, options, mode)) = &cfg.offline else {
+        return Err("Local translation requires the app's model and runtime folders.".into());
+    };
+    match kind {
+        TranslatorKind::LocalOnnxNmt => {
+            nmt::translate(paths, options, *mode, &[], from, to).await?
+        }
+        TranslatorKind::Argos => argos::translate(paths, &[], from, to).await?,
+        _ => return Ok(()),
+    };
+    Ok(())
+}
+
 /// Shared batch, live, and preview dispatch. Offline engines bypass all web providers.
 pub async fn translate_texts(
     kind: &TranslatorKind,

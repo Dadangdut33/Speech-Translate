@@ -156,131 +156,22 @@ pub fn repository_files(files: &[String]) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn opus(repo: &str) -> Option<ModelSpec> {
-    let suffix = repo.strip_prefix("Xenova/opus-mt-")?;
-    let (a, b) = suffix.split_once('-')?;
-    let langs = st_core::lang_cache::nmt_default_languages();
-    let name = |code: &str| {
-        langs
-            .iter()
-            .find(|l| l.code == code)
-            .map(|l| l.name.as_str())
-    };
-    let mut spec = models().find(|m| m.id == "onnx-opus-mt-ja-en")?;
-    spec.id = format!("onnx-opus-mt-{suffix}");
-    spec.display_name = format!("Opus-MT {} → {} (ONNX INT8)", name(a)?, name(b)?);
-    spec.languages = vec![a.into(), b.into()];
-    spec.supports_translate_to_en = b == "en";
-    spec.size_mb = 0;
-    spec.tags.push("hf-discovered".into());
-    if let ModelSource::HuggingFace { repo_id, .. } = &mut spec.source {
-        *repo_id = repo.into();
-    }
-    Some(spec)
-}
+mod listing;
+pub use listing::Listing;
 
 /// Reconstruct discovered directions even after clearing the cached listing.
 pub fn resolve(paths: &st_core::AppPaths, id: &str) -> Option<ModelSpec> {
     if let Some(spec) = models().find(|m| m.id == id) {
         return Some(spec);
     }
-    if let Some(repo) = id.strip_prefix("onnx-opus-mt-") {
-        return opus(&format!("Xenova/opus-mt-{repo}"));
+    if let Some(spec) = listing::from_id(id) {
+        return Some(spec);
     }
     let registry = crate::ModelRegistry::load(paths.user_models_file(), paths.models_dir.clone());
     registry
         .spec(id)
         .filter(|m| m.runtime == ModelRuntime::OnnxNmt)
         .cloned()
-}
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct Listing(std::collections::BTreeSet<String>);
-
-impl Listing {
-    pub fn apply(&self, registry: &mut crate::ModelRegistry) {
-        for model in self.0.iter().filter_map(|repo| opus(repo)) {
-            registry.merge_default(model);
-        }
-    }
-    /// Restore user-selected and installed models even when the network cache was cleared.
-    pub async fn restore(dir: &Path, models_dir: &Path, profiles: Vec<String>) -> Self {
-        let mut listing = Self::cached(dir).await;
-        let mut ids = profiles;
-        if let Ok(mut entries) = tokio::fs::read_dir(models_dir.join("nmt")).await {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                ids.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-        for id in ids {
-            if let Some(suffix) = id.strip_prefix("onnx-opus-mt-") {
-                let repo = format!("Xenova/opus-mt-{suffix}");
-                if opus(&repo).is_some() {
-                    listing.0.insert(repo);
-                }
-            }
-        }
-        listing
-    }
-
-    async fn cached(dir: &Path) -> Self {
-        let bytes = tokio::fs::read(dir.join("nmt-listing.json"))
-            .await
-            .unwrap_or_default();
-        serde_json::from_slice(&bytes).unwrap_or_default()
-    }
-    pub async fn refresh(dir: &Path, proxy: Option<String>) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(25));
-        if let Some(url) = proxy {
-            builder = builder
-                .proxy(reqwest::Proxy::all(url).map_err(|_| "Invalid proxy for model listings.")?);
-        }
-        let client = builder
-            .build()
-            .map_err(|_| "Could not create download client.")?;
-        const CATALOG: &str =
-            "https://huggingface.co/api/models?author=Xenova&search=opus-mt-&full=true&limit=500";
-        let entries: Vec<serde_json::Value> = client
-            .get(CATALOG)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("Could not refresh Hugging Face models. {e}"))?
-            .json()
-            .await
-            .map_err(|_| "Invalid model listing.")?;
-        let mut listing = Self::cached(dir).await;
-        let mut found = false;
-        for entry in entries {
-            let Some(repo) = entry["id"].as_str() else {
-                continue;
-            };
-            let Some(files) = entry["siblings"].as_array() else {
-                continue;
-            };
-            if FILES
-                .iter()
-                .all(|name| files.iter().any(|s| s["rfilename"] == *name))
-                && opus(repo).is_some()
-            {
-                listing.0.insert(repo.to_owned());
-                found = true;
-            }
-        }
-        if !found {
-            return Err(
-                "No compatible split Opus-MT exports found. Kept the existing list.".into(),
-            );
-        }
-        let bytes = serde_json::to_vec(&listing).map_err(|e| e.to_string())?;
-        tokio::fs::create_dir_all(dir)
-            .await
-            .map_err(|e| e.to_string())?;
-        tokio::fs::write(dir.join("nmt-listing.json"), bytes)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(listing)
-    }
 }
 
 #[cfg(test)]

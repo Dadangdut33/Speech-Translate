@@ -40,6 +40,20 @@ fn profile_model_selection_is_independent_and_persists(cx: &mut TestAppContext) 
         let mut s = state.lock();
         s.config.animations.enabled = false;
         s.config.nmt_offline.beam_size = 4;
+        let mut gpu = st_models::runtimes::verify_runtime_pack(
+            st_models::RuntimePackId::OnnxGpu,
+            &s.paths.runtimes_dir,
+            st_core::RuntimeResolutionMode::AppOnly,
+            false,
+            false,
+        );
+        gpu.state = st_models::RuntimePackState::MissingFiles {
+            dir: gpu.path.clone(),
+            reason: "Missing test dependency".into(),
+        };
+        gpu.has_official_prebuilt = true;
+        s.runtime_packs.retain(|p| p.id != "onnx-gpu");
+        s.runtime_packs.push(gpu);
         s.settings_tl_tab = TranslatorTab::OfflineOnnxNmt;
         s.profiles.active_translator_profile_id.clone()
     };
@@ -53,6 +67,8 @@ fn profile_model_selection_is_independent_and_persists(cx: &mut TestAppContext) 
     assert_ne!(copied, "nmt-nllb-600m");
     click(view, &app, "nmt-dev-gpu");
     assert_eq!(state.lock().selected_runtime_cards["nmt:onnx"], "onnx-gpu");
+    assert!(view.debug_bounds("runtime-install-onnx-gpu").is_none());
+    assert!(view.debug_bounds("runtime-repair-onnx-gpu").is_some());
     click(view, &app, "nmt-select-onnx-opus-mt-en-id");
     app.update(view, |app, cx| {
         app.tl_prof_name_input
@@ -153,49 +169,47 @@ fn argos_table_select_all_filter_and_use(cx: &mut TestAppContext) {
     });
     view.refresh().unwrap();
     assert!(view.debug_bounds("argos-folder").is_some());
-    let table = app.update(view, |app, _| app.argos_table.clone().unwrap());
-    // Hide the responsive toolbar to give the header checkbox a fixed position.
-    table.update(view, |dt, cx| {
-        assert_eq!(dt.row_count(), 3);
-        dt.show_toolbar = false;
-        dt.page_size = 2;
-        cx.notify();
+    assert!(view.debug_bounds("argos-select-en-id").is_some());
+    click(view, &app, "argos-group-en");
+    assert!(view.debug_bounds("argos-select-en-id").is_none());
+    click(view, &app, "argos-group-en");
+    click(view, &app, "sort-argos-packs-1");
+    assert_eq!(state.lock().table_sorts["argos-packs"], (1, true));
+    app.update(view, |app, cx| {
+        app.argos_search_input
+            .update(cx, |i, cx| i.set_value("Indonesian", cx))
     });
-    let select_all = |view: &mut VisualTestContext| {
-        let origin = scroll_to(view, &app, "argos-pack-table").origin;
-        view.simulate_click(
-            origin + gpui::point(gpui::px(19.), gpui::px(18.)),
-            Default::default(),
-        );
-        view.refresh().unwrap();
-    };
-    select_all(view);
-    assert_eq!(table.update(view, |dt, _| dt.selected_ids()).len(), 3);
+    view.refresh().unwrap();
+    assert!(view.debug_bounds("argos-select-en-id").is_some());
+    assert!(view.debug_bounds("argos-select-ja-en").is_none());
+    app.update(view, |app, cx| {
+        app.argos_search_input
+            .update(cx, |i, cx| i.set_value("", cx))
+    });
+    {
+        let mut s = state.lock();
+        for i in 0..24 {
+            let mut pack = s.argos_catalog.packs[1].clone();
+            pack.to_name = format!("Test {i:02}");
+            pack.to_code = format!("x{i}");
+            s.argos_catalog.packs.push(pack);
+        }
+    }
+    app.update(view, |_, cx| cx.notify());
+    view.refresh().unwrap();
+    assert!(view.debug_bounds("argos-select-en-x22").is_some());
+    assert!(view.debug_bounds("argos-select-en-x23").is_none());
+    click(view, &app, "argos-all");
     click(view, &app, "argos-download-selected");
     {
         let mut s = state.lock();
         let confirm = s.pending_confirm.take().unwrap();
-        assert_eq!(confirm.title, "Download 2 Argos language packs?");
+        assert_eq!(confirm.title, "Download 26 Argos language packs?");
         assert!(s.runtime_cancels.is_empty());
     }
     click(view, &app, "argos-installed");
-    table.update(view, |dt, _| {
-        assert_eq!(dt.row_count(), 1);
-        assert!(dt.selected_ids().is_empty());
-    });
-    // Collapse and reopen the source group, then check its sole destination.
-    let click_table = |view: &mut VisualTestContext, x, y| {
-        let origin = scroll_to(view, &app, "argos-pack-table").origin;
-        view.simulate_click(
-            origin + gpui::point(gpui::px(x), gpui::px(y)),
-            Default::default(),
-        );
-        view.refresh().unwrap();
-    };
-    click_table(view, 70., 52.);
-    click_table(view, 70., 52.);
-    click_table(view, 19., 82.);
-    assert_eq!(table.update(view, |dt, _| dt.selected_ids()), ["ja-en"]);
+    assert!(view.debug_bounds("argos-select-en-id").is_none());
+    click(view, &app, "argos-select-ja-en");
     click(view, &app, "argos-use-pair");
     assert_eq!(
         state.lock().profiles.active_translator_profile_id,

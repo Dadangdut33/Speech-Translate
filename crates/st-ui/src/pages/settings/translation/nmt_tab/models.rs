@@ -34,7 +34,7 @@ fn scan(app: &SpeechTranslateApp) -> Option<HashSet<String>> {
     None
 }
 
-fn refresh(app: &SpeechTranslateApp) {
+pub(super) fn refresh(app: &SpeechTranslateApp, force: bool) {
     let state = app.state.clone();
     let (rt, dir, proxy) = {
         let mut s = state.lock();
@@ -52,21 +52,38 @@ fn refresh(app: &SpeechTranslateApp) {
         )
     };
     rt.spawn(async move {
-        let result = nmt::Listing::refresh(&dir, proxy).await;
+        let result = if !force && let Some(cached) = nmt::Listing::recent(&dir).await {
+            Ok(cached)
+        } else {
+            nmt::Listing::refresh(&dir, proxy).await
+        };
         let mut s = state.lock();
         s.catalog_loading.remove("nmt");
         if s.paths.cache_dir == dir {
             match result {
                 Ok(listing) => {
                     listing.apply(&mut s.registry);
-                    s.nmt_files = None;
-                    let count = s.registry.nmt_specs().count();
-                    s.set_notice(
-                        InfoSeverity::Success,
-                        format!("Refreshed {count} offline translation models."),
+                    s.catalog_status.insert(
+                        "nmt".into(),
+                        format!(
+                            "Local cache · {}",
+                            crate::pages::settings::speech_asr::catalog_date(listing.timestamp)
+                        ),
                     );
+                    s.nmt_files = None;
+                    if force {
+                        let count = s.registry.nmt_specs().count();
+                        s.set_notice(
+                            InfoSeverity::Success,
+                            format!("Refreshed {count} offline translation models."),
+                        );
+                    }
                 }
-                Err(e) => s.set_notice(InfoSeverity::Warning, e),
+                Err(e) if force => s.set_notice(InfoSeverity::Warning, e),
+                Err(_) => {
+                    s.catalog_status
+                        .insert("nmt".into(), "Offline · saved models".into());
+                }
             }
         }
         s.notify_ui();
@@ -208,7 +225,7 @@ pub(super) fn render(
     let installed = scan(app);
     let is_ready = |spec: &ModelSpec| installed.as_ref().is_some_and(|ids| ids.contains(&spec.id));
     let query = app.nmt_search_input.read(cx).value().trim().to_lowercase();
-    let (all, page, only, sort, busy, refreshing, root) = {
+    let (all, page, only, sort, busy, refreshing, root, catalog, language) = {
         let s = app.state.lock();
         (
             s.registry.nmt_specs().cloned().collect::<Vec<_>>(),
@@ -218,13 +235,39 @@ pub(super) fn render(
             s.download_cancels.keys().cloned().collect::<HashSet<_>>(),
             s.catalog_loading.contains("nmt"),
             s.paths.models_dir.clone(),
+            s.catalog_status.get("nmt").cloned(),
+            s.nmt_language.clone(),
         )
     };
     let selected = all.iter().find(|m| m.id == cfg.model_id);
     let ready = selected.is_some_and(is_ready);
+    let multilingual = st_core::lang_cache::nmt_default_languages();
+    let mut languages = std::collections::BTreeMap::new();
+    for model in &all {
+        if let Some((a, b)) = nmt::pair(model) {
+            for code in [a, b] {
+                languages.insert(code.to_string(), code.to_string());
+            }
+        }
+    }
+    for lang in st_core::lang_cache::builtin_languages()
+        .into_iter()
+        .chain(multilingual.iter().cloned())
+    {
+        if languages.contains_key(&lang.code) || multilingual.iter().any(|l| l.code == lang.code) {
+            languages.insert(lang.code, lang.name);
+        }
+    }
     let mut models = all
         .iter()
         .filter(|m| !only || is_ready(m))
+        .filter(|m| {
+            language.is_empty()
+                || nmt::pair(m).map_or_else(
+                    || multilingual.iter().any(|l| l.code == language),
+                    |(a, b)| a == language || b == language,
+                )
+        })
         .filter(|m| {
             let source = match &m.source {
                 ModelSource::HuggingFace { repo_id, .. } => repo_id.as_str(),
@@ -318,9 +361,27 @@ pub(super) fn render(
             .display_name
             .trim_end_matches(" (ONNX INT8)")
             .to_owned();
+        let mut title = div()
+            .flex()
+            .flex_col()
+            .min_w(px(0.))
+            .child(div().truncate().child(name));
+        if let ModelSource::HuggingFace { repo_id, .. } = &spec.source {
+            let url = format!("https://huggingface.co/{repo_id}");
+            title = title.child(
+                div()
+                    .id(SharedString::from(format!("nmt-source-{}", spec.id)))
+                    .text_size(px(11.))
+                    .truncate()
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .child(repo_id.clone()),
+            );
+        }
         rows = rows.child(
             table::row(t, bound)
-                .child(cols.cell(0).child(name))
+                .child(cols.cell(0).child(title))
                 .child(cols.cell(1).child(language))
                 .child(cols.cell(2).child(size))
                 .child(cols.cell(3).child(table::status(
@@ -383,11 +444,11 @@ pub(super) fn render(
         false,
         ActionGuard::check(
             !refreshing,
-            "Recheck local files and discover Opus-MT exports on Hugging Face",
+            "Recheck downloaded files and cache compatible Opus-MT, M2M-100 and NLLB exports from Hugging Face",
             "Refreshing models",
         ),
         cx.listener(|this, _, _, cx| {
-            refresh(this);
+            refresh(this,true);
             cx.notify();
         }),
     )
@@ -402,7 +463,7 @@ pub(super) fn render(
         .debug_selector(|| "nmt-add-custom".into())
         .on_click(cx.listener(|this, _, _, cx| add(this, cx)))
         .child(fluent_icon("plus", 12., t.accent_text))
-        .child("Add model");
+        .child("Import model");
     let heading = div()
         .flex()
         .gap(px(6.))
@@ -417,7 +478,13 @@ pub(super) fn render(
         )
         .child(refresh_btn)
         .child(add_btn);
-    let description = "Select a model for this profile. Opus-MT translates in the direction shown. Downloaded weights are shared across profiles.";
+    let summary = if refreshing {
+        "Checking Hugging Face…".to_owned()
+    } else if let Some(checked) = catalog {
+        checked
+    } else {
+        "Built-in and local models · Refresh to discover Hugging Face exports".to_owned()
+    };
     let card = group_box(t)
         .locate(app, t, "local-nmt-model")
         .flex()
@@ -433,8 +500,10 @@ pub(super) fn render(
                 .child(picker)
                 .child(folder),
         )
-        .child(div().text_xs().text_color(t.text_muted).child(description))
-        .child(table::nmt_filter(app, t, only, cx))
+        .child(table::nmt_filter(app, t, only, languages, language, cx))
+        .child(div().flex().justify_between().gap(px(8.)).text_xs().text_color(t.text_muted)
+            .child(summary).child(format!("{} of {} models",models.len(),all.len())))
+        .child(div().text_xs().text_color(t.text_secondary).child("Split ONNX INT8 exports only. Click a repository to check its model card and license before downloading."))
         .child(rows.child(table::nmt_pagination(t, page, models.len(), cx)));
     (card, ready)
 }

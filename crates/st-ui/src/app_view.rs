@@ -7,6 +7,7 @@ mod navigation;
 mod profiles;
 mod shell;
 mod startup;
+mod translation_warmup;
 
 use ipc_handler::handle_ipc_command;
 pub(crate) use live_pipeline::{enqueue_speech, pending_speech};
@@ -120,9 +121,7 @@ pub struct SpeechTranslateApp {
     pub settings_search_input: Entity<FluentTextInput>,
     pub settings_dialog_scroll: ScrollHandle,
     pub nmt_search_input: Entity<FluentTextInput>,
-    pub argos_table: Option<Entity<gpui_fluent_widgets::components::data_table::FluentDataTable>>,
-    pub(crate) argos_rows: Vec<(String, Vec<String>)>,
-    pub(crate) argos_theme: Option<(Rgba, Rgba)>,
+    pub argos_search_input: Entity<FluentTextInput>,
     pub last_nmt_profile: String,
     pub model_search_input: Entity<FluentTextInput>,
     pub model_search_query: String,

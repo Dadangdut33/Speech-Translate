@@ -30,6 +30,11 @@ pub(crate) fn read_cached_listings(app: &SpeechTranslateApp) {
             let mut s = state.lock();
             if s.paths.cache_dir == dir {
                 listing.apply(&mut s.registry);
+                if listing.timestamp > 0 {
+                    s.catalog_status.entry("nmt".into()).or_insert_with(|| {
+                        format!("Local cache · {}", catalog_date(listing.timestamp))
+                    });
+                }
                 s.nmt_files = None;
                 s.notify_ui();
             }
@@ -59,7 +64,7 @@ pub(crate) fn read_cached_listings(app: &SpeechTranslateApp) {
     });
 }
 
-pub(super) fn catalog_date(seconds: i64) -> String {
+pub(in crate::pages::settings) fn catalog_date(seconds: i64) -> String {
     chrono::DateTime::from_timestamp(seconds, 0)
         .map(|d| {
             format!(

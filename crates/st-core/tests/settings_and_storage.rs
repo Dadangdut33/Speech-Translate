@@ -16,6 +16,16 @@ fn app_defaults_and_base_dir_subpaths_follow_base_dir() {
         "close_to_tray must be enabled by default"
     );
     assert!(cfg.check_updates_on_start);
+    assert!(cfg.warm_local_translation);
+    let mut old = serde_json::to_value(&cfg).unwrap();
+    old.as_object_mut()
+        .unwrap()
+        .remove("warm_local_translation");
+    assert!(
+        serde_json::from_value::<AppConfig>(old)
+            .unwrap()
+            .warm_local_translation
+    );
 
     let custom_base = PathBuf::from("D:/SpeechTranslateCustomBase");
     let paths = AppPaths::resolve_from_base(custom_base.clone(), None, None);

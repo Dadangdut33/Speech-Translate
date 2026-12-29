@@ -284,28 +284,34 @@ pub(super) async fn translate(
     if !python.is_file() || !paths.runtimes_dir.join("argos/ready").is_file() {
         return Err("Install the runtime in Settings → Translation → Argos Translate.".into());
     }
-    let from = key(&super::local_languages::source(from, texts)?);
-    let to = key(&super::local_languages::code(to));
-    if !valid(&from) || !valid(&to) {
-        return Err("Choose valid Argos source and target languages.".into());
-    }
-    if from == to {
-        return Ok(texts.to_vec());
-    }
-    let mut route = vec![format!("{from}-{to}")];
-    if !pack_ready(&root.join(&route[0])) {
-        if from == "en" || to == "en" {
-            return Err(format!(
-                "Install the {from} → {to} language pack in Settings → Translation → Argos Translate."
-            ));
+    let route = if texts.is_empty() && (from.is_empty() || from == "auto") {
+        // Start the Python worker now, choose packs once ASR supplies the language.
+        Vec::new()
+    } else {
+        let from = key(&super::local_languages::source(from, texts)?);
+        let to = key(&super::local_languages::code(to));
+        if !valid(&from) || !valid(&to) {
+            return Err("Choose valid Argos source and target languages.".into());
         }
-        route = vec![format!("{from}-en"), format!("en-{to}")];
-        if !route.iter().all(|pair| pack_ready(&root.join(pair))) {
-            return Err(format!(
-                "Install the {from} → {to} pack in Settings → Translation → Argos Translate, or install both directions via English."
-            ));
+        if from == to {
+            return Ok(texts.to_vec());
         }
-    }
+        let mut route = vec![format!("{from}-{to}")];
+        if !pack_ready(&root.join(&route[0])) {
+            if from == "en" || to == "en" {
+                return Err(format!(
+                    "Install the {from} → {to} language pack in Settings → Translation → Argos Translate."
+                ));
+            }
+            route = vec![format!("{from}-en"), format!("en-{to}")];
+            if !route.iter().all(|pair| pack_ready(&root.join(pair))) {
+                return Err(format!(
+                    "Install the {from} → {to} pack in Settings → Translation → Argos Translate, or install both directions via English."
+                ));
+            }
+        }
+        route
+    };
     let mut slot = WORKER.lock().await;
     // Take the child out of the cache. Cancelling a provisional translation kills
     // that process, so a final request never receives a stale response.

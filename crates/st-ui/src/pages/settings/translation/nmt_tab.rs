@@ -423,6 +423,9 @@ pub(super) fn render_nmt_tab(
     all: &[TranslatorProfile],
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
+    if app.last_nmt_profile.is_empty() && app.catalog_online {
+        models::refresh(app, false);
+    }
     let (cfg, cpu_ready, gpu_ready) = {
         let mut s = app.state.lock();
         if s.settings_selected_tl_profile_id != profile.id {

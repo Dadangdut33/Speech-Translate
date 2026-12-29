@@ -409,7 +409,7 @@ impl SubtitleOverlayWindow {
 
 impl Render for SubtitleOverlayWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme_mode, overlay_cfg, mode, segments, partial_text, partial_tl, speakers) = {
+        let (overlay_cfg, mode, segments, partial_text, partial_tl, speakers, translating) = {
             let s = self.state.lock();
             let ap = s.config.overlay.appearance_for(self.slot.style_key());
             let max_lines = ap.max_visible_lines.max(1);
@@ -418,11 +418,13 @@ impl Render for SubtitleOverlayWindow {
                     && s.config.overlay_mode == OverlayMode::TranslateOnly);
             let partial_tl = translation_line(
                 s.live_partial_translated.as_deref(),
-                s.live_partial_text.is_some(),
                 s.config.enable_translate,
-                s.config.translate_predictions,
-                s.live_translating,
             );
+            let translating = s.config.enable_translate
+                && (s.live_translating
+                    || (s.config.translate_predictions
+                        && s.live_partial_text.is_some()
+                        && partial_tl.is_none()));
             let has_partial = (!translation_only && s.live_partial_text.is_some())
                 || (self.slot != OverlaySlot::SourceOnly
                     && partial_tl.is_some()
@@ -433,23 +435,39 @@ impl Render for SubtitleOverlayWindow {
                 .segments
                 .iter()
                 .rev()
-                .filter(|seg| !translation_only || seg.translated_text.is_some())
+                .filter_map(|seg| {
+                    let preview = s.pending_previews.iter().flatten().find(|(id, _)| {
+                        *id == seg.id && s.config.enable_translate && seg.translated_text.is_none()
+                    });
+                    if translation_only
+                        && preview.is_none()
+                        && seg
+                            .translated_text
+                            .as_deref()
+                            .is_none_or(|t| t.trim().is_empty())
+                    {
+                        return None;
+                    }
+                    let mut visible = seg.clone();
+                    if let Some((_, text)) = preview {
+                        visible.translated_text = Some(text.clone());
+                    }
+                    Some((visible, preview.is_some()))
+                })
                 .take(keep)
-                .cloned()
                 .collect();
             slice.reverse();
             (
-                s.config.theme,
                 ap,
                 s.config.overlay_mode,
                 slice,
                 s.live_partial_text.clone(),
                 partial_tl,
                 s.live_transcript.speakers.clone(),
+                translating,
             )
         };
         let t = resolve_app_theme(&self.state.lock().config, window);
-        let _ = theme_mode;
 
         // Only update OS window flags when they actually changed
         let cur_flags = (overlay_cfg.always_on_top, overlay_cfg.click_through);
@@ -563,8 +581,8 @@ impl Render for SubtitleOverlayWindow {
                 lines = lines.child(hint_el);
             }
         } else {
-            for seg in segments {
-                let speaker_badge = seg.speaker_id.as_ref().and_then(|sid| {
+            for (seg, provisional) in segments {
+                let mut speaker_badge = seg.speaker_id.as_ref().and_then(|sid| {
                     if !overlay_cfg.show_speaker_badges {
                         return None;
                     }
@@ -597,7 +615,7 @@ impl Render for SubtitleOverlayWindow {
                         .when(yt_style, |d| {
                             d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
                         });
-                    if let Some(b) = speaker_badge {
+                    if let Some(b) = speaker_badge.take() {
                         tc_line = tc_line.child(b);
                     }
                     tc_line = tc_line.child(
@@ -617,9 +635,14 @@ impl Render for SubtitleOverlayWindow {
                         if !tl.trim().is_empty() {
                             row = row.child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
                                     .when(yt_style, |d| {
                                         d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
                                     })
+                                    .when_some(speaker_badge, |d, b| d.child(b))
+                                    .when(provisional, |d| d.opacity(0.88).italic())
                                     .child(
                                         div()
                                             .text_size(px((font_sz - 1.0).max(12.0)))
@@ -764,6 +787,18 @@ impl Render for SubtitleOverlayWindow {
                     .flex_col()
                     .child(lines),
             )
+            // Activity is chrome, never a subtitle that consumes a line.
+            .when(show_tl && translating, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(8.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(tl_color),
+                )
+            })
             .when(!locked, |d| {
                 d.child(
                     resize_edge_zone("rsz-t", ResizeEdge::Top, CursorStyle::ResizeUpDown)
@@ -852,48 +887,23 @@ fn resize_edge_zone(id: &'static str, edge: ResizeEdge, cursor: CursorStyle) -> 
         })
 }
 
-fn translation_line(
-    preview: Option<&str>,
-    speech: bool,
-    enabled: bool,
-    previews: bool,
-    busy: bool,
-) -> Option<String> {
-    if !enabled {
-        return None;
-    }
-    if let Some(text) = preview.filter(|s| !s.trim().is_empty()) {
-        return Some(text.to_owned());
-    }
-    if busy {
-        Some("Translating…".into())
-    } else if speech && previews {
-        Some("Waiting for translation preview…".into())
-    } else if speech {
-        Some("Waiting for completed speech…".into())
-    } else {
-        None
-    }
+fn translation_line(preview: Option<&str>, enabled: bool) -> Option<String> {
+    preview
+        .filter(|s| enabled && !s.trim().is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::translation_line;
     #[test]
-    fn translated_overlay_tracks_previews_and_final_jobs() {
+    fn only_real_previews_take_a_subtitle_line() {
         assert_eq!(
-            translation_line(None, true, true, true, false).as_deref(),
-            Some("Waiting for translation preview…")
-        );
-        assert_eq!(
-            translation_line(Some("Hola"), true, true, true, false).as_deref(),
+            translation_line(Some("Hola"), true).as_deref(),
             Some("Hola")
         );
-        assert_eq!(
-            translation_line(None, false, true, true, true).as_deref(),
-            Some("Translating…")
-        );
-        assert!(translation_line(None, false, true, true, false).is_none());
-        assert!(translation_line(None, true, false, true, true).is_none());
+        assert!(translation_line(None, true).is_none());
+        assert!(translation_line(Some(" "), true).is_none());
+        assert!(translation_line(Some("Hola"), false).is_none());
     }
 }

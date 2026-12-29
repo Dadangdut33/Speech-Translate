@@ -19,6 +19,8 @@ def translate(pair, texts):
         engine = ctranslate2.Translator(str(path / "model"), device="cpu", compute_type="auto")
         loaded[pair] = (pkg, engine)
     pkg, engine = loaded[pair]
+    if not texts:
+        return []
     ids = [i for i, text in enumerate(texts) if text.strip()]
     batch = [pkg.tokenizer.encode(texts[i]) for i in ids]
     prefix = [[pkg.target_prefix]] * len(batch) if pkg.target_prefix else None
@@ -35,7 +37,8 @@ for line in sys.stdin:
         request = json.loads(line)
         texts = request["texts"]
         route = request["route"]
-        loaded = {pair: model for pair, model in loaded.items() if pair in route}
+        if route:
+            loaded = {pair: model for pair, model in loaded.items() if pair in route}
         for pair in route:
             texts = translate(pair, texts)
         response = {"texts": texts}

@@ -85,8 +85,6 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
     - [Portable packages and Windows installer](#portable-packages-and-windows-installer)
     - [Bundle media tools and build a wheel](#bundle-media-tools-and-build-a-wheel)
     - [Test a local package](#test-a-local-package)
-  - [Local whisper.cpp Setup](#local-whispercpp-setup)
-  - [Local voice quality](#local-voice-quality)
   - [Compatibility](#compatibility)
 - [💡 Contributing](#-contributing)
 - [License](#license)
@@ -105,6 +103,7 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
   - **[Optional speech helpers](docs/SPEECH_HELPERS.md)** — Add Silero speech detection, English or multilingual word timing with Wav2Vec2 or MMS, or Pyannote speaker turn detection to individual whisper.cpp and Sherpa ONNX profiles. Built-in processing works without these downloads. Under **Optional speech helpers → MMS · Multilingual**, choose **View 129 languages** to search the bundled list by name or code. This list describes word alignment. Your transcription model still determines which speech it can recognize.
   - Manage per-profile hallucination and repetition filters in **Settings → Filters → Profiles**.
 - **Flexible translation** — Free web providers, DeepL (Free/Pro with quota display), Yandex, LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI, Gemini, Claude, Ollama, OpenRouter), and [offline ONNX NMT and Argos Translate](runtimes/README.md#offline-translation).
+- **Fast local translation** — For live captions translations, try [Argos Translate](runtimes/README.md#argos-translate). Install the language pair once and translate locally on CPU without waiting for a web service.
 - **Speech-to-Speech & TTS** — Route finalized transcripts or translations to speakers or a virtual microphone, with Pocket TTS (local CPU with INT8 option), system voices, and a unified **Voice Preview** card anchored at the bottom directly beneath each tab's voice settings (stays disabled until the chosen engine is ready).
 - **Live Dictate** — Send completed transcript or translation segments to the focused text field or clipboard (`Arm Dictate` on Transcribe; focus is checked before and after recognition, and pausing or stopping disarms automatically). Use Copy on Wayland; X11 typing uses `xdotool`; macOS requires Accessibility and System Events access.
 - **Floating Subtitle Overlays** — Combined, Separate, Original-only, or Translation-only transparent windows with per-window opacity, tint, pin, lock, click-through, and toolbar controls.

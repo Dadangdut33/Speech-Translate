@@ -2,6 +2,7 @@ mod preprocessing;
 use preprocessing::render_preprocessing_and_diarization;
 
 mod actions;
+pub(super) use actions::catalog_date;
 mod arguments;
 pub(super) mod header;
 mod helper_controls;

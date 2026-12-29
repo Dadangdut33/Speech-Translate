@@ -6,13 +6,59 @@ pub(super) fn nmt_filter(
     app: &SpeechTranslateApp,
     t: FluentTheme,
     only: bool,
+    languages: std::collections::BTreeMap<String, String>,
+    language: String,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
+    let label = languages
+        .get(&language)
+        .cloned()
+        .unwrap_or_else(|| "All languages".to_owned());
+    let picker = combo_trigger(t, label, false)
+        .id("nmt-language")
+        .w(px(160.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                cx.stop_propagation();
+                let mut options = vec![DropdownOption::simple(
+                    "",
+                    "All languages",
+                    language.is_empty(),
+                )];
+                options.extend(languages.iter().map(|(code, name)| {
+                    DropdownOption::simple(
+                        code.clone(),
+                        format!("{name} ({code})"),
+                        code == &language,
+                    )
+                }));
+                let state = this.state.clone();
+                DropdownPopupWindow::open(
+                    state.clone(),
+                    DropdownRequest {
+                        screen_origin: popup_anchor_below_click(win, ev.position, 240.),
+                        width: 240.,
+                        max_height: 320.,
+                        searchable: true,
+                        options,
+                        on_select: Arc::new(move |code| {
+                            let mut s = state.lock();
+                            s.nmt_language = code;
+                            s.nmt_page = 0;
+                            s.notify_ui();
+                        }),
+                    },
+                    cx,
+                );
+            }),
+        );
     div()
         .flex()
         .items_center()
         .gap(px(10.))
         .child(div().flex_1().child(app.nmt_search_input.clone()))
+        .child(picker)
         .child(
             fluent_btn(t, only)
                 .id("nmt-installed")

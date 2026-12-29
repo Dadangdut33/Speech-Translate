@@ -1284,6 +1284,11 @@ fn presets_unlimited_no_panic_required_runtime_and_warming_ui(cx: &mut TestAppCo
     vcx.simulate_click(warm_pt, Default::default());
     vcx.refresh().unwrap();
     assert!(!state.lock().config.enable_model_warming);
+    assert!(state.lock().config.warm_local_translation);
+    let warm_local = vcx.debug_bounds("warm-local-translation").unwrap().center();
+    vcx.simulate_click(warm_local, Default::default());
+    vcx.refresh().unwrap();
+    assert!(!state.lock().config.warm_local_translation);
 
     // Test Max utterances -> Unlimited via real DropdownPopupWindow
     let rows_btn = vcx.debug_bounds("gen-main-max-rows-cb").unwrap().center();

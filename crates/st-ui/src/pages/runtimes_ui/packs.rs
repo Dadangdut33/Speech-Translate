@@ -989,7 +989,7 @@ pub fn render_runtime_packs_section(
                             .items_center()
                             .gap(px(6.0))
                             .flex_wrap()
-                            .when(pack.has_official_prebuilt && !is_installing, |d| {
+                            .when(pack.has_official_prebuilt && !is_installing && !is_missing_files, |d| {
                                 d.child(
                                     guarded_btn(
                                         t,
@@ -1025,7 +1025,7 @@ pub fn render_runtime_packs_section(
                                     }),
                                 )
                             })
-                            .when(pack.has_official_prebuilt && (installed || is_missing_files), |d| {
+                            .when(pack.has_official_prebuilt && !is_installing && (installed || is_missing_files), |d| {
                                 d.child(
                                     guarded_btn(
                                         t,
@@ -1075,7 +1075,7 @@ pub fn render_runtime_packs_section(
                                     })
                                     .h(px(26.0))
                                     .px(px(10.0))
-                                    .child(fluent_icon("refresh", 11.0, t.text_primary))
+                                    .child(fluent_icon("refresh", 11.0, if is_missing_files { t.accent_text } else { t.text_primary }))
                                     .child("Repair"),
                                 )
                             })

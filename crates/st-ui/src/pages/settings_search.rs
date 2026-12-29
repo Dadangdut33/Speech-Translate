@@ -660,6 +660,12 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         Transcription,
+        "warm-local-translation",
+        "Warm up local translation",
+        "Preload Offline NMT or Argos Translate before live capture.",
+    ),
+    Item(
+        Transcription,
         "model-warming",
         "Model warming",
         "Pre-load persistent local speech models (whisper.cpp and Kyutai) before opening audio capture so the first utterance starts without cold-start delay.",
@@ -858,6 +864,7 @@ pub fn results(
         let status = match key {
             "open-subtitles-on-launch" => Some(toggle(cfg.open_subtitles_on_launch)),
             "open-subtitles-on-capture" => Some(toggle(cfg.open_subtitles_on_capture)),
+            "warm-local-translation" => Some(toggle(cfg.warm_local_translation)),
             "translate-live-predictions" => Some(toggle(cfg.translate_predictions)),
             "live-output" => Some(if cfg.true_live_streaming {
                 format!(

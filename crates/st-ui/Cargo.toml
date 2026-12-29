@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+uuid.workspace = true
 st-core.workspace = true
 st-models.workspace = true
 st-audio.workspace = true
@@ -36,4 +37,3 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 http = "1"
 gpui = { version = "0.3.0", features = ["test-support"] }
-uuid.workspace = true
