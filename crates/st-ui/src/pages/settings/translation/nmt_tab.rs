@@ -223,35 +223,6 @@ fn profiles(
     )
     .debug_selector(|| "nmt-profile-delete".into())
     .child("Delete");
-    let name = app.tl_prof_name_input.read(cx).value().trim().to_owned();
-    let save = guarded_btn(
-        t,
-        "nmt-profile-save",
-        false,
-        ActionGuard::check(
-            !name.is_empty(),
-            "Save the profile name",
-            "Enter a profile name",
-        ),
-        cx.listener(move |this, _, _, cx| {
-            let mut s = this.state.lock();
-            let id = s.settings_selected_tl_profile_id.clone();
-            if let Some(p) = s
-                .profiles
-                .translator_profiles
-                .iter_mut()
-                .find(|p| p.id == id && p.tab == TranslatorTab::OfflineOnnxNmt)
-            {
-                p.name = name.clone();
-                s.mark_save_dirty();
-                s.set_notice(InfoSeverity::Success, "Saved Offline NMT profile.");
-            }
-            drop(s);
-            cx.notify();
-        }),
-    )
-    .debug_selector(|| "nmt-profile-save".into())
-    .child("Save name");
     let activate = guarded_btn(
         t,
         "nmt-use",
@@ -338,7 +309,6 @@ fn profiles(
                 .gap(px(6.))
                 .child(div().text_xs().child("Profile name"))
                 .child(div().flex_1().child(app.tl_prof_name_input.clone()))
-                .child(save)
                 .child(activate),
         )
 }

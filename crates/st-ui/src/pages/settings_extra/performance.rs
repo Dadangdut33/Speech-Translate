@@ -377,6 +377,7 @@ pub fn render_performance_settings(
                                         s.worker_manager.unload_worker(role);
                                         if role == st_models::WorkerRole::Asr {
                                             st_asr::unload_idle_kyutai();
+                                            st_asr::onnx::unload_idle_onnx();
                                         }
                                         if s.config.performance.trim_memory_after_unload {
                                             trim_current_process_memory();
@@ -522,7 +523,7 @@ pub fn render_performance_settings(
                                         unload_all_guard,
                                         cx.listener(|this, _, _, cx| {
                                             let mut s = this.state.lock();
-                                            let n = s.worker_manager.unload_all() + usize::from(st_asr::unload_idle_kyutai());
+                                            let n = s.worker_manager.unload_all() + usize::from(st_asr::unload_idle_kyutai()) + usize::from(st_asr::onnx::unload_idle_onnx());
                                             if s.config.performance.trim_memory_after_unload {
                                                 trim_current_process_memory();
                                             }

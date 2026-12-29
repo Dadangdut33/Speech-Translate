@@ -388,53 +388,37 @@ impl SpeechTranslateApp {
             self.load_asr_inputs(asr, cx);
         }
         if let Some(tl) = tl_opt {
-            self.tl_prof_name_input
-                .update(cx, |i, cx| i.set_value(tl.name, cx));
-            self.tl_prof_url_input
-                .update(cx, |i, cx| i.set_value(tl.base_url, cx));
-            self.tl_prof_key_input
-                .update(cx, |i, cx| i.set_value(tl.api_key, cx));
-            self.tl_prof_model_input
-                .update(cx, |i, cx| i.set_value(tl.model, cx));
-            self.tl_prof_prompt_input
-                .update(cx, |i, cx| i.set_value(tl.system_template, cx));
+            self.load_translator_inputs(tl, cx);
         }
         if let Some(tts) = tts_opt {
-            self.tts_prof_name_input
-                .update(cx, |i, cx| i.set_value(tts.name, cx));
-            self.tts_prof_url_input
-                .update(cx, |i, cx| i.set_value(tts.base_url, cx));
-            self.tts_prof_key_input
-                .update(cx, |i, cx| i.set_value(tts.api_key, cx));
+            self.load_tts_inputs(tts, cx);
         }
     }
 
-    pub fn save_tts_profile_inputs(&self, cx: &App) {
-        let name = self.tts_prof_name_input.read(cx).value().trim().to_string();
-        let url = self.tts_prof_url_input.read(cx).value().trim().to_string();
-        let key = self.tts_prof_key_input.read(cx).value().trim().to_string();
+    pub(crate) fn load_translator_inputs(
+        &self,
+        tl: st_core::TranslatorProfile,
+        cx: &mut Context<Self>,
+    ) {
+        self.tl_prof_name_input
+            .update(cx, |i, cx| i.set_value(tl.name, cx));
+        self.tl_prof_url_input
+            .update(cx, |i, cx| i.set_value(tl.base_url, cx));
+        self.tl_prof_key_input
+            .update(cx, |i, cx| i.set_value(tl.api_key, cx));
+        self.tl_prof_model_input
+            .update(cx, |i, cx| i.set_value(tl.model, cx));
+        self.tl_prof_prompt_input
+            .update(cx, |i, cx| i.set_value(tl.system_template, cx));
+    }
 
-        let mut s = self.state.lock();
-        let sel_id = s.settings_selected_tts_profile_id.clone();
-        let updated_active =
-            if let Some(p) = s.profiles.tts_profiles.iter_mut().find(|p| p.id == sel_id) {
-                if !name.is_empty() {
-                    p.name = name;
-                }
-                p.base_url = url.clone();
-                p.settings.cloud_base_url = url;
-                p.api_key = key;
-                Some(p.to_studio_settings())
-            } else {
-                None
-            };
-        if let Some(studio) = updated_active {
-            if s.profiles.active_tts_profile_id == sel_id {
-                s.config.tts_studio = studio;
-            }
-            s.save_all();
-            s.set_notice(InfoSeverity::Success, "Saved TTS profile settings.");
-        }
+    pub(crate) fn load_tts_inputs(&self, tts: st_core::TtsProfile, cx: &mut Context<Self>) {
+        self.tts_prof_name_input
+            .update(cx, |i, cx| i.set_value(tts.name, cx));
+        self.tts_prof_url_input
+            .update(cx, |i, cx| i.set_value(tts.base_url, cx));
+        self.tts_prof_key_input
+            .update(cx, |i, cx| i.set_value(tts.api_key, cx));
     }
 
     pub fn load_editing_toolbar_item_into_inputs(&self, cx: &mut Context<Self>) {
@@ -452,53 +436,9 @@ impl SpeechTranslateApp {
         }
     }
 
-    pub fn save_asr_profile_inputs(&self, cx: &App) -> bool {
-        let raw = self.asr_prof_args_input.read(cx).value().trim().to_owned();
-        let name = self.asr_prof_name_input.read(cx).value().trim().to_string();
-        let url = self.asr_prof_url_input.read(cx).value().trim().to_string();
-        let key = self.asr_prof_key_input.read(cx).value().trim().to_string();
-        let remote = self
-            .asr_prof_remote_model_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-
-        let mut s = self.state.lock();
-        let sel_id = s.settings_selected_asr_profile_id.clone();
-        let Some(index) = s.profiles.asr_profiles.iter().position(|p| p.id == sel_id) else {
-            return false;
-        };
-        let profile = &s.profiles.asr_profiles[index];
-        if let Err(error) = s.validate_asr_options(profile, &raw) {
-            s.set_notice(InfoSeverity::Error, error);
-            return false;
-        }
-        let p = &mut s.profiles.asr_profiles[index];
-        p.params.runtime_args = raw;
-        if !name.is_empty() {
-            p.name = name;
-        }
-        let conn_changed = p.base_url != url || p.api_key != key || p.remote_model != remote;
-        p.base_url = url;
-        p.api_key = key;
-        p.remote_model = remote;
-        if p.backend == st_core::AsrBackendTab::CloudOpenAi && conn_changed {
-            p.verified = false;
-            s.cloud_asr_test_status =
-                "Connection settings changed — click Test connection to verify.".into();
-        }
-        s.save_all();
-        s.set_notice(InfoSeverity::Success, "Saved ASR profile settings.");
-        true
-    }
-
     /// Tests a Cloud / OpenAI-Compatible ASR profile endpoint (`/models`) off-thread.
     /// A Cloud ASR profile is marked `verified = true` (Ready) ONLY after this live test passes!
-    pub fn test_cloud_asr_connection(&self, cx: &App) {
-        if !self.save_asr_profile_inputs(cx) {
-            return;
-        }
+    pub fn test_cloud_asr_connection(&self) {
         let (prof_id, base_url, api_key, remote_model, proxy_url, rt) = {
             let mut s = self.state.lock();
             let sel_id = s.settings_selected_asr_profile_id.clone();
@@ -553,6 +493,12 @@ impl SpeechTranslateApp {
             let res = req.send().await;
             let mut s = st.lock();
             s.cloud_asr_testing = false;
+            if !s.profiles.asr_profiles.iter().any(|p|
+                p.id == prof_id && p.base_url == base_url && p.api_key == api_key && p.remote_model == remote_model
+            ) {
+                s.notify_ui();
+                return;
+            }
             match res {
                 Ok(resp) if resp.status().is_success() => {
                     if let Some(p) = s.profiles.asr_profiles.iter_mut().find(|x| x.id == prof_id) {
@@ -590,38 +536,6 @@ impl SpeechTranslateApp {
             }
             s.notify_ui();
         });
-    }
-
-    pub fn save_tl_profile_inputs(&self, cx: &App) {
-        let name = self.tl_prof_name_input.read(cx).value().trim().to_string();
-        let url = self.tl_prof_url_input.read(cx).value().trim().to_string();
-        let key = self.tl_prof_key_input.read(cx).value().trim().to_string();
-        let model = self.tl_prof_model_input.read(cx).value().trim().to_string();
-        let prompt = self
-            .tl_prof_prompt_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-
-        let mut s = self.state.lock();
-        let sel_id = s.settings_selected_tl_profile_id.clone();
-        if let Some(p) = s
-            .profiles
-            .translator_profiles
-            .iter_mut()
-            .find(|p| p.id == sel_id)
-        {
-            if !name.is_empty() {
-                p.name = name;
-            }
-            p.base_url = url;
-            p.api_key = key;
-            p.model = model;
-            p.system_template = prompt;
-            s.save_all();
-            s.set_notice(InfoSeverity::Success, "Saved Translator profile settings.");
-        }
     }
 }
 

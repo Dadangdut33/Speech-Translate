@@ -55,7 +55,7 @@ fn planned_runtime(
         }
         AsrBackendTab::CloudOpenAi => format!("Remote API · {}", p.remote_model),
         AsrBackendTab::OnnxLocal => format!(
-            "Sherpa ONNX · {} · Per segment",
+            "Sherpa ONNX · {}",
             st_models::sherpa::Provider::selected(&p.params).label()
         ),
         AsrBackendTab::WhisperCpp => {

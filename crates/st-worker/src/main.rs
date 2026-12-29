@@ -1,3 +1,4 @@
+mod sherpa;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
@@ -17,6 +18,9 @@ struct Args {
     /// Loaded model identifier
     #[arg(long, default_value = "")]
     model: String,
+    /// Use the framed offline recognition protocol instead of the generic worker.
+    #[arg(long)]
+    sherpa_api: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +42,13 @@ struct WorkerReply {
 
 fn main() {
     let args = Args::parse();
+    if let Some(api) = args.sherpa_api {
+        if let Err(reason) = sherpa::serve(&api, &args.runtime_dir) {
+            eprintln!("ST-ERROR {reason}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut active_model = args.model;
     let stdin = io::stdin();
     let mut stdout = io::stdout();

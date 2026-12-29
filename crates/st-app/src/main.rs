@@ -253,6 +253,12 @@ fn main() -> anyhow::Result<()> {
                     state_for_win.lock().main_window_handle = Some(window.window_handle());
                     cx.new(|cx| {
                         st_ui::platform::guard_window_input(window, cx);
+                        st_ui::general_modals::ChangelogWindow::on_launch(
+                            state_for_win.clone(),
+                            start_minimized,
+                            window,
+                            cx,
+                        );
                         SpeechTranslateApp::new_in_window(state_for_win, window, cx)
                     })
                 });

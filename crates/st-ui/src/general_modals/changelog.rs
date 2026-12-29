@@ -1,3 +1,5 @@
+mod launch;
+
 use crate::fluent::*;
 use crate::platform::apply_app_window_backdrop;
 use crate::state::AppState;
@@ -42,22 +44,27 @@ static CHANGELOG_RELEASES: std::sync::LazyLock<Vec<ReleaseEntry>> =
 pub struct ChangelogWindow {
     state: Arc<Mutex<AppState>>,
     frameless: bool,
+    after_update: bool,
     scroll_handle: ScrollHandle,
 }
 
 impl ChangelogWindow {
     pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
         cx.defer(move |cx| {
-            Self::open_now(state, cx);
+            Self::open_now(state, false, cx);
         });
     }
 
-    fn open_now(state: Arc<Mutex<AppState>>, cx: &mut App) {
-        if let Some(existing) = state.lock().changelog_win {
+    fn open_now(state: Arc<Mutex<AppState>>, after_update: bool, cx: &mut App) {
+        let existing = state.lock().changelog_win;
+        if let Some(existing) = existing {
             if existing
                 .update(cx, |_, win, _| crate::platform::focus_window_async(win))
                 .is_ok()
             {
+                if after_update {
+                    launch::record(&mut state.lock());
+                }
                 return;
             }
             state.lock().changelog_win = None;
@@ -78,7 +85,7 @@ impl ChangelogWindow {
             )
         };
         let st = Arc::clone(&state);
-        cx.open_window(opts, move |window, cx| {
+        let opened = cx.open_window(opts, move |window, cx| {
             st.lock().changelog_win = Some(window.window_handle());
             let t = {
                 let s = st.lock();
@@ -97,9 +104,15 @@ impl ChangelogWindow {
                 ChangelogWindow {
                     state: st,
                     frameless,
+                    after_update,
                     scroll_handle: ScrollHandle::new(),
                 }
             })
+        });
+        cx.spawn(async move |_| match opened.await {
+            Ok(_) if after_update => launch::record(&mut state.lock()),
+            Ok(_) => {}
+            Err(err) => tracing::warn!("Could not open the changelog: {err}"),
         })
         .detach();
     }
@@ -261,19 +274,29 @@ impl Render for ChangelogWindow {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.0))
                             .child(
                                 div()
                                     .text_xl()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(t.text_primary)
-                                    .child("Release Timeline & Changelog"),
+                                    .child(if self.after_update {
+                                        format!("What's new in v{}", crate::VERSION)
+                                    } else {
+                                        "Release Timeline & Changelog".to_owned()
+                                    }),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(t.text_muted)
-                                    .child("Version history, new features, and fixes across Speech Translate releases."),
+                                    .child(if self.after_update {
+                                        "Speech Translate has been updated. You can turn off this window in Settings → General."
+                                    } else {
+                                        "Version history, new features, and fixes across Speech Translate releases."
+                                    }),
                             ),
                     )
                     .child(badge(t.bg_control, t.text_secondary, format!("v{}", crate::VERSION))),

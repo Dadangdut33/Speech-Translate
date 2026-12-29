@@ -11,11 +11,7 @@ pub(super) async fn command(
     library: &Path,
     scratch: &Path,
 ) -> Result<Command, AsrError> {
-    let decoder = DECODERS.iter().find_map(|&pack| {
-        st_models::verify_runtime_pack(pack, root, mode, false, false).primary_file
-    }).ok_or_else(|| AsrError::Inference(
-        "Install Sherpa ONNX (CPU) for speech decoding in Settings → STT / ASR → ONNX. The selected ONNX Runtime runs inference.".into()
-    ))?;
+    let decoder = decoder(root, mode)?;
     let library = std::path::absolute(library)?;
     let directory = library
         .parent()
@@ -23,6 +19,19 @@ pub(super) async fn command(
     let decoder = std::path::absolute(decoder)?;
     let gpu = provider == Provider::SharedGpu;
     let mut cmd = prepare(&decoder, &library, directory, scratch, gpu).await?;
+    search_path(&mut cmd, directory)?;
+    Ok(cmd)
+}
+
+pub(super) fn decoder(root: &Path, mode: RuntimeResolutionMode) -> Result<String, AsrError> {
+    DECODERS.iter().find_map(|&pack| {
+        st_models::verify_runtime_pack(pack, root, mode, false, false).primary_file
+    }).ok_or_else(|| AsrError::Inference(
+        "Install Sherpa ONNX (CPU) for speech decoding in Settings → STT / ASR → ONNX. The selected ONNX Runtime runs inference.".into()
+    ))
+}
+
+pub(super) fn search_path(cmd: &mut Command, directory: &Path) -> Result<(), AsrError> {
     let search = if cfg!(windows) {
         "PATH"
     } else if cfg!(target_os = "macos") {
@@ -37,7 +46,7 @@ pub(super) async fn command(
         search,
         std::env::join_paths(paths).map_err(|e| AsrError::Inference(e.to_string()))?,
     );
-    Ok(cmd)
+    Ok(())
 }
 
 #[cfg(windows)]

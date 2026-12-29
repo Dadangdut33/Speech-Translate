@@ -189,8 +189,7 @@ impl SpeechTranslateApp {
                 cx,
             )
         });
-        cx.observe(&asr_prof_args_input, |_, _, cx| cx.notify())
-            .detach();
+
         let init_diar = init_asr
             .as_ref()
             .map(|a| a.diarization.clone())
@@ -1081,6 +1080,8 @@ impl SpeechTranslateApp {
             asr_diar_max_speakers_spin,
             asr_diar_sensitivity_spin,
             last_asr_synced_profile_id,
+            last_api_profile: String::new(),
+            last_tts_profile: String::new(),
             tl_prof_name_input,
             tl_prof_url_input,
             tl_prof_key_input,
@@ -1179,6 +1180,7 @@ impl SpeechTranslateApp {
                 }
             });
         }
+        app.watch_profile_edits(cx);
         if start_services && check_upd_on_start {
             app.check_for_updates(false);
         }

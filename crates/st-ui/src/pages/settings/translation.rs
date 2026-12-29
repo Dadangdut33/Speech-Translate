@@ -118,7 +118,7 @@ pub(super) fn render_translation(
                             TranslatorTab::OpenAiCompatible => "Any OpenAI-compatible chat-completions API (OpenAI, Gemini, DeepSeek, Groq, local Ollama / llama.cpp).",
                             TranslatorTab::Argos => "Local Argos Translate. Install a runtime and directional language packs for offline use without a LibreTranslate server.",
                             TranslatorTab::LibreTranslate => "Self-hosted or public LibreTranslate REST endpoint.",
-                            TranslatorTab::OfflineOnnxNmt => "Install ONNX Runtime, choose model weights and save a profile for live or batch translation.",
+                            TranslatorTab::OfflineOnnxNmt => "Install ONNX Runtime, choose model weights and configure a profile for live or batch translation.",
                             TranslatorTab::WebTranslators => "Built-in web translators (39 engines) available directly in the main Translator dropdown. Configure shared request behavior below.",
                         }),
                 ),
@@ -510,6 +510,7 @@ pub(in crate::pages) fn switch_translation_tab(
     let anim_cfg = {
         let mut s = this.state.lock();
         s.settings_tl_tab = target;
+        this.last_api_profile.clear();
         this.last_nmt_profile.clear();
         s.open_dropdown = None;
         if let Some(first) = s

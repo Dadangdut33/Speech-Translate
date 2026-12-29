@@ -181,7 +181,7 @@ pub(super) fn render(
                     .p(px(10.))
                     .text_xs()
                     .text_color(t.text_secondary)
-                    .child(div().child("Options override matching controls in Live and Batch. Clear the field and save to reset."))
+                    .child(div().child("Options override matching controls in Live and Batch. Clear the field to reset. Valid options save automatically."))
                     .child(div().mt(px(6.)).child(options)),
             );
         }
@@ -212,7 +212,7 @@ pub(super) fn render(
             true,
             guard,
             cx.listener(|this, _, _, cx| {
-                this.test_cloud_asr_connection(cx);
+                this.test_cloud_asr_connection();
                 cx.notify();
             }),
         );
@@ -222,21 +222,6 @@ pub(super) fn render(
             "Test connection"
         }));
     }
-    let guard = ActionGuard::check(
-        error.is_none(),
-        "Save settings for this profile",
-        error.clone().unwrap_or_default(),
-    );
-    let save = guarded_btn(
-        t,
-        "asr-prof-save",
-        !cloud,
-        guard,
-        cx.listener(|this, _, _, cx| {
-            this.save_asr_profile_inputs(cx);
-            cx.notify();
-        }),
-    );
     let message = div()
         .text_xs()
         .text_color(if error.is_some() {
@@ -244,8 +229,9 @@ pub(super) fn render(
         } else {
             t.text_muted
         })
-        .child(error.unwrap_or_else(|| hint(tab, runtime).into()));
-    section
-        .child(message)
-        .child(controls.child(save.child("Save Profile")))
+        .child(error.map_or_else(
+            || hint(tab, runtime).to_owned(),
+            |e| format!("{e} The last valid options are still in use."),
+        ));
+    section.child(message).child(controls)
 }

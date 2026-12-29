@@ -1185,7 +1185,7 @@ impl Render for OnboardingWindow {
                         t,
                         "zap",
                         "Model warming",
-                        "Load Whisper and Kyutai before capture. Prepare the Trit weight cache and cache ONNX model files. Trit and ONNX still start a process per segment.",
+                        "Load Whisper, Kyutai and compatible ONNX recognizers before capture. Prepare the file cache for Trit and CLI-only ONNX packs.",
                         div()
                             .id("ob-warm-toggle")
                             .cursor_pointer()

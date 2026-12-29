@@ -16,6 +16,8 @@ fn app_defaults_and_base_dir_subpaths_follow_base_dir() {
         "close_to_tray must be enabled by default"
     );
     assert!(cfg.check_updates_on_start);
+    assert!(cfg.show_changelog_after_update);
+    assert_eq!(cfg.last_changelog_version, None);
     assert!(cfg.warm_local_translation);
     assert!(cfg.argos_version.is_empty());
     let mut old = serde_json::to_value(&cfg).unwrap();
@@ -23,8 +25,16 @@ fn app_defaults_and_base_dir_subpaths_follow_base_dir() {
         .unwrap()
         .remove("warm_local_translation");
     old.as_object_mut().unwrap().remove("argos_version");
+    old.as_object_mut()
+        .unwrap()
+        .remove("show_changelog_after_update");
+    old.as_object_mut()
+        .unwrap()
+        .remove("last_changelog_version");
     let mut migrated = serde_json::from_value::<AppConfig>(old).unwrap();
     assert!(migrated.warm_local_translation);
+    assert!(migrated.show_changelog_after_update);
+    assert_eq!(migrated.last_changelog_version, None);
     assert!(migrated.argos_version.is_empty());
     migrated.argos_version = "1.9.6".into();
     let saved = serde_json::to_value(&migrated).unwrap();

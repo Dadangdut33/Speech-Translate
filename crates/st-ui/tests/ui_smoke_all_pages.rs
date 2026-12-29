@@ -1600,31 +1600,24 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
         vcx.refresh().unwrap();
         assert_eq!(vcx.debug_bounds("asr-supported-options").is_some(), visible);
     }
-    app_view.update(vcx, |app, cx| {
-        app.asr_prof_args_input
-            .update(cx, |i, cx| i.set_value("--prompt 'New York'", cx));
-        assert!(app.save_asr_profile_inputs(cx));
-        app.asr_prof_args_input
-            .update(cx, |i, cx| i.set_value("--model invalid", cx));
-        assert!(!app.save_asr_profile_inputs(cx));
-        app.load_selected_settings_profiles_into_inputs(cx);
+    for (draft, expected) in [
+        ("--prompt 'New York'", "--prompt 'New York'"),
+        ("--model invalid", "--prompt 'New York'"),
+        ("", ""),
+        ("--temperature 0.2", "--temperature 0.2"),
+    ] {
+        app_view.update(vcx, |app, cx| {
+            app.asr_prof_args_input.update(cx, |i, cx| {
+                i.set_value(draft, cx);
+                cx.emit(st_ui::text_input::TextInputEvent::Changed(draft.into()));
+            });
+        });
+        vcx.refresh().unwrap();
         assert_eq!(
-            app.asr_prof_args_input.read(cx).value(),
-            "--prompt 'New York'"
+            state.lock().profiles.asr_profiles[0].params.runtime_args,
+            expected
         );
-        app.asr_prof_args_input
-            .update(cx, |i, cx| i.set_value("", cx));
-        assert!(app.save_asr_profile_inputs(cx));
-        assert!(
-            app.state.lock().profiles.asr_profiles[0]
-                .params
-                .runtime_args
-                .is_empty()
-        );
-        app.asr_prof_args_input
-            .update(cx, |i, cx| i.set_value("--temperature 0.2", cx));
-        assert!(app.save_asr_profile_inputs(cx));
-    });
+    }
     assert!(vcx.debug_bounds("asr-helpers").is_some());
     assert!(vcx.debug_bounds("helper-get-wav2vec2-align-en").is_some());
     assert!(

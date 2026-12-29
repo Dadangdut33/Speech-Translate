@@ -64,7 +64,7 @@ impl Plan {
             root: s.paths.runtimes_dir.clone(),
             mode: s.config.runtime_resolution_mode,
             idle: s.config.performance.asr_idle_timeout(),
-            language: if trit {
+            language: if trit || spec.runtime.is_onnx_asr() {
                 resolve_language_key(
                     &s.config.language_key_overrides,
                     profile.backend.short_tag(),
@@ -82,7 +82,7 @@ impl Plan {
             ModelRuntime::WhisperCpp => "Warming up Whisper model…",
             ModelRuntime::RustAsr(RustEngine::Kyutai) => "Warming up Kyutai model…",
             ModelRuntime::RustAsr(RustEngine::Trit) => "Preparing Trit weight cache…",
-            _ => "Caching ONNX model files…",
+            _ => "Warming up ONNX recognizer…",
         }
     }
 
@@ -113,7 +113,7 @@ impl Plan {
                 .await?;
                 Ok(format!("Kyutai warm ({dev})"))
             }
-            ModelRuntime::RustAsr(RustEngine::Trit) => {
+            _ => {
                 let req = AsrRequest {
                     source_language: self.language.clone(),
                     time_offset_ms: 0,
@@ -123,12 +123,12 @@ impl Plan {
                     runtime_mode: self.mode,
                     idle_timeout: self.idle,
                 };
-                st_asr::prime_trit_cache(&self.model, &req).await?;
-                Ok("Trit cache prepared".into())
-            }
-            _ => {
-                st_asr::onnx::prefetch(&self.spec, &self.model).await?;
-                Ok("ONNX model files cached".into())
+                if self.spec.runtime.is_onnx_asr() {
+                    st_asr::onnx::warm(&self.spec, &self.model, &req).await
+                } else {
+                    st_asr::prime_trit_cache(&self.model, &req).await?;
+                    Ok("Trit cache prepared".into())
+                }
             }
         }
     }

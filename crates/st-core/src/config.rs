@@ -133,6 +133,11 @@ pub struct AppConfig {
     #[serde(default = "default_true_cfg")]
     pub check_updates_on_start: bool,
     #[serde(default = "default_true_cfg")]
+    pub show_changelog_after_update: bool,
+    /// Highest installed version acknowledged on this installation. Excluded from backups.
+    #[serde(default)]
+    pub last_changelog_version: Option<String>,
+    #[serde(default = "default_true_cfg")]
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
     /// Display vector country/language flags in language dropdowns & triggers.
@@ -281,6 +286,8 @@ impl Default for AppConfig {
             window_backdrop: WindowBackdrop::Mica,
             custom_window_frame: true,
             check_updates_on_start: true,
+            show_changelog_after_update: true,
+            last_changelog_version: None,
             close_to_tray: true,
             minimize_to_tray: false,
             show_language_flags: true,

@@ -120,6 +120,11 @@ Callers import from the facade (for example `st_core::AppConfig` or `pages::sett
   - `tests.rs` — runtime archive, extraction cancellation, and inspection unit tests.
 - `catalog.rs`, `checkpoints.rs`, `custom.rs`, `downloader.rs`, `kyutai.rs`, `listing.rs`, `registry.rs`, `rust_asr.rs`, `sherpa.rs`, `speech_build.rs`, `telemetry.rs`, `workers.rs`.
 
+### ONNX speech recognition
+
+- st-asr/src/onnx.rs resolves the provider, model graphs and validated arguments for live and batch transcription. Its worker module keeps one recognizer across segments, keyed by runtime, model files, modification times and options. Cancellation discards any unconsumed response. The ASR idle timeout releases the child process.
+- st-worker/src/sherpa.rs loads the selected ONNX Runtime and Sherpa C library in that child. Each utterance gets a new stream. The C structure layout in sherpa/config.rs is specific to Sherpa 2.0.4. Check the installed C header before extending the version guard. Unsupported layouts, CLI-only packs and providers requiring special configuration use the original file decoder.
+
 ### Optional speech processing
 
 - Each ASR profile stores independent opt-ins in `AsrHelpers`. `pages/settings/speech_asr/helper_controls.rs` owns [setup and selection](SPEECH_HELPERS.md). A helper never replaces the profile’s transcription model.
@@ -141,6 +146,8 @@ Callers import from the facade (for example `st_core::AppConfig` or `pages::sett
 - The UI constructs engines in `pages/s2s.rs`. Profile controls live in `pages/settings_more/tts_studio/`. When adding a synthesis option, update the preview signature in `translator_tester.rs` so Play regenerates audio after the option changes.
 
 ### `crates/st-ui/src/`
+
+- app_view/profile_edits.rs subscribes to user edits for speech, translation and voice profiles. Apply the changed field immediately to the selected ID and mark the state dirty for a debounced write. Loading another profile uses set_value, which does not emit a user edit.
 
 **Design system & shared infrastructure (delegated to `gpui-fluent-widgets`)**
 - `fluent.rs` + `fluent/`:

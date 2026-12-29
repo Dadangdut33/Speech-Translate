@@ -46,6 +46,14 @@ pub(super) fn render_api_tab(
         deepl_status,
         deepl_frac,
     } = ctx;
+    if !tab_profiles.is_empty() && app.last_api_profile != selected_prof.id {
+        app.last_api_profile.clone_from(&selected_prof.id);
+        app.state
+            .lock()
+            .settings_selected_tl_profile_id
+            .clone_from(&selected_prof.id);
+        app.load_translator_inputs(selected_prof.clone(), cx);
+    }
     let sel_id_dup = sel_id_dup.to_string();
     let sel_id_del = sel_id_del.to_string();
     let delete_name = delete_name.to_string();
@@ -257,7 +265,6 @@ pub(super) fn render_api_tab(
                                         ];
                                         let st = this.state.clone();
                                         let st_cb = st.clone();
-                                        let url_inp = this.tl_prof_url_input.clone();
                                         DropdownPopupWindow::open(
                                             st,
                                             DropdownRequest {
@@ -277,7 +284,6 @@ pub(super) fn render_api_tab(
                                             },
                                             cx,
                                         );
-                                        let _ = url_inp;
                                     }),
                                 ),
                             ))
@@ -293,20 +299,6 @@ pub(super) fn render_api_tab(
                                 d.child(form_row(t, "Model:", app.tl_prof_model_input.clone()))
                                     .child(form_row_top(t, "System prompt:", app.tl_prof_prompt_input.clone()).locate(app,t,if tab == TranslatorTab::OpenRouter {"openrouter-prompt"}else{"openai-prompt"}))
                             },
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .child(
-                                    fluent_btn(t, true)
-                                        .id("s-tl-prof-save")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_tl_profile_inputs(cx);
-                                            cx.notify();
-                                        }))
-                                        .child("Save Profile"),
-                                ),
                         ),
                 )
             },
@@ -392,7 +384,6 @@ pub(super) fn render_api_tab(
                                 fluent_btn(t, true)
                                     .id("deepl-test-conn")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_tl_profile_inputs(cx);
                                         check_deepl_quota(this);
                                         cx.notify();
                                     }))

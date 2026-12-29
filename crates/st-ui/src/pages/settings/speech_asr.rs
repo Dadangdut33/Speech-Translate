@@ -226,6 +226,10 @@ pub(super) fn render_speech_asr(
     if app.last_asr_synced_profile_id != selected_prof.id {
         app.last_asr_synced_profile_id = selected_prof.id.clone();
         if has_tab_profile {
+            app.state
+                .lock()
+                .settings_selected_asr_profile_id
+                .clone_from(&selected_prof.id);
             app.load_asr_inputs(selected_prof.clone(), cx);
         }
     }

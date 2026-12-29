@@ -71,10 +71,14 @@ fn profile_model_selection_is_independent_and_persists(cx: &mut TestAppContext) 
     assert!(view.debug_bounds("runtime-repair-onnx-gpu").is_some());
     click(view, &app, "nmt-select-onnx-opus-mt-en-id");
     app.update(view, |app, cx| {
-        app.tl_prof_name_input
-            .update(cx, |input, cx| input.set_value("Indonesian", cx))
+        app.tl_prof_name_input.update(cx, |input, cx| {
+            input.set_value("Indonesian", cx);
+            cx.emit(st_ui::text_input::TextInputEvent::Changed(
+                "Indonesian".into(),
+            ));
+        })
     });
-    click(view, &app, "nmt-profile-save");
+    view.refresh().unwrap();
     {
         let s = state.lock();
         assert_eq!(s.profiles.active_translator_profile_id, active);

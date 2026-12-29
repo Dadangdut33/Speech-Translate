@@ -285,6 +285,24 @@ pub(super) fn render_general(
         ).locate(app,t,"release-notes-changelog"))
         .child(setting_card(
             t,
+            "sparkles",
+            "Show changelog after updates",
+            "Open What's new once after installing a newer version. Works offline.",
+            div()
+                .id("gen-auto-changelog")
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    {
+                        let mut s = this.state.lock();
+                        s.config.show_changelog_after_update = !s.config.show_changelog_after_update;
+                        s.mark_save_dirty();
+                    }
+                    cx.notify();
+                }))
+                .child(fluent_switch(t, cfg.show_changelog_after_update)),
+        ).locate(app,t,"show-changelog-after-update"))
+        .child(setting_card(
+            t,
             "download",
             "Check for updates on launch",
             "Automatically check GitHub Releases for newer Speech Translate versions when the app starts.",

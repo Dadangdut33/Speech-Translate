@@ -5,6 +5,7 @@ mod live_outputs;
 mod live_pipeline;
 mod model_langs_modal;
 mod navigation;
+mod profile_edits;
 mod profiles;
 mod shell;
 mod startup;
@@ -82,6 +83,8 @@ pub struct SpeechTranslateApp {
     pub asr_diar_max_speakers_spin: Entity<FluentSpinBox>,
     pub asr_diar_sensitivity_spin: Entity<FluentSpinBox>,
     pub(crate) last_asr_synced_profile_id: String,
+    pub(crate) last_api_profile: String,
+    pub(crate) last_tts_profile: String,
     pub tl_prof_name_input: Entity<FluentTextInput>,
     pub tl_prof_url_input: Entity<FluentTextInput>,
     pub tl_prof_key_input: Entity<FluentTextInput>,

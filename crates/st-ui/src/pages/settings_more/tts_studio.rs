@@ -202,6 +202,12 @@ pub fn render_tts_studio_settings(
             active_lbl,
         )
     };
+    if let Some(p) = &selected_prof_opt
+        && app.last_tts_profile != p.id
+    {
+        app.last_tts_profile.clone_from(&p.id);
+        app.load_tts_inputs(p.clone(), cx);
+    }
     let has_tab_profile = selected_prof_opt.is_some();
 
     let tts_tab = |target: st_core::TtsBackendTab, cx: &mut Context<SpeechTranslateApp>| {
@@ -1054,22 +1060,6 @@ pub fn render_tts_studio_settings(
                         d.child(prx_row(t, "Base URL:", app.tts_prof_url_input.clone()))
                             .child(prx_row(t, "API Key:", app.tts_prof_key_input.clone()))
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                fluent_btn(t, true)
-                                    .id("s-tts-prof-save")
-                                    .h(px(26.0))
-                                    .px(px(12.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_tts_profile_inputs(cx);
-                                        cx.notify();
-                                    }))
-                                    .child("Save Profile"),
-                            ),
-                    )
                 })
         })
         // Local TTS Models & Weights downloader (Pocket, Kokoro-ONNX & Piper-TTS — matching STT)

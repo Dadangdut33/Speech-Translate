@@ -200,6 +200,7 @@ pub fn export_backup(
                     "minimize_to_tray",
                     "notify_on_minimize_to_tray",
                     "check_updates_on_start",
+                    "show_changelog_after_update",
                     "show_language_flags",
                     "show_language_codes",
                     "confirm_transcription",

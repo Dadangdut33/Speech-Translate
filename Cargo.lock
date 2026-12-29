@@ -6801,6 +6801,7 @@ name = "st-worker"
 version = "2.0.0"
 dependencies = [
  "clap",
+ "libloading 0.8.9",
  "serde",
  "serde_json",
 ]
