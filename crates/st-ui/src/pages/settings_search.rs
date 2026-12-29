@@ -668,7 +668,7 @@ const ITEMS: &[Item] = &[
         Transcription,
         "model-warming",
         "Model warming",
-        "Pre-load persistent local speech models (whisper.cpp and Kyutai) before opening audio capture so the first utterance starts without cold-start delay.",
+        "Load Whisper and Kyutai before capture. Prepare the Trit weight cache and cache ONNX model files. Trit and ONNX still start a process per segment.",
     ),
     Item(
         Transcription,

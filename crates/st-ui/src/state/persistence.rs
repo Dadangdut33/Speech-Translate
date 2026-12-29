@@ -102,6 +102,9 @@ impl AppState {
     }
 
     pub fn save_all(&self) {
+        if self.is_recording {
+            let _ = self.capture_settings.send(());
+        }
         let _ = self.config.save(&self.paths.config_file());
         let _ = self.profiles.save(&self.paths.profiles_file());
         let _ = self.registry.save();

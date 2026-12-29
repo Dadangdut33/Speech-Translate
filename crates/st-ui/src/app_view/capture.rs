@@ -497,17 +497,11 @@ impl SpeechTranslateApp {
             rt,
             asr_label,
             asr_model_id,
-            asr_model_path,
-            kyutai_model_dir,
-            asr_device,
-            prefer_gpu,
-            warm_params,
+            mut warmup,
             rt_dir,
             rt_mode,
             diar_cfg,
             reset_gen_arc,
-            warm_enabled,
-            idle_timeout,
             animate_warm,
         ) = {
             let s = self.state.lock();
@@ -537,22 +531,6 @@ impl SpeechTranslateApp {
             };
             let vad_cfg = s.live_vad_config();
             let pp_cfg = asr.preprocessing.clone();
-            let model_entry = s.registry.get(&asr.model_id);
-            let model_path = model_entry
-                .as_ref()
-                .filter(|m| m.spec.runtime == st_core::ModelRuntime::WhisperCpp)
-                .and_then(|m| s.registry.primary_file_for(&m.spec));
-            let kyutai_dir = model_entry
-                .as_ref()
-                .filter(|m| {
-                    matches!(
-                        m.spec.runtime,
-                        st_core::ModelRuntime::RustAsr(st_core::RustEngine::Kyutai)
-                    )
-                })
-                .map(|m| s.registry.model_dir_for(&m.spec));
-            let asr_device = asr.params.device.clone();
-            let prefer_gpu = !matches!(asr_device, st_core::ComputeDevice::Cpu);
             (
                 mode,
                 dev,
@@ -564,31 +542,17 @@ impl SpeechTranslateApp {
                 s.tokio_rt.clone(),
                 asr.dropdown_label(),
                 asr.model_id.clone(),
-                model_path,
-                kyutai_dir,
-                asr_device,
-                prefer_gpu,
-                asr.params.clone(),
+                super::asr_warmup::CaptureWarmup::new(&s),
                 s.paths.runtimes_dir.clone(),
                 s.config.runtime_resolution_mode,
                 asr.diarization.clone(),
                 s.diarizer_reset_gen.clone(),
-                s.config.enable_model_warming,
-                s.config.performance.asr_idle_timeout(),
                 s.config.animations.enabled,
             )
         };
 
-        let whisper_needs_warm = warm_enabled
-            && asr_model_path
-                .as_ref()
-                .is_some_and(|p| !st_asr::is_whisper_model_warm(p, prefer_gpu, &warm_params));
-        let kyutai_needs_warm = warm_enabled
-            && kyutai_model_dir
-                .as_ref()
-                .is_some_and(|d| !st_asr::is_kyutai_model_warm(d, &rt_dir, &asr_device));
         let translation = super::translation_warmup::Plan::new(&self.state.lock());
-        let needs_pre_warm = whisper_needs_warm || kyutai_needs_warm || translation.is_some();
+        let needs_pre_warm = warmup.stage().is_some() || translation.is_some();
 
         let state = self.state.clone();
         let mut s = self.state.lock();
@@ -598,20 +562,21 @@ impl SpeechTranslateApp {
         s.is_recording = true;
         s.is_warming_model = needs_pre_warm;
         s.is_paused = false;
-        s.live_stage = Some(if whisper_needs_warm {
-            "Warming up Whisper model…".into()
-        } else if kyutai_needs_warm {
-            "Warming up Kyutai model…".into()
-        } else if translation.is_some() {
-            "Warming up local translation…".into()
-        } else {
-            "Opening audio devices…".into()
-        });
+        s.live_stage = Some(
+            warmup
+                .stage()
+                .unwrap_or(if translation.is_some() {
+                    "Warming up local translation…"
+                } else {
+                    "Opening audio devices…"
+                })
+                .into(),
+        );
         s.change_audio_device(move |cancel| {
             let st_cap = Arc::clone(&state);
             let rt_dir_cap = rt_dir.clone();
             let rt_cap = rt.clone();
-            let launch_capture = move |cancel: CancellationToken, warm_stage: Option<String>| {
+            let launch_capture = move |cancel: CancellationToken, warm_stage: Option<String>, warmup: super::asr_warmup::CaptureWarmup| {
                 if cancel.is_cancelled() {
                     return;
                 }
@@ -717,6 +682,9 @@ impl SpeechTranslateApp {
                                 diar_cfg.max_speakers,
                             );
                             let outputs = super::live_outputs::LiveOutputs::new(&cancel);
+                            let follow = cancel.child_token();
+                            let _stop_warmup = follow.clone().drop_guard();
+                            tokio::spawn(warmup.follow(state_worker.clone(), follow));
                             let mut seen_reset_gen = init_reset_gen;
                             let mut queue = std::collections::VecDeque::new();
                             loop {
@@ -830,7 +798,6 @@ impl SpeechTranslateApp {
 
             if needs_pre_warm {
                 let st_warm = Arc::clone(&state);
-                let rt_dir_w = rt_dir.clone();
                 let rt_for_launch = rt.clone();
                 let warm_cancel = cancel.clone();
                 let tick_cancel = cancel.clone();
@@ -854,46 +821,10 @@ impl SpeechTranslateApp {
                     });
                 }
                 rt_for_launch.spawn(async move {
-                    let warm_stage: Option<String> = if let Some(mpath) = asr_model_path.filter(|_| whisper_needs_warm) {
-                        let warm_fut = st_asr::warm_whisper_server(
-                            &mpath,
-                            &rt_dir_w,
-                            rt_mode,
-                            prefer_gpu,
-                            &warm_params,
-                        );
-                        tokio::select! {
-                            _ = warm_cancel.cancelled() => return,
-                            res = warm_fut => match res {
-                                Ok(dev) => Some(format!("Listening · Model warm ({dev})")),
-                                Err(e) => {
-                                    let mut s = st_warm.lock();
-                                    s.push_log("WARN", "st_asr::whisper", format!("Warm server unavailable: {e}"));
-                                    Some("Listening (CLI fallback)".into())
-                                }
-                            }
-                        }
-                    } else if let Some(mdir) = kyutai_model_dir.filter(|_| kyutai_needs_warm) {
-                        let warm_fut = st_asr::warm_kyutai_worker(
-                            &mdir,
-                            &rt_dir_w,
-                            asr_device.clone(),
-                            idle_timeout,
-                        );
-                        tokio::select! {
-                            _ = warm_cancel.cancelled() => return,
-                            res = warm_fut => match res {
-                                Ok(dev) => Some(format!("Listening · Model warm ({dev})")),
-                                Err(e) => {
-                                    let mut s = st_warm.lock();
-                                    s.push_log("WARN", "st_asr::kyutai", format!("Warm-up unavailable: {e}"));
-                                    None
-                                }
-                            }
-                        }
-                    } else {
-                        None
-                    };
+                    let warm_stage = warmup.prepare(&st_warm, &warm_cancel).await;
+                    if warm_cancel.is_cancelled() {
+                        return;
+                    }
                     if let Some(plan) = translation {
                         plan.run(&st_warm, &warm_cancel).await;
                     }
@@ -907,21 +838,12 @@ impl SpeechTranslateApp {
                         s.notify_ui();
                     }
                     let _ = tokio::task::spawn_blocking(move || {
-                        launch_capture(warm_cancel, warm_stage);
+                        launch_capture(warm_cancel, warm_stage, warmup);
                     })
                     .await;
                 });
             } else {
-                let stage_hint = if asr_model_path.is_some() || kyutai_model_dir.is_some() {
-                    if warm_enabled {
-                        Some("Listening · Model warm".into())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                launch_capture(cancel, stage_hint);
+                launch_capture(cancel, None, warmup);
             }
         });
         drop(s);

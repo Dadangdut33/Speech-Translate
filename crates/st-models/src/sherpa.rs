@@ -207,7 +207,17 @@ pub enum Provider {
     CoreMl,
     DirectMl,
     OpenVino,
+    SharedCpu,
+    SharedGpu,
 }
+
+/// The Microsoft libraries run graphs. The Sherpa executable supplies feature
+/// extraction and model-specific decoding even when its bundled ORT is unused.
+pub const DECODERS: &[RuntimePackId] = &[
+    RuntimePackId::SherpaCpu,
+    RuntimePackId::SherpaCuda12,
+    RuntimePackId::SherpaCuda13,
+];
 
 impl Provider {
     pub fn available() -> &'static [Self] {
@@ -223,6 +233,9 @@ impl Provider {
             Self::DirectMl,
             #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             Self::OpenVino,
+            Self::SharedCpu,
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+            Self::SharedGpu,
         ]
     }
 
@@ -233,16 +246,38 @@ impl Provider {
             Self::Cuda13 => RuntimePackId::SherpaCuda13,
             Self::DirectMl => RuntimePackId::SherpaDirectMl,
             Self::OpenVino => RuntimePackId::SherpaOpenVino,
+            Self::SharedCpu => RuntimePackId::OnnxCpu,
+            Self::SharedGpu => RuntimePackId::OnnxGpu,
         }
     }
+    pub fn shared(self) -> bool {
+        matches!(self, Self::SharedCpu | Self::SharedGpu)
+    }
+
+    pub fn cpu(self) -> bool {
+        matches!(self, Self::Cpu | Self::SharedCpu)
+    }
+
     pub fn label(self) -> &'static str {
-        if self == Self::CoreMl {
+        if self.shared() {
+            self.pack().display_name()
+        } else if self == Self::CoreMl {
             "Core ML"
         } else {
             self.pack().device_label()
         }
     }
     pub fn selected(params: &ModelInferenceParams) -> Self {
+        if params
+            .extra_args
+            .get("onnx_runtime")
+            .is_some_and(|v| v == "shared")
+        {
+            return match params.device {
+                ComputeDevice::Cpu | ComputeDevice::Auto => Self::SharedCpu,
+                _ => Self::SharedGpu,
+            };
+        }
         match params.device {
             ComputeDevice::CoreMl => Self::CoreMl,
             ComputeDevice::DirectMl { .. } => Self::DirectMl,
@@ -264,8 +299,15 @@ impl Provider {
     pub fn select(self, params: &mut ModelInferenceParams) {
         params.extra_args.remove("cuda_major");
         params.extra_args.remove("openvino");
+        params.extra_args.remove("onnx_runtime");
+        if self.shared() {
+            params
+                .extra_args
+                .insert("onnx_runtime".into(), "shared".into());
+        }
         params.device = match self {
-            Self::Cpu => ComputeDevice::Cpu,
+            Self::Cpu | Self::SharedCpu => ComputeDevice::Cpu,
+            Self::SharedGpu => ComputeDevice::Gpu,
             Self::Cuda12 | Self::Cuda13 => {
                 if self == Self::Cuda13 {
                     params.extra_args.insert("cuda_major".into(), "13".into());

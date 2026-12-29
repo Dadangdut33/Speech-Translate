@@ -49,7 +49,7 @@ pub fn is_kyutai_model_warm(dir: &Path, root: &Path, device: &ComputeDevice) -> 
             s.dir == dir
                 && s.root == root
                 && s.device == want
-                && s.child.try_wait().ok().flatten().is_none()
+                && matches!(s.child.try_wait(), Ok(None))
         })
     })
 }
@@ -72,14 +72,14 @@ pub async fn warm_kyutai_worker(
         _ => return Err(AsrError::Inference("Select CPU or GPU for Kyutai.".into())),
     };
     let mut slot = SESSION.lock().await;
-    if let Some(ref mut s) = *slot {
-        if s.dir == dir
-            && s.root == root
-            && s.device == dev
-            && s.child.try_wait().ok().flatten().is_none()
-        {
-            return Ok(dev.label().to_string());
-        }
+    if let Some(s) = slot.as_mut()
+        && s.dir == dir
+        && s.root == root
+        && s.device == dev
+        && matches!(s.child.try_wait(), Ok(None))
+    {
+        s.reset_idle(idle_timeout);
+        return Ok(dev.label().to_string());
     }
     let mut prev = slot.take();
     if let Some(task) = prev.as_mut().and_then(|s| s.idle.take()) {
@@ -89,12 +89,16 @@ pub async fn warm_kyutai_worker(
     let mut session = Session::start(dir, root, dev.clone()).map_err(|err| {
         AsrError::Inference(format!("Kyutai {} warm-up failed ({err}).", dev.label()))
     })?;
-    if let Some(duration) = idle_timeout {
-        session.idle = Some(tokio::spawn(async move {
-            tokio::time::sleep(duration).await;
-            SESSION.lock().await.take();
-        }));
-    }
+    // Spawning the worker doesn't mean the model loaded. Each request resets
+    // decoder state. A zero-length window exercises the padded decode and
+    // only a completed response can put this process into the warm slot.
+    tokio::time::timeout(Duration::from_secs(120), session.decode(&[]))
+        .await
+        .map_err(|_| AsrError::Inference("Kyutai warm-up timed out.".into()))?
+        .map_err(|err| {
+            AsrError::Inference(format!("Kyutai {} warm-up failed ({err}).", dev.label()))
+        })?;
+    session.reset_idle(idle_timeout);
     *slot = Some(session);
     Ok(dev.label().to_string())
 }
@@ -130,6 +134,18 @@ pub async fn remove_kyutai_cuda(root: &Path) -> io::Result<()> {
 }
 
 impl Session {
+    fn reset_idle(&mut self, timeout: Option<Duration>) {
+        if let Some(task) = self.idle.take() {
+            task.abort();
+        }
+        self.idle = timeout.map(|duration| {
+            tokio::spawn(async move {
+                tokio::time::sleep(duration).await;
+                SESSION.lock().await.take();
+            })
+        });
+    }
+
     fn start(dir: &Path, root: &Path, device: Device) -> io::Result<Self> {
         let mut child = kyutai::command(&device, &kyutai::cuda_dir(root))?
             .arg(dir.canonicalize()?)
@@ -205,12 +221,7 @@ async fn run(
         }
     };
     let words = tokio::time::timeout(Duration::from_secs(600), session.decode(pcm)).await??;
-    if let Some(duration) = timeout {
-        session.idle = Some(tokio::spawn(async move {
-            tokio::time::sleep(duration).await;
-            SESSION.lock().await.take();
-        }));
-    }
+    session.reset_idle(timeout);
     *slot = Some(session);
     Ok(words)
 }

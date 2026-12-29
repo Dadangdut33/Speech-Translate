@@ -284,7 +284,7 @@ fn description(tab: AsrBackendTab, profile_name: &str, t: FluentTheme) -> Div {
         ),
         AsrBackendTab::OnnxLocal => (
             "ONNX ASR",
-            "ONNX Runtime is a cross-platform accelerator for machine learning inference and training.",
+            "Choose a Sherpa build or pair its speech decoder with ONNX Runtime (CPU or GPU) in your profile.",
             "microsoft/onnxruntime",
             "https://github.com/microsoft/onnxruntime",
         ),

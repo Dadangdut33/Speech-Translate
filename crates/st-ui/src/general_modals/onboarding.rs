@@ -625,7 +625,18 @@ impl Render for OnboardingWindow {
                 .iter()
                 .find(|p| p.id == self.selected_runtime_id)
                 .cloned();
-            let pack_prog = s.runtime_installs.get(&self.selected_runtime_id).cloned();
+            let pack_prog = s
+                .runtime_installs
+                .get(&self.selected_runtime_id)
+                .or_else(|| {
+                    (self.backend == AsrBackendTab::OnnxLocal
+                        && matches!(self.selected_runtime_id.as_str(), "onnx-cpu" | "onnx-gpu")
+                        && pack_info.as_ref().is_some_and(|p| p.ready)
+                        && !s.sherpa_decoder_ready())
+                    .then(|| s.runtime_installs.get("sherpa-cpu"))
+                    .flatten()
+                })
+                .cloned();
             let mut models: Vec<_> = s
                 .registry
                 .list(Some(st_core::ModelKind::Asr))
@@ -1174,7 +1185,7 @@ impl Render for OnboardingWindow {
                         t,
                         "zap",
                         "Model warming",
-                        "Pre-load persistent Whisper/Kyutai models before capture starts so the first utterance responds immediately.",
+                        "Load Whisper and Kyutai before capture. Prepare the Trit weight cache and cache ONNX model files. Trit and ONNX still start a process per segment.",
                         div()
                             .id("ob-warm-toggle")
                             .cursor_pointer()

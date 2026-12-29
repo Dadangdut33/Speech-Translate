@@ -1126,7 +1126,7 @@ pub fn render_transcribe_page(
                                         div()
                                             .text_size(px(11.0))
                                             .text_color(t.text_secondary)
-                                            .child("Pre-loading model into memory before starting capture so the first utterance responds immediately."),
+                                            .child("Preparing the selected profile before opening audio capture."),
                                     ),
                             )
                             .child(

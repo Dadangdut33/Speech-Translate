@@ -44,6 +44,13 @@ fn trit_device(device: &ComputeDevice) -> (&'static str, Device) {
     }
 }
 
+/// Trit starts a fresh process per clip. A short silent request builds the
+/// selected precision's mapped weights without publishing any transcript.
+pub async fn prime_trit_cache(dir: &Path, req: &AsrRequest) -> Result<(), AsrError> {
+    recognize(RustEngine::Trit, dir, &vec![0.; 16_000], req).await?;
+    Ok(())
+}
+
 pub async fn recognize(
     engine: RustEngine,
     dir: &Path,

@@ -57,6 +57,16 @@ Open **Settings → STT / ASR → whisper.cpp**.
 
 Install the runtime, create profiles and select models.
 
+### ONNX speech recognition
+
+Under **Settings → STT / ASR → ONNX**, select the runtime in the **profile**. The runtime card above it manages downloads. Speech recognition needs a Sherpa decoder to turn audio into model inputs and results into text.
+
+- **Sherpa ONNX (CPU)** includes its own runtime and works by itself.
+- **ONNX Runtime (CPU)** and **ONNX Runtime (GPU)** use the selected shared library with a Sherpa decoder. An existing Sherpa CPU, CUDA 12 or CUDA 13 installation supplies the decoder. If none is installed, choose **Install decoder** in the profile.
+- The managed **ONNX Runtime (GPU)** pack includes private CUDA 12 and cuDNN libraries on Windows and Linux x64. You still need a compatible NVIDIA driver. Use **Repair** if an older GPU installation lacks these libraries. Selecting a standalone Sherpa CUDA build uses that build's own dependencies.
+
+**Model warming** follows the selected live profile. Whisper Server and Kyutai keep their workers loaded. Trit can prepare its mapped weight cache unless you use `--no-cache`. ONNX reads the model files into the operating system cache. Trit and Sherpa still start a process per segment, so compare CPU and GPU with a short recording before choosing a live profile.
+
 ### Kyutai STT
 
 Open **Settings → STT / ASR → Kyutai** in a packaged release. CPU is the default. Select **Get** for [1B English/French](https://huggingface.co/kyutai/stt-1b-en_fr-candle) (2.36 GB) or [2.6B English](https://huggingface.co/kyutai/stt-2.6b-en-candle) (5.62 GB). Select **Use** to bind the model to the profile. The recognizer handles language selection.

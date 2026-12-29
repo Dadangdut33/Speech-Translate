@@ -262,6 +262,10 @@ impl OnboardingWindow {
                                 ),
                         )
         } else {
+            let needs_decoder = self.backend == AsrBackendTab::OnnxLocal
+                && matches!(self.selected_runtime_id.as_str(), "onnx-cpu" | "onnx-gpu")
+                && sel_pack_info.as_ref().is_some_and(|p| p.ready)
+                && !self.state.lock().sherpa_decoder_ready();
             let rt_sel_lbl = rt_options
                 .iter()
                 .find(|(id, _, _, _)| id == &self.selected_runtime_id)
@@ -287,12 +291,19 @@ impl OnboardingWindow {
                 && self.selected_runtime_id == st_models::kyutai::INSTALL_ID;
             let cuda_available =
                 cuda_selected && kyutai_ready && self.state.lock().kyutai.cuda_worker;
-            let rt_can_install = cuda_available
+            let rt_can_install = needs_decoder
+                || cuda_available
                 || sel_pack_info
                     .as_ref()
                     .is_some_and(|p| p.has_official_prebuilt && !p.ready && !rt_installing);
-            let rt_install_id = self.selected_runtime_id.clone();
-            let rt_install_lbl = if cuda_available {
+            let rt_install_id = if needs_decoder {
+                "sherpa-cpu".to_owned()
+            } else {
+                self.selected_runtime_id.clone()
+            };
+            let rt_install_lbl = if needs_decoder {
+                "Install Sherpa decoder".to_owned()
+            } else if cuda_available {
                 format!(
                     "Install CUDA (~{} MB)",
                     st_models::kyutai::DOWNLOAD_BYTES.div_ceil(1_000_000)
@@ -308,6 +319,10 @@ impl OnboardingWindow {
                 st_models::RuntimePackId::from_str_id(&self.selected_runtime_id)
                     .and_then(|id| id.unavailable_guidance())
                     .or_else(|| match self.backend {
+                        AsrBackendTab::OnnxLocal if needs_decoder => Some((
+                            "Speech recognition needs a Sherpa decoder.",
+                            "Install the CPU build to decode speech with the selected ONNX Runtime."
+                        )),
                         AsrBackendTab::Kyutai if !rt_sel_ready => {
                             if cuda_available {None} else if cuda_selected {
                                 Some((

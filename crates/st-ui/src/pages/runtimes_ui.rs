@@ -9,7 +9,10 @@ pub(crate) use actions::spawn_runtime_install;
 pub(crate) use kyutai::install_kyutai_cuda;
 
 pub(crate) fn install_helper_runtime(app: &SpeechTranslateApp) {
-    let pack = RuntimePackId::OnnxCpu;
+    install_dependency(app, RuntimePackId::OnnxCpu);
+}
+
+pub(crate) fn install_dependency(app: &SpeechTranslateApp, pack: RuntimePackId) {
     let (dir, version, installed, size) = {
         let s = app.state.lock();
         let info = s.runtime_packs.iter().find(|p| p.id == pack.as_str());

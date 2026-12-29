@@ -9,10 +9,23 @@ impl AppState {
     }
 
     pub fn onnx_asr_ready(&self, params: &st_core::ModelInferenceParams) -> bool {
-        let pack = st_models::sherpa::Provider::selected(params).pack();
-        self.runtime_packs
-            .iter()
-            .any(|p| p.id == pack.as_str() && p.ready)
+        self.onnx_provider_ready(st_models::sherpa::Provider::selected(params))
+    }
+
+    pub(crate) fn sherpa_decoder_ready(&self) -> bool {
+        st_models::sherpa::DECODERS.iter().any(|pack| {
+            self.runtime_packs
+                .iter()
+                .any(|p| p.id == pack.as_str() && p.ready)
+        })
+    }
+
+    fn onnx_provider_ready(&self, provider: st_models::sherpa::Provider) -> bool {
+        (!provider.shared() || self.sherpa_decoder_ready())
+            && self
+                .runtime_packs
+                .iter()
+                .any(|p| p.id == provider.pack().as_str() && p.ready)
     }
 
     pub fn asr_profile_runtime_options(
@@ -35,18 +48,19 @@ impl AppState {
             AsrBackendTab::OnnxLocal => {
                 for &prov in st_models::sherpa::Provider::available() {
                     let pack = prov.pack();
-                    let ready = self
-                        .runtime_packs
-                        .iter()
-                        .any(|pk| pk.id == pack.as_str() && pk.ready);
-                    let dev = if prov == st_models::sherpa::Provider::Cpu {
+                    let ready = self.onnx_provider_ready(prov);
+                    let dev = if prov.cpu() {
                         st_core::ComputeDevice::Cpu
                     } else {
                         st_core::ComputeDevice::Gpu
                     };
                     out.push((
                         pack.as_str().to_string(),
-                        format!("Sherpa ONNX · {}", prov.label()),
+                        if prov.shared() {
+                            prov.label().to_owned()
+                        } else {
+                            format!("Sherpa ONNX · {}", prov.label())
+                        },
                         dev,
                         ready,
                     ));
@@ -403,7 +417,11 @@ impl AppState {
                 return Some("Select an ONNX speech model in Settings → STT / ASR.".into());
             }
             if !self.onnx_asr_ready(&active.params) {
-                let pack = st_models::sherpa::Provider::selected(&active.params).pack();
+                let provider = st_models::sherpa::Provider::selected(&active.params);
+                if provider.shared() && !self.sherpa_decoder_ready() {
+                    return Some("Install Sherpa ONNX (CPU) as the decoder in Settings → STT / ASR → ONNX. Your selected ONNX Runtime still runs the model.".into());
+                }
+                let pack = provider.pack();
                 return Some(format!(
                     "Set up {} in Settings → STT / ASR → ONNX.",
                     pack.display_name()

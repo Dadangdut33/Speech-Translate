@@ -15,6 +15,7 @@ pub use kyutai::{
     is_kyutai_model_warm, kyutai_is_idle, remove_kyutai_cuda, unload_idle_kyutai,
     warm_kyutai_worker,
 };
+pub use rust_asr::prime_trit_cache;
 pub use whisper_cpp::{is_whisper_model_warm, stop_whisper_server, warm_whisper_server};
 
 pub const WHISPER_CPP_ENABLED: bool = cfg!(feature = "whisper-cpp");

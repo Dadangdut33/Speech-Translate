@@ -1,3 +1,4 @@
+mod asr_warmup;
 mod capture;
 mod ipc_handler;
 mod live_outputs;

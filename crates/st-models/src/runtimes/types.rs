@@ -294,10 +294,10 @@ impl RuntimePackId {
                 "Upstream sherpa-onnx does not publish prebuilt OpenVINO binaries. Import a build with the OpenVINO provider for Intel GPUs."
             }
             Self::OnnxCpu => {
-                "Shared ONNX Runtime library for other features. Speech recognition uses Sherpa ONNX."
+                "CPU inference for speech recognition, translation and synthesis. ASR also needs a Sherpa decoder."
             }
             Self::OnnxGpu if super::onnx_cuda::SUPPORTED => {
-                "GPU translation and speech synthesis. Includes private CUDA 12 and cuDNN 9 libraries. Requires an NVIDIA driver."
+                "GPU speech recognition, translation and synthesis. Includes CUDA 12 and cuDNN 9. ASR also needs a Sherpa decoder and an NVIDIA driver."
             }
             Self::OnnxGpu => {
                 "Shared GPU library for other features. Speech recognition uses Sherpa ONNX."
