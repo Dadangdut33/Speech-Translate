@@ -801,6 +801,13 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
             cx.notify();
         });
         vcx.refresh().expect("render Subtitle Hub Batch Process");
+        assert!(vcx.debug_bounds("batch-card-0").is_some());
+        for open in [true, false] {
+            let toggle = vcx.debug_bounds("batch-terminal-toggle").unwrap();
+            vcx.simulate_click(toggle.center(), gpui::Modifiers::default());
+            vcx.refresh().unwrap();
+            assert_eq!(vcx.debug_bounds("batch-terminal-rows").is_some(), open);
+        }
         let position = gpui::point(gpui::px(450.), gpui::px(270.));
         vcx.simulate_event(gpui::FileDropEvent::Entered {
             position,

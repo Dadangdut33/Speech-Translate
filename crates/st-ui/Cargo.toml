@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 uuid.workspace = true
+unicode-segmentation = "1"
 st-core.workspace = true
 st-models.workspace = true
 st-audio.workspace = true

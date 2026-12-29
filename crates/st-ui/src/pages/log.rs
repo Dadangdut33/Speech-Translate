@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 mod automatic;
 mod progress;
-mod terminal;
+pub(super) mod terminal;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
@@ -70,12 +70,15 @@ impl Surface {
         }
     }
 
-    fn id(self, name: &str) -> SharedString {
-        let prefix = if self == Self::Popup {
+    fn prefix(self) -> &'static str {
+        if self == Self::Popup {
             "console"
         } else {
             "log-page"
-        };
+        }
+    }
+    fn id(self, name: &str) -> SharedString {
+        let prefix = self.prefix();
         format!("{prefix}-{name}").into()
     }
 }
@@ -198,12 +201,12 @@ pub fn render_log_page(
     viewer(app, t, Surface::Page, cx)
 }
 
-struct Line {
-    timestamp: String,
-    label: String,
-    color: Rgba,
-    message: String,
-    copy: String,
+pub(super) struct Line {
+    pub(super) timestamp: String,
+    pub(super) label: String,
+    pub(super) color: Rgba,
+    pub(super) message: String,
+    pub(super) copy: String,
 }
 
 impl Tab {
@@ -465,7 +468,17 @@ fn viewer(
             d.child(progress::render(t, surface, &view.progress_scroll, jobs))
         })
         .child(terminal::render(
-            terminal, surface, tab, scroll, wrap, lines, count,
+            terminal,
+            surface.prefix(),
+            scroll,
+            wrap,
+            lines,
+            tab == Tab::Setup,
+            match tab {
+                Tab::Setup => "No model or runtime setup activity yet.",
+                Tab::App if count > 0 => "No entries match this level.",
+                Tab::App => "No app activity yet.",
+            },
         ))
         .child(footer)
 }

@@ -644,11 +644,20 @@ impl Render for SpeechTranslateApp {
                 t,
                 is_max,
                 FluentTitleBarConfig::new("Speech Translate")
-                    .with_icon("waveform")
                     .with_subtitle(format!("v{}", crate::VERSION))
                     .with_height(32.0),
                 None,
                 None,
+            )
+            .relative()
+            .pl(px(22.))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(if cfg!(target_os = "macos") { 76. } else { 10. }))
+                    .top(px(7.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(img("app/icon.png").size(px(18.))),
             );
             fluent_frameless_window(
                 t,

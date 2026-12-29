@@ -1,6 +1,9 @@
+mod cards;
 mod hub;
 mod import_queue;
 mod queue;
+mod terminal;
+pub(crate) use terminal::{BatchLog, BatchTerminal};
 mod review;
 #[cfg(test)]
 mod tests;

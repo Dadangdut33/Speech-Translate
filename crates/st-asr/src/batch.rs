@@ -1,14 +1,16 @@
 use crate::diarization::OnlineSpeakerClusterer;
 use crate::{AsrError, AsrRequest, transcribe_with_spec};
 use st_audio::{DecodedAudio, decode_file_to_16khz_mono, vad::segment_with_detector};
+use st_core::subtitle::fmt_srt_ts;
 use st_core::{
     AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilterPack, ModelSource, Transcript,
     TranslatorKind, TranslatorProfile, export_transcript_to_file, is_hallucination_in_packs,
     remove_repetitions,
 };
 use st_models::ModelRegistry;
-use st_translate::translate_texts;
+use st_translate::translate_texts_with_progress;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -16,6 +18,11 @@ use tokio_util::sync::CancellationToken;
 pub struct BatchProgress {
     pub file_path: String,
     pub stage: String,
+    pub detail: String,
+    /// Wall time since processing this media file began.
+    pub elapsed: Duration,
+    /// Completed units in the current stage. A zero total indicates an
+    /// operation with no measurable intermediate steps.
     pub chunk_index: usize,
     pub total_chunks: usize,
 }
@@ -42,25 +49,46 @@ pub async fn process_media_file(
     project_title: &str,
     max_words_per_line: usize,
 ) -> Result<BatchFileResult, AsrError> {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let file_str = path.display().to_string();
-    let send_prog = |stage: &str, idx: usize, total: usize| {
-        if let Some(tx) = &progress_tx {
+    // A cancelled blocking inference may still be winding down. Its callback
+    // must not keep the queue's progress receiver alive after this future drops.
+    let sender = progress_tx.as_ref().map(mpsc::UnboundedSender::downgrade);
+    let file = file_str.clone();
+    let report = move |stage: &str, idx: usize, total: usize, detail: String| {
+        if let Some(tx) = sender.as_ref().and_then(mpsc::WeakUnboundedSender::upgrade) {
             let _ = tx.send(BatchProgress {
-                file_path: file_str.clone(),
+                file_path: file.clone(),
                 stage: stage.to_string(),
+                detail,
+                elapsed: started.elapsed(),
                 chunk_index: idx,
                 total_chunks: total,
             });
         }
     };
 
-    send_prog("Decoding audio...", 0, 1);
+    report(
+        "Decoding",
+        0,
+        0,
+        "Converting media to 16 kHz mono audio".into(),
+    );
     let path_owned = path.to_path_buf();
     let decoded_audio = tokio::task::spawn_blocking(move || decode_file_to_16khz_mono(&path_owned))
         .await
         .map_err(|e| AsrError::Inference(e.to_string()))?
         .map_err(|e| AsrError::Inference(e.to_string()))?;
+    report(
+        "Decoding",
+        0,
+        0,
+        format!(
+            "Audio ready · {} · {} samples",
+            fmt_srt_ts(decoded_audio.duration_ms),
+            decoded_audio.pcm_16khz.len()
+        ),
+    );
 
     if cancel.is_cancelled() {
         return Err(AsrError::Inference("Cancelled".into()));
@@ -99,9 +127,9 @@ pub async fn process_media_file(
         }
     };
 
-    send_prog("Preprocessing & VAD silence-boundary chunking...", 0, 1);
     let mut processed_pcm = decoded_audio.pcm_16khz.clone();
     if asr_profile.preprocessing.enabled {
+        report("Preparing", 0, 0, "Applying voice preprocessing".into());
         let mut dsp = st_audio::VoicePreprocessor::new(asr_profile.preprocessing.clone(), 16_000);
         dsp.process_buffer(&mut processed_pcm);
     }
@@ -114,6 +142,9 @@ pub async fn process_media_file(
     options.pyannote &= asr_profile.enable_diarization;
     options.wav2vec2 &= asr_profile.enable_forced_alignment;
     options.mms &= asr_profile.enable_forced_alignment;
+    if options != Default::default() {
+        report("Preparing", 0, 0, "Loading speech helpers".into());
+    }
     let mut helpers = crate::helpers::SpeechHelpers::load(
         registry,
         options,
@@ -121,17 +152,40 @@ pub async fn process_media_file(
         config.runtime_resolution_mode,
         false,
     );
+    let method = if !asr_profile.enable_vad {
+        "Splitting audio without voice detection"
+    } else if helpers.detectors[0].is_some() {
+        "Finding speech with Silero VAD"
+    } else {
+        "Finding speech with energy VAD"
+    };
+    report("Preparing", 0, 0, method.into());
     let raw = segment_with_detector(&processed_pcm, vad_cfg, helpers.detectors[0].take());
+    let regions = raw.len();
     let mut chunks = Vec::new();
-    for (start, _, pcm) in raw {
+    for (region, (start, _, pcm)) in raw.into_iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(AsrError::Inference("Cancelled".into()));
+        }
+        if options.pyannote && region % 10 == 0 {
+            report(
+                "Preparing",
+                region,
+                regions,
+                "Checking audio for speaker changes".into(),
+            );
         }
         for (index, (ms, turn)) in helpers.split_turns(start, pcm).into_iter().enumerate() {
             chunks.push((ms, index > 0, turn));
         }
     }
-    let total_chunks = chunks.len().max(1);
+    let total_chunks = chunks.len();
+    report(
+        "Preparing",
+        regions,
+        regions,
+        format!("Audio regions {regions} · Recognition chunks {total_chunks}"),
+    );
 
     let title = path
         .file_stem()
@@ -184,8 +238,6 @@ pub async fn process_media_file(
         if cancel.is_cancelled() {
             return Err(AsrError::Inference("Cancelled".into()));
         }
-        send_prog("Transcribing...", i + 1, total_chunks);
-
         let req = AsrRequest {
             source_language: config.source_language.clone(),
             translate_to_english: config.enable_translate
@@ -196,6 +248,25 @@ pub async fn process_media_file(
             runtime_mode: config.runtime_resolution_mode,
             idle_timeout: config.performance.asr_idle_timeout(),
         };
+        let end_ms = start_ms + pcm_chunk.len() as u64 / 16;
+        let action = if req.translate_to_english {
+            "Translating to English"
+        } else {
+            "Recognizing"
+        };
+        report(
+            "Transcribing",
+            i,
+            total_chunks,
+            format!(
+                "{action} {} – {} · {} · {}",
+                fmt_srt_ts(start_ms),
+                fmt_srt_ts(end_ms),
+                asr_profile.backend.label(),
+                run.model
+            ),
+        );
+        let chunk_start = Instant::now();
         let out =
             transcribe_with_spec(&spec, registry, api_key.as_deref(), &pcm_chunk, &req).await?;
         if run.detected_language.is_none() {
@@ -235,6 +306,20 @@ pub async fn process_media_file(
             }
             transcript.segments.push(seg);
         }
+        if (options.wav2vec2 || options.mms)
+            && !req.translate_to_english
+            && first < transcript.segments.len()
+        {
+            report(
+                "Transcribing",
+                i,
+                total_chunks,
+                format!(
+                    "Checking word alignment · {language} · Cues {}",
+                    transcript.segments.len() - first
+                ),
+            );
+        }
         helpers.align(
             &mut transcript.segments[first..],
             &pcm_chunk,
@@ -242,17 +327,41 @@ pub async fn process_media_file(
             language,
             req.translate_to_english,
         );
+        let cues = &transcript.segments[first..];
+        let timed: usize = cues.iter().map(|seg| seg.words.len()).sum();
+        let speaker = sp_id.map(|id| format!(" · {id}")).unwrap_or_default();
+        report(
+            "Transcribing",
+            i + 1,
+            total_chunks,
+            format!(
+                "Chunk {} complete · Cues {} · Timed words {timed} · {language}{speaker} · {} · {:.2} s",
+                i + 1,
+                cues.len(),
+                run.accelerator,
+                chunk_start.elapsed().as_secs_f64()
+            ),
+        );
     }
 
     if config.enable_repetition_removal {
+        let before = transcript.segments.len();
         transcript.segments = remove_repetitions(transcript.segments, 1);
+        report(
+            "Transcribing",
+            total_chunks,
+            total_chunks,
+            format!(
+                "Repetition filter · Cues {before} → {}",
+                transcript.segments.len()
+            ),
+        );
     }
 
     if config.enable_translate
         && translator_profile.kind != TranslatorKind::WhisperNativeToEnglish
         && !transcript.segments.is_empty()
     {
-        send_prog("Translating...", total_chunks, total_chunks);
         let texts: Vec<String> = transcript.segments.iter().map(|s| s.text.clone()).collect();
         let effective_tl_cfg = config_with_translator_profile(
             &config.translation_settings(&config.paths()),
@@ -260,22 +369,46 @@ pub async fn process_media_file(
         );
         let prompt = (!translator_profile.system_template.trim().is_empty())
             .then_some(translator_profile.system_template.as_str());
-        let translated = translate_texts(
+        let source = if config.source_language == "auto"
+            && matches!(
+                translator_profile.kind,
+                TranslatorKind::Argos | TranslatorKind::LocalOnnxNmt
+            ) {
+            run.detected_language.as_deref().unwrap_or("auto")
+        } else {
+            &config.source_language
+        };
+        let count = texts.len();
+        report(
+            "Translating",
+            0,
+            count,
+            format!(
+                "{} · {source} → {} · Cues {count}",
+                translator_profile.kind.label(),
+                config.target_language
+            ),
+        );
+        let intermediate = report.clone();
+        let translated = translate_texts_with_progress(
             &translator_profile.kind,
             &effective_tl_cfg,
             &texts,
-            if config.source_language == "auto"
-                && matches!(
-                    translator_profile.kind,
-                    TranslatorKind::Argos | TranslatorKind::LocalOnnxNmt
-                )
-            {
-                run.detected_language.as_deref().unwrap_or("auto")
-            } else {
-                &config.source_language
-            },
+            source,
             &config.target_language,
             prompt,
+            progress_tx.as_ref().map(|_| {
+                Box::new(move |done: usize| {
+                    if done < count {
+                        intermediate(
+                            "Translating",
+                            done,
+                            count,
+                            format!("Translated {done} · Remaining {}", count - done),
+                        );
+                    }
+                }) as st_translate::TranslationProgress
+            }),
         )
         .await
         .map_err(|e| AsrError::Inference(e.to_string()))?;
@@ -287,11 +420,16 @@ pub async fn process_media_file(
         for (seg, tl) in transcript.segments.iter_mut().zip(translated) {
             seg.translated_text = Some(tl);
         }
+        report(
+            "Translating",
+            count,
+            count,
+            format!("Matched translations to cues · {count}/{count}"),
+        );
     }
 
     run.elapsed_ms = started.elapsed().as_millis() as u64;
     transcript.record_batch_run(run);
-    send_prog("Exporting files...", total_chunks, total_chunks);
     let export_dir = config.paths().exports_dir;
     let opts = ExportOptions {
         use_translated: false,
@@ -302,6 +440,18 @@ pub async fn process_media_file(
         max_words_per_line,
     };
     let mut exported_paths = Vec::new();
+    let formats = config.export_formats.len();
+    if formats > 0 {
+        report(
+            "Exporting",
+            0,
+            formats,
+            format!(
+                "Writing subtitles · Cues {} · Formats {formats}",
+                transcript.segments.len()
+            ),
+        );
+    }
     for fmt in &config.export_formats {
         if cancel.is_cancelled() {
             return Err(AsrError::Inference("Cancelled".into()));
@@ -309,9 +459,14 @@ pub async fn process_media_file(
         let p = export_transcript_to_file(&transcript, &export_dir, &title, *fmt, &opts)
             .map_err(|e| AsrError::Inference(format!("Export failed: {e}")))?;
         exported_paths.push(p);
+        report(
+            "Exporting",
+            exported_paths.len(),
+            formats,
+            format!("Saved {}", fmt.extension().to_uppercase()),
+        );
     }
 
-    send_prog("Done", total_chunks, total_chunks);
     Ok(BatchFileResult {
         transcript,
         decoded_audio,
@@ -364,4 +519,60 @@ pub fn config_with_translator_profile(
         _ => {}
     }
     cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn progress_measures_decoded_media_before_a_missing_model_error() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&root).unwrap();
+        let wav = root.join("input.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..16_000 {
+            writer.write_sample(0_i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let registry = ModelRegistry::load(root.join("models.json"), root.clone());
+        let asr: AsrEngineProfile = serde_json::from_value(serde_json::json!({
+            "id": "test", "name": "test", "backend": "whisper_cpp", "model_id": "missing",
+            "api_key": "private"
+        }))
+        .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let result = process_media_file(
+            &wav,
+            &asr,
+            st_core::ProfileStore::default().active_translator(),
+            &AppConfig::default(),
+            &registry,
+            &[],
+            CancellationToken::new(),
+            Some(tx),
+            "private",
+            10,
+        )
+        .await;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(result, Err(AsrError::ModelNotInstalled(_))));
+        let start = rx.try_recv().unwrap();
+        let ready = rx.try_recv().unwrap();
+        assert_eq!(start.stage, "Decoding");
+        assert_eq!(start.total_chunks, 0);
+        assert!(ready.detail.contains("16000 samples"));
+        assert!(!ready.detail.contains("private"));
+        assert!(ready.elapsed >= start.elapsed);
+        assert!(rx.is_closed() && rx.is_empty());
+    }
 }

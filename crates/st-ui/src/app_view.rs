@@ -143,6 +143,7 @@ pub struct SpeechTranslateApp {
     pub(crate) storage_chart: pages::settings::StorageChart,
     pub(crate) memory_position: Option<f32>,
     pub(crate) tools_scroll: ScrollHandle,
+    pub(crate) batch_terminal: crate::pages::batch::BatchTerminal,
     pub(crate) queue_scroll: ScrollHandle,
     pub(crate) filter_scroll: ScrollHandle,
     pub hub_search_input: Entity<FluentTextInput>,

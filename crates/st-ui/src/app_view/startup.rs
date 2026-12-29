@@ -1142,6 +1142,7 @@ impl SpeechTranslateApp {
             storage_chart: Default::default(),
             memory_position: None,
             tools_scroll: ScrollHandle::new(),
+            batch_terminal: Default::default(),
             queue_scroll: ScrollHandle::new(),
             filter_scroll: ScrollHandle::new(),
             hub_search_input,

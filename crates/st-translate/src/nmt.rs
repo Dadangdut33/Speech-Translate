@@ -19,6 +19,7 @@ pub(super) async fn translate(
     texts: &[String],
     from: &str,
     to: &str,
+    progress: Option<super::TranslationProgress>,
 ) -> Result<Vec<String>, String> {
     let dirs = paths.clone();
     let id = cfg.model_id.clone();
@@ -85,7 +86,14 @@ pub(super) async fn translate(
         engine.last_used = std::time::Instant::now();
         texts
             .iter()
-            .map(|text| engine.run(text, &model, &from, &to, &cfg, &cancel))
+            .enumerate()
+            .map(|(index, text)| {
+                let translated = engine.run(text, &model, &from, &to, &cfg, &cancel)?;
+                if let Some(report) = &progress {
+                    report(index + 1);
+                }
+                Ok(translated)
+            })
             .collect()
     })
     .await

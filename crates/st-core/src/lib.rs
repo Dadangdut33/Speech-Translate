@@ -6,6 +6,7 @@ pub mod filter;
 pub mod lang_cache;
 pub mod model_spec;
 pub mod profile;
+pub mod regroup;
 pub mod subtitle;
 pub mod transcript;
 

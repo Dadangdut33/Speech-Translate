@@ -6667,6 +6667,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-segmentation",
  "uuid",
 ]
 
@@ -6790,6 +6791,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "unicode-segmentation",
  "uuid",
  "windows-sys 0.59.0",
 ]

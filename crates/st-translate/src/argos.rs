@@ -216,6 +216,7 @@ pub(super) async fn translate(
     texts: &[String],
     from: &str,
     to: &str,
+    progress: Option<super::TranslationProgress>,
 ) -> Result<Vec<String>, String> {
     let root = folder(paths);
     let mut slot = WORKER.lock().await;
@@ -286,6 +287,29 @@ pub(super) async fn translate(
             output,
         }
     };
+    // Keep a single language decision, route and cached worker for the entire
+    // file. The worker translates independent cues in groups of up to 16.
+    let result = if let Some(report) = progress.filter(|_| !texts.is_empty()) {
+        let mut output = Vec::with_capacity(texts.len());
+        for group in texts.chunks(16) {
+            output.extend(request(&mut worker, group, &route).await?);
+            report(output.len());
+        }
+        output
+    } else {
+        // An empty request warms the worker and loads the requested packs.
+        request(&mut worker, texts, &route).await?
+    };
+    worker.last_used = std::time::Instant::now();
+    *slot = Some(worker);
+    Ok(result)
+}
+
+async fn request(
+    worker: &mut Worker,
+    texts: &[String],
+    route: &[String],
+) -> Result<Vec<String>, String> {
     let mut payload =
         serde_json::to_vec(&serde_json::json!({"texts":texts,"route":route})).map_err(err)?;
     payload.push(b'\n');
@@ -310,8 +334,6 @@ pub(super) async fn translate(
         error: Option<String>,
     }
     let result: Response = serde_json::from_str(&line).map_err(err)?;
-    worker.last_used = std::time::Instant::now();
-    *slot = Some(worker);
     let out = result
         .texts
         .ok_or_else(|| format!("Argos Translate: {}", result.error.unwrap_or_default()))?;

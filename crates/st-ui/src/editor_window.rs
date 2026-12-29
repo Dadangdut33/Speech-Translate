@@ -9,7 +9,10 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
 mod confirm;
+mod cue_input;
 use confirm::Confirm;
+use cue_input::CueInput;
+mod regroup;
 mod studio;
 mod style;
 mod timecode;
@@ -49,8 +52,8 @@ enum TimelineDrag {
 /// multi-track GPU `canvas()` NLE timeline.
 pub struct SubtitleEditorWindow {
     state: Arc<Mutex<AppState>>,
-    text_input: Entity<FluentTextInput>,
-    tl_input: Entity<FluentTextInput>,
+    text_input: Entity<CueInput>,
+    tl_input: Entity<CueInput>,
     hub_search: Entity<FluentTextInput>,
     hub_filter: crate::state::MediaHubFilter,
     hub_sort: crate::state::MediaHubSort,
@@ -87,6 +90,7 @@ pub struct SubtitleEditorWindow {
     duration_scrub: Option<timecode::Scrub>,
     duration_input: Entity<FluentTextInput>,
     shift_input: Entity<FluentTextInput>,
+    regroup: regroup::Controls,
     video: video::Preview,
     delivery: Delivery,
     frameless: bool,
@@ -184,18 +188,8 @@ impl SubtitleEditorWindow {
                     )
                 };
 
-                let text_input = cx.new(|cx| {
-                    FluentTextInput::new_multiline(t0, "Subtitle text...", 56., false, cx)
-                });
-                let tl_input = cx.new(|cx| {
-                    FluentTextInput::new_multiline(
-                        tl0,
-                        "Translated subtitle text...",
-                        56.,
-                        false,
-                        cx,
-                    )
-                });
+                let text_input = cx.new(|cx| CueInput::new(t0, "Subtitle text...", cx));
+                let tl_input = cx.new(|cx| CueInput::new(tl0, "Translated subtitle text...", cx));
 
                 let duration_input =
                     cx.new(|cx| FluentTextInput::new("", "00:00:00.000", false, cx));
@@ -422,6 +416,7 @@ impl SubtitleEditorWindow {
                     editing_duration: false,
                     duration_scrub: None,
                     duration_input,
+                    regroup: regroup::Controls::new(cx),
                     shift_input: cx
                         .new(|cx| FluentTextInput::new("250", "Offset in ms", false, cx)),
                     video: video::Preview::default(),
@@ -491,12 +486,16 @@ impl Render for SubtitleEditorWindow {
         apply_app_window_backdrop(window, t);
         if self.last_theme_sync.as_ref() != Some(&sync_key) {
             self.last_theme_sync = Some(sync_key);
+            for input in [&self.text_input, &self.tl_input] {
+                input.update(cx, |i, cx| i.set_theme(t, cx));
+            }
             for input in [
-                &self.text_input,
-                &self.tl_input,
                 &self.duration_input,
                 &self.track_input,
                 &self.shift_input,
+                &self.regroup.words,
+                &self.regroup.seconds,
+                &self.regroup.gap,
                 &self.hub_search,
             ] {
                 input.update(cx, |i, cx| i.set_theme(t, cx));
@@ -761,6 +760,7 @@ impl Render for SubtitleEditorWindow {
                             this.context_menu(Some(idx), e.position, w, cx);
                         }),
                     )
+                    .flex_shrink_0()
                     .px(px(10.0))
                     .py(px(7.0))
                     .border_b_1()
@@ -846,8 +846,7 @@ impl Render for SubtitleEditorWindow {
                                             .min_w(px(0.0))
                                             .text_xs()
                                             .text_color(t.text_primary)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
+                                            .whitespace_normal()
                                             .child(seg.text.clone()),
                                     ),
                             )
@@ -866,8 +865,7 @@ impl Render for SubtitleEditorWindow {
                                                 .min_w(px(0.0))
                                                 .text_size(px(11.0))
                                                 .text_color(t.text_muted)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
+                                                .whitespace_normal()
                                                 .child(tl),
                                         ),
                                 )

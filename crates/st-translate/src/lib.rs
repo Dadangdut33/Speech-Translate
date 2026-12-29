@@ -58,9 +58,9 @@ pub async fn warm_local_translation(
     };
     match kind {
         TranslatorKind::LocalOnnxNmt => {
-            nmt::translate(paths, options, *mode, &[], from, to).await?
+            nmt::translate(paths, options, *mode, &[], from, to, None).await?
         }
-        TranslatorKind::Argos => argos::translate(paths, &[], from, to).await?,
+        TranslatorKind::Argos => argos::translate(paths, &[], from, to, None).await?,
         _ => return Ok(()),
     };
     Ok(())
@@ -75,6 +75,31 @@ pub async fn translate_texts(
     target_lang: &str,
     custom_llm_prompt: Option<&str>,
 ) -> Result<Vec<String>, TranslateError> {
+    translate_texts_with_progress(
+        kind,
+        cfg,
+        texts,
+        source_lang,
+        target_lang,
+        custom_llm_prompt,
+        None,
+    )
+    .await
+}
+
+/// Reports completed cue counts for incremental engines. Providers that accept
+/// one contextual request only report completion via the returned result.
+pub type TranslationProgress = Box<dyn Fn(usize) + Send + Sync>;
+
+pub async fn translate_texts_with_progress(
+    kind: &TranslatorKind,
+    cfg: &TranslatorConfig,
+    texts: &[String],
+    source_lang: &str,
+    target_lang: &str,
+    custom_llm_prompt: Option<&str>,
+    progress: Option<TranslationProgress>,
+) -> Result<Vec<String>, TranslateError> {
     if texts.is_empty() {
         return Ok(Vec::new());
     }
@@ -85,9 +110,18 @@ pub async fn translate_texts(
             )
         })?;
         let result = if kind == &TranslatorKind::Argos {
-            argos::translate(paths, texts, source_lang, target_lang).await
+            argos::translate(paths, texts, source_lang, target_lang, progress).await
         } else {
-            nmt::translate(paths, options, *mode, texts, source_lang, target_lang).await
+            nmt::translate(
+                paths,
+                options,
+                *mode,
+                texts,
+                source_lang,
+                target_lang,
+                progress,
+            )
+            .await
         };
         return result.map_err(TranslateError::Offline);
     }
@@ -123,7 +157,7 @@ pub async fn translate_texts(
             }
         }
         TranslatorKind::LibreTranslate => {
-            translate_libre(&client, cfg, texts, source_lang, target_lang).await
+            translate_libre(&client, cfg, texts, source_lang, target_lang, progress).await
         }
         TranslatorKind::LlmOpenAiCompat => {
             translate_llm(
@@ -283,6 +317,7 @@ async fn translate_libre(
     texts: &[String],
     source_lang: &str,
     target_lang: &str,
+    progress: Option<TranslationProgress>,
 ) -> Result<Vec<String>, TranslateError> {
     let url = format!("{}/translate", cfg.libre_url.trim_end_matches('/'));
     let mut results = Vec::with_capacity(texts.len());
@@ -313,6 +348,9 @@ async fn translate_libre(
             .unwrap_or("")
             .to_string();
         results.push(translated);
+        if let Some(report) = &progress {
+            report(results.len());
+        }
     }
     Ok(results)
 }

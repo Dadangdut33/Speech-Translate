@@ -1,7 +1,7 @@
 //! The output pane uses a dark terminal palette even inside a light Fluent frame.
 use super::*;
 
-pub(super) fn palette(shell: FluentTheme) -> FluentTheme {
+pub(in crate::pages) fn palette(shell: FluentTheme) -> FluentTheme {
     FluentTheme {
         motion: shell.motion,
         scroll: shell.scroll,
@@ -18,19 +18,20 @@ pub(super) fn palette(shell: FluentTheme) -> FluentTheme {
     }
 }
 
-pub(super) fn render(
+pub(in crate::pages) fn render(
     t: FluentTheme,
-    surface: Surface,
-    tab: Tab,
+    prefix: &'static str,
     scroll: &ScrollHandle,
     wrap: bool,
     lines: Vec<Line>,
-    count: usize,
+    color_message: bool,
+    empty: &'static str,
 ) -> Div {
+    let id = move |key: &str| SharedString::from(format!("{prefix}-{key}"));
     let mut rows = div()
-        .id(surface.id("rows"))
+        .id(id("rows"))
         .track_scroll(scroll)
-        .debug_selector(move || surface.id("rows").to_string())
+        .debug_selector(move || id("rows").to_string())
         .size_full()
         .flex()
         .flex_col()
@@ -57,18 +58,14 @@ pub(super) fn render(
                 .items_center()
                 .justify_center()
                 .text_color(t.text_muted)
-                .child(match tab {
-                    Tab::Setup => "No model or runtime setup activity yet.",
-                    Tab::App if count > 0 => "No entries match this level.",
-                    Tab::App => "No app activity yet.",
-                }),
+                .child(empty),
         );
     }
     for (index, line) in lines.into_iter().enumerate() {
         rows = rows.child(
             div()
-                .id((surface.id("line"), index))
-                .debug_selector(move || surface.id(&format!("line-{index}")).to_string())
+                .id((id("line"), index))
+                .debug_selector(move || id(&format!("line-{index}")).to_string())
                 .flex()
                 .flex_shrink_0()
                 .items_start()
@@ -100,7 +97,7 @@ pub(super) fn render(
                 .child(
                     div()
                         .when(wrap, |d| d.flex_1().min_w(px(0.)))
-                        .text_color(if tab == Tab::Setup {
+                        .text_color(if color_message {
                             line.color
                         } else {
                             t.text_primary

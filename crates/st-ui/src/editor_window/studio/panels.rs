@@ -25,12 +25,12 @@ impl SubtitleEditorWindow {
             )
         };
         self.cue_page = idx.unwrap_or(0) / 100;
-        for (input, value) in [
-            (&self.track_input, name),
-            (&self.duration_input, duration),
-            (&self.text_input, a),
-            (&self.tl_input, b),
-        ] {
+        for (input, value) in [(&self.track_input, name), (&self.duration_input, duration)] {
+            if input.read(cx).value() != value {
+                input.update(cx, |i, cx| i.set_value(value, cx));
+            }
+        }
+        for (input, value) in [(&self.text_input, a), (&self.tl_input, b)] {
             if input.read(cx).value() != value {
                 input.update(cx, |i, cx| i.set_value(value, cx));
             }
@@ -662,11 +662,14 @@ impl SubtitleEditorWindow {
                         .flex_col()
                         .gap(px(10.0))
                         .child(
-                            div().truncate().font_weight(FontWeight::SEMIBOLD).child(
-                                current
-                                    .map(|s| s.text.clone())
-                                    .unwrap_or_else(|| "Select a block in the timeline".into()),
-                            ),
+                            div()
+                                .whitespace_normal()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(
+                                    current
+                                        .map(|s| s.text.clone())
+                                        .unwrap_or_else(|| "Select a block in the timeline".into()),
+                                ),
                         )
                         .when_some(current, |d, s| {
                             d.child(div().text_color(t.accent).child(format!(
@@ -708,6 +711,7 @@ impl SubtitleEditorWindow {
                             )),
                         ),
                 )
+                .child(self.regroup_panel(t, tr, selected, cx))
                 .child(section_label(
                     t,
                     format!("ENTIRE TRACK   ·   {}", tr.track_name),

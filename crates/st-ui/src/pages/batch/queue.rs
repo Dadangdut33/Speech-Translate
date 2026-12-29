@@ -39,7 +39,7 @@ pub(super) fn profiles(
     Ok((asr, translator))
 }
 
-fn start_batch(app: &SpeechTranslateApp) {
+fn start_batch(app: &mut SpeechTranslateApp) {
     let (paths_list, config, registry, filter, rt, cancel) = {
         let mut s = app.state.lock();
         if s.batch_running {
@@ -65,6 +65,8 @@ fn start_batch(app: &SpeechTranslateApp) {
             }
         };
         let cancel = CancellationToken::new();
+        s.batch_log.begin(list.len());
+        app.batch_terminal.open = true;
         s.batch_running = true;
         s.batch_cancel = Some(cancel.clone());
         s.play_sound("batch_start");
@@ -90,7 +92,8 @@ fn start_batch(app: &SpeechTranslateApp) {
     let state = app.state.clone();
     rt.spawn(async move {
         let mut failed = false;
-        for (idx, item, (mut asr_p, tl_p)) in paths_list {
+        let count = paths_list.len();
+        for (number, (idx, item, (mut asr_p, tl_p))) in paths_list.into_iter().enumerate() {
             let opts = item.options;
             let file_path = item.path.clone();
             let pid = item.project_id;
@@ -110,36 +113,36 @@ fn start_batch(app: &SpeechTranslateApp) {
             if cancel.is_cancelled() {
                 break;
             }
-            let (prog_tx, mut prog_rx) =
+            let (prog_tx, prog_rx) =
                 tokio::sync::mpsc::unbounded_channel::<st_asr::BatchProgress>();
             let path = PathBuf::from(&file_path);
-            let job = process_media_file(
-                &path,
-                &asr_p,
-                &tl_p,
-                &config,
-                &registry,
-                &filter,
-                cancel.clone(),
-                Some(prog_tx),
-                &item.title,
-                opts.max_words_per_line,
-            );
-            tokio::pin!(job);
-            let result = loop {
-                tokio::select! {
-                    biased;
-                    _=cancel.cancelled()=>break None,
-                    result=&mut job=>break Some(result),
-                    Some(p)=prog_rx.recv()=>{
-                        let mut s=state.lock();
-                        if let Some(item)=s.batch_queue.get_mut(idx){
-                            item.status=format!("{} ({}/{})",p.stage,p.chunk_index,p.total_chunks);
-                        }
-                        s.notify_ui();
-                    }
-                }
+            let offset = {
+                let mut s = state.lock();
+                let title = if item.title.is_empty() {
+                    file_title(&path)
+                } else {
+                    item.title.clone()
+                };
+                s.batch_log
+                    .push("File", format!("{} of {count}   ·   {title}", number + 1));
+                s.batch_log.elapsed()
             };
+            let reader = tokio::spawn(super::terminal::listen(state.clone(), idx, offset, prog_rx));
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                result = process_media_file(
+                    &path, &asr_p, &tl_p, &config, &registry, &filter, cancel.clone(),
+                    Some(prog_tx), &item.title, opts.max_words_per_line,
+                ) => Some(result),
+            };
+            if let Err(err) = reader.await {
+                state
+                    .lock()
+                    .batch_log
+                    .push("Warning", format!("Progress reader stopped. {err}"));
+            }
+            let result = result.filter(|_| !cancel.is_cancelled());
             let Some(result) = result else {
                 state.lock().batch_queue[idx].status = "Cancelled".into();
                 break;
@@ -151,12 +154,21 @@ fn start_batch(app: &SpeechTranslateApp) {
                         break;
                     }
                     let path = if item.copy {
+                        {
+                            let mut s = state.lock();
+                            s.batch_log
+                                .push("Copying", "Adding media to the project library");
+                            s.batch_queue[idx].status = "Copying".into();
+                            s.notify_ui();
+                        }
                         match copy_media(&state, &path) {
                             Ok(p) => p,
                             Err(err) => {
                                 failed = true;
-                                state.lock().batch_queue[idx].status =
-                                    format!("Copy failed: {err}");
+                                let mut s = state.lock();
+                                s.batch_log
+                                    .push("Error", format!("Could not copy media. {err}"));
+                                s.batch_queue[idx].status = format!("Copy failed: {err}");
                                 continue;
                             }
                         }
@@ -171,8 +183,11 @@ fn start_batch(app: &SpeechTranslateApp) {
                         break;
                     }
                     for warning in res.helper_warnings.drain(..) {
+                        s.batch_log.push("Warning", warning.clone());
                         s.push_log("WARN", "st_asr::helpers", warning);
                     }
+                    s.batch_log
+                        .push("Saving", "Writing the subtitle project and history");
                     let cue_count = res.transcript.segments.len();
                     let fname = item.title.clone();
                     let exp_strs: Vec<String> = res
@@ -245,6 +260,8 @@ fn start_batch(app: &SpeechTranslateApp) {
                     let proj = match proj {
                         Ok(project) => project,
                         Err(err) => {
+                            s.batch_log
+                                .push("Error", format!("Could not save project. {err}"));
                             s.batch_queue[idx].status = format!("Error: {err}");
                             s.set_notice(
                                 InfoSeverity::Error,
@@ -296,6 +313,13 @@ fn start_batch(app: &SpeechTranslateApp) {
                         );
                     }
                     s.end_history_session(&sid);
+                    s.batch_log.push(
+                        "Saved",
+                        format!(
+                            "{fname}   ·   {cue_count} cues   ·   {} exports",
+                            res.exported_paths.len()
+                        ),
+                    );
 
                     if let Some(item) = s.batch_queue.get_mut(idx) {
                         item.status = if locked_text_kept > 0 || locked_tl_kept > 0 {
@@ -322,6 +346,7 @@ fn start_batch(app: &SpeechTranslateApp) {
                         item.status = format!("Error: {e}");
                     }
                     failed = true;
+                    s.batch_log.push("Error", e.to_string());
                     s.play_sound("batch_error");
                     s.set_notice(InfoSeverity::Error, format!("Batch error: {e}"));
                 }
@@ -337,10 +362,20 @@ fn start_batch(app: &SpeechTranslateApp) {
             s.play_sound("batch_complete");
         }
         if cancel.is_cancelled() {
+            s.batch_log
+                .push("Cancelled", "Run the queue to resume pending files");
             tracing::info!("Batch cancelled");
         } else if failed {
+            s.batch_log.push(
+                "Warning",
+                "Batch finished with errors. Review failed files above.",
+            );
             s.log_event("WARN", "batch", "Batch finished with errors");
         } else {
+            s.batch_log.push(
+                "Complete",
+                "All queued files saved to the library and history",
+            );
             s.log_event("INFO", "batch", "Batch complete");
         }
         s.batch_running = false;
@@ -425,165 +460,20 @@ pub(super) fn render_batch_queue_tab(
     if total == 0 {
         list=list.child(div().p(px(30.0)).text_color(t.text_secondary).child("Drop audio or video here. Choose tasks and formats for each file before you run the queue."));
     }
-    for (idx, title, path, o, status, pid, done, in_place) in rows {
-        let cover = app.thumbnails.get(path.into(), &app.state);
-        let destination = o.output.clone().unwrap_or_else(|| dir.clone());
-        let language = if o.translate {
-            format!("{} → {}", o.language, o.target)
-        } else {
-            o.language.clone()
+    for (idx, title, path, options, status, project_id, done, in_place) in rows {
+        let card = super::cards::QueueCard {
+            idx,
+            title,
+            path: path.into(),
+            options,
+            default_dir: &dir,
+            status,
+            project_id,
+            done,
+            in_place,
+            running,
         };
-        let engines = {
-            let s = app.state.lock();
-            let mut name = s
-                .profiles
-                .asr_profiles
-                .iter()
-                .find(|p| p.id == o.asr_profile)
-                .map(|p| p.dropdown_label())
-                .unwrap_or_else(|| "Missing profile".into());
-            if o.translate {
-                let (_, method) = s.resolve_translator_by_id(&o.translator_profile);
-                name.push_str("  ·  ");
-                if method.id != o.translator_profile {
-                    name.push_str("Missing method");
-                } else {
-                    name.push_str(&method.dropdown_label());
-                }
-            }
-            if o.max_words_per_line > 0 {
-                name.push_str(&format!("  ·  {} words/line", o.max_words_per_line));
-            }
-            name
-        };
-        let mut tasks = vec!["Transcribe"];
-        if o.translate {
-            tasks.push("Translate");
-        }
-        if o.diarize {
-            tasks.push("Speakers");
-        }
-        if o.vad {
-            tasks.push("VAD");
-        }
-        if o.align {
-            tasks.push("Word timing");
-        }
-        let outputs = o
-            .formats
-            .iter()
-            .map(|f| f.extension().to_uppercase())
-            .collect::<Vec<_>>()
-            .join("  ");
-        list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .p(px(12.0))
-                .gap(px(10.0))
-                .bg(t.bg_card)
-                .rounded(px(7.0))
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .child(media_preview(t, cover, false).w(px(112.0)).h(px(64.0)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(title),
-                                )
-                                .when(in_place, |d| {
-                                    d.child(badge(
-                                        rgba(0x22d3ee1f),
-                                        t.accent,
-                                        "In-place · keeps locks",
-                                    ))
-                                }),
-                        )
-                        .child(div().text_color(t.text_secondary).child(format!(
-                            "{}   ·   {}",
-                            language,
-                            tasks.join(" + ")
-                        )))
-                        .child(div().truncate().text_color(t.text_secondary).child(engines))
-                        .when(!outputs.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .truncate()
-                                    .text_color(t.text_muted)
-                                    .child(destination.display().to_string()),
-                            )
-                        })
-                        .child(div().text_color(t.accent).child(if outputs.is_empty() {
-                            "Hub only".into()
-                        } else {
-                            outputs
-                        })),
-                )
-                .child(
-                    div()
-                        .max_w(px(210.0))
-                        .text_color(if done {
-                            t.success
-                        } else if status.starts_with("Error") {
-                            t.danger
-                        } else {
-                            t.text_secondary
-                        })
-                        .child(status),
-                )
-                .when(done, |d| {
-                    d.child(
-                        fluent_btn(t, false)
-                            .id(("result", idx))
-                            .child("Open")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(id) = pid.clone() {
-                                    open_project(this.state.clone(), id, cx);
-                                }
-                            })),
-                    )
-                })
-                .when(!running, |d| {
-                    d.when(!done, |d| {
-                        d.child(
-                            fluent_btn(t, false)
-                                .id(("options", idx))
-                                .child("Options")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let path =
-                                        PathBuf::from(&this.state.lock().batch_queue[idx].path);
-                                    this.review =
-                                        Some(make_review(this, path, true, Some(idx), cx));
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(guarded_icon_btn(
-                        t,
-                        ("dequeue", idx),
-                        "trash",
-                        false,
-                        ActionGuard::ready("Remove from queue"),
-                        cx.listener(move |this, _, _, cx| {
-                            this.state.lock().batch_queue.remove(idx);
-                            cx.notify();
-                        }),
-                    ))
-                }),
-        );
+        list = list.child(card.render(app, t, cx));
     }
     let guard = if !ready {
         ActionGuard::disabled("Add a media file first")
@@ -686,6 +576,7 @@ pub(super) fn render_batch_queue_tab(
                 cx.notify();
             }),
         ))
+        .child(super::terminal::render(app, t, cx))
 }
 
 type OutputChoice = Arc<Mutex<Option<PathBuf>>>;
