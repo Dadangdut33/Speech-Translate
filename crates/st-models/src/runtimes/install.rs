@@ -853,6 +853,13 @@ pub async fn install_runtime_pack_version(
         let _ = tx.send(RuntimeInstallEvent::Completed(marker.clone()));
         return Ok(marker);
     }
+    if pack_id == RuntimePackId::OnnxGpu && super::onnx_cuda::SUPPORTED && version_tag != "custom" {
+        emit_log("Installing private CUDA 12 and cuDNN 9 libraries for ONNX Runtime…".into());
+        if let Err(e) = super::onnx_cuda::stage(&staging, client, &cancel, tx.clone()).await {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(e);
+        }
+    }
     let installed = if cancel.is_cancelled() {
         Err("Cancelled".into())
     } else {

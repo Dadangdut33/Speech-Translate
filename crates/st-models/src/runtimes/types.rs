@@ -171,6 +171,13 @@ impl RuntimePackId {
             Self::SherpaDirectMl => 0,
             Self::SherpaOpenVino => 0,
             Self::OnnxCpu => 93,
+            Self::OnnxGpu if super::onnx_cuda::SUPPORTED => {
+                442 + (super::onnx_cuda::PACKAGES
+                    .iter()
+                    .map(|p| p.size)
+                    .sum::<u64>()
+                    / 1_000_000) as u32
+            }
             Self::OnnxGpu => 442,
             Self::EspeakNg => 13,
             Self::Speech(_) => 0,
@@ -288,6 +295,9 @@ impl RuntimePackId {
             }
             Self::OnnxCpu => {
                 "Shared ONNX Runtime library for other features. Speech recognition uses Sherpa ONNX."
+            }
+            Self::OnnxGpu if super::onnx_cuda::SUPPORTED => {
+                "GPU translation and speech synthesis. Includes private CUDA 12 and cuDNN 9 libraries. Requires an NVIDIA driver."
             }
             Self::OnnxGpu => {
                 "Shared GPU library for other features. Speech recognition uses Sherpa ONNX."

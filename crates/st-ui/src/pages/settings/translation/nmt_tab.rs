@@ -116,25 +116,38 @@ fn delete(s: &mut AppState) {
     );
 }
 
+fn show_runtime(s: &mut AppState, gpu: bool) {
+    let pack = if gpu { "onnx-gpu" } else { "onnx-cpu" };
+    s.selected_runtime_cards
+        .insert("nmt:onnx".into(), pack.into());
+    s.expanded_runtime_packs.insert(pack.into());
+}
+fn uses_gpu(cfg: &NmtOfflineSettings) -> bool {
+    !matches!(cfg.compute_device, ComputeDevice::Auto | ComputeDevice::Cpu)
+}
+
 fn profiles(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
     profile: &TranslatorProfile,
     all: &[TranslatorProfile],
     ready: bool,
+    gpu: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     if app.last_nmt_profile != profile.id {
+        show_runtime(&mut app.state.lock(), gpu);
         app.last_nmt_profile = profile.id.clone();
         app.tl_prof_name_input
             .update(cx, |i, cx| i.set_value(profile.name.clone(), cx));
     }
-    let active = app
-        .state
-        .lock()
-        .profiles
-        .active_translator_profile_id
-        .clone();
+    let (active, legacy) = {
+        let s = app.state.lock();
+        (
+            s.profiles.active_translator_profile_id.clone(),
+            s.config.nmt_offline.clone(),
+        )
+    };
     let options = all
         .iter()
         .map(|p| {
@@ -143,7 +156,16 @@ fn profiles(
             } else {
                 p.name.clone()
             };
-            DropdownOption::simple(p.id.clone(), label, p.id == profile.id)
+            let device = if uses_gpu(&p.nmt_settings(&legacy)) {
+                "GPU"
+            } else {
+                "CPU"
+            };
+            DropdownOption::simple(
+                p.id.clone(),
+                format!("{label} · {device}"),
+                p.id == profile.id,
+            )
         })
         .collect::<Vec<_>>();
     let picker = combo_trigger(t, profile.name.clone(), false)
@@ -245,6 +267,38 @@ fn profiles(
         }),
     )
     .child("Use profile");
+    let toggle = |id: &'static str, label: &'static str, use_gpu: bool| {
+        fluent_btn(t, gpu == use_gpu)
+            .id(id)
+            .debug_selector(move || id.into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                {
+                    let mut s = this.state.lock();
+                    update_options(&mut s, |cfg| {
+                        cfg.compute_device = if use_gpu {
+                            ComputeDevice::Gpu
+                        } else {
+                            ComputeDevice::Cpu
+                        }
+                    });
+                    show_runtime(&mut s, use_gpu);
+                }
+                cx.notify();
+            }))
+            .child(label)
+    };
+    let device = div()
+        .flex()
+        .gap(px(6.))
+        .items_center()
+        .child(
+            div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child("Compute device"),
+        )
+        .child(toggle("nmt-dev-cpu", "CPU", false))
+        .child(toggle("nmt-dev-gpu", "GPU", true));
     group_box(t)
         .flex()
         .flex_col()
@@ -263,7 +317,9 @@ fn profiles(
                 )
                 .when(profile.id == active, |d| {
                     d.child(badge(t.success_bg, t.success, "Active"))
-                }),
+                })
+                .child(div().flex_1())
+                .child(device),
         )
         .child(
             div()
@@ -380,55 +436,10 @@ pub(super) fn render_nmt_tab(
                 .any(|p| p.id == "onnx-gpu" && p.ready),
         )
     };
-    let gpu = !matches!(cfg.compute_device, ComputeDevice::Auto | ComputeDevice::Cpu);
+    let gpu = uses_gpu(&cfg);
     let runtime_ready = if gpu { gpu_ready } else { cpu_ready };
     let (models, installed) = models::render(app, t, &cfg, cx);
     let ready = runtime_ready && installed;
-    let device = |id: &'static str,
-                  label: &'static str,
-                  active: bool,
-                  ready: bool,
-                  device: ComputeDevice,
-                  cx: &mut Context<SpeechTranslateApp>| {
-        guarded_btn(
-            t,
-            id,
-            active,
-            ActionGuard::check(
-                ready,
-                format!("Translate on {label}"),
-                format!("Install ONNX Runtime ({label}) first"),
-            ),
-            cx.listener(move |this, _, _, cx| {
-                {
-                    let mut s = this.state.lock();
-                    update_options(&mut s, |cfg| cfg.compute_device = device.clone());
-                }
-                cx.notify();
-            }),
-        )
-        .child(label)
-    };
-    let controls = div()
-        .flex()
-        .gap(px(6.0))
-        .child(device(
-            "nmt-dev-cpu",
-            "CPU",
-            !gpu,
-            cpu_ready,
-            ComputeDevice::Cpu,
-            cx,
-        ))
-        .child(device(
-            "nmt-dev-gpu",
-            "GPU",
-            gpu,
-            gpu_ready,
-            ComputeDevice::Gpu,
-            cx,
-        ));
-
     let beam = decode_option(t, true, cfg.beam_size, &[1, 2, 3, 4, 5], cx);
     let limit = decode_option(t, false, cfg.max_output_length, &[128, 256, 512, 1024], cx);
     let decoding = setting_card(
@@ -443,7 +454,7 @@ pub(super) fn render_nmt_tab(
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(profiles(app, t, profile, all, ready, cx))
+        .child(profiles(app, t, profile, all, ready, gpu, cx))
         .child(crate::pages::runtimes_ui::render_runtime_packs_section(
             app,
             t,
@@ -451,13 +462,6 @@ pub(super) fn render_nmt_tab(
             "nmt",
             false,
             cx,
-        ))
-        .child(setting_card(
-            t,
-            "cpu",
-            "Compute device",
-            "Choose a runtime for this profile.",
-            controls,
         ))
         .child(models)
         .child(decoding)

@@ -109,7 +109,11 @@ fn error(e: impl std::fmt::Display) -> String {
 
 impl Engine {
     fn load(dir: PathBuf, dll: PathBuf, gpu: bool) -> Result<Self, String> {
-        let env = st_models::onnx_environment(&dll)?;
+        let env = if gpu {
+            st_models::onnx_gpu_environment(&dll)?
+        } else {
+            st_models::onnx_environment(&dll)?
+        };
         let session = |name: &str| -> Result<Session, String> {
             let mut builder = Session::builder(&env).map_err(error)?;
             if gpu {

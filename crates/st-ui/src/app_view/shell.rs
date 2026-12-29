@@ -177,7 +177,6 @@ impl Render for SpeechTranslateApp {
                 &self.runtime_url_input,
                 &self.settings_search_input,
                 &self.nmt_search_input,
-                &self.argos_search_input,
                 &self.model_search_input,
                 &self.tts_model_search_input,
                 &self.model_lang_search_input,
@@ -723,6 +722,7 @@ impl Render for SpeechTranslateApp {
             // Slider callbacks can be listeners on this same view. Dispatch outside its lease.
             .on_mouse_move(|ev, window, cx| {
                 if !handle_scrollbar_drag_move(ev, window)
+                    && !gpui_fluent_widgets::components::data_table::handle_datatable_resize_move(ev, window, cx)
                     && !handle_slider_drag_move(ev, window, cx)
                 {
                     handle_textbox_resize_move(ev, window, cx);
@@ -745,6 +745,7 @@ impl Render for SpeechTranslateApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.columns.release();
+                    gpui_fluent_widgets::components::data_table::end_datatable_resize();
                     end_scrollbar_drag();
                     end_textbox_resize();
                     let slider_ended = end_slider_drag();

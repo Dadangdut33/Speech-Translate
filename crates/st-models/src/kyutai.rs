@@ -1,17 +1,13 @@
 //! Kyutai ships with the app. Only NVIDIA's redistributable libraries are downloaded.
 //! The NVIDIA wheels are ZIP files. Never execute wheel code or run an installer.
-use crate::{
-    RuntimeAccelerator, RuntimeInstallPhase, RuntimeInstallProgress, runtimes::Extraction,
-};
-use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use crate::{RuntimeAccelerator, RuntimeInstallPhase, RuntimeInstallProgress};
 use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::{fs, io::AsyncWriteExt, process::Command};
+use tokio::{fs, process::Command};
 use tokio_util::sync::CancellationToken;
 
 pub const INSTALL_ID: &str = "kyutai-cuda";
@@ -21,12 +17,9 @@ pub const CUDA_PLATFORM: bool = cfg!(all(
 ));
 pub const METAL_PLATFORM: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
-struct Package {
-    url: &'static str,
-    sha256: &'static str,
-    size: u64,
-    libraries: &'static [&'static str],
-}
+#[cfg(test)]
+use crate::nvidia::extract;
+use crate::nvidia::{Error, Package, download_libraries};
 
 const WINDOWS: [Package; 2] = [
     Package {
@@ -212,126 +205,34 @@ pub fn command(device: &RuntimeAccelerator, libs: &Path) -> io::Result<Command> 
     Ok(command)
 }
 
-fn extract(
-    path: &Path,
-    package: &Package,
-    dir: &Path,
-    cancel: &CancellationToken,
-    report: &dyn Fn(u64, u64),
-) -> io::Result<()> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
-    let mut total = 0u64;
-    let mut entries = Vec::new();
-    for &name in package.libraries {
-        let entry = zip
-            .file_names()
-            .find(|path| path.rsplit('/').next() == Some(name))
-            .ok_or_else(|| io::Error::other(format!("Missing {name} in NVIDIA package")))?
-            .to_owned();
-        total = total
-            .checked_add(zip.by_name(&entry)?.size())
-            .ok_or_else(|| io::Error::other("Invalid library size"))?;
-        entries.push((name, entry));
-    }
-    let mut meter = Extraction::new(total, cancel, report);
-    for (name, entry) in entries {
-        if cancel.is_cancelled() {
-            return Err(io::Error::other("Cancelled"));
-        }
-        let input = zip.by_name(&entry)?;
-        let mut out = std::fs::File::create_new(dir.join(name))?;
-        io::copy(&mut meter.track(input), &mut out)?;
-    }
-    meter.finish();
-    Ok(())
-}
-
-type Error = Box<dyn std::error::Error + Send + Sync>;
-
 async fn stage(
     dir: &Path,
     client: reqwest::Client,
     cancel: &CancellationToken,
     progress: impl Fn(RuntimeInstallProgress) + Send + Sync + 'static,
 ) -> Result<(), Error> {
-    let start = Instant::now();
-    let progress = Arc::new(progress);
-    let mut downloaded = 0;
-    let mut last = 0;
-    let report = |phase, filename: &str, downloaded: u64| {
-        let elapsed = start.elapsed().as_secs();
-        progress(RuntimeInstallProgress {
-            pack_id: INSTALL_ID.into(),
-            filename: filename.into(),
-            phase,
-            processed_bytes: downloaded,
-            total_bytes: Some(DOWNLOAD_BYTES),
-            speed_bps: downloaded / elapsed.max(1),
-            elapsed_secs: elapsed,
-            eta_secs: None,
-        })
-    };
-    for (package, library) in PACKAGES.iter().zip(["cuBLAS", "cuRAND"]) {
-        let file = dir.join("package.whl");
-        let download = async {
-            let mut res = client
-                .get(package.url)
-                .timeout(Duration::from_secs(1800))
-                .send()
-                .await?
-                .error_for_status()?;
-            let mut out = fs::File::create_new(&file).await?;
-            let mut hash = Sha256::new();
-            let mut received = 0;
-            while let Some(bytes) = res.chunk().await? {
-                received += bytes.len() as u64;
-                if received > package.size {
-                    return Err("NVIDIA download exceeds expected size".into());
-                }
-                hash.update(&bytes);
-                out.write_all(&bytes).await?;
-                downloaded += bytes.len() as u64;
-                if downloaded - last >= 1024 * 1024 {
-                    report(
-                        RuntimeInstallPhase::Downloading,
-                        "NVIDIA libraries",
-                        downloaded,
-                    );
-                    last = downloaded;
-                }
-            }
-            out.flush().await?;
-            if received != package.size || hex::encode(hash.finalize()) != package.sha256 {
-                return Err("NVIDIA package failed SHA-256 verification".into());
-            }
-            Ok::<_, Error>(())
-        };
-        tokio::select! {
-            _=cancel.cancelled()=>return Err("Cancelled".into()),
-            result=download=>result?,
-        }
-        let (path, d, token) = (file.clone(), dir.to_owned(), cancel.clone());
-        let updates = progress.clone();
-        tokio::task::spawn_blocking(move || {
-            let start = Instant::now();
-            extract(&path, package, &d, &token, &|done, total| {
-                updates(RuntimeInstallProgress::extracting(
-                    INSTALL_ID,
-                    library,
-                    done,
-                    total,
-                    start.elapsed(),
-                ));
-            })
-        })
-        .await??;
-        fs::remove_file(file).await?;
-    }
-    report(
-        RuntimeInstallPhase::Verifying,
-        "Testing CUDA on this GPU",
-        downloaded,
-    );
+    let progress = std::sync::Arc::new(progress);
+    let updates = progress.clone();
+    download_libraries(
+        INSTALL_ID,
+        PACKAGES,
+        &["cuBLAS", "cuRAND"],
+        dir,
+        client,
+        cancel,
+        move |p| updates(p),
+    )
+    .await?;
+    progress(RuntimeInstallProgress {
+        pack_id: INSTALL_ID.into(),
+        filename: "Testing CUDA on this GPU".into(),
+        phase: RuntimeInstallPhase::Verifying,
+        processed_bytes: DOWNLOAD_BYTES,
+        total_bytes: Some(DOWNLOAD_BYTES),
+        speed_bps: 0,
+        elapsed_secs: 0,
+        eta_secs: None,
+    });
     let mut probe = command(&RuntimeAccelerator::Cuda, dir)?;
     probe
         .arg("--probe")

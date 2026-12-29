@@ -508,8 +508,6 @@ impl SpeechTranslateApp {
         }
         let nmt_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search models or languages…", false, cx));
-        let argos_search_input =
-            cx.new(|cx| FluentTextInput::new("", "Search source or target language…", false, cx));
         let model_search_input =
             cx.new(|cx| FluentTextInput::new("", "Search models or repositories…", false, cx));
         let tts_model_search_input =
@@ -526,16 +524,6 @@ impl SpeechTranslateApp {
             if nmt_query != query {
                 nmt_query = query;
                 this.state.lock().nmt_page = 0;
-                cx.notify();
-            }
-        })
-        .detach();
-        let mut argos_query = String::new();
-        cx.observe(&argos_search_input, move |this, input, cx| {
-            let query = input.read(cx).value().to_string();
-            if argos_query != query {
-                argos_query = query;
-                this.state.lock().argos_page = 0;
                 cx.notify();
             }
         })
@@ -1118,7 +1106,9 @@ impl SpeechTranslateApp {
             settings_search_input,
             settings_dialog_scroll: ScrollHandle::new(),
             nmt_search_input,
-            argos_search_input,
+            argos_table: None,
+            argos_rows: Vec::new(),
+            argos_theme: None,
             last_nmt_profile: String::new(),
             model_search_input,
             model_search_query: String::new(),

@@ -1,83 +1,58 @@
 //! Shared controls for the two offline translation catalogs.
 use super::*;
-use crate::state::{AppState, InfoSeverity};
+use crate::state::InfoSeverity;
 
-#[derive(Clone, Copy)]
-pub(super) enum Catalog {
-    Argos,
-    Nmt,
+pub(super) fn nmt_filter(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    only: bool,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(div().flex_1().child(app.nmt_search_input.clone()))
+        .child(
+            fluent_btn(t, only)
+                .id("nmt-installed")
+                .debug_selector(|| "nmt-installed".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    {
+                        let mut s = this.state.lock();
+                        s.nmt_page = 0;
+                        s.nmt_installed_only = !only;
+                    }
+                    cx.notify();
+                }))
+                .child("Installed only"),
+        )
 }
 
-impl Catalog {
-    fn page(self, s: &mut AppState) -> &mut usize {
-        match self {
-            Self::Argos => &mut s.argos_page,
-            Self::Nmt => &mut s.nmt_page,
-        }
-    }
-    pub(super) fn filter(
-        self,
-        app: &SpeechTranslateApp,
-        t: FluentTheme,
-        only: bool,
-        cx: &mut Context<SpeechTranslateApp>,
-    ) -> Div {
-        let (input, id) = match self {
-            Self::Argos => (app.argos_search_input.clone(), "argos-installed"),
-            Self::Nmt => (app.nmt_search_input.clone(), "nmt-installed"),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(div().flex_1().child(input))
-            .child(
-                fluent_btn(t, only)
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut s = this.state.lock();
-                        *self.page(&mut s) = 0;
-                        match self {
-                            Self::Argos => s.argos_installed_only = !only,
-                            Self::Nmt => s.nmt_installed_only = !only,
-                        }
-                        drop(s);
-                        cx.notify();
-                    }))
-                    .child("Installed only"),
-            )
-    }
-    pub(super) fn pagination(
-        self,
-        t: FluentTheme,
-        page: usize,
-        total: usize,
-        cx: &mut Context<SpeechTranslateApp>,
-    ) -> Div {
-        let last = total.div_ceil(PAGE_SIZE).saturating_sub(1);
-        let id = match self {
-            Self::Argos => "argos",
-            Self::Nmt => "nmt",
-        };
-        let go = |to: usize| {
-            cx.listener(move |this, _, _, cx| {
-                *self.page(&mut this.state.lock()) = to;
-                cx.notify();
-            })
-        };
-        fluent_pagination_bar(
-            t,
-            id,
-            page,
-            PAGE_SIZE,
-            total,
-            go(0),
-            go(page.saturating_sub(1)),
-            go((page + 1).min(last)),
-            go(last),
-        )
-    }
+pub(super) fn nmt_pagination(
+    t: FluentTheme,
+    page: usize,
+    total: usize,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let last = total.div_ceil(PAGE_SIZE).saturating_sub(1);
+    let go = |to: usize| {
+        cx.listener(move |this, _, _, cx| {
+            this.state.lock().nmt_page = to;
+            cx.notify();
+        })
+    };
+    fluent_pagination_bar(
+        t,
+        "nmt",
+        page,
+        PAGE_SIZE,
+        total,
+        go(0),
+        go(page.saturating_sub(1)),
+        go((page + 1).min(last)),
+        go(last),
+    )
 }
 
 pub(super) const PAGE_SIZE: usize = 8;

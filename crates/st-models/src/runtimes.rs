@@ -1,6 +1,7 @@
 mod assets;
 mod inspect;
 mod install;
+pub(crate) mod onnx_cuda;
 mod types;
 
 pub(crate) use assets::release_client;

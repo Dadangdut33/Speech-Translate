@@ -108,7 +108,12 @@ pub async fn catalog(
         Err(e) if refresh => return Err(err(e)),
         Err(_) => Vec::new(),
     };
-    packs.retain(|p| valid(&p.from_code) && valid(&p.to_code) && !p.links.is_empty());
+    // One row and install destination per language direction, even if the index
+    // lists multiple releases for the same pair.
+    let mut pairs = std::collections::HashSet::new();
+    packs.retain(|p| {
+        valid(&p.from_code) && valid(&p.to_code) && !p.links.is_empty() && pairs.insert(p.id())
+    });
     if refresh {
         tokio::fs::create_dir_all(paths.cache_dir.join("argos"))
             .await
@@ -155,6 +160,22 @@ pub async fn install_pack(
     pack: &Pack,
     progress: &Progress<'_>,
 ) -> Result<(), String> {
+    install_pack_cancellable(
+        paths,
+        pack,
+        progress,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+}
+
+/// Cancel during network I/O. Once extraction starts, finish the atomic directory swap.
+pub async fn install_pack_cancellable(
+    paths: &AppPaths,
+    pack: &Pack,
+    progress: &Progress<'_>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), String> {
     if !valid(&pack.from_code) || !valid(&pack.to_code) {
         return Err("Invalid Argos pair.".into());
     }
@@ -163,7 +184,12 @@ pub async fn install_pack(
         .iter()
         .find(|u| u.starts_with("https://"))
         .ok_or("Missing HTTPS package URL")?;
-    let data = download(url, &format!("Downloading {}", pack.label()), progress).await?;
+    let label = format!("Downloading {}", pack.label());
+    let data = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Cancelled".into()),
+        result = download(url, &label, progress) => result?,
+    };
     progress("Extracting Argos language pack", 0, None);
     let dest = folder(paths).join(pack.id());
     let pair = pack.id();
@@ -410,6 +436,34 @@ mod tests {
         extract_pack(archive(), &dest, "en-id").unwrap();
         assert!(inspect().await.unwrap().packs[0].installed);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_pack_never_starts_downloading() {
+        let paths = AppPaths::resolve_from_base(
+            std::env::temp_dir().join(format!("st-cancelled-{}", std::process::id())),
+            None,
+            None,
+        );
+        let pack = Pack {
+            from_code: "en".into(),
+            to_code: "id".into(),
+            from_name: "English".into(),
+            to_name: "Indonesian".into(),
+            links: vec!["https://example.invalid/test".into()],
+            installed: false,
+        };
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let err = install_pack_cancellable(
+            &paths,
+            &pack,
+            &|_, _, _| panic!("unexpected download"),
+            &token,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "Cancelled");
     }
 
     #[tokio::test]

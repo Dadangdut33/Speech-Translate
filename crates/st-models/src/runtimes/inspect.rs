@@ -6,7 +6,7 @@ pub fn pack_dir(runtimes_dir: &Path, pack_id: RuntimePackId) -> PathBuf {
     runtimes_dir.join(pack_id.subdir())
 }
 
-fn read_marker(dir: &Path) -> Option<RuntimeMarker> {
+pub(super) fn read_marker(dir: &Path) -> Option<RuntimeMarker> {
     let raw = std::fs::read_to_string(dir.join(RUNTIME_MARKER_FILE)).ok()?;
     serde_json::from_str(&raw).ok()
 }
@@ -273,7 +273,22 @@ fn inspect_single_pack(
     } else if check_app {
         if let Some(marker) = read_marker(&target_dir) {
             let primary_path = target_dir.join(&marker.primary_file);
-            if primary_path.is_file() {
+            let missing_cuda = if pack_id == RuntimePackId::OnnxGpu
+                && primary_path.is_file()
+                && super::onnx_cuda::managed(&marker)
+            {
+                super::onnx_cuda::missing(&primary_path)
+            } else {
+                None
+            };
+            if let Some(file) = missing_cuda {
+                RuntimePackState::MissingFiles {
+                    dir: target_dir.display().to_string(),
+                    reason: format!(
+                        "Missing {file}. Repair ONNX Runtime (GPU) to install CUDA and cuDNN."
+                    ),
+                }
+            } else if primary_path.is_file() {
                 installed_source = Some(marker.source_url);
                 let bytes = if marker.size_bytes > 0 {
                     marker.size_bytes
@@ -516,7 +531,15 @@ pub fn find_managed_onnx_dylib(
     mode: RuntimeResolutionMode,
     prefer_gpu: bool,
 ) -> Option<(PathBuf, String)> {
-    let order = if prefer_gpu {
+    // ort loads a single DLL for the process. A managed GPU build also supports CPU
+    // sessions, so prefer it even when the first user is a CPU speech helper.
+    let shared_gpu = !prefer_gpu
+        && mode != RuntimeResolutionMode::System
+        && read_marker(&pack_dir(runtimes_dir, RuntimePackId::OnnxGpu)).is_some_and(|marker| {
+            let primary = pack_dir(runtimes_dir, RuntimePackId::OnnxGpu).join(marker.primary_file);
+            primary.is_file() && super::onnx_cuda::missing(&primary).is_none()
+        });
+    let order = if prefer_gpu || shared_gpu {
         [RuntimePackId::OnnxGpu, RuntimePackId::OnnxCpu]
     } else {
         [RuntimePackId::OnnxCpu, RuntimePackId::OnnxGpu]

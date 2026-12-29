@@ -1,4 +1,4 @@
-use super::super::local_table::{self as table, Catalog, PAGE_SIZE};
+use super::super::local_table::{self as table, PAGE_SIZE};
 use super::*;
 use crate::pages::settings::{ModelAction, confirm_model_action};
 use st_core::{ModelSource, ModelSpec};
@@ -434,7 +434,7 @@ pub(super) fn render(
                 .child(folder),
         )
         .child(div().text_xs().text_color(t.text_muted).child(description))
-        .child(Catalog::Nmt.filter(app, t, only, cx))
-        .child(rows.child(Catalog::Nmt.pagination(t, page, models.len(), cx)));
+        .child(table::nmt_filter(app, t, only, cx))
+        .child(rows.child(table::nmt_pagination(t, page, models.len(), cx)));
     (card, ready)
 }

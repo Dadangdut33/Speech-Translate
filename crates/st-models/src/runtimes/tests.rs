@@ -289,6 +289,82 @@ fn speech_pack_lifecycle_and_platform_selection() {
 }
 
 #[test]
+fn managed_onnx_gpu_requires_a_cuda12_build() {
+    for (os, platform, ext) in [("windows", "win", "zip"), ("linux", "linux", "tgz")] {
+        for suffix in ["gpu_cuda13-1.32.0", "gpu-1.32.0"] {
+            let asset = GitHubAsset {
+                name: format!("onnxruntime-{platform}-x64-{suffix}.{ext}"),
+                digest: None,
+                browser_download_url: "https://example.invalid/".into(),
+                size: 1,
+            };
+            assert!(
+                select_release_asset_for_platform(RuntimePackId::OnnxGpu, &[asset], os, "x86_64")
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn managed_onnx_gpu_detects_incomplete_cuda_and_shares_the_repaired_library() {
+    let dir = temp_rt_dir();
+    let mode = RuntimeResolutionMode::AppOnly;
+    let (library, provider, blas) = if cfg!(windows) {
+        (
+            "onnxruntime.dll",
+            "onnxruntime_providers_cuda.dll",
+            "cublasLt64_12.dll",
+        )
+    } else {
+        (
+            "libonnxruntime.so",
+            "libonnxruntime_providers_cuda.so",
+            "libcublasLt.so.12",
+        )
+    };
+    for pack in [RuntimePackId::OnnxCpu, RuntimePackId::OnnxGpu] {
+        let marker = RuntimeMarker {
+            pack_id: pack.as_str().into(),
+            version: "v1.32.0".into(),
+            backend: "onnx".into(),
+            device: pack.device_label().into(),
+            installed_at: "2026-12-19T00:00:00Z".into(),
+            source_url:
+                "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/archive.zip"
+                    .into(),
+            primary_file: library.into(),
+            files: vec![library.into()],
+            size_bytes: 1,
+        };
+        let dest = pack_dir(&dir, pack);
+        write_marker(&dest, &marker).unwrap();
+        std::fs::write(dest.join(library), b"x").unwrap();
+    }
+    let gpu = pack_dir(&dir, RuntimePackId::OnnxGpu);
+    std::fs::write(gpu.join(provider), b"x").unwrap();
+    let verify = || verify_runtime_pack(RuntimePackId::OnnxGpu, &dir, mode, false, false);
+    assert!(super::onnx_cuda::managed_library(&gpu.join(library)));
+    assert!(!verify().ready);
+    for name in super::onnx_cuda::PACKAGES.iter().flat_map(|p| p.libraries) {
+        std::fs::write(gpu.join(name), b"x").unwrap();
+    }
+    let cpu_path = || find_managed_onnx_dylib(&dir, mode, false).unwrap().0;
+    assert!(verify().ready);
+    assert_eq!(cpu_path(), gpu.join(library));
+    std::fs::remove_file(gpu.join(blas)).unwrap();
+    assert!(
+        matches!(verify().state,RuntimePackState::MissingFiles {reason,..} if reason.contains(blas) && reason.contains("Repair"))
+    );
+    assert_eq!(
+        cpu_path(),
+        pack_dir(&dir, RuntimePackId::OnnxCpu).join(library)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn marker_roundtrip_and_missing_file_detection() {
     let dir = temp_rt_dir();
     let packs_empty =

@@ -3,6 +3,16 @@ use futures::StreamExt;
 use st_core::RustEngine;
 use std::time::Duration;
 
+// Generic GPU archives switched to CUDA 13 in ORT 1.27. Use only the
+// CUDA 12 / cuDNN 9 releases compatible with the bundled NVIDIA libraries.
+fn legacy_cuda12_asset(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|v| v.strip_prefix("1."))
+        .and_then(|v| v.split_once('.'))
+        .and_then(|(minor, _)| minor.parse::<u32>().ok())
+        .is_some_and(|minor| (19..27).contains(&minor))
+}
+
 /// Pure asset matcher selecting the right official GitHub release archive for OS/CPU architecture.
 pub fn select_release_asset_for_platform(
     pack_id: RuntimePackId,
@@ -143,7 +153,7 @@ pub fn select_release_asset_for_platform(
             .or_else(|| {
                 assets.iter().find(|a| {
                     let l = a.name.to_lowercase();
-                    l.starts_with("onnxruntime-win-x64-gpu") && l.ends_with(".zip")
+                    legacy_cuda12_asset(&l, "onnxruntime-win-x64-gpu-") && l.ends_with(".zip")
                 })
             }),
         (RuntimePackId::OnnxCpu, "linux", "x86_64") => assets.iter().find(|a| {
@@ -162,7 +172,7 @@ pub fn select_release_asset_for_platform(
             .or_else(|| {
                 assets.iter().find(|a| {
                     let l = a.name.to_lowercase();
-                    l.starts_with("onnxruntime-linux-x64-gpu")
+                    legacy_cuda12_asset(&l, "onnxruntime-linux-x64-gpu-")
                         && (l.ends_with(".tgz") || l.ends_with(".tar.gz"))
                 })
             }),
