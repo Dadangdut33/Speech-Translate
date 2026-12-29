@@ -1,3 +1,5 @@
+In order to use the feature of the app you must first install a runtime, create a profile, and then install a model for it. That is all you have to do actually.
+
 # Local speech runtimes
 
 1. In **Settings → STT / ASR**, select the speech engine. Choose **Auto** or **App only** for managed runtimes.
@@ -5,6 +7,17 @@
 3. **Import** accepts a trusted HTTPS archive link (ZIP, TGZ or TAR.GZ). You can also browse for a local runtime. Imported executables run with your account permissions. Verify the publisher before importing.
 4. After you install or import runtime, create a profile and select a model. The app downloads the model to the configured Models folder. You can also import a model from a trusted HTTPS archive link or browse for a local model.
 5. To tune a profile, choose **Supported options**, enter the arguments and click **Save Profile**. See [ASR profile options](../docs/ASR_ARGUMENTS.md) for examples and model-specific limits.
+
+
+## Local voice quality
+
+In **Settings → TTS / S2S**, choose a voice trained for the language you want to hear. Test the same sentence at normal speed when comparing settings.
+
+- **Piper and Kokoro** share a phonemizer setting on each profile. A phonemizer converts spelling into speech sounds. On Windows, install the eSpeak NG pack in the engine's runtime section. On Linux or macOS, install eSpeak NG with your package manager and use automatic runtime resolution, or browse to the executable. **Automatic** uses built-in rules when eSpeak NG is unavailable and for some scripts. Those rules provide approximate pronunciation. Choose **eSpeak NG only** to catch setup failures.
+- **Piper** reads the pronunciation method, speaker list and inference settings from the voice's companion `.onnx.json`. Keep model defaults enabled initially. Adjust the sentence pause separately. Text models bypass eSpeak NG.
+- **Kokoro** can switch speakers when the preview or live language changes. Turn off automatic speaker matching to keep a particular voice. For Dutch, choose a Dutch Piper or Pocket TTS model.
+- **Pocket TTS** uses its own pronunciation system. Try the recommended voice for the model, then adjust one generation setting at a time. Use **Reset defaults** to return to model settings. Playback speed also changes pitch for this engine.
+
 
 ### Whisper.cpp
 

@@ -9,8 +9,7 @@
     <a href="https://github.com/Dadangdut33/Speech-Translate/pulls"><img alt="GitHub pull requests" src="https://img.shields.io/github/issues-pr/Dadangdut33/Speech-Translate"></a>
     <a href="https://github.com/Dadangdut33/Speech-Translate/releases/latest"><img alt="GitHub downloads" src="https://img.shields.io/github/downloads/Dadangdut33/Speech-Translate/total?label=downloads%20(github)"></a>
     <a href="https://github.com/Dadangdut33/Speech-Translate/releases/latest"><img alt="GitHub release (latest SemVer)" src="https://img.shields.io/github/v/release/Dadangdut33/Speech-Translate"></a>
-    <a href="https://github.com/Dadangdut33/Speech-Translate/commits/v2"><img alt="GitHub commits since latest release (by date)" src="https://img.shields.io/github/commits-since/Dadangdut33/Speech-Translate/latest"></a>
-    <a href="https://github.com/Dadangdut33/Speech-Translate/compare/master...v2"><img alt="GitHub commits difference between master and v2 branch" src="https://img.shields.io/github/commits-difference/dadangdut33/speech-translate?base=master&head=v2&label=commits%20difference%20with%20%40v2%20branch"></a><br>
+    <a href="https://github.com/Dadangdut33/Speech-Translate/commits"><img alt="GitHub commits since latest release (by date)" src="https://img.shields.io/github/commits-since/Dadangdut33/Speech-Translate/latest"></a><br>
     <a href="https://github.com/Dadangdut33/Speech-Translate/stargazers"><img alt="GitHub Repo stars" src="https://img.shields.io/github/stars/Dadangdut33/Speech-Translate?style=social"></a>
     <a href="https://github.com/Dadangdut33/Speech-Translate/network/members"><img alt="GitHub forks" src="https://img.shields.io/github/forks/Dadangdut33/Speech-Translate?style=social"></a>
 </p>
@@ -81,7 +80,11 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
   - [Workspace Structure](#workspace-structure)
   - [Setup](#setup)
   - [Running the App](#running-the-app)
-  - [Building](#building)
+  - [Development checks](#development-checks)
+  - [Local build guide](#local-build-guide)
+    - [Portable packages and Windows installer](#portable-packages-and-windows-installer)
+    - [Bundle media tools and build a wheel](#bundle-media-tools-and-build-a-wheel)
+    - [Test a local package](#test-a-local-package)
   - [Local whisper.cpp Setup](#local-whispercpp-setup)
   - [Local voice quality](#local-voice-quality)
   - [Compatibility](#compatibility)
@@ -120,10 +123,10 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
 | Linux (x64, glibc) | ✔️ | ✔️ | ✔️ |
 | macOS 14+ (Apple Silicon) | ✔️ | ✔️ | ✔️ |
 
-\* Python 3.9+ is only required when launching via the `pipx` / `uvx` wheel wrapper. Prebuilt archives and Cargo installs have no Python requirement.
+Python is optional for the desktop app. The `pipx` / `uvx` launcher requires Python 3.9+. The [local packaging scripts](#local-build-guide) require Python 3.11+.
 
 - **System audio loopback:** Native WASAPI loopback on Windows, PipeWire/PulseAudio `.monitor` sources on Linux, and CoreAudio/virtual loopback (e.g., [BlackHole](https://github.com/ExistentialAudio/BlackHole)) on macOS.
-- **Media tools (video preview, thumbnails, audio streams):** Portable releases bundle `ffmpeg` and `ffprobe` in `media-tools`. Source builds search `PATH` (or run `bash scripts/bundle-media-tools.sh target/debug` with a C toolchain, Make, NASM on x86, `curl`, and `tar`; use MSYS2 UCRT64 on Windows).
+- **Media tools (video preview, thumbnails, audio streams)** — Official releases include `ffmpeg` and `ffprobe`. For a source build, put both on `PATH` or [bundle them beside the app](#bundle-media-tools-and-build-a-wheel).
 - **Internet connection:** Only needed for downloading runtimes/models, refreshing Hugging Face listings or upstream language catalogs, and calling cloud/web engines.
 - **GPU acceleration (optional):** Managed CUDA runtime packs (whisper.cpp, Sherpa ONNX CUDA 12/13, Kyutai CUDA 12) require a compatible NVIDIA driver; Sherpa ONNX CUDA additionally expects separately installed CUDA runtime, cuBLAS, cuFFT, and cuDNN 9 libraries. DirectML (Windows) and OpenVINO GPU (Windows/Linux x64) require importing a compatible `sherpa-onnx` build because upstream `k2-fsa/sherpa-onnx` releases only ship CPU/Core ML and CUDA binaries. Apple Silicon uses Metal / Core ML where supported.
 
@@ -194,24 +197,24 @@ To update, close the app and re-run the install command with `--force` and the n
 
 ## Install from Git with Cargo
 
-With stable Rust and the [platform build dependencies](.github/workflows/release.yml) installed:
+Install stable Rust and the [platform build dependencies](#setup), then run the following commands.
 
 ```sh
-cargo install --locked --git https://github.com/Dadangdut33/Speech-Translate.git --branch v2 st-app st-cli st-worker
+cargo install --locked --git https://github.com/Dadangdut33/Speech-Translate.git st-app st-cli st-worker
 speech-translate
 ```
 
-For Kyutai, [build the worker](runtimes/README.md#kyutai-stt) beside the installed desktop executable. The release archives include this worker.
+Cargo installs `speech-translate`, `stctl`, and `st-worker`. To use Kyutai, [build its workers](runtimes/README.md#building-kyutai-from-source) and copy them beside the installed `speech-translate` executable.
 
-Replace `--branch v2` with a release tag (e.g., `--tag v2.0.0`) to pin a specific version. Make sure `ffmpeg` and `ffprobe` are on `PATH` for video preview, thumbnails, and audio stream selection. Uninstall with `cargo uninstall st-app st-cli st-worker`.
+To pin a release, add `--tag v2.0.0` (or another published tag) before `st-app`. Make sure `ffmpeg` and `ffprobe` are on `PATH` for video preview, thumbnails, and audio stream selection. Uninstall with `cargo uninstall st-app st-cli st-worker`.
 
 ## From Git (Development)
 
-Clone the repository and follow the [Development](#️-development) steps below if you want to hack on the Rust source or run local builds.
+Follow [Setup](#setup) to clone the repository and [run the app](#running-the-app). To try an installer or portable build before publishing, follow the [local build guide](#local-build-guide).
 
 ## Preparing a Release
 
-Review the [v2 release checklist and local replay results](docs/RELEASE_2_0.md) before tagging. The [per-clip CSV](docs/ASR_REPLAY.csv) includes reference phrases, transcripts, timings, and export results for manual comparison.
+Run the [development checks](#development-checks) and [test a local package](#test-a-local-package) before tagging.
 
 1. Add a section at the top of [assets/changelog.txt](assets/changelog.txt) with a heading such as `[V2.0.0 Summary]` and one dash-prefixed bullet per user-visible change. Keep `Cargo.toml` workspace version and `Cargo.lock` aligned with the tag.
 2. Push the matching tag (e.g., `v2.0.0`). The [release workflow](.github/workflows/release.yml) builds the Windows installer, portable archives, and platform wheels.
@@ -226,10 +229,7 @@ Review the [v2 release checklist and local replay results](docs/RELEASE_2_0.md) 
 
 # 🛠️ Development
 
-![](speech_translate/assets/splash.png)
-
-> [!NOTE]  
-> Check the [wiki](https://github.com/Dadangdut33/Speech-Translate/wiki) for more details
+Start with [Setup](#setup) for a fresh checkout. See the [architecture guide](docs/ARCHITECTURE.md) for the module map and UI conventions.
 
 ## Workspace Structure
 
@@ -240,7 +240,7 @@ crates/
 ├── st-audio      # CPAL mic & loopback capture, 512-sample VAD, Symphonia/OPUS decoding, playback
 ├── st-asr        # whisper.cpp, Sherpa ONNX (7 families), Trit/Qwen/Kyutai, Cloud ASR, diarization
 ├── st-translate  # Free web translators, DeepL, Yandex, LibreTranslate, LLM, and offline ONNX NMT
-├── st-tts        # Pocket TTS, system voices, TTS routing, and Voice Preview helpers
+├── st-tts        # Kokoro, Piper, Pocket TTS, system voices, TTS routing, and voice previews
 ├── st-ipc        # Local socket JSON-RPC IPC server/client and OBS Browser Source caption bridge
 ├── st-hotkeys    # Cross-platform global shortcuts with IPC fallback
 ├── st-ui         # GPUI Fluent Design UI, Settings, overlays, Media Hub, and Subtitle Editor
@@ -251,58 +251,149 @@ crates/
 
 ## Setup
 
-1. Install **Rust** (stable, Edition 2024) and the platform system dependencies listed in [`.github/workflows/release.yml`](.github/workflows/release.yml).
-2. Clone the repository:
-   ```sh
-   git clone https://github.com/Dadangdut33/Speech-Translate.git
-   cd Speech-Translate
-   ```
-3. (Optional) Bundle `ffmpeg`/`ffprobe` into `target/debug/media-tools` with `bash scripts/bundle-media-tools.sh target/debug` if they are not already on `PATH`.
-4. (Optional) Build the [Kyutai workers](runtimes/README.md#building-kyutai-from-source) beside the executable to enable the Kyutai tab in source builds.
+Start with Git and [stable Rust via rustup](https://rustup.rs/). If you already build Rust desktop apps, you can [try the Cargo build](#running-the-app) after cloning. The default build needs native tools for bundled SQLite and the desktop UI. You can skip Python, the CUDA Toolkit, and the [packaging tools](#local-build-guide) for this build.
+
+- **Windows 10/11 x64** — The default MSVC toolchain uses the C++ build tools and Windows SDK. [Rustup can offer to install them](https://rust-lang.github.io/rustup/installation/windows-msvc.html) during setup. If `link.exe`, `rc.exe`, or `fxc.exe` is missing, check **Desktop development with C++** and the Windows SDK in Visual Studio Installer.
+- **macOS 14+** — GPUI compiles Metal shaders. Use Xcode with the Metal toolchain available to `xcrun`. For an Apple Silicon release build, set `export MACOSX_DEPLOYMENT_TARGET=14.0`.
+- **Linux x64** — Install a C compiler, `pkg-config`, and development libraries for audio, the desktop UI, and the system tray, including ALSA and GTK 3. Package names vary by distribution.
+
+<details>
+<summary>Ubuntu 24.04 packages used by the release workflow</summary>
+
+This list includes tools for packaging and optional components. See the [release workflow](.github/workflows/release.yml) for the full build sequence.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y \
+  pkg-config cmake nasm build-essential libclang-dev \
+  libasound2-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev \
+  libvulkan-dev glslc libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
+```
+
+</details>
+
+Clone the repository and run the remaining commands from its root.
+
+```sh
+git clone https://github.com/Dadangdut33/Speech-Translate.git
+cd Speech-Translate
+rustup component add rustfmt clippy
+```
 
 ## Running the App
 
-```sh
-# Run the desktop app in dev mode
-cargo run -p st-app
+Build all three binaries once so the desktop app can find its worker in `target/debug/`. On subsequent runs, Cargo recompiles changes to the app and its dependencies. Repeat the build command after editing the worker or CLI.
 
-# Control a running instance from the terminal via IPC
-cargo run -p st-cli -- status
-cargo run -p st-cli -- clear-subtitles
-cargo run -p st-cli -- profile list
-cargo run -p st-cli -- model list
+```sh
+cargo build --locked -p st-app -p st-cli -p st-worker
+cargo run --locked -p st-app
 ```
 
-## Building
+Quit any existing instance, including the tray icon, before switching builds. Otherwise the new process may just activate the running app. On first launch, choose a speech engine and install its runtime and model in onboarding or **Settings → STT / ASR**. See the [runtime guide](runtimes/README.md) for engine-specific steps.
+
+Use the status bar to open **App log** or **Setup log**. On Windows, enable **Settings → Logging → Show Windows console** and restart if you prefer a separate console.
+
+With the desktop app running, try the CLI in a second terminal.
 
 ```sh
-# Build the desktop app, companion CLI, and worker binaries together
-cargo build -p st-app -p st-cli -p st-worker
+cargo run --locked -p st-cli -- status
+cargo run --locked -p st-cli -- profile list
+cargo run --locked -p st-cli -- model list
+```
 
-# Run workspace checks and tests
+**Optional Kyutai support** requires a separate worker build. Install the [packaging prerequisites](#local-build-guide) and run `python scripts/build_local.py dev-kyutai` to put the workers in `target/debug/`. Append `--release` for `target/release/` or `--cpu-only` to skip CUDA.
+
+## Development checks
+
+```sh
 cargo fmt --all -- --check
-cargo check --workspace --all-targets
-cargo test --workspace
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets
+
+# Fast headless UI checks
+cargo test --locked -p st-ui --test ui_smoke_all_pages --test text_input_behavior
+
+# Full Rust suite and packaging script tests
+cargo test --locked --workspace
+python -B -m unittest discover -s scripts
 ```
 
-## Local whisper.cpp Setup
+<a id="building"></a>
 
-The default desktop build uses external `whisper.cpp` executables so you can install, switch, or update runtimes without recompiling the app.
+## Local build guide
 
-1. Open **Settings → STT / ASR → whisper.cpp** and install or build a compatible CPU or GPU runtime pack. See [local runtime setup](runtimes/README.md) for compiler requirements and archive imports. If you already have `whisper-cli` on `PATH`, switch runtime resolution mode to **System**.
-2. Download a compatible GGML model and select it in your profile.
-3. Choose **CPU** or **GPU** in **Compute Device & Runtime** (only installed runtimes can be activated). When available, the app uses `whisper-server` to keep weights loaded between requests and falls back to `whisper-cli`.
+For **optimized binaries only**, use Cargo. This writes `speech-translate`, `stctl`, and `st-worker` to `target/release/` (`.exe` on Windows). Kyutai, media tools, and installers are separate.
 
-Optional Cargo features `whisper-vulkan`, `whisper-cuda`, and `whisper-metal` embed a backend for developer builds; leave them disabled for the managed runtime workflow.
+```sh
+cargo build --locked --release -p st-app -p st-cli -p st-worker
+```
 
-## Local voice quality
+For **local packages**, use [scripts/build_local.py](scripts/build_local.py) on the target OS. It builds the app and Kyutai workers, then copies the binaries, assets, and licenses into `dist/`. It does not create a Git tag or publish anything.
 
-In **Settings → TTS / S2S**, choose a voice trained for the language you want to hear. Test the same sentence at normal speed when comparing settings.
+- Complete [Setup](#setup). The packaging script uses Python 3.11+ and builds Kyutai even with `--cpu-only`. For that worker, install CMake and a C++ compiler, plus Ninja on Windows. Use `python3` wherever `python` points to an older interpreter or is unavailable.
+- Use Cargo's default `target/` directory. The script looks for binaries in `target/release/`.
+- Windows and Linux x64 builds include CPU and CUDA workers by default. If CUDA 12.6 is missing, the first build downloads about 750 MB of verified build tools. Add `--cpu-only` to skip Kyutai CUDA. Apple Silicon uses Metal.
+- Model weights are downloaded separately. To enable Kyutai GPU inference on Windows or Linux, select **Install CUDA and use GPU** in **Settings → STT / ASR → Kyutai**. This installs the [runtime libraries](runtimes/README.md#kyutai-stt) on the machine running the app.
 
-- **Piper and Kokoro** share a phonemizer setting on each profile. A phonemizer converts spelling into speech sounds. On Windows, install the eSpeak NG pack in the engine's runtime section. On Linux or macOS, install eSpeak NG with your package manager and use automatic runtime resolution, or browse to the executable. **Automatic** uses built-in rules when eSpeak NG is unavailable and for some scripts. Those rules provide approximate pronunciation. Choose **eSpeak NG only** to catch setup failures.
-- **Piper** reads the pronunciation method, speaker list and inference settings from the voice's companion `.onnx.json`. Keep model defaults enabled initially. Adjust the sentence pause separately. Text models bypass eSpeak NG.
-- **Kokoro** can switch speakers when the preview or live language changes. Turn off automatic speaker matching to keep a particular voice. For Dutch, choose a Dutch Piper or Pocket TTS model.
-- **Pocket TTS** uses its own pronunciation system. Try the recommended voice for the model, then adjust one generation setting at a time. Use **Reset defaults** to return to model settings. Playback speed also changes pitch for this engine.
+### Portable packages and Windows installer
+
+**Windows x64** — Run in Developer PowerShell. Omit the first command if Inno Setup is installed. For a portable ZIP alone, skip Inno Setup and omit `--installer`.
+
+```powershell
+winget install JRSoftware.InnoSetup
+python scripts/build_local.py release --locked --zip --installer
+```
+
+**Linux x64 or macOS Apple Silicon** — The same `--zip` flag creates a compressed tar archive on these platforms.
+
+```sh
+python3 scripts/build_local.py release --locked --zip
+```
+
+| Platform | Portable folder under `dist/` | Additional outputs under `dist/` |
+| --- | --- | --- |
+| Windows x64 | `speech-translate-windows-x64/` | `speech-translate-windows-x64.zip`, `speech-translate-windows-x64-setup.exe` |
+| Linux x64 | `speech-translate-linux-x64/` | `speech-translate-linux-x64.tar.gz` |
+| macOS Apple Silicon | `speech-translate-macos-arm64/` | `speech-translate-macos-arm64.tar.gz` |
+
+Use `python scripts/build_local.py release --locked` for just the portable folder. Add `--skip-cargo` to reuse existing release binaries when repackaging. The script still builds the Kyutai workers. Use `--clean` to clear the platform's portable folder before staging, including any previously bundled media tools.
+
+### Bundle media tools and build a wheel
+
+**Only need the app, ZIP, or Windows installer?** Use the [portable package commands](#portable-packages-and-windows-installer). Add `--media-tools` to bundle FFmpeg and FFprobe for machines that lack them on `PATH`. Use `--wheel` when you also want a `.whl` for `pipx` or `uvx`.
+
+The first wheel build can take several minutes while it prepares FFmpeg and FFprobe. Later builds reuse them.
+
+- **Python dependencies** — The script uses `wheel==0.48.0` and `packaging>=24` from the active Python environment when available. Otherwise it creates `target/wheel-venv/` and installs them there with pip. The first setup needs Python's `venv` support and access to the packages. No manual activation or global install is needed.
+- **Media tools** — The script reuses `ffmpeg` and `ffprobe` in the portable folder's `media-tools/` directory. If either is missing, it builds both from the pinned FFmpeg source. The wheel needs its own copies even when both commands are on `PATH`. Use `--media-tools` to force a rebuild.
+- **Kyutai** — Windows and Linux x64 wheels include the CUDA worker. Omit `--cpu-only` on these platforms.
+
+**Windows** — For the first media build, install [MSYS2](https://www.msys2.org/) and run this once in its **UCRT64** shell.
+
+```sh
+pacman -S --needed make tar xz curl diffutils mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm
+```
+
+Run the build from the repository root in PowerShell or Command Prompt. The script detects `C:\msys64` and `target\media-build\msys64`. For a custom location, set `MSYS2_ROOT` to the folder containing `ucrt64` and `usr`. The installer requires Inno Setup. Omit `--installer` if you only need the ZIP and wheel.
+
+```powershell
+python scripts/build_local.py release --locked --zip --wheel --installer
+```
+
+**Linux or macOS** — Install Bash, a C compiler, Make, curl, and tar with xz support for the media build. On Ubuntu, install `python3-venv` if Python cannot create virtual environments.
+
+```sh
+python3 scripts/build_local.py release --locked --zip --wheel
+```
+
+Find the finished wheel in `dist/`. If Cargo already finished and only packaging failed, rerun the same command with `--skip-cargo` to reuse the compiled app. Avoid `--clean` to keep the bundled media tools. For a debug build, run `bash scripts/bundle-media-tools.sh target/debug` in Bash (MSYS2 UCRT64 on Windows).
+
+### Test a local package
+
+1. Quit the running app from the tray. Extract the archive into a fresh directory and keep its files together, or install the Windows setup executable.
+2. Launch `speech-translate` from that directory. Open a terminal in the same directory and run `.\stctl.exe status` on Windows or `./stctl status` on Linux and macOS.
+3. Select a ready speech profile and transcribe a short clip. If you bundled media tools, open a video in the subtitle editor and check the preview. Review **Setup log** for installation failures and **App log** for runtime errors.
 
 ## Compatibility
 
