@@ -55,7 +55,7 @@ class LocalBuildTests(unittest.TestCase):
 
     def test_missing_installer_stops_before_wheel_setup(self):
         with (
-            patch.object(sys, "platform", "win32"),
+            patch.object(local, "sys", platform="win32"),
             patch.object(local, "find_iscc", return_value=None),
             patch.object(local, "wheel_python") as python,
             self.assertRaisesRegex(SystemExit, "ISCC.exe"),
@@ -108,7 +108,12 @@ class LocalBuildTests(unittest.TestCase):
             path = msys / exe
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, MSYS2_ROOT=str(msys)):
+        # Only the build helper should see Windows. shutil needs the real host platform.
+        with (
+            patch.object(local, "sys", platform="win32"),
+            patch.object(local.shutil, "which", return_value=None),
+            patch.dict(os.environ, MSYS2_ROOT=str(msys)),
+        ):
             local.bundle_media_tools(self.root / "dist/portable")
         command = self.run_step.call_args.args[0]
         self.assertEqual(command[0], str(msys / "usr/bin/bash.exe"))

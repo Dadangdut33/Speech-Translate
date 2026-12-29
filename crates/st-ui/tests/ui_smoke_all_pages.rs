@@ -446,7 +446,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 assert_eq!(state.lock().registry.templates(asr_tab).count(), 8);
                 assert!(vcx.debug_bounds("asr-scope-filter").is_some());
                 assert!(vcx.debug_bounds("asr-lang-filter").is_some());
-                // Switching selected runtime card to sherpa-directml shows manual setup guidance
+                // DirectML is Windows-only. A stale selection falls back to Sherpa CPU elsewhere.
                 app_view.update(vcx, |app, cx| {
                     let mut s = app.state.lock();
                     s.selected_runtime_cards
@@ -455,9 +455,15 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                     drop(s);
                     cx.notify();
                 });
-                vcx.refresh().expect("render sherpa-directml guidance card");
-                assert!(vcx.debug_bounds("runtime-card-sherpa-directml").is_some());
-                assert!(vcx.debug_bounds("runtime-card-sherpa-cpu").is_none());
+                vcx.refresh().expect("resolve Sherpa runtime selection");
+                assert_eq!(
+                    vcx.debug_bounds("runtime-card-sherpa-directml").is_some(),
+                    cfg!(windows)
+                );
+                assert_eq!(
+                    vcx.debug_bounds("runtime-card-sherpa-cpu").is_some(),
+                    !cfg!(windows)
+                );
                 // Switch to onnx-gpu for extraction progress check
                 let id = st_models::RuntimePackId::OnnxGpu.as_str();
                 app_view.update(vcx, |app, cx| {
