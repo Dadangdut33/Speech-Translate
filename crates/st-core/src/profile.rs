@@ -225,6 +225,20 @@ impl Default for ProfileStore {
                 include_in_pool: false,
                 debug_logging: false,
             },
+            TranslatorProfile {
+                id: "argos-local".into(),
+                name: "Argos Translate".into(),
+                tab: TranslatorTab::Argos,
+                kind: TranslatorKind::Argos,
+                base_url: String::new(),
+                api_key: String::new(),
+                model: String::new(),
+                timeout_secs: 30,
+                system_template: String::new(),
+                user_template: String::new(),
+                include_in_pool: false,
+                debug_logging: false,
+            },
         ];
 
         let mut sys_prof = TtsProfile::from_engine(
@@ -277,6 +291,18 @@ impl ProfileStore {
                         let def = Self::default();
                         store.translator_profiles = def.translator_profiles;
                         store.active_translator_profile_id = def.active_translator_profile_id;
+                    }
+                    for profile in Self::default().translator_profiles {
+                        if matches!(
+                            profile.tab,
+                            TranslatorTab::Argos | TranslatorTab::OfflineOnnxNmt
+                        ) && !store
+                            .translator_profiles
+                            .iter()
+                            .any(|p| p.tab == profile.tab || p.id == profile.id)
+                        {
+                            store.translator_profiles.push(profile);
+                        }
                     }
                     if store.asr_profiles.is_empty() {
                         store.active_asr_profile_id.clear();
@@ -577,6 +603,34 @@ mod tests {
         assert!(store.asr_profiles.is_empty());
         assert!(store.active_asr_profile_id.is_empty());
         assert!(store.active_asr().is_none());
+    }
+
+    #[test]
+    fn existing_profiles_gain_local_translators_once() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join("profiles.json");
+        let mut store = ProfileStore::default();
+        let active = store.active_translator_profile_id.clone();
+        store
+            .translator_profiles
+            .retain(|p| !matches!(p.tab, TranslatorTab::Argos | TranslatorTab::OfflineOnnxNmt));
+        store.save(&path).unwrap();
+        for _ in 0..2 {
+            let store = ProfileStore::load_or_create(&path);
+            for tab in [TranslatorTab::Argos, TranslatorTab::OfflineOnnxNmt] {
+                assert_eq!(
+                    store
+                        .translator_profiles
+                        .iter()
+                        .filter(|p| p.tab == tab)
+                        .count(),
+                    1
+                );
+            }
+            assert_eq!(store.active_translator_profile_id, active);
+            store.save(&path).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -254,15 +254,26 @@ pub async fn process_media_file(
     {
         send_prog("Translating...", total_chunks, total_chunks);
         let texts: Vec<String> = transcript.segments.iter().map(|s| s.text.clone()).collect();
-        let effective_tl_cfg =
-            config_with_translator_profile(&config.translator, translator_profile);
+        let effective_tl_cfg = config_with_translator_profile(
+            &config.translation_settings(&config.paths()),
+            translator_profile,
+        );
         let prompt = (!translator_profile.system_template.trim().is_empty())
             .then_some(translator_profile.system_template.as_str());
         let translated = translate_texts(
             &translator_profile.kind,
             &effective_tl_cfg,
             &texts,
-            &config.source_language,
+            if config.source_language == "auto"
+                && matches!(
+                    translator_profile.kind,
+                    TranslatorKind::Argos | TranslatorKind::LocalOnnxNmt
+                )
+            {
+                run.detected_language.as_deref().unwrap_or("auto")
+            } else {
+                &config.source_language
+            },
             &config.target_language,
             prompt,
         )

@@ -658,7 +658,7 @@ pub fn build_translator_config_from_profile(
                 cfg.yandex_api_key = prof.api_key.clone();
             }
         }
-        TranslatorTab::OfflineOnnxNmt => {}
+        TranslatorTab::OfflineOnnxNmt | TranslatorTab::Argos => {}
     }
     cfg
 }

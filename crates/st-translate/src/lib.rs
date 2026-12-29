@@ -1,3 +1,6 @@
+pub mod argos;
+mod local_languages;
+mod nmt;
 pub mod web_free;
 
 pub use web_free::{
@@ -16,6 +19,8 @@ pub enum TranslateError {
     MissingApiKey(String),
     #[error("Unsupported translation engine in text API path: {0}")]
     UnsupportedEngine(String),
+    #[error("{0}")]
+    Offline(String),
     #[error("HTTP error ({status}): {body}")]
     HttpStatus { status: u16, body: String },
     #[error("Network error: {0}")]
@@ -34,8 +39,13 @@ pub trait Translator: Send + Sync {
     ) -> Result<Vec<String>, TranslateError>;
 }
 
-/// Unified async translator supporting 39 zero-API-key free web providers (with automatic fallback),
-/// DeepL API, Yandex Cloud API, LibreTranslate, and OpenAI-compatible LLMs (OpenRouter / OpenAI / Ollama).
+/// Called by the background idle sampler, outside the app state lock.
+pub fn unload_idle(timeout: std::time::Duration) {
+    argos::unload_idle(timeout);
+    nmt::unload_idle(timeout);
+}
+
+/// Shared batch, live, and preview dispatch. Offline engines bypass all web providers.
 pub async fn translate_texts(
     kind: &TranslatorKind,
     cfg: &TranslatorConfig,
@@ -46,6 +56,19 @@ pub async fn translate_texts(
 ) -> Result<Vec<String>, TranslateError> {
     if texts.is_empty() {
         return Ok(Vec::new());
+    }
+    if matches!(kind, TranslatorKind::LocalOnnxNmt | TranslatorKind::Argos) {
+        let (paths, options, mode) = cfg.offline.as_ref().ok_or_else(|| {
+            TranslateError::Offline(
+                "Local translation needs the app's model and runtime folders.".into(),
+            )
+        })?;
+        let result = if kind == &TranslatorKind::Argos {
+            argos::translate(paths, texts, source_lang, target_lang).await
+        } else {
+            nmt::translate(paths, options, *mode, texts, source_lang, target_lang).await
+        };
+        return result.map_err(TranslateError::Offline);
     }
     let client = build_client(cfg)?;
 
@@ -72,7 +95,8 @@ pub async fn translate_texts(
         }
         TranslatorKind::Yandex => {
             if cfg.yandex_api_key.trim().is_empty() {
-                translate_free_web(&client, cfg, "yandex_web", texts, source_lang, target_lang).await
+                translate_free_web(&client, cfg, "yandex_web", texts, source_lang, target_lang)
+                    .await
             } else {
                 translate_yandex(&client, cfg, texts, source_lang, target_lang).await
             }
@@ -81,14 +105,22 @@ pub async fn translate_texts(
             translate_libre(&client, cfg, texts, source_lang, target_lang).await
         }
         TranslatorKind::LlmOpenAiCompat => {
-            translate_llm(&client, cfg, texts, source_lang, target_lang, custom_llm_prompt).await
+            translate_llm(
+                &client,
+                cfg,
+                texts,
+                source_lang,
+                target_lang,
+                custom_llm_prompt,
+            )
+            .await
         }
         TranslatorKind::WhisperNativeToEnglish => Err(TranslateError::UnsupportedEngine(
             "WhisperDirect translates directly during ASR inference (set target = English)".into(),
         )),
-        TranslatorKind::LocalOnnxNmt => Err(TranslateError::UnsupportedEngine(
-            "Offline ONNX NMT requires downloading an NLLB or Opus-MT model in Settings -> Translation".into(),
-        )),
+        TranslatorKind::LocalOnnxNmt | TranslatorKind::Argos => {
+            unreachable!("handled locally above")
+        }
     }
 }
 

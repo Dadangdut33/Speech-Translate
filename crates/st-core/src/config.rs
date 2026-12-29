@@ -195,6 +195,10 @@ pub struct AppConfig {
     pub merge_both_inputs: bool,
     #[serde(default)]
     pub overlay_mode: OverlayMode,
+    #[serde(default)]
+    pub open_subtitles_on_capture: bool,
+    #[serde(default)]
+    pub open_subtitles_on_launch: bool,
     #[serde(default = "default_true_cfg")]
     pub enable_transcribe: bool,
     #[serde(default = "default_true_cfg")]
@@ -306,6 +310,8 @@ impl Default for AppConfig {
             capture_mode: AudioCaptureMode::Microphone,
             merge_both_inputs: true,
             overlay_mode: OverlayMode::Bilingual,
+            open_subtitles_on_capture: false,
+            open_subtitles_on_launch: false,
             enable_transcribe: true,
             enable_translate: true,
             transcribe_split_ratio: 0.50,
@@ -363,6 +369,16 @@ impl AppConfig {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         std::fs::write(path, json)
+    }
+
+    pub fn translation_settings(&self, paths: &AppPaths) -> TranslatorConfig {
+        let mut cfg = self.translator.clone();
+        cfg.offline = Some((
+            paths.clone(),
+            self.nmt_offline.clone(),
+            self.runtime_resolution_mode,
+        ));
+        cfg
     }
 
     pub fn paths(&self) -> AppPaths {

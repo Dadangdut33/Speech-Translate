@@ -114,6 +114,7 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
     let all_tl_tabs = [
         TranslatorTab::WebTranslators,
         TranslatorTab::OfflineOnnxNmt,
+        TranslatorTab::Argos,
         TranslatorTab::LibreTranslate,
         TranslatorTab::OpenRouter,
         TranslatorTab::OpenAiCompatible,

@@ -362,36 +362,6 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             is_modified: false,
             tags: vec!["diarization".into(), "speakers".into()],
         },
-        // ---------------- Offline ONNX NMT ----------------
-        ModelSpec {
-            id: "onnx-nllb-200-distilled-600m".into(),
-            display_name: "NLLB-200 Distilled 600M (ONNX INT8)".into(),
-            description: "Offline neural machine translation across 200 languages directly on ONNX Runtime.".into(),
-            kind: ModelKind::TranslationNmt,
-            runtime: ModelRuntime::OnnxNmt,
-            quantization: Quantization::Int8,
-            source: ModelSource::HuggingFace {
-                repo_id: "Xenova/nllb-200-distilled-600M".into(),
-                revision: "main".into(),
-                files: vec![
-                    "onnx/encoder_model_quantized.onnx".into(),
-                    "onnx/decoder_model_merged_quantized.onnx".into(),
-                    "tokenizer.json".into(),
-                ],
-            },
-            sha256: None,
-            original_url: None,
-            size_mb: 620,
-            vram_mb: 1400,
-            languages: vec!["200-languages".into()],
-            supports_translate_to_en: true,
-            supports_word_timestamps: false,
-            supports_streaming: false,
-            params: ModelInferenceParams::default(),
-            is_user_defined: false,
-            is_modified: false,
-            tags: vec!["offline".into(), "translation".into()],
-        },
         // ---------------- Local & Cloud TTS (#65) ----------------
         ModelSpec {
             id: "kokoro-82m-onnx".into(),
@@ -720,6 +690,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tags: vec!["tts".into(), "cpu-friendly".into()],
         },
     ];
+    catalog.extend(crate::nmt::models());
     catalog.extend(pocket_tts_models());
     catalog.extend(crate::sherpa::models());
     for &(name, size_mb) in crate::checkpoints::GGML {

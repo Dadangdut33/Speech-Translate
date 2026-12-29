@@ -683,8 +683,14 @@ impl SpeechTranslateApp {
                     let policy = s.config.performance.clone();
                     let (snap, unloaded) = s.worker_manager.tick(&policy);
                     s.perf_snapshot = snap;
+                    drop(s);
+                    if policy.auto_unload_idle && policy.auto_unload_translation {
+                        st_translate::unload_idle(Duration::from_secs(
+                            u64::from(policy.idle_timeout_mins.max(1)) * 60,
+                        ));
+                    }
                     if !unloaded.is_empty() {
-                        s.push_log(
+                        state_perf.lock().push_log(
                             "INFO",
                             "st_models::workers",
                             format!(

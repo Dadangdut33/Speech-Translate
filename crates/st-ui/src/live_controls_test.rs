@@ -208,5 +208,15 @@ fn live_preview_controls_accept_custom_milliseconds(cx: &mut gpui::TestAppContex
         .center();
     view.simulate_click(toggle, Default::default());
     assert!(state.lock().config.translate_predictions);
+    app.update(view, |app, cx| {
+        app.navigate_to_settings_section(SettingsSection::Overlays, cx)
+    });
+    for id in ["open-subtitles-on-launch", "open-subtitles-on-capture"] {
+        view.refresh().unwrap();
+        let toggle = view.debug_bounds(id).unwrap().center();
+        view.simulate_click(toggle, Default::default());
+    }
+    assert!(state.lock().config.open_subtitles_on_capture);
+    assert!(state.lock().config.open_subtitles_on_launch);
     let _ = std::fs::remove_dir_all(path);
 }

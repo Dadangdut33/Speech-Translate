@@ -318,6 +318,18 @@ const ITEMS: &[Item] = &[
     ),
     Item(
         Overlays,
+        "open-subtitles-on-launch",
+        "Open subtitle windows on app launch",
+        "Restore the selected overlay layout at startup.",
+    ),
+    Item(
+        Overlays,
+        "open-subtitles-on-capture",
+        "Open subtitle windows when capture starts",
+        "Automatically show the transcript and translation overlays for live capture.",
+    ),
+    Item(
+        Overlays,
         "always-on-top-pinned-frameless",
         "Always On Top (Pinned Frameless)",
         "Keep the selected subtitle window above other apps.",
@@ -686,7 +698,13 @@ const ITEMS: &[Item] = &[
         Translation,
         "local-nmt-model",
         "Local NMT Model",
-        "Choose the weights folder for offline translation.",
+        "Download NLLB, Opus-MT or M2M-100 and install the ONNX runtime for offline translation.",
+    ),
+    Item(
+        Translation,
+        "argos-runtime",
+        "Argos Translate",
+        "Install an offline translator and directional language packs.",
     ),
     Item(
         Translation,
@@ -838,6 +856,8 @@ pub fn results(
             }
         };
         let status = match key {
+            "open-subtitles-on-launch" => Some(toggle(cfg.open_subtitles_on_launch)),
+            "open-subtitles-on-capture" => Some(toggle(cfg.open_subtitles_on_capture)),
             "translate-live-predictions" => Some(toggle(cfg.translate_predictions)),
             "live-output" => Some(if cfg.true_live_streaming {
                 format!(
@@ -921,6 +941,7 @@ pub fn results(
                         use st_core::TranslatorTab::*;
                         let tab = match key {
                             "local-nmt-model" | "decoding-parameters" => OfflineOnnxNmt,
+                            "argos-runtime" => Argos,
                             "openrouter-prompt" => OpenRouter,
                             "openai-prompt" => OpenAiCompatible,
                             _ => WebTranslators,

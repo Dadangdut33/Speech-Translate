@@ -313,6 +313,8 @@ pub fn export_backup(
             BackupSection::OverlaysToolbarIpc => {
                 for key in [
                     "overlay_mode",
+                    "open_subtitles_on_capture",
+                    "open_subtitles_on_launch",
                     "overlay",
                     "ipc",
                     "quick_control_always_on_top",
@@ -545,6 +547,8 @@ pub fn apply_backup(
                 if let Some(target) = cfg_json.as_object_mut() {
                     for k in [
                         "overlay_mode",
+                        "open_subtitles_on_capture",
+                        "open_subtitles_on_launch",
                         "overlay",
                         "ipc",
                         "quick_control_always_on_top",

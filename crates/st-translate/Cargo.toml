@@ -14,3 +14,13 @@ serde_json.workspace = true
 urlencoding.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+st-models.workspace = true
+ort.workspace = true
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+whatlang = "0.18"
+sha2.workspace = true
+zip.workspace = true
+flate2.workspace = true
+tar.workspace = true
+tokio-util.workspace = true

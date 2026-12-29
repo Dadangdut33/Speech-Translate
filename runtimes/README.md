@@ -9,6 +9,15 @@ In order to use the feature of the app you must first install a runtime, create 
 5. To tune a profile, choose **Supported options**, enter the arguments and click **Save Profile**. See [ASR profile options](../docs/ASR_ARGUMENTS.md) for examples and model-specific limits.
 
 
+## Offline translation
+
+Open **Settings → Translation**. Setup requires internet access. After installation, both engines translate locally and keep working without a network connection.
+
+- **Offline NMT** — Install ONNX Runtime and choose a model. Start with CPU and a beam size of 1 for live captions. NLLB-200 and M2M-100 support multiple language pairs. Each Opus-MT model works in the direction shown in its name. Download the files, then click **Use** or **Use pair**. If you have files from an older release, download the model again when prompted to supply the split encoder and decoder.
+- **Argos Translate** — Click **Install runtime**. The app manages its own Python environment. Choose a direction, click **Install pack**, then **Use pair**. Click **Refresh** to update the pack list. For a pair without a direct pack, install both directions through English and select the desired source and target in Live Transcribe. For example, Japanese to Indonesian uses Japanese to English and English to Indonesian. You do not need a LibreTranslate server.
+
+Check a short sentence in the translator tester. Enable translation in Live Transcribe or in your batch job. For short or ambiguous phrases, select the source language explicitly.
+
 ## Local voice quality
 
 In **Settings → TTS / S2S**, choose a voice trained for the language you want to hear. Test the same sentence at normal speed when comparing settings.

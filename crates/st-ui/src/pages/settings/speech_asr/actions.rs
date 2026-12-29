@@ -217,7 +217,10 @@ pub(in crate::pages) fn confirm_model_action(
                 String::new()
             };
             let prompt = format!("Download {name}{size} to your models folder?");
-            if spec.kind == st_core::ModelKind::Asr {
+            if matches!(
+                spec.kind,
+                st_core::ModelKind::Asr | st_core::ModelKind::TranslationNmt
+            ) {
                 ("Download model?", prompt, "Download", false)
             } else {
                 (
@@ -279,6 +282,7 @@ pub(in crate::pages) fn confirm_model_action(
         s.tokio_rt.spawn_blocking(move || {
             let result = registry.delete_downloaded_files(&id);
             let mut s = state.lock();
+            s.nmt_files = None;
             let result = result.and_then(|_| {
                 if matches!(action, ModelAction::RemoveCustom) {
                     s.registry.delete_custom_model(&id, false)?;
@@ -325,6 +329,9 @@ pub(crate) async fn download_model(
     let mut s = state.lock();
     s.active_downloads.remove(&spec.id);
     s.download_cancels.remove(&spec.id);
+    if spec.kind == st_core::ModelKind::TranslationNmt {
+        s.nmt_files = None;
+    }
     let name = &spec.display_name;
     use st_models::downloader::DownloadError;
     match result {

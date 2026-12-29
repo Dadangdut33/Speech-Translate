@@ -104,7 +104,7 @@ Speech Translate brings together local and cloud speech engines (`whisper.cpp`, 
   - **Cloud & Self-hosted**: Groq, OpenAI, and custom servers implementing the OpenAI audio transcription API.
   - **[Optional speech helpers](docs/SPEECH_HELPERS.md)** — Add Silero speech detection, English or multilingual word timing with Wav2Vec2 or MMS, or Pyannote speaker turn detection to individual whisper.cpp and Sherpa ONNX profiles. Built-in processing works without these downloads. Under **Optional speech helpers → MMS · Multilingual**, choose **View 129 languages** to search the bundled list by name or code. This list describes word alignment. Your transcription model still determines which speech it can recognize.
   - Manage per-profile hallucination and repetition filters in **Settings → Filters → Profiles**.
-- **Flexible translation** — Free web providers, DeepL (Free/Pro with quota display), Yandex, LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI, Gemini, Claude, Ollama, OpenRouter), and offline ONNX NMT. Hardcoded language tables act strictly as cached defaults; refresh upstream lists per model and translator in Settings.
+- **Flexible translation** — Free web providers, DeepL (Free/Pro with quota display), Yandex, LibreTranslate, MyMemory, OpenAI-compatible LLMs (OpenAI, Gemini, Claude, Ollama, OpenRouter), and [offline ONNX NMT and Argos Translate](runtimes/README.md#offline-translation).
 - **Speech-to-Speech & TTS** — Route finalized transcripts or translations to speakers or a virtual microphone, with Pocket TTS (local CPU with INT8 option), system voices, and a unified **Voice Preview** card anchored at the bottom directly beneath each tab's voice settings (stays disabled until the chosen engine is ready).
 - **Live Dictate** — Send completed transcript or translation segments to the focused text field or clipboard (`Arm Dictate` on Transcribe; focus is checked before and after recognition, and pausing or stopping disarms automatically). Use Copy on Wayland; X11 typing uses `xdotool`; macOS requires Accessibility and System Events access.
 - **Floating Subtitle Overlays** — Combined, Separate, Original-only, or Translation-only transparent windows with per-window opacity, tint, pin, lock, click-through, and toolbar controls.
@@ -239,7 +239,7 @@ crates/
 ├── st-models     # Curated + HF model discovery, resumable SHA-256 downloader, runtime packs, telemetry
 ├── st-audio      # CPAL mic & loopback capture, 512-sample VAD, Symphonia/OPUS decoding, playback
 ├── st-asr        # whisper.cpp, Sherpa ONNX (7 families), Trit/Qwen/Kyutai, Cloud ASR, diarization
-├── st-translate  # Free web translators, DeepL, Yandex, LibreTranslate, LLM, and offline ONNX NMT
+├── st-translate  # Free web translators, DeepL, Yandex, LibreTranslate, LLM, offline ONNX NMT, and Argos Translate
 ├── st-tts        # Kokoro, Piper, Pocket TTS, system voices, TTS routing, and voice previews
 ├── st-ipc        # Local socket JSON-RPC IPC server/client and OBS Browser Source caption bridge
 ├── st-hotkeys    # Cross-platform global shortcuts with IPC fallback

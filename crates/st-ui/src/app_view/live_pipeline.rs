@@ -292,7 +292,10 @@ pub(super) async fn process_live_segment(
         s.live_queue_depth += 1;
         s.live_stage = Some("Transcribing speech...".into());
         s.notify_ui();
-        let effective_tl_cfg = build_translator_config_from_profile(&s.config.translator, &tl_prof);
+        let effective_tl_cfg = build_translator_config_from_profile(
+            &s.config.translation_settings(&s.paths),
+            &tl_prof,
+        );
         let src_lang = resolve_language_key(
             &s.config.language_key_overrides,
             asr_prof.backend.short_tag(),
@@ -506,6 +509,15 @@ pub(super) async fn process_live_segment(
             } else {
                 out.detected_language.unwrap_or_else(|| source_lang.clone())
             };
+            let source_lang = if source_lang == "auto"
+                && matches!(
+                    tl_profile.kind,
+                    TranslatorKind::Argos | TranslatorKind::LocalOnnxNmt
+                ) {
+                source_voice.clone()
+            } else {
+                source_lang
+            };
             let mut speech = s2s_cfg.enabled.then_some(super::live_outputs::Speech {
                 cfg: s2s_cfg,
                 output: speech_output,
@@ -540,6 +552,16 @@ pub(super) async fn process_live_segment(
                 let token = cancel.clone();
                 let playback = outputs.playback.clone();
                 outputs.translations.submit(state, async move {
+                    {
+                        let mut s = st.lock();
+                        if token.is_cancelled()
+                            || s.active_history_session_id.as_deref() != Some(session.as_str())
+                        {
+                            return;
+                        }
+                        s.live_translating = true;
+                        s.notify_ui();
+                    }
                     let texts: Vec<_> = segments.iter().map(|seg| seg.text.clone()).collect();
                     let prompt = (!tl_profile.system_template.is_empty())
                         .then_some(tl_profile.system_template.as_str());
@@ -559,6 +581,13 @@ pub(super) async fn process_live_segment(
                         {
                             return;
                         }
+                        s.live_translating = false;
+                        let local_error = match &translated {
+                            Err(st_translate::TranslateError::Offline(message)) => {
+                                Some(message.clone())
+                            }
+                            _ => None,
+                        };
                         if !super::live_outputs::apply_translation(
                             &mut s,
                             &session,
@@ -567,6 +596,9 @@ pub(super) async fn process_live_segment(
                             translated.ok(),
                         ) {
                             return;
+                        }
+                        if let Some(message) = local_error {
+                            s.set_notice(InfoSeverity::Error, message);
                         }
                     }
                     if let Some(ticket) = ticket

@@ -98,6 +98,7 @@ async fn a_blocked_translation_does_not_delay_next_source_or_duplicate_history()
         )
         .await;
         let first = request(&tl).await;
+        assert!(state.lock().live_translating);
         process_live_segment(
             &state,
             &mut diarizer,
@@ -221,6 +222,7 @@ async fn final_transcription_cancels_blocked_preview_and_translates_immediately(
         let s = state.lock();
         assert_eq!(s.history.len(), 1);
         assert_eq!(s.history[0].result, "un deux trois");
+        assert!(!s.live_translating);
         assert_eq!(s.live_transcript.segments.len(), 1);
         assert!(s.live_partial_text.is_none() && s.live_partial_translated.is_none());
     })

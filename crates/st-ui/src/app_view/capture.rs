@@ -459,6 +459,7 @@ impl SpeechTranslateApp {
         if already_recording {
             let mut s = self.state.lock();
             let started = s.capture_handle.is_some();
+            s.live_translating = false;
             s.change_audio_device(|_| {});
             if let Some(sid) = s.active_history_session_id.take() {
                 s.end_history_session(&sid);
@@ -590,6 +591,7 @@ impl SpeechTranslateApp {
         let state = self.state.clone();
         let mut s = self.state.lock();
         let merge_both = s.config.merge_both_inputs;
+        let (started, ready) = tokio::sync::oneshot::channel();
         // A second press can cancel startup, even while warming up or opening a device.
         s.is_recording = true;
         s.is_warming_model = needs_pre_warm;
@@ -688,7 +690,10 @@ impl SpeechTranslateApp {
                             );
                             let diar_on = s.effective_diarization();
                             let sid = s.start_history_session(kind, title, None, diar_on);
-                            s.active_history_session_id = Some(sid);
+                            s.active_history_session_id = Some(sid.clone());
+                            if s.config.open_subtitles_on_capture {
+                                let _ = started.send(sid);
+                            }
                             s.notify_ui();
                             s.play_sound("capture_start");
                             s.set_notice(
@@ -916,6 +921,15 @@ impl SpeechTranslateApp {
             }
         });
         drop(s);
+        // Device startup can fail, be cancelled, or finish after another session starts.
+        let state = self.state.clone();
+        cx.spawn(async move |_, cx| {
+            let Ok(session) = ready.await else { return };
+            let _ = cx.update(|app| {
+                SubtitleOverlayWindow::open_automatic(state, Some(&session), app);
+            });
+        })
+        .detach();
         cx.notify();
     }
 }

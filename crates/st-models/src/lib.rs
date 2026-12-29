@@ -4,6 +4,7 @@ pub mod custom;
 pub mod downloader;
 pub mod kyutai;
 pub mod listing;
+pub mod nmt;
 mod onnx_env;
 pub mod registry;
 pub use onnx_env::onnx_environment;

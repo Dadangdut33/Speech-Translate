@@ -156,7 +156,7 @@ impl AppState {
         }
         profile.kind = kind;
         let config = crate::app_view::build_translator_config_from_profile(
-            &self.config.translator,
+            &self.config.translation_settings(&self.paths),
             &profile,
         );
         let cancel = capture.child_token();

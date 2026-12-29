@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum TranslatorTab {
     WebTranslators,
     OfflineOnnxNmt,
+    Argos,
     LibreTranslate,
     OpenRouter,
     OpenAiCompatible,
@@ -17,6 +18,7 @@ impl TranslatorTab {
     pub fn label(&self) -> &'static str {
         match self {
             Self::WebTranslators => "Web Translators",
+            Self::Argos => "Argos Translate",
             Self::OfflineOnnxNmt => "Offline NMT",
             Self::LibreTranslate => "LibreTranslate",
             Self::OpenRouter => "OpenRouter",
@@ -65,6 +67,7 @@ impl TranslatorProfile {
             TranslatorTab::OpenRouter => format!("OpenRouter · {}", self.name),
             TranslatorTab::OpenAiCompatible => format!("OpenAI · {}", self.name),
             TranslatorTab::LibreTranslate => format!("LibreTranslate · {}", self.name),
+            TranslatorTab::Argos => self.name.clone(),
             TranslatorTab::OfflineOnnxNmt => format!("Offline NMT · {}", self.name),
         }
     }

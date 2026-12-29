@@ -11,7 +11,7 @@ use st_translate::translate_texts;
 use std::sync::Arc;
 use std::time::Instant;
 
-fn translator_test_sample(code: &str) -> &'static str {
+pub(in crate::pages) fn translator_test_sample(code: &str) -> &'static str {
     let norm = code
         .split(['-', '_', ' '])
         .next()
@@ -319,7 +319,7 @@ pub fn render_translator_tester_card(
                                 s.tl_test_latency_ms = None;
                                 let (k, p) = s.resolve_translator_by_id(&eng_for_send);
                                 let c = crate::app_view::build_translator_config_from_profile(
-                                    &s.config.translator,
+                                    &s.config.translation_settings(&s.paths),
                                     &p,
                                 );
                                 (k, p, c, s.tokio_rt.clone())
@@ -342,6 +342,9 @@ pub fn render_translator_tester_card(
                                         s.play_sound("translation_complete");
                                     }
                                     Err(e) => {
+                                        if let st_translate::TranslateError::Offline(message) = &e {
+                                            s.push_log("ERROR", "st_translate", message);
+                                        }
                                         s.tl_test_output = format!("Error: {e}");
                                     }
                                 }

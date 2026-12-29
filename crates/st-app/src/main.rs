@@ -264,6 +264,10 @@ fn main() -> anyhow::Result<()> {
                             let _ = cx.update(|app| {
                                 st_ui::general_modals::OnboardingWindow::open(st_ob, app);
                             });
+                        } else if !start_minimized {
+                            let _ = cx.update(|app| {
+                                st_ui::SubtitleOverlayWindow::open_on_launch(state.clone(), app)
+                            });
                         }
                     }
                     Err(e) => tracing::error!("Failed to open main window: {e:?}"),

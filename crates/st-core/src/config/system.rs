@@ -117,6 +117,7 @@ pub enum TranslatorKind {
     WhisperNativeToEnglish,
     LlmOpenAiCompat,
     LocalOnnxNmt,
+    Argos,
     /// Any of the 39 zero-API-key free web translation providers (ported from `uliontse/translators`).
     WebFree {
         provider: String,
@@ -134,6 +135,7 @@ impl TranslatorKind {
             Self::MicrosoftBing => "Microsoft / Bing (Free)".into(),
             Self::WhisperNativeToEnglish => "Whisper Direct (to English)".into(),
             Self::LlmOpenAiCompat => "AI / LLM (OpenAI / OpenRouter / Ollama)".into(),
+            Self::Argos => "Argos Translate".into(),
             Self::LocalOnnxNmt => "Offline ONNX NMT (NLLB / Opus-MT)".into(),
             Self::WebFree { provider } => format!("Free Web · {provider}"),
         }
@@ -150,6 +152,7 @@ impl TranslatorKind {
             Self::WhisperNativeToEnglish,
             Self::LlmOpenAiCompat,
             Self::LocalOnnxNmt,
+            Self::Argos,
         ]
     }
 }
@@ -187,6 +190,13 @@ fn default_fallback_chain() -> Vec<String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranslatorConfig {
+    /// Resolved at dispatch, never persisted in profiles or backups.
+    #[serde(skip)]
+    pub offline: Option<(
+        AppPaths,
+        super::NmtOfflineSettings,
+        super::RuntimeResolutionMode,
+    )>,
     pub deepl_api_key: String,
     pub deepl_use_pro: bool,
     pub yandex_api_key: String,
@@ -219,6 +229,7 @@ impl Default for TranslatorConfig {
         cloud_api_keys.insert("elevenlabs_api_key".into(), String::new());
         cloud_api_keys.insert("custom_asr_api_key".into(), String::new());
         Self {
+            offline: None,
             deepl_api_key: String::new(),
             deepl_use_pro: false,
             yandex_api_key: String::new(),

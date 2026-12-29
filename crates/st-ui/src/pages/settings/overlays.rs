@@ -119,6 +119,8 @@ pub(super) fn render_overlays(
                         ),
                 ),
         )
+        .child(open_preference(app,t,true,cx))
+        .child(open_preference(app,t,false,cx))
         // Mode Selector Pivot Tabs: Combined | Separate: Captured | Separate: Translated
         .child(
             div()
@@ -876,4 +878,49 @@ pub(super) fn render_overlays(
                         ),
                 ),
         )
+}
+
+fn open_preference(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    launch: bool,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> impl IntoElement {
+    let (id, title, hint, on) = {
+        let s = app.state.lock();
+        if launch {
+            (
+                "open-subtitles-on-launch",
+                "Open subtitle windows on app launch",
+                "Restore the last subtitle layout when the app opens. Starting minimized keeps subtitles hidden.",
+                s.config.open_subtitles_on_launch,
+            )
+        } else {
+            (
+                "open-subtitles-on-capture",
+                "Open subtitle windows when capture starts",
+                "Use the current layout after capture starts. Separate mode opens both windows when translation is enabled.",
+                s.config.open_subtitles_on_capture,
+            )
+        }
+    };
+    let control = div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            {
+                let mut s = this.state.lock();
+                let value = if launch {
+                    &mut s.config.open_subtitles_on_launch
+                } else {
+                    &mut s.config.open_subtitles_on_capture
+                };
+                *value = !*value;
+                s.mark_save_dirty();
+            }
+            cx.notify();
+        }))
+        .child(fluent_switch(t, on));
+    setting_card(t, "overlay", title, hint, control).locate(app, t, id)
 }

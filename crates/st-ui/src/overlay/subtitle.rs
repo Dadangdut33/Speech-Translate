@@ -29,12 +29,45 @@ impl SubtitleOverlayWindow {
         });
     }
 
+    /// Only open automatically after the main window or capture session is ready.
+    /// The saved display mode survives a transcription-only session.
+    pub fn open_on_launch(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        cx.defer(move |cx| Self::open_automatic(state, None, cx));
+    }
+
+    pub(crate) fn open_automatic(state: Arc<Mutex<AppState>>, session: Option<&str>, cx: &mut App) {
+        let (mode, translate) = {
+            let s = state.lock();
+            let enabled = match session {
+                Some(id) => {
+                    s.config.open_subtitles_on_capture
+                        && s.is_recording
+                        && s.active_history_session_id.as_deref() == Some(id)
+                }
+                None => s.config.open_subtitles_on_launch && s.config.onboarding_completed,
+            };
+            if !enabled || s.quitting {
+                return;
+            }
+            (s.config.overlay_mode, s.config.enable_translate)
+        };
+        if mode == OverlayMode::Separate && !translate {
+            Self::close_slot(&state, OverlaySlot::Combined, cx);
+            Self::close_slot(&state, OverlaySlot::TranslatedOnly, cx);
+            Self::open_or_focus_slot(state, OverlaySlot::SourceOnly, cx);
+        } else {
+            Self::open_now(state, mode, cx);
+        }
+    }
+
     fn open_now(state: Arc<Mutex<AppState>>, mode: OverlayMode, cx: &mut App) {
         {
             let mut s = state.lock();
-            s.config.overlay_mode = mode;
+            if s.config.overlay_mode != mode {
+                s.config.overlay_mode = mode;
+                s.mark_save_dirty();
+            }
             s.notify_ui();
-            s.save_all();
         }
         match mode {
             OverlayMode::Separate => {
@@ -383,16 +416,18 @@ impl Render for SubtitleOverlayWindow {
             let translation_only = self.slot == OverlaySlot::TranslatedOnly
                 || (self.slot == OverlaySlot::Combined
                     && s.config.overlay_mode == OverlayMode::TranslateOnly);
-            let has_partial = if translation_only {
-                s.live_partial_translated.is_some()
-            } else {
-                s.live_partial_text.is_some()
-            };
-            let keep = if has_partial && max_lines > 1 {
-                max_lines - 1
-            } else {
-                max_lines
-            };
+            let partial_tl = translation_line(
+                s.live_partial_translated.as_deref(),
+                s.live_partial_text.is_some(),
+                s.config.enable_translate,
+                s.config.translate_predictions,
+                s.live_translating,
+            );
+            let has_partial = (!translation_only && s.live_partial_text.is_some())
+                || (self.slot != OverlaySlot::SourceOnly
+                    && partial_tl.is_some()
+                    && (translation_only || s.config.overlay_mode != OverlayMode::TranscribeOnly));
+            let keep = max_lines.saturating_sub(usize::from(has_partial));
             let mut slice: Vec<_> = s
                 .live_transcript
                 .segments
@@ -409,7 +444,7 @@ impl Render for SubtitleOverlayWindow {
                 s.config.overlay_mode,
                 slice,
                 s.live_partial_text.clone(),
-                s.live_partial_translated.clone(),
+                partial_tl,
                 s.live_transcript.speakers.clone(),
             )
         };
@@ -508,7 +543,9 @@ impl Render for SubtitleOverlayWindow {
                 SubtitleTextAlign::Right => d.items_end(),
             });
 
-        if segments.is_empty() && partial_text.is_none() {
+        if segments.is_empty()
+            && !(show_orig && partial_text.is_some() || show_tl && partial_tl.is_some())
+        {
             let hint_el = div()
                 .text_sm()
                 .text_color(rgba(0xffffffcc))
@@ -599,66 +636,70 @@ impl Render for SubtitleOverlayWindow {
                 }
                 lines = lines.child(row);
             }
-            if let Some(p_txt) = partial_text {
-                if !p_txt.trim().is_empty() {
-                    let mut p_row =
-                        div().flex().flex_col().gap(px(2.0)).opacity(0.88).map(
-                            |d| match text_align {
-                                SubtitleTextAlign::Left => d.items_start(),
-                                SubtitleTextAlign::Center => d.items_center(),
-                                SubtitleTextAlign::Right => d.items_end(),
-                            },
-                        );
-                    if show_orig {
-                        p_row = p_row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .when(yt_style, |d| {
-                                    d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
-                                })
-                                .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(t.accent))
-                                .child(
-                                    div()
-                                        .text_size(px(font_sz))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .italic()
-                                        .text_color(tc_color)
-                                        .child(st_core::wrap_words(
-                                            &p_txt,
-                                            overlay_cfg.max_words_per_line,
-                                        )),
-                                ),
-                        );
-                    }
-                    if show_tl {
-                        if let Some(ptl) = partial_tl {
-                            if !ptl.trim().is_empty() {
-                                p_row = p_row.child(
-                                    div()
-                                        .when(yt_style, |d| {
-                                            d.px(px(12.0))
-                                                .py(px(3.0))
-                                                .rounded(px(pill_rad))
-                                                .bg(pill_bg)
-                                        })
-                                        .child(
-                                            div()
-                                                .text_size(px((font_sz - 1.0).max(12.0)))
-                                                .italic()
-                                                .text_color(tl_color)
-                                                .child(st_core::wrap_words(
-                                                    &ptl,
-                                                    overlay_cfg.max_words_per_line,
-                                                )),
-                                        ),
-                                );
-                            }
-                        }
-                    }
-                    lines = lines.child(p_row);
+            if (show_orig && partial_text.is_some()) || (show_tl && partial_tl.is_some()) {
+                let mut p_row =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .opacity(0.88)
+                        .map(|d| match text_align {
+                            SubtitleTextAlign::Left => d.items_start(),
+                            SubtitleTextAlign::Center => d.items_center(),
+                            SubtitleTextAlign::Right => d.items_end(),
+                        });
+                if show_orig && let Some(p_txt) = partial_text {
+                    p_row = p_row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(yt_style, |d| {
+                                d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
+                            })
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(t.accent))
+                            .child(
+                                div()
+                                    .text_size(px(font_sz))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .italic()
+                                    .text_color(tc_color)
+                                    .child(st_core::wrap_words(
+                                        &p_txt,
+                                        overlay_cfg.max_words_per_line,
+                                    )),
+                            ),
+                    );
                 }
+                if show_tl && let Some(ptl) = partial_tl {
+                    p_row = p_row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(tl_color),
+                            )
+                            .when(yt_style, |d| {
+                                d.px(px(12.0)).py(px(3.0)).rounded(px(pill_rad)).bg(pill_bg)
+                            })
+                            .child(
+                                div()
+                                    .text_size(px((font_sz - 1.0).max(12.0)))
+                                    .italic()
+                                    .text_color(tl_color)
+                                    .child(st_core::wrap_words(
+                                        &ptl,
+                                        overlay_cfg.max_words_per_line,
+                                    )),
+                            ),
+                    );
+                }
+                lines = lines.child(p_row);
             }
         }
 
@@ -811,6 +852,48 @@ fn resize_edge_zone(id: &'static str, edge: ResizeEdge, cursor: CursorStyle) -> 
         })
 }
 
-// ---------------------------------------------------------------------------
-// PER-SLOT COMPACT DETACHED FLOATING OVERLAY TOOLBAR WINDOW
-// Mode selector capsule + Cyan "Run / Stop" CTA + Audio Device + Flag Language ComboBoxes!
+fn translation_line(
+    preview: Option<&str>,
+    speech: bool,
+    enabled: bool,
+    previews: bool,
+    busy: bool,
+) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    if let Some(text) = preview.filter(|s| !s.trim().is_empty()) {
+        return Some(text.to_owned());
+    }
+    if busy {
+        Some("Translating…".into())
+    } else if speech && previews {
+        Some("Waiting for translation preview…".into())
+    } else if speech {
+        Some("Waiting for completed speech…".into())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::translation_line;
+    #[test]
+    fn translated_overlay_tracks_previews_and_final_jobs() {
+        assert_eq!(
+            translation_line(None, true, true, true, false).as_deref(),
+            Some("Waiting for translation preview…")
+        );
+        assert_eq!(
+            translation_line(Some("Hola"), true, true, true, false).as_deref(),
+            Some("Hola")
+        );
+        assert_eq!(
+            translation_line(None, false, true, true, true).as_deref(),
+            Some("Translating…")
+        );
+        assert!(translation_line(None, false, true, true, false).is_none());
+        assert!(translation_line(None, true, false, true, true).is_none());
+    }
+}
