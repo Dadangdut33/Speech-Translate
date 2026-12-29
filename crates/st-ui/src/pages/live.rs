@@ -790,6 +790,7 @@ pub fn render_transcribe_page(
                                                     on_select: Arc::new(move |pid| {
                                                         let mut s = st_cb.lock();
                                                         s.profiles.active_translator_profile_id = pid;
+                                                        s.apply_active_nmt_pair();
                                                         let valid_tgt = s.target_languages_for_active_translator();
                                                         if !valid_tgt.iter().any(|l| {
                                                             l.code.eq_ignore_ascii_case(&s.config.target_language)

@@ -321,6 +321,10 @@ pub fn render_settings_page(
                     section == SettingsSection::SpeechAsr && query.is_empty(),
                     |d| d.child(speech_asr::header::render(app, t, cx)),
                 )
+                .when(
+                    section == SettingsSection::Translation && query.is_empty(),
+                    |d| d.child(translation::header(app, t, cx)),
+                )
                 .child(
                     div()
                         .relative()

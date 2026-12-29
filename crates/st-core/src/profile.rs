@@ -69,6 +69,7 @@ impl Default for ProfileStore {
                 base_url: "https://translate.googleapis.com".into(),
                 api_key: String::new(),
                 model: "google".into(),
+                nmt: None,
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -85,6 +86,7 @@ impl Default for ProfileStore {
                 base_url: "https://www.bing.com/translator".into(),
                 api_key: String::new(),
                 model: "bing".into(),
+                nmt: None,
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -101,6 +103,7 @@ impl Default for ProfileStore {
                 base_url: "https://www2.deepl.com/jsonrpc".into(),
                 api_key: String::new(),
                 model: "deepl_web".into(),
+                nmt: None,
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -117,6 +120,7 @@ impl Default for ProfileStore {
                 base_url: "https://lingva.ml".into(),
                 api_key: String::new(),
                 model: "lingva".into(),
+                nmt: None,
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -133,6 +137,7 @@ impl Default for ProfileStore {
                 base_url: "https://translate.yandex.net".into(),
                 api_key: String::new(),
                 model: "yandex_web".into(),
+                nmt: None,
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -149,6 +154,7 @@ impl Default for ProfileStore {
                 base_url: "https://api.mymemory.translated.net".into(),
                 api_key: String::new(),
                 model: "mymemory".into(),
+                nmt: None,
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -163,6 +169,7 @@ impl Default for ProfileStore {
                 base_url: "https://api-free.deepl.com/v2/translate".into(),
                 api_key: String::new(),
                 model: String::new(),
+                nmt: None,
                 timeout_secs: 20,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -177,6 +184,7 @@ impl Default for ProfileStore {
                 base_url: "https://openrouter.ai/api/v1".into(),
                 api_key: String::new(),
                 model: "openrouter/free".into(),
+                nmt: None,
                 timeout_secs: 60,
                 system_template: default_sys.into(),
                 user_template: "{{text}}".into(),
@@ -191,6 +199,7 @@ impl Default for ProfileStore {
                 base_url: "https://api.openai.com/v1".into(),
                 api_key: String::new(),
                 model: "gpt-4o-mini".into(),
+                nmt: None,
                 timeout_secs: 45,
                 system_template: default_sys.into(),
                 user_template: "{{text}}".into(),
@@ -205,6 +214,7 @@ impl Default for ProfileStore {
                 base_url: "http://localhost:5000".into(),
                 api_key: String::new(),
                 model: String::new(),
+                nmt: None,
                 timeout_secs: 15,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -219,6 +229,7 @@ impl Default for ProfileStore {
                 base_url: String::new(),
                 api_key: String::new(),
                 model: "onnx-nllb-200-distilled-600m".into(),
+                nmt: None,
                 timeout_secs: 30,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -233,6 +244,7 @@ impl Default for ProfileStore {
                 base_url: String::new(),
                 api_key: String::new(),
                 model: String::new(),
+                nmt: None,
                 timeout_secs: 30,
                 system_template: String::new(),
                 user_template: String::new(),
@@ -542,8 +554,7 @@ impl ProfileStore {
             .find(|p| p.id == source_id)
             .ok_or_else(|| ProfileError::NotFound(source_id.to_string()))?
             .clone();
-        let n = self.translator_profiles.len() + 1;
-        copy.id = format!("{}-copy-{n}", copy.id);
+        copy.id = format!("tl-{}", uuid::Uuid::new_v4());
         copy.name = format!("{} (Copy)", copy.name);
         self.translator_profiles.push(copy.clone());
         Ok(copy)

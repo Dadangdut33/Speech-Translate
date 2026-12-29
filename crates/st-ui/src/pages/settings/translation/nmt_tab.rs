@@ -1,76 +1,389 @@
-use super::super::super::settings_search::Locate;
-use super::super::{ModelAction, confirm_model_action};
-use crate::app_view::SpeechTranslateApp;
-use crate::dropdown_window::{
-    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
-};
-use crate::fluent::*;
-use gpui::*;
-use st_core::{ComputeDevice, NmtOfflineSettings, TranslatorTab};
-use st_models::nmt::{MODELS, Model};
-use std::path::Path;
-use std::sync::Arc;
+//! Offline translation profiles are edited independently of the active translator.
+mod models;
+use super::*;
+use crate::state::{AppState, InfoSeverity};
+use st_core::{ComputeDevice, NmtOfflineSettings};
+use st_models::nmt;
 
-fn files_ready(app: &SpeechTranslateApp, dir: &Path) -> Option<bool> {
-    let state = app.state.clone();
-    let rt = {
-        let mut s = state.lock();
-        if let Some((path, ready)) = &s.nmt_files
-            && path == dir
-        {
-            return *ready;
-        }
-        s.nmt_files = Some((dir.to_owned(), None));
-        s.tokio_rt.clone()
-    };
-    let dir = dir.to_owned();
-    rt.spawn_blocking(move || {
-        let ready = st_models::nmt::missing_file(&dir).is_none();
-        let mut s = state.lock();
-        if let Some((path, value)) = &mut s.nmt_files
-            && *path == dir
-        {
-            *value = Some(ready);
-            s.notify_ui();
-        }
-    });
-    None
+fn selected(s: &AppState) -> Option<&TranslatorProfile> {
+    s.profiles
+        .translator_profiles
+        .iter()
+        .filter(|p| p.tab == TranslatorTab::OfflineOnnxNmt)
+        .max_by_key(|p| p.id == s.settings_selected_tl_profile_id)
 }
 
-fn choose_model(s: &mut crate::state::AppState, model: &Model, activate: bool) {
-    s.config.nmt_offline.model_id = model.id.into();
-    s.mark_save_dirty();
-    for p in &mut s.profiles.translator_profiles {
-        if p.tab == TranslatorTab::OfflineOnnxNmt && p.id == "nmt-nllb-600m" {
-            p.model = model.id.into();
-            p.name = model.name.into();
-        }
+pub(super) fn sync_tester(s: &mut AppState, activate: bool) {
+    let Some(p) = selected(s) else { return };
+    let cfg = p.nmt_settings(&s.config.nmt_offline);
+    let spec = s.registry.spec(&cfg.model_id).cloned();
+    let pair = spec.as_ref().and_then(nmt::pair);
+    super::select_local(s, TranslatorTab::OfflineOnnxNmt, pair, activate);
+}
+
+fn update_options(s: &mut AppState, update: impl FnOnce(&mut NmtOfflineSettings)) {
+    let id = s.settings_selected_tl_profile_id.clone();
+    if let Some(p) = s
+        .profiles
+        .translator_profiles
+        .iter_mut()
+        .find(|p| p.id == id && p.tab == TranslatorTab::OfflineOnnxNmt)
+    {
+        let mut cfg = p.nmt_settings(&s.config.nmt_offline);
+        update(&mut cfg);
+        p.model = cfg.model_id.clone();
+        p.nmt = Some(cfg);
+        s.mark_save_dirty();
+        s.notify_ui();
     }
-    super::select_local(s, TranslatorTab::OfflineOnnxNmt, model.pair, activate);
+}
+
+fn select_profile(s: &mut AppState, id: String) {
+    s.settings_selected_tl_profile_id = id;
+    sync_tester(s, false);
+}
+
+fn create(s: &mut AppState, copy: bool) {
+    let Some(source) = selected(s) else { return };
+    let source_id = source.id.clone();
+    let mut cfg = source.nmt_settings(&s.config.nmt_offline);
+    let name = if copy {
+        None
+    } else {
+        cfg = NmtOfflineSettings::default();
+        let mut n = 1;
+        while s
+            .profiles
+            .translator_profiles
+            .iter()
+            .any(|p| p.name == format!("Profile {n}"))
+        {
+            n += 1;
+        }
+        Some(format!("Profile {n}"))
+    };
+    let Ok(copy) = s.profiles.duplicate_translator_profile(&source_id) else {
+        return;
+    };
+    let id = copy.id;
+    if let Some(profile) = s
+        .profiles
+        .translator_profiles
+        .iter_mut()
+        .find(|p| p.id == id)
+    {
+        if let Some(name) = name {
+            profile.name = name;
+        }
+        profile.model = cfg.model_id.clone();
+        profile.nmt = Some(cfg);
+    }
+    select_profile(s, id);
+    s.mark_save_dirty();
+}
+
+fn delete(s: &mut AppState) {
+    let Some(profile) = selected(s) else { return };
+    let id = profile.id.clone();
+    let message = format!("Delete “{}”? Downloaded models will be kept.", profile.name);
+    s.request_confirm(
+        "Delete Offline NMT profile?",
+        message,
+        "Delete",
+        true,
+        move |s| {
+            let Some(next) = s
+                .profiles
+                .translator_profiles
+                .iter()
+                .find(|p| p.tab == TranslatorTab::OfflineOnnxNmt && p.id != id)
+                .map(|p| p.id.clone())
+            else {
+                return;
+            };
+            let active = s.profiles.active_translator_profile_id == id;
+            if let Err(e) = s.profiles.delete_translator_profile(&id) {
+                s.set_notice(InfoSeverity::Error, e.to_string());
+                return;
+            }
+            if active {
+                s.profiles.active_translator_profile_id = next.clone();
+                s.apply_active_nmt_pair();
+            }
+            select_profile(s, next);
+            s.mark_save_dirty();
+        },
+    );
+}
+
+fn profiles(
+    app: &mut SpeechTranslateApp,
+    t: FluentTheme,
+    profile: &TranslatorProfile,
+    all: &[TranslatorProfile],
+    ready: bool,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    if app.last_nmt_profile != profile.id {
+        app.last_nmt_profile = profile.id.clone();
+        app.tl_prof_name_input
+            .update(cx, |i, cx| i.set_value(profile.name.clone(), cx));
+    }
+    let active = app
+        .state
+        .lock()
+        .profiles
+        .active_translator_profile_id
+        .clone();
+    let options = all
+        .iter()
+        .map(|p| {
+            let label = if p.id == active {
+                format!("{} · Active", p.name)
+            } else {
+                p.name.clone()
+            };
+            DropdownOption::simple(p.id.clone(), label, p.id == profile.id)
+        })
+        .collect::<Vec<_>>();
+    let picker = combo_trigger(t, profile.name.clone(), false)
+        .id("nmt-profile-picker")
+        .debug_selector(|| "nmt-profile-picker".into())
+        .flex_1()
+        .min_w(px(165.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                cx.stop_propagation();
+                let state = this.state.clone();
+                DropdownPopupWindow::open(
+                    state.clone(),
+                    DropdownRequest {
+                        screen_origin: popup_anchor_below_click(win, ev.position, 310.),
+                        width: 310.,
+                        max_height: 290.,
+                        searchable: options.len() > 5,
+                        options: options.clone(),
+                        on_select: Arc::new(move |id| select_profile(&mut state.lock(), id)),
+                    },
+                    cx,
+                );
+            }),
+        );
+    let add = |id: &'static str, label: &'static str, copy: bool| {
+        fluent_btn(t, false)
+            .id(id)
+            .debug_selector(move || id.into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                create(&mut this.state.lock(), copy);
+                cx.notify();
+            }))
+            .child(fluent_icon(
+                if copy { "copy" } else { "plus" },
+                12.,
+                t.text_primary,
+            ))
+            .child(label)
+    };
+    let remove = guarded_btn(
+        t,
+        "nmt-profile-delete",
+        false,
+        ActionGuard::check(
+            all.len() > 1,
+            "Delete this profile",
+            "Keep at least one NMT profile",
+        ),
+        cx.listener(|this, _, _, cx| {
+            delete(&mut this.state.lock());
+            cx.notify();
+        }),
+    )
+    .debug_selector(|| "nmt-profile-delete".into())
+    .child("Delete");
+    let name = app.tl_prof_name_input.read(cx).value().trim().to_owned();
+    let save = guarded_btn(
+        t,
+        "nmt-profile-save",
+        false,
+        ActionGuard::check(
+            !name.is_empty(),
+            "Save the profile name",
+            "Enter a profile name",
+        ),
+        cx.listener(move |this, _, _, cx| {
+            let mut s = this.state.lock();
+            let id = s.settings_selected_tl_profile_id.clone();
+            if let Some(p) = s
+                .profiles
+                .translator_profiles
+                .iter_mut()
+                .find(|p| p.id == id && p.tab == TranslatorTab::OfflineOnnxNmt)
+            {
+                p.name = name.clone();
+                s.mark_save_dirty();
+                s.set_notice(InfoSeverity::Success, "Saved Offline NMT profile.");
+            }
+            drop(s);
+            cx.notify();
+        }),
+    )
+    .debug_selector(|| "nmt-profile-save".into())
+    .child("Save name");
+    let activate = guarded_btn(
+        t,
+        "nmt-use",
+        true,
+        ActionGuard::check(
+            ready,
+            "Use this profile for live and batch translation",
+            "Install the runtime and selected model first",
+        ),
+        cx.listener(|this, _, _, cx| {
+            sync_tester(&mut this.state.lock(), true);
+            cx.notify();
+        }),
+    )
+    .child("Use profile");
+    group_box(t)
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(fluent_icon("translate", 15., t.accent))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Offline NMT profiles"),
+                )
+                .when(profile.id == active, |d| {
+                    d.child(badge(t.success_bg, t.success, "Active"))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(picker)
+                .child(add("nmt-profile-add", "Add", false))
+                .child(add("nmt-profile-copy", "Duplicate", true))
+                .child(remove),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().text_xs().child("Profile name"))
+                .child(div().flex_1().child(app.tl_prof_name_input.clone()))
+                .child(save)
+                .child(activate),
+        )
+}
+
+pub(super) fn steps(app: &SpeechTranslateApp, t: FluentTheme) -> impl IntoElement + use<> {
+    let (name, runtime_ready, installed, checking) = {
+        let s = app.state.lock();
+        let profile = selected(&s);
+        let cfg = profile
+            .map(|p| p.nmt_settings(&s.config.nmt_offline))
+            .unwrap_or_default();
+        let runtime = match cfg.compute_device {
+            ComputeDevice::Auto | ComputeDevice::Cpu => s.onnx_runtime_ready(),
+            _ => s
+                .runtime_packs
+                .iter()
+                .any(|p| p.id == "onnx-gpu" && p.ready),
+        };
+        let files = s.nmt_files.as_ref().and_then(|(_, files)| files.as_ref());
+        (
+            profile.map(|p| p.name.clone()).unwrap_or_default(),
+            runtime,
+            files.is_some_and(|ids| ids.contains(&cfg.model_id)),
+            files.is_none(),
+        )
+    };
+    let ready = installed && runtime_ready;
+    let step = |number, title: &str, subtitle: &str, done, active| SetupFlowStep {
+        number,
+        title: title.to_owned().into(),
+        subtitle: subtitle.to_owned().into(),
+        status: if done {
+            SetupStepStatus::Done
+        } else if active {
+            SetupStepStatus::Active
+        } else {
+            SetupStepStatus::Pending
+        },
+    };
+    setup_flow_banner(
+        t,
+        vec![
+            step(
+                1,
+                "Runtime",
+                if runtime_ready {
+                    "Runtime verified"
+                } else {
+                    "Install ONNX Runtime"
+                },
+                runtime_ready,
+                true,
+            ),
+            step(
+                2,
+                "Models",
+                if checking {
+                    "Checking files…"
+                } else if installed {
+                    "Selected model installed"
+                } else {
+                    "Download or select a model"
+                },
+                installed,
+                runtime_ready,
+            ),
+            step(
+                3,
+                if ready { "Ready" } else { "Not ready" },
+                &name,
+                ready,
+                false,
+            ),
+        ],
+    )
 }
 
 pub(super) fn render_nmt_tab(
     app: &mut SpeechTranslateApp,
     t: FluentTheme,
-    cfg: &NmtOfflineSettings,
-    models_dir: &Path,
+    profile: &TranslatorProfile,
+    all: &[TranslatorProfile],
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let gpu = !matches!(cfg.compute_device, ComputeDevice::Cpu | ComputeDevice::Auto);
-    let (cpu_ready, gpu_ready, downloading) = {
-        let s = app.state.lock();
+    let (cfg, cpu_ready, gpu_ready) = {
+        let mut s = app.state.lock();
+        if s.settings_selected_tl_profile_id != profile.id {
+            select_profile(&mut s, profile.id.clone());
+        }
         (
+            profile.nmt_settings(&s.config.nmt_offline),
             s.onnx_runtime_ready(),
             s.runtime_packs
                 .iter()
                 .any(|p| p.id == "onnx-gpu" && p.ready),
-            s.download_cancels.contains_key(&cfg.model_id),
         )
     };
-    let selected = MODELS.iter().find(|m| m.id == cfg.model_id);
-    let dir = selected.map_or_else(|| models_dir.to_owned(), |m| models_dir.join(m.id));
-    let installed = selected.and_then(|_| files_ready(app, &dir));
+    let gpu = !matches!(cfg.compute_device, ComputeDevice::Auto | ComputeDevice::Cpu);
     let runtime_ready = if gpu { gpu_ready } else { cpu_ready };
+    let (models, installed) = models::render(app, t, &cfg, cx);
+    let ready = runtime_ready && installed;
     let device = |id: &'static str,
                   label: &'static str,
                   active: bool,
@@ -89,8 +402,7 @@ pub(super) fn render_nmt_tab(
             cx.listener(move |this, _, _, cx| {
                 {
                     let mut s = this.state.lock();
-                    s.config.nmt_offline.compute_device = device.clone();
-                    s.mark_save_dirty();
+                    update_options(&mut s, |cfg| cfg.compute_device = device.clone());
                 }
                 cx.notify();
             }),
@@ -117,145 +429,39 @@ pub(super) fn render_nmt_tab(
             cx,
         ));
 
-    let picker = combo_trigger(
-        t,
-        selected.map_or("Choose a supported model", |m| m.name),
-        false,
-    )
-    .id("nmt-model-cb")
-    .w(px(270.0))
-    .h(px(28.0))
-    .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(|this, ev: &MouseDownEvent, win, cx| {
-            cx.stop_propagation();
-            let state = this.state.clone();
-            let current = state.lock().config.nmt_offline.model_id.clone();
-            let options = MODELS
-                .iter()
-                .map(|m| {
-                    DropdownOption::simple(
-                        m.id,
-                        format!("{} · {} MB", m.name, m.mb),
-                        m.id == current,
-                    )
-                })
-                .collect();
-            DropdownPopupWindow::open(
-                state.clone(),
-                DropdownRequest {
-                    screen_origin: popup_anchor_below_click(win, ev.position, 350.0),
-                    width: 350.0,
-                    max_height: 300.0,
-                    searchable: true,
-                    options,
-                    on_select: Arc::new(move |id| {
-                        if let Some(model) = MODELS.iter().find(|m| m.id == id) {
-                            choose_model(&mut state.lock(), model, false);
-                        }
-                    }),
-                },
-                cx,
-            );
-        }),
-    );
-    let folder = fluent_btn(t, false)
-        .id("nmt-open-dir")
-        .h(px(28.0))
-        .on_click(move |_, _, _| {
-            let dir = dir.clone();
-            std::thread::spawn(move || {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = open::that(dir);
-            });
-        })
-        .child("Open folder");
-
-    let status = match (selected, installed) {
-        (None, _) => {
-            "Select a supported model. For English to Japanese, use NLLB-200 or M2M-100.".into()
-        }
-        _ if downloading => "Downloading model files. See Setup log for progress.".into(),
-        (_, None) => "Checking model files…".into(),
-        (Some(m), Some(false)) => format!(
-            "Download the encoder, decoder, tokenizer and configuration ({} MB).",
-            m.mb
-        ),
-        _ if !runtime_ready => {
-            "Install the selected ONNX runtime above or switch compute device.".into()
-        }
-        (Some(m), _) if m.pair.is_some() => {
-            "Ready. Use pair sets the source and target languages.".into()
-        }
-        _ => "Ready. Choose the source and target languages in the tester below.".to_string(),
-    };
-    let id = cfg.model_id.clone();
-    let manage = guarded_btn(
-        t,
-        "nmt-download",
-        installed == Some(false),
-        ActionGuard::check(
-            installed.is_some() || downloading,
-            "Manage local model files",
-            "Choose a supported model and wait for the file check",
-        ),
-        cx.listener(move |this, _, _, cx| {
-            if downloading {
-                if let Some(c) = this.state.lock().download_cancels.get(&id) {
-                    c.cancel();
-                }
-            } else {
-                let action = if installed == Some(true) {
-                    ModelAction::DeleteWeights
-                } else {
-                    ModelAction::Download
-                };
-                confirm_model_action(this, &id, action);
-            }
-            cx.notify();
-        }),
-    )
-    .child(if downloading {
-        "Cancel"
-    } else if installed == Some(true) {
-        "Delete"
-    } else {
-        "Download"
-    });
-    let use_model = guarded_btn(
-        t,
-        "nmt-use",
-        true,
-        ActionGuard::check(
-            installed == Some(true) && runtime_ready && !downloading,
-            "Use for live and batch translation",
-            "Install the runtime and model first",
-        ),
-        cx.listener(move |this, _, _, cx| {
-            if let Some(model) = selected {
-                choose_model(&mut this.state.lock(), model, true);
-            }
-            cx.notify();
-        }),
-    )
-    .child(if selected.is_some_and(|m| m.pair.is_some()) {
-        "Use pair"
-    } else {
-        "Use"
-    });
-
     let beam = decode_option(t, true, cfg.beam_size, &[1, 2, 3, 4, 5], cx);
     let limit = decode_option(t, false, cfg.max_output_length, &[128, 256, 512, 1024], cx);
-    div().flex().flex_col().gap(px(10.0))
-        .child(crate::pages::runtimes_ui::render_runtime_packs_section(app,t,Some("onnx"),"nmt",false,cx))
-        .child(setting_card(t,"cpu","Compute device","Choose CPU or a compatible GPU runtime.",controls))
-        .child(setting_card(t,"translate","Local NMT model","NLLB and M2M support multiple languages. Opus-MT models translate one direction.",
-            div().flex().gap(px(6.0)).child(picker).child(folder)).locate(app,t,"local-nmt-model"))
-        .child(setting_card(t,"download","Model files",status,div().flex().gap(px(6.0)).child(manage).child(use_model)))
-        .child(setting_card(t,"sliders","Decoding parameters","Use a beam of 1 for faster previews. Higher values compare more candidate translations.",
-            div().flex().gap(px(8.0)).child(beam).child(limit)).locate(app,t,"decoding-parameters"))
+    let decoding = setting_card(
+        t,
+        "sliders",
+        "Decoding parameters",
+        "Beam 1 is fastest. Higher values compare more translations.",
+        div().flex().gap(px(8.)).child(beam).child(limit),
+    )
+    .locate(app, t, "decoding-parameters");
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(profiles(app, t, profile, all, ready, cx))
+        .child(crate::pages::runtimes_ui::render_runtime_packs_section(
+            app,
+            t,
+            Some("onnx"),
+            "nmt",
+            false,
+            cx,
+        ))
+        .child(setting_card(
+            t,
+            "cpu",
+            "Compute device",
+            "Choose a runtime for this profile.",
+            controls,
+        ))
+        .child(models)
+        .child(decoding)
 }
-
 fn decode_option(
     t: FluentTheme,
     beam: bool,
@@ -294,12 +500,13 @@ fn decode_option(
                         on_select: Arc::new(move |value| {
                             if let Ok(v) = value.parse::<u32>() {
                                 let mut s = state.lock();
-                                if beam {
-                                    s.config.nmt_offline.beam_size = v;
-                                } else {
-                                    s.config.nmt_offline.max_output_length = v;
-                                }
-                                s.mark_save_dirty();
+                                update_options(&mut s, |cfg| {
+                                    if beam {
+                                        cfg.beam_size = v
+                                    } else {
+                                        cfg.max_output_length = v
+                                    }
+                                });
                                 s.notify_ui();
                             }
                         }),

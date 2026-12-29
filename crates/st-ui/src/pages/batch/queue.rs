@@ -796,6 +796,11 @@ pub(super) fn profile_picker(
                             );
                             return;
                         }
+                        let languages = app
+                            .review
+                            .as_ref()
+                            .filter(|_| translate)
+                            .map(|r| (r.source.clone(), r.target.clone()));
                         let selection = selected.clone();
                         DropdownPopupWindow::open(
                             state.clone(),
@@ -806,6 +811,13 @@ pub(super) fn profile_picker(
                                 searchable: true,
                                 options: options.clone(),
                                 on_select: Arc::new(move |id| {
+                                    let fixed = state.lock().fixed_nmt_pair(&id);
+                                    if let Some((source, target)) = &languages
+                                        && let Some((a, b)) = fixed
+                                    {
+                                        *source.lock() = a;
+                                        *target.lock() = b;
+                                    }
                                     *selection.lock() = id;
                                     state.lock().notify_ui();
                                 }),
@@ -830,10 +842,7 @@ pub(super) fn language_picker(
             if let Some(r) = &app.review {
                 if target {
                     let id = r.translator.lock().clone();
-                    s.languages_for_translator_id(&id)
-                        .into_iter()
-                        .filter(|l| l.code != "auto")
-                        .collect()
+                    s.translator_targets(&id)
                 } else {
                     let id = r.model.lock().clone();
                     s.profiles

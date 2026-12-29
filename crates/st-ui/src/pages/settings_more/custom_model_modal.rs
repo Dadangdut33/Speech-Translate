@@ -22,7 +22,25 @@ pub fn render_custom_model_modal(
         let s = app.state.lock();
         let target_tts = s.custom_model_target_tts;
         let asr_tab = s.settings_asr_tab;
-        if let Some(tts_tab) = target_tts {
+        if s.registry
+            .spec(&s.model_template)
+            .is_some_and(|m| m.runtime == ModelRuntime::OnnxNmt)
+        {
+            let base = s.registry.spec(&s.model_template).cloned();
+            let opts = s
+                .registry
+                .nmt_specs()
+                .filter(|m| !m.is_user_defined)
+                .map(|m| {
+                    DropdownOption::simple(
+                        m.id.clone(),
+                        m.display_name.clone(),
+                        m.id == s.model_template,
+                    )
+                })
+                .collect();
+            (None, asr_tab, "Offline NMT", base, opts)
+        } else if let Some(tts_tab) = target_tts {
             let base = s
                 .registry
                 .tts_templates(tts_tab)
@@ -69,7 +87,9 @@ pub fn render_custom_model_modal(
             "Choose a local speech method first."
         });
     };
-    let folder = matches!(base.runtime, ModelRuntime::RustAsr(_)) || base.runtime.is_onnx_asr();
+    let nmt = base.runtime == ModelRuntime::OnnxNmt;
+    let folder =
+        nmt || matches!(base.runtime, ModelRuntime::RustAsr(_)) || base.runtime.is_onnx_asr();
     let state = app.state.clone();
     let (fetch_status, editing_id) = {
         let s = app.state.lock();
@@ -153,6 +173,8 @@ pub fn render_custom_model_modal(
             })))
         .child(prx_row(t, "Display name:", app.custom_model_name_input.clone()))
         .child(prx_row(t, "Weight file(s):", app.custom_model_file_input.clone()))
+        .when(nmt,|d|d.child(div().text_xs().text_color(t.text_secondary)
+            .child("Match the template and translation direction. Include config.json, tokenizer.json, encoder_model_quantized.onnx and decoder_model_quantized.onnx. For a repository, Fetch info finds all four files.")))
         .when(base.runtime.is_onnx_asr(),|d|d.child(div().text_xs().text_color(t.text_secondary)
             .child("Use a Sherpa ONNX export matching the template. Include tokens.txt and one file per graph. Leave blank for the template filenames.")))
         .when(base.runtime == ModelRuntime::OnnxPiperTts,|d|d.child(div().text_xs().text_color(t.text_secondary)
@@ -238,7 +260,11 @@ pub fn render_custom_model_modal(
                                     s.custom_model_modal_open = false;
                                     s.custom_model_target_tts = None;
                                     s.editing_custom_model_id = None;
-                                    if target_tts.is_some() {
+                                    if nmt {
+                                        s.nmt_files=None;
+                                        s.nmt_page=0;
+                                        s.nmt_installed_only=false;
+                                    } else if target_tts.is_some() {
                                         s.tts_models_table_page = 0;
                                     } else {
                                         s.models_table_page = 0;
@@ -249,7 +275,9 @@ pub fn render_custom_model_modal(
                             }
                             drop(s);
                             if saved {
-                                if target_tts.is_some() {
+                                if nmt {
+                                    this.nmt_search_input.update(cx, |i,cx| i.set_value(name,cx));
+                                } else if target_tts.is_some() {
                                     this.tts_model_search_input.update(cx, |i, cx| i.set_value(name, cx));
                                 } else {
                                     this.model_search_input.update(cx, |i, cx| i.set_value(name, cx));

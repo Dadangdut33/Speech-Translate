@@ -304,6 +304,7 @@ impl AppState {
                 base_url: String::new(),
                 api_key: String::new(),
                 model: prov_id.to_string(),
+                nmt: None,
                 timeout_secs: self.config.translator.web_params.timeout_secs as u32,
                 system_template: String::new(),
                 user_template: String::new(),

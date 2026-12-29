@@ -91,7 +91,9 @@ impl SpeechTranslateApp {
             let layout = s
                 .registry
                 .spec(&s.model_template)
-                .filter(|spec| spec.runtime.is_onnx_asr())
+                .filter(|spec| {
+                    spec.runtime.is_onnx_asr() || spec.runtime == st_core::ModelRuntime::OnnxNmt
+                })
                 .cloned();
             (
                 s.model_template.clone(),
@@ -122,6 +124,9 @@ impl SpeechTranslateApp {
                             file,
                             original_url,
                         } => {
+                            if onnx_layout.as_ref().is_some_and(|s|s.runtime==st_core::ModelRuntime::OnnxNmt) {
+                                return Err("Use the Hugging Face repository URL to find both graphs, tokenizer and configuration.".into());
+                            }
                             let disp = st_models::humanize_model_filename(&file);
                             let api = format!(
                                 "https://huggingface.co/api/models/{repo_id}?blobs=true&revision={revision}"
@@ -182,7 +187,9 @@ impl SpeechTranslateApp {
                             if let Some(spec)=onnx_layout {
                                 let available=json["siblings"].as_array().ok_or("No files found in this repository.")?
                                     .iter().filter_map(|f|f["rfilename"].as_str()).map(str::to_owned).collect::<Vec<_>>();
-                                let files=st_models::sherpa::repository_files(&spec,&available)?;
+                                let files=if spec.runtime==st_core::ModelRuntime::OnnxNmt {
+                                    st_models::nmt::repository_files(&available)?
+                                } else {st_models::sherpa::repository_files(&spec,&available)?};
                                 let name=repo_id.rsplit('/').next().unwrap_or(&repo_id).to_owned();
                                 return Ok((name,files.join(", "),original_url,format!("Matched {} files for {}.",files.len(),spec.runtime.label())));
                             }
@@ -658,7 +665,8 @@ pub fn build_translator_config_from_profile(
                 cfg.yandex_api_key = prof.api_key.clone();
             }
         }
-        TranslatorTab::OfflineOnnxNmt | TranslatorTab::Argos => {}
+        TranslatorTab::OfflineOnnxNmt => prof.apply_nmt(&mut cfg),
+        TranslatorTab::Argos => {}
     }
     cfg
 }

@@ -1,5 +1,6 @@
 mod api_tab;
 mod argos_tab;
+mod local_table;
 mod nmt_tab;
 mod web_tab;
 
@@ -42,8 +43,6 @@ pub(super) fn render_translation(
         lang_cache,
         web_page,
         active_tl_id,
-        nmt_cfg,
-        models_dir,
     ) = {
         let s = app.state.lock();
         let tab = s.settings_tl_tab;
@@ -73,8 +72,6 @@ pub(super) fn render_translation(
             s.lang_cache.clone(),
             s.web_tl_page,
             s.profiles.active_translator_profile_id.clone(),
-            s.config.nmt_offline.clone(),
-            s.paths.model_subdir(st_core::ModelKind::TranslationNmt),
         )
     };
 
@@ -91,21 +88,6 @@ pub(super) fn render_translation(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        // Horizontal Translation Provider Tabs
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .child(tl_tab_btn(t, tab, TranslatorTab::WebTranslators, cx))
-                .child(tl_tab_btn(t, tab, TranslatorTab::OfflineOnnxNmt, cx))
-                .child(tl_tab_btn(t, tab, TranslatorTab::Argos, cx))
-                .child(tl_tab_btn(t, tab, TranslatorTab::LibreTranslate, cx))
-                .child(tl_tab_btn(t, tab, TranslatorTab::OpenRouter, cx))
-                .child(tl_tab_btn(t, tab, TranslatorTab::OpenAiCompatible, cx))
-                .child(tl_tab_btn(t, tab, TranslatorTab::DeepL, cx)),
-        )
         // Provider Description Card
         .child(
             group_box(t)
@@ -136,11 +118,15 @@ pub(super) fn render_translation(
                             TranslatorTab::OpenAiCompatible => "Any OpenAI-compatible chat-completions API (OpenAI, Gemini, DeepSeek, Groq, local Ollama / llama.cpp).",
                             TranslatorTab::Argos => "Local Argos Translate. Install a runtime and directional language packs for offline use without a LibreTranslate server.",
                             TranslatorTab::LibreTranslate => "Self-hosted or public LibreTranslate REST endpoint.",
-                            TranslatorTab::OfflineOnnxNmt => "Local offline NLLB-200 / Opus-MT neural translation via ONNX Runtime — runs 100% locally with no URL or API key.",
+                            TranslatorTab::OfflineOnnxNmt => "Install ONNX Runtime, choose model weights and save a profile for live or batch translation.",
                             TranslatorTab::WebTranslators => "Built-in web translators (39 engines) available directly in the main Translator dropdown. Configure shared request behavior below.",
                         }),
                 ),
         )
+        .when(tab == TranslatorTab::OfflineOnnxNmt, |d| {
+            d.child(render_nmt_tab(app, t, &selected_prof, &tab_profiles, cx))
+        })
+        .when(tab == TranslatorTab::Argos, |d| d.child(argos_tab::render(app,t,cx)))
         // Translator Language List & Manual Override Card (synced to active Translation tab!)
         .child({
             let (tab_targets, target_id, target_label, cache_key, eff_count, is_manual_tl, is_dynamic_tl, refreshing_tl) = {
@@ -373,10 +359,6 @@ pub(super) fn render_translation(
                 cx,
             ))
         })
-        .when(tab == TranslatorTab::OfflineOnnxNmt, |d| {
-            d.child(render_nmt_tab(app, t, &nmt_cfg, &models_dir, cx))
-        })
-        .when(tab == TranslatorTab::Argos, |d| d.child(argos_tab::render(app,t,cx)))
         .when(
             !matches!(tab, TranslatorTab::WebTranslators | TranslatorTab::OfflineOnnxNmt | TranslatorTab::Argos),
             |d| {
@@ -404,6 +386,43 @@ pub(super) fn render_translation(
         .child(settings_more::render_translator_tester_card(app, t, cx))
 }
 
+pub(super) fn header(
+    app: &SpeechTranslateApp,
+    t: FluentTheme,
+    cx: &mut Context<SpeechTranslateApp>,
+) -> Div {
+    let tab = app.state.lock().settings_tl_tab;
+    div()
+        .debug_selector(|| "translation-frozen-header".into())
+        .w_full()
+        .min_w(px(0.))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .pt(px(12.))
+        .pl(px(16.))
+        .pr(px(22.))
+        // Horizontal Translation Provider Tabs
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .border_b_1()
+                .border_color(t.border_subtle)
+                .child(tl_tab_btn(t, tab, TranslatorTab::WebTranslators, cx))
+                .child(tl_tab_btn(t, tab, TranslatorTab::OfflineOnnxNmt, cx))
+                .child(tl_tab_btn(t, tab, TranslatorTab::Argos, cx))
+                .child(tl_tab_btn(t, tab, TranslatorTab::LibreTranslate, cx))
+                .child(tl_tab_btn(t, tab, TranslatorTab::OpenRouter, cx))
+                .child(tl_tab_btn(t, tab, TranslatorTab::OpenAiCompatible, cx))
+                .child(tl_tab_btn(t, tab, TranslatorTab::DeepL, cx)),
+        )
+        .when(tab == TranslatorTab::OfflineOnnxNmt, |d| {
+            d.child(nmt_tab::steps(app, t))
+        })
+}
+
 fn tl_tab_btn(
     t: FluentTheme,
     current: TranslatorTab,
@@ -412,6 +431,7 @@ fn tl_tab_btn(
 ) -> Stateful<Div> {
     pivot_tab(t, target.label(), current == target)
         .id(SharedString::from(format!("tltab-{target:?}")))
+        .debug_selector(move || format!("tltab-{target:?}"))
         .on_click(cx.listener(move |this, _, _, cx| {
             switch_translation_tab(this, target, cx);
         }))
@@ -490,6 +510,7 @@ pub(in crate::pages) fn switch_translation_tab(
     let anim_cfg = {
         let mut s = this.state.lock();
         s.settings_tl_tab = target;
+        this.last_nmt_profile.clear();
         s.open_dropdown = None;
         if let Some(first) = s
             .profiles
@@ -509,11 +530,15 @@ pub(in crate::pages) fn switch_translation_tab(
         }
         if target == TranslatorTab::OfflineOnnxNmt {
             s.nmt_files = None;
-            let pair = st_models::nmt::MODELS
+            let id = s.profiles.active_translator_profile_id.clone();
+            if s.profiles
+                .translator_profiles
                 .iter()
-                .find(|m| m.id == s.config.nmt_offline.model_id)
-                .and_then(|m| m.pair);
-            select_local(&mut s, target, pair, false);
+                .any(|p| p.id == id && p.tab == target)
+            {
+                s.settings_selected_tl_profile_id = id;
+            }
+            nmt_tab::sync_tester(&mut s, false);
         } else if target == TranslatorTab::Argos {
             let pack = s
                 .argos_catalog
@@ -540,6 +565,8 @@ pub(in crate::pages) fn switch_translation_tab(
         }
         s.config.animations.clone()
     };
+    this.settings_scroll_handle
+        .set_offset(point(px(0.), px(0.)));
     this.animator.trigger_tab_switch(&anim_cfg);
     this.load_selected_settings_profiles_into_inputs(cx);
     cx.notify();
@@ -619,7 +646,13 @@ fn select_local(
     pair: Option<(&str, &str)>,
     activate: bool,
 ) {
-    if let Some(p) = s.profiles.translator_profiles.iter().find(|p| p.tab == tab) {
+    if let Some(p) = s
+        .profiles
+        .translator_profiles
+        .iter()
+        .filter(|p| p.tab == tab)
+        .max_by_key(|p| p.id == s.settings_selected_tl_profile_id)
+    {
         s.tl_test_engine = p.id.clone();
         if activate {
             s.profiles.active_translator_profile_id = p.id.clone();

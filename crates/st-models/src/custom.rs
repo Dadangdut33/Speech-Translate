@@ -28,6 +28,13 @@ pub fn custom_model(
     let source = if std::path::Path::new(url).is_absolute() {
         let path = std::path::Path::new(url);
         match base.runtime {
+            ModelRuntime::OnnxNmt => {
+                if let Some(file) = crate::nmt::missing_file(path) {
+                    return Err(format!(
+                        "Choose the NMT folder containing config.json, tokenizer.json and both ONNX graphs. Missing {file}."
+                    ));
+                }
+            }
             ref runtime if runtime.is_onnx_asr() => {
                 crate::sherpa::local_graphs(runtime, path)?;
             }
@@ -134,6 +141,10 @@ pub fn custom_model(
         }
         let has = |ext: &str| files.iter().any(|f| f.to_lowercase().ends_with(ext));
         let valid = match base.runtime {
+            ModelRuntime::OnnxNmt => {
+                files.len() == crate::nmt::FILES.len()
+                    && crate::nmt::repository_files(&files).is_ok()
+            }
             ModelRuntime::WhisperCpp => files.len() == 1 && has(".bin"),
             ModelRuntime::RustAsr(RustEngine::Trit) if has(".gguf") || has(".nemo") => {
                 files.len() == 1

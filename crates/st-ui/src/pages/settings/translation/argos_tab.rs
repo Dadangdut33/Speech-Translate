@@ -133,12 +133,16 @@ fn run(app: &SpeechTranslateApp, action: Action) {
                 }
                 match action {
                     Action::Download(pack) => {
-                        super::select_local(
-                            &mut s,
-                            TranslatorTab::Argos,
-                            Some((&pack.from_code, &pack.to_code)),
-                            false,
-                        );
+                        s.argos_pair = pack.id();
+                        s.argos_page = 0;
+                        if s.settings_tl_tab == TranslatorTab::Argos {
+                            super::select_local(
+                                &mut s,
+                                TranslatorTab::Argos,
+                                Some((&pack.from_code, &pack.to_code)),
+                                false,
+                            );
+                        }
                         s.set_runtime_notice(
                             InfoSeverity::Success,
                             format!("Installed {} for Argos Translate.", pack.label()),
@@ -193,26 +197,65 @@ pub(super) fn render(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (ready, selected, busy, installed, total, inspect) = {
+    use super::local_table::{self as table, Catalog, PAGE_SIZE};
+    let query = app
+        .argos_search_input
+        .read(cx)
+        .value()
+        .trim()
+        .to_lowercase();
+    let (ready, busy, installed, total, inspect, mut packs, only, page, sort, active, folder) = {
         let s = app.state.lock();
         let list = &s.argos_catalog.packs;
+        let active = (s.profiles.active_translator_profile_id == "argos-local")
+            .then(|| format!("{}-{}", s.config.source_language, s.config.target_language));
         (
             s.argos_catalog.ready,
-            list.iter().find(|p| p.id() == s.argos_pair).cloned(),
             s.runtime_cancels.contains_key(JOB),
             list.iter().filter(|p| p.installed).count(),
             list.len(),
             s.argos_loaded.as_ref() != Some(&paths(&s.paths)),
+            list.iter()
+                .filter(|p| (!s.argos_installed_only || p.installed) && matches_query(p, &query))
+                .cloned()
+                .collect::<Vec<_>>(),
+            s.argos_installed_only,
+            s.argos_page,
+            s.table_sorts.get("argos-packs").copied(),
+            active,
+            s.paths.runtimes_dir.join("argos"),
         )
     };
     if inspect {
         run(app, Action::Inspect);
     }
-    let label = selected
-        .as_ref()
-        .map(Pack::label)
-        .unwrap_or_else(|| "Choose a language pack".into());
-    let available = selected.as_ref().is_some_and(|p| p.installed);
+    if let Some((column, asc)) = sort {
+        packs.sort_by(|a, b| {
+            crate::columns::apply_sort_dir(
+                match column {
+                    0 => crate::columns::cmp_ci(&a.from_name, &b.from_name),
+                    1 => crate::columns::cmp_ci(&a.to_name, &b.to_name),
+                    _ => a.installed.cmp(&b.installed),
+                },
+                asc,
+            )
+        });
+    }
+    let page = table::page_index(page, packs.len());
+    let open = guarded_btn(
+        t,
+        "argos-folder",
+        false,
+        ActionGuard::check(
+            ready,
+            "Open the installed Argos runtime folder",
+            "Install the runtime first",
+        ),
+        cx.listener(move |this, _, _, _| table::open_folder(this, folder.clone(), false)),
+    )
+    .debug_selector(|| "argos-folder".into())
+    .child(fluent_icon("folder", 13., t.text_primary))
+    .child("Open folder");
     let install = fluent_btn(t, !ready)
         .id("argos-install")
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -256,108 +299,139 @@ pub(super) fn render(
         } else {
             "Install a private Python runtime, Argos Translate and CTranslate2."
         },
-        div().flex().gap(px(6.0)).child(install).child(refresh),
+        div().flex().gap(px(6.0)).child(open).child(install),
     )
     .locate(app, t, "argos-runtime");
 
-    let picker = combo_trigger(t, label, false)
-        .id("argos-pair")
-        .w(px(245.0))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                cx.stop_propagation();
-                if busy {
-                    return;
-                }
-                let state = this.state.clone();
-                let options: Vec<_> = {
-                    let s = state.lock();
-                    s.argos_catalog
-                        .packs
-                        .iter()
-                        .map(|pack| {
-                            let label = if pack.installed {
-                                format!("{} · Installed", pack.label())
-                            } else {
-                                pack.label()
-                            };
-                            DropdownOption::simple(pack.id(), label, pack.id() == s.argos_pair)
-                        })
-                        .collect()
-                };
-                if options.is_empty() {
-                    run(this, Action::Refresh);
-                    return;
-                }
-                let request = DropdownRequest {
-                    screen_origin: popup_anchor_below_click(win, ev.position, 320.0),
-                    width: 320.0,
-                    max_height: 340.0,
-                    searchable: true,
-                    options,
-                    on_select: Arc::new({
-                        let state = state.clone();
-                        move |id| select(&mut state.lock(), id, false)
-                    }),
-                };
-                DropdownPopupWindow::open(state, request, cx);
-            }),
-        );
-    let guard = ActionGuard::check(
-        ready && !busy && selected.is_some(),
-        if available {
-            "Use Argos for live and batch translation"
-        } else {
-            "Download the selected language pack"
-        },
-        if busy {
-            "Setup in progress"
-        } else if !ready {
-            "Install the Argos runtime first"
-        } else {
-            "Refresh the language pack list"
-        },
+    let cols = app.columns.table(
+        "argos-packs",
+        0,
+        [(0., 130.), (180., 115.), (110., 96.), (110., 100.)],
     );
-    let action = guarded_btn(
+    let header = table::header(t).children(crate::columns::sortable_header(
+        &cols,
+        "argos-packs",
         t,
-        "argos-pack-action",
-        true,
-        guard,
-        cx.listener(move |this, _, _, cx| {
-            if let Some(pack) = selected.clone() {
-                if available {
-                    select(&mut this.state.lock(), pack.id(), true);
+        sort,
+        [
+            ("From", true),
+            ("To", true),
+            ("Status", true),
+            ("Action", false),
+        ],
+        |s| s.argos_page = 0,
+        cx,
+    ));
+    let mut rows = div().flex().flex_col().child(header);
+    for pack in packs.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+        let id = pack.id();
+        let current = pack.installed && active.as_ref() == Some(&id);
+        let installed = pack.installed;
+        let item = pack.clone();
+        let action_id = format!("argos-action-{id}");
+        let action = guarded_btn(
+            t,
+            SharedString::from(action_id.clone()),
+            !installed,
+            ActionGuard::check(
+                ready && !busy,
+                if installed {
+                    "Use this pair for translation"
                 } else {
-                    run(this, Action::Download(pack));
+                    "Download this language pack"
+                },
+                if busy {
+                    "Setup in progress"
+                } else {
+                    "Install the runtime first"
+                },
+            ),
+            cx.listener(move |this, _, _, cx| {
+                if installed {
+                    select(&mut this.state.lock(), item.id(), true);
+                } else {
+                    run(this, Action::Download(item.clone()));
                 }
-            }
-            cx.notify();
-        }),
-    )
-    .child(if available {
-        "Use pair"
-    } else {
-        "Install pack"
-    });
-    let packs = setting_card(
-        t,
-        "translate",
-        "Language packs",
-        format!(
-            "{installed} of {total} installed. Each pack translates one direction. Use pair sets the live and test languages."
-        ),
-        div()
-            .flex()
-            .gap(px(6.0))
-            .items_center()
-            .child(picker)
-            .child(action),
-    );
+                cx.notify();
+            }),
+        )
+        .child(if installed { "Use pair" } else { "Download" });
+        rows = rows.child(
+            table::row(t, current)
+                .child(
+                    cols.cell(0)
+                        .child(format!("{} ({})", pack.from_name, pack.from_code)),
+                )
+                .child(
+                    cols.cell(1)
+                        .child(format!("{} ({})", pack.to_name, pack.to_code)),
+                )
+                .child(cols.cell(2).child(table::status(
+                    t,
+                    installed,
+                    if current { "Active" } else { "Installed" },
+                    "Available",
+                )))
+                .child(
+                    div()
+                        .w(cols.width(3))
+                        .flex_shrink_0()
+                        .debug_selector(move || action_id.clone())
+                        .child(action),
+                ),
+        );
+    }
+    if packs.is_empty() {
+        rows = rows.child(
+            table::row(t, false)
+                .text_color(t.text_muted)
+                .child(if inspect {
+                    "Checking installed packs…"
+                } else if total == 0 && busy {
+                    "Loading language packs…"
+                } else if total == 0 {
+                    "Click Refresh to get the language pack list."
+                } else {
+                    "No packs match these filters."
+                }),
+        );
+    }
+    let description = "Each pack translates in one direction. Download a pack, then choose Use pair to set the source and target.";
+    let heading = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(fluent_icon("translate", 15., t.accent))
+        .child(
+            div()
+                .flex_1()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Language packs"),
+        )
+        .child(badge(
+            t.bg_control,
+            t.text_secondary,
+            format!("{installed} of {total} installed"),
+        ))
+        .child(refresh);
+    let card = group_box(t)
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(heading)
+        .child(div().text_xs().text_color(t.text_muted).child(description))
+        .child(Catalog::Argos.filter(app, t, only, cx))
+        .child(rows.child(Catalog::Argos.pagination(t, page, packs.len(), cx)));
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(10.))
         .child(runtime)
-        .child(packs)
+        .child(card)
+}
+
+fn matches_query(pack: &Pack, query: &str) -> bool {
+    let terms = format!("{} {} {}", pack.from_name, pack.to_name, pack.id()).to_lowercase();
+    query.split_whitespace().all(|w| terms.contains(w))
 }

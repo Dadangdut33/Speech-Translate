@@ -13,6 +13,27 @@ pub(crate) fn read_cached_listings(app: &SpeechTranslateApp) {
         (s.paths.cache_dir.clone(), s.tokio_rt.clone())
     };
     rt.spawn(async move {
+        let (root, ids) = {
+            let s = state.lock();
+            (
+                s.paths.models_dir.clone(),
+                s.profiles
+                    .translator_profiles
+                    .iter()
+                    .filter(|p| p.tab == st_core::TranslatorTab::OfflineOnnxNmt)
+                    .map(|p| p.nmt_settings(&s.config.nmt_offline).model_id)
+                    .collect(),
+            )
+        };
+        let listing = st_models::nmt::Listing::restore(&dir, &root, ids).await;
+        {
+            let mut s = state.lock();
+            if s.paths.cache_dir == dir {
+                listing.apply(&mut s.registry);
+                s.nmt_files = None;
+                s.notify_ui();
+            }
+        }
         for tab in [AsrBackendTab::WhisperCpp, AsrBackendTab::OnnxLocal]
             .into_iter()
             .chain(AsrBackendTab::SPEECH_ENGINES)

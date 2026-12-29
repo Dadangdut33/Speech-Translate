@@ -4,8 +4,8 @@ use ort::{
     session::{OutputSelector, RunOptions, Session},
     value::Tensor,
 };
-use st_core::{AppPaths, ComputeDevice, ModelKind, NmtOfflineSettings, RuntimeResolutionMode};
-use st_models::nmt::{M2M, MODELS, Model, NLLB};
+use st_core::{AppPaths, ComputeDevice, ModelSpec, NmtOfflineSettings, RuntimeResolutionMode};
+use st_models::nmt::{self, M2M, NLLB};
 use std::{path::PathBuf, sync::Mutex};
 use tokenizers::Tokenizer;
 use tokio_util::sync::CancellationToken;
@@ -20,14 +20,16 @@ pub(super) async fn translate(
     from: &str,
     to: &str,
 ) -> Result<Vec<String>, String> {
-    let model = MODELS
-        .iter()
-        .find(|m| m.id == cfg.model_id)
+    let dirs = paths.clone();
+    let id = cfg.model_id.clone();
+    let model = tokio::task::spawn_blocking(move || nmt::resolve(&dirs, &id))
+        .await
+        .map_err(error)?
         .ok_or("Select an available model in Settings → Translation → Offline NMT.")?;
-    let dir = paths.model_subdir(ModelKind::TranslationNmt).join(model.id);
+    let dir = nmt::directory(&paths.models_dir, &model);
     let runtime = paths.runtimes_dir.clone();
     let cfg = cfg.clone();
-    let from = if let Some((language, _)) = model.pair
+    let from = if let Some((language, _)) = nmt::pair(&model)
         && (from == "auto" || from.is_empty())
     {
         language.to_owned()
@@ -35,12 +37,12 @@ pub(super) async fn translate(
         source(from, texts)?
     };
     let to = code(to);
-    if let Some((a, b)) = model.pair
+    if let Some((a, b)) = nmt::pair(&model)
         && (from != a || to != b)
     {
         return Err(format!(
             "{} only translates {a} → {b}. Choose a matching pair or a multilingual model.",
-            model.name
+            model.display_name
         ));
     }
     if from == to {
@@ -76,7 +78,7 @@ pub(super) async fn translate(
         engine.last_used = std::time::Instant::now();
         texts
             .iter()
-            .map(|text| engine.run(text, model, &from, &to, &cfg, &cancel))
+            .map(|text| engine.run(text, &model, &from, &to, &cfg, &cancel))
             .collect()
     })
     .await
@@ -119,7 +121,9 @@ impl Engine {
                     .with_execution_providers([ep.error_on_failure()])
                     .map_err(error)?;
             }
-            builder.commit_from_file(dir.join(name)).map_err(error)
+            builder
+                .commit_from_file(nmt::graph_path(&dir, name))
+                .map_err(error)
         };
         let config =
             serde_json::from_slice(&std::fs::read(dir.join("config.json")).map_err(error)?)
@@ -144,21 +148,21 @@ impl Engine {
         })
     }
 
-    fn language(&self, model: &Model, lang: &str) -> Result<u32, String> {
-        let token = match model.id {
+    fn language(&self, model: &ModelSpec, lang: &str) -> Result<u32, String> {
+        let token = match nmt::template(model) {
             NLLB => nllb(lang)?.to_owned(),
             M2M => format!("__{}__", if lang == "zh-TW" { "zh" } else { lang }),
             _ => return Err("This model has a fixed language pair.".into()),
         };
         self.tokenizer
             .token_to_id(&token)
-            .ok_or_else(|| format!("{} does not support {lang}.", model.name))
+            .ok_or_else(|| format!("{} does not support {lang}.", model.display_name))
     }
 
     fn run(
         &mut self,
         text: &str,
-        model: &Model,
+        model: &ModelSpec,
         from: &str,
         to: &str,
         cfg: &NmtOfflineSettings,
@@ -172,7 +176,7 @@ impl Engine {
         }
         let mut input = Vec::new();
         let mut start = vec![self.config.decoder_start_token_id];
-        if model.pair.is_none() {
+        if nmt::pair(&model).is_none() {
             input.push(i64::from(self.language(model, from)?));
             start.push(self.language(model, to)?);
         }

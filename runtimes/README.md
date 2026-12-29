@@ -13,8 +13,20 @@ In order to use the feature of the app you must first install a runtime, create 
 
 Open **Settings → Translation**. Setup requires internet access. After installation, both engines translate locally and keep working without a network connection.
 
-- **Offline NMT** — Install ONNX Runtime and choose a model. Start with CPU and a beam size of 1 for live captions. NLLB-200 and M2M-100 support multiple language pairs. Each Opus-MT model works in the direction shown in its name. Download the files, then click **Use** or **Use pair**. If you have files from an older release, download the model again when prompted to supply the split encoder and decoder.
-- **Argos Translate** — Click **Install runtime**. The app manages its own Python environment. Choose a direction, click **Install pack**, then **Use pair**. Click **Refresh** to update the pack list. For a pair without a direct pack, install both directions through English and select the desired source and target in Live Transcribe. For example, Japanese to Indonesian uses Japanese to English and English to Indonesian. You do not need a LibreTranslate server.
+### Offline NMT
+
+1. Add a profile or duplicate an existing one. Give it a name and click **Save name**. Model, compute device, beam size and token limit changes are saved with the selected profile. Editing a different profile leaves the active one selected for translation.
+2. Install ONNX Runtime. Start with CPU and a beam size of 1 for live captions.
+3. In **Models & Weights**, select and download a model. NLLB-200 and M2M-100 support multiple language pairs. Each Opus-MT model works in the direction shown. **Refresh** rechecks local files and looks for additional Opus-MT exports on Hugging Face.
+4. Click **Use profile** to activate the selected profile. A fixed-direction model also sets the source and target languages. Profiles can share downloaded weights. Deleting a profile keeps the files.
+
+To add a compatible checkpoint, choose **Add model** and match the architecture and language direction. Paste a Hugging Face repository and click **Fetch info**, or select a local folder. The export must include `config.json`, `tokenizer.json`, `encoder_model_quantized.onnx` and `decoder_model_quantized.onnx`. The two graphs can be in an `onnx` subfolder. You may need to download older models again to get both graphs.
+
+### Argos Translate
+
+Click **Install runtime**. The app manages its own Python environment. **Open folder** opens the installed runtime directory. In **Language packs**, click **Refresh** to update the list, search by source or target language, then click **Download** on the desired row. Choose **Installed only** to see downloaded directions and **Use pair** to activate one.
+
+For a pair without a direct pack, install both directions through English and select the desired source and target in Live Transcribe. For example, Japanese to Indonesian uses Japanese to English and English to Indonesian. You do not need a LibreTranslate server.
 
 Check a short sentence in the translator tester. Enable translation in Live Transcribe or in your batch job. For short or ambiguous phrases, select the source language explicitly.
 

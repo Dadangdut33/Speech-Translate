@@ -80,6 +80,7 @@ pub(super) fn handle_ipc_command(state: &Arc<Mutex<AppState>>, cmd: IpcCommand) 
             }
             if let Ok(p) = s.profiles.set_active_translator(&profile_id) {
                 let label = p.dropdown_label();
+                s.apply_active_nmt_pair();
                 s.save_all();
                 s.notify_ui();
                 return IpcResponse::ok(format!("Switched Translator profile to '{label}'"), None);

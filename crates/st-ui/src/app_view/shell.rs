@@ -176,6 +176,8 @@ impl Render for SpeechTranslateApp {
                 &self.hal_rule_search_input,
                 &self.runtime_url_input,
                 &self.settings_search_input,
+                &self.nmt_search_input,
+                &self.argos_search_input,
                 &self.model_search_input,
                 &self.tts_model_search_input,
                 &self.model_lang_search_input,

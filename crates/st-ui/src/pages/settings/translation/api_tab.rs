@@ -151,6 +151,7 @@ pub(super) fn render_api_tab(
                                                     base_url: url.into(),
                                                     api_key: String::new(),
                                                     model: model.into(),
+                                                    nmt: None,
                                                     timeout_secs: 45,
                                                     system_template: "Translate from {{source_language}} to {{target_language}}. Return only the translated text.".into(),
                                                     user_template: "{{text}}".into(),

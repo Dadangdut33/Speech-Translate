@@ -328,6 +328,7 @@ pub fn config_with_translator_profile(
 ) -> st_core::TranslatorConfig {
     let mut cfg = base.clone();
     match prof.kind {
+        TranslatorKind::LocalOnnxNmt => prof.apply_nmt(&mut cfg),
         TranslatorKind::DeepL => {
             if !prof.api_key.trim().is_empty() {
                 cfg.deepl_api_key = prof.api_key.clone();

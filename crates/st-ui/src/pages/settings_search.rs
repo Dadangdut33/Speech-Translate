@@ -697,14 +697,14 @@ const ITEMS: &[Item] = &[
     Item(
         Translation,
         "local-nmt-model",
-        "Local NMT Model",
-        "Download NLLB, Opus-MT or M2M-100 and install the ONNX runtime for offline translation.",
+        "Offline NMT models and profiles",
+        "Add or refresh models, download NLLB, Opus-MT or M2M-100, manage profiles and install ONNX Runtime.",
     ),
     Item(
         Translation,
         "argos-runtime",
         "Argos Translate",
-        "Install an offline translator and directional language packs.",
+        "Install the Argos runtime, open its folder and search or download language packs.",
     ),
     Item(
         Translation,

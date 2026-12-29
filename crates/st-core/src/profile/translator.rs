@@ -43,6 +43,9 @@ pub struct TranslatorProfile {
     pub api_key: String,
     #[serde(default)]
     pub model: String,
+    /// Missing on older profiles which shared AppConfig.nmt_offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nmt: Option<crate::NmtOfflineSettings>,
     #[serde(default = "default_timeout")]
     pub timeout_secs: u32,
     #[serde(default)]
@@ -60,6 +63,16 @@ fn default_timeout() -> u32 {
 }
 
 impl TranslatorProfile {
+    pub fn nmt_settings(&self, legacy: &crate::NmtOfflineSettings) -> crate::NmtOfflineSettings {
+        self.nmt.clone().unwrap_or_else(|| legacy.clone())
+    }
+
+    pub fn apply_nmt(&self, cfg: &mut crate::TranslatorConfig) {
+        if let Some((_, options, _)) = &mut cfg.offline {
+            *options = self.nmt_settings(options);
+        }
+    }
+
     pub fn dropdown_label(&self) -> String {
         match self.tab {
             TranslatorTab::WebTranslators => self.name.clone(),

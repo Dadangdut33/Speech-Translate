@@ -162,6 +162,15 @@ impl ModelRegistry {
         }
     }
 
+    pub fn nmt_specs(&self) -> impl Iterator<Item = &ModelSpec> {
+        self.builtins
+            .iter()
+            .filter(|m| !self.overlay.hidden_builtins.contains(&m.id))
+            .map(|m| self.overlay.overrides.get(&m.id).unwrap_or(m))
+            .chain(&self.overlay.custom_models)
+            .filter(|m| m.runtime == st_core::ModelRuntime::OnnxNmt)
+    }
+
     pub fn templates(&self, tab: st_core::AsrBackendTab) -> impl Iterator<Item = &ModelSpec> {
         self.builtins.iter().filter(move |spec| {
             spec.kind == ModelKind::Asr
@@ -405,6 +414,19 @@ impl ModelRegistry {
     }
 
     pub fn installed_state(&self, spec: &ModelSpec) -> InstalledState {
+        if spec.runtime == st_core::ModelRuntime::OnnxNmt {
+            let dir = crate::nmt::directory(&self.models_dir, spec);
+            return if crate::nmt::missing_file(&dir).is_none() {
+                InstalledState::Installed {
+                    path: dir,
+                    total_bytes: 0,
+                }
+            } else if matches!(spec.source, ModelSource::LocalPath { .. }) {
+                InstalledState::MissingLocalFile { expected_path: dir }
+            } else {
+                InstalledState::NotDownloaded
+            };
+        }
         if spec.runtime == st_core::ModelRuntime::PocketTts
             && let Some(lang) = Self::pocket_lang_key(spec)
             && let Some((path, total_bytes)) = self.pocket_hf_cached_lang(lang)

@@ -98,7 +98,7 @@ pub fn render_translator_tester_card(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    let (eng_id, from_code, to_code, from_disp, to_disp, output, latency, entries, langs) = {
+    let (eng_id, from_code, to_code, from_disp, to_disp, output, latency, entries, langs, fixed) = {
         let s = app.state.lock();
         let method_langs = s.languages_for_translator_id(&s.tl_test_engine);
         (
@@ -111,6 +111,7 @@ pub fn render_translator_tester_card(
             s.tl_test_latency_ms,
             s.translator_combobox_entries(),
             method_langs,
+            s.fixed_nmt_pair(&s.tl_test_engine),
         )
     };
 
@@ -126,6 +127,7 @@ pub fn render_translator_tester_card(
         .collect();
     let from_opts: Vec<DropdownOption> = langs
         .iter()
+        .filter(|l| fixed.as_ref().is_none_or(|(a, _)| l.code == *a))
         .map(|l| {
             DropdownOption::simple(
                 l.code.clone(),
@@ -136,7 +138,9 @@ pub fn render_translator_tester_card(
         .collect();
     let to_opts: Vec<DropdownOption> = langs
         .iter()
-        .filter(|l| !l.code.eq_ignore_ascii_case("auto"))
+        .filter(|l| {
+            !l.code.eq_ignore_ascii_case("auto") && fixed.as_ref().is_none_or(|(_, b)| l.code == *b)
+        })
         .map(|l| {
             DropdownOption::simple(
                 l.code.clone(),
@@ -208,6 +212,14 @@ pub fn render_translator_tester_card(
                                         on_select: Arc::new(move |pid| {
                                             let mut s = st_cb.lock();
                                             s.tl_test_engine = pid.clone();
+                                            if let Some((from, to)) = s.fixed_nmt_pair(&pid) {
+                                                s.pending_tl_test_sample_sync =
+                                                    Some(translator_test_sample(&from).to_string());
+                                                s.tl_test_from = from;
+                                                s.tl_test_to = to;
+                                                s.notify_ui();
+                                                return;
+                                            }
                                             let supported = s.languages_for_translator_id(&pid);
                                             if !supported
                                                 .iter()
