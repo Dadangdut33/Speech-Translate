@@ -220,6 +220,9 @@ pub struct AppConfig {
     pub tts_studio: TtsStudioSettings,
     #[serde(default)]
     pub nmt_offline: NmtOfflineSettings,
+    /// Empty selects the latest stable Argos release at install time.
+    #[serde(default)]
+    pub argos_version: String,
     /// Per-ASR-engine to translation-provider language key overrides (`"{asr}:{tl}:{code}" -> "{override}"`).
     #[serde(default)]
     pub language_key_overrides: BTreeMap<String, String>,
@@ -324,6 +327,7 @@ impl Default for AppConfig {
             sound: SoundFeedbackConfig::default(),
             tts_studio: TtsStudioSettings::default(),
             nmt_offline: NmtOfflineSettings::default(),
+            argos_version: String::new(),
             language_key_overrides: BTreeMap::new(),
             audio: AudioConfig::default(),
             translator: TranslatorConfig::default(),

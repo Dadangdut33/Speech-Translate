@@ -149,6 +149,10 @@ fn argos_table_select_all_filter_and_use(cx: &mut TestAppContext) {
             s.paths.cache_dir.clone(),
         ));
         s.argos_catalog.ready = true;
+        s.argos_catalog.uv_version = Some("0.9.18".into());
+        s.argos_catalog.argos_version = Some("1.10.0".into());
+        s.argos_releases.uv = Some("0.14.0".into());
+        s.argos_releases.argos = vec!["1.11.0".into(), "1.10.0".into()];
         for (from, to, name, target, installed) in [
             ("ja", "en", "Japanese", "English", true),
             ("en", "id", "English", "Indonesian", false),
@@ -168,7 +172,25 @@ fn argos_table_select_all_filter_and_use(cx: &mut TestAppContext) {
         app.navigate_to_settings_section(SettingsSection::Translation, cx)
     });
     view.refresh().unwrap();
-    assert!(view.debug_bounds("argos-folder").is_some());
+    for id in ["argos-folder", "argos-install", "argos-update-uv"] {
+        assert!(view.debug_bounds(id).is_some());
+    }
+    for (option, expected) in [("ddwin-opt-1", "1.11.0"), ("ddwin-opt-0", "")] {
+        let position = scroll_to(view, &app, "argos-version").center();
+        view.simulate_mouse_down(position, gpui::MouseButton::Left, Default::default());
+        view.run_until_parked();
+        let popup = state.lock().dropdown_popup_win.unwrap();
+        let mut dropdown = VisualTestContext::from_window(popup, view);
+        dropdown.refresh().unwrap();
+        let pos = dropdown.debug_bounds(option).unwrap().center();
+        dropdown.simulate_click(pos, Default::default());
+        view.run_until_parked();
+        app.update(view, |_, cx| cx.notify());
+        view.refresh().unwrap();
+        let s = state.lock();
+        assert_eq!(s.config.argos_version, expected);
+        assert_eq!(s.argos_catalog.argos_version.as_deref(), Some("1.10.0"));
+    }
     assert!(view.debug_bounds("argos-select-en-id").is_some());
     click(view, &app, "argos-group-en");
     assert!(view.debug_bounds("argos-select-en-id").is_none());
@@ -188,6 +210,12 @@ fn argos_table_select_all_filter_and_use(cx: &mut TestAppContext) {
     });
     {
         let mut s = state.lock();
+        let mut newer = s.argos_catalog.packs[1].clone();
+        newer.to_name = "Zulu".into();
+        newer.to_code = "zu".into();
+        newer.argos_version = "1.11.0".into();
+        newer.incompatible = true;
+        s.argos_catalog.packs.push(newer);
         for i in 0..24 {
             let mut pack = s.argos_catalog.packs[1].clone();
             pack.to_name = format!("Test {i:02}");

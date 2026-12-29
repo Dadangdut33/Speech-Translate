@@ -1,10 +1,14 @@
 //! Argos package management and a cancellable local, line-delimited worker.
+mod packs;
 mod runtime;
+mod versions;
 
-pub use runtime::install;
+pub use packs::{Catalog, Pack, catalog};
+pub use runtime::{install, install_version, update_uv};
 use st_core::AppPaths;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+pub use versions::{Releases, cached_releases, check_releases};
 
 pub type Progress<'a> = dyn Fn(&str, u64, Option<u64>) + Send + Sync + 'a;
 const INDEX: &str = "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json";
@@ -13,39 +17,6 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 fn folder(p: &AppPaths) -> PathBuf {
     p.models_dir.join("argos")
-}
-fn python(p: &AppPaths) -> PathBuf {
-    p.runtimes_dir.join(if cfg!(windows) {
-        "argos/venv/Scripts/python.exe"
-    } else {
-        "argos/venv/bin/python"
-    })
-}
-
-#[derive(Clone, Debug, serde::Deserialize)]
-pub struct Pack {
-    pub from_code: String,
-    pub to_code: String,
-    pub from_name: String,
-    pub to_name: String,
-    #[serde(default)]
-    links: Vec<String>,
-    #[serde(skip)]
-    pub installed: bool,
-}
-impl Pack {
-    pub fn id(&self) -> String {
-        format!("{}-{}", self.from_code, self.to_code)
-    }
-    pub fn label(&self) -> String {
-        format!("{} → {}", self.from_name, self.to_name)
-    }
-}
-
-#[derive(Default, Clone)]
-pub struct Catalog {
-    pub ready: bool,
-    pub packs: Vec<Pack>,
 }
 
 fn valid(code: &str) -> bool {
@@ -88,73 +59,6 @@ async fn download(url: &str, label: &str, progress: &Progress<'_>) -> Result<Vec
     Ok(bytes)
 }
 
-pub async fn catalog(
-    paths: &AppPaths,
-    refresh: bool,
-    progress: &Progress<'_>,
-) -> Result<Catalog, String> {
-    let path = paths.cache_dir.join("argos/index.json");
-    let bytes = if refresh {
-        download(INDEX, "Refreshing Argos language packs", progress).await?
-    } else {
-        match tokio::fs::read(&path).await {
-            Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"[]".to_vec(),
-            Err(e) => return Err(err(e)),
-        }
-    };
-    let mut packs: Vec<Pack> = match serde_json::from_slice(&bytes) {
-        Ok(packs) => packs,
-        Err(e) if refresh => return Err(err(e)),
-        Err(_) => Vec::new(),
-    };
-    // One row and install destination per language direction, even if the index
-    // lists multiple releases for the same pair.
-    let mut pairs = std::collections::HashSet::new();
-    packs.retain(|p| {
-        valid(&p.from_code) && valid(&p.to_code) && !p.links.is_empty() && pairs.insert(p.id())
-    });
-    if refresh {
-        tokio::fs::create_dir_all(paths.cache_dir.join("argos"))
-            .await
-            .map_err(err)?;
-        tokio::fs::write(&path, bytes).await.map_err(err)?;
-    }
-    // Installed packs remain selectable offline after a cache reset or index change.
-    if let Ok(mut dirs) = tokio::fs::read_dir(folder(paths)).await {
-        while let Some(dir) = dirs.next_entry().await.map_err(err)? {
-            let id = dir.file_name().to_string_lossy().into_owned();
-            if !id
-                .split_once('-')
-                .is_some_and(|(a, b)| valid(a) && valid(b))
-                || !pack_ready(&dir.path())
-            {
-                continue;
-            }
-            let Ok(meta) = tokio::fs::read(dir.path().join("metadata.json")).await else {
-                continue;
-            };
-            let Ok(mut installed) = serde_json::from_slice::<Pack>(&meta) else {
-                continue;
-            };
-            if installed.id() != id {
-                continue;
-            }
-            if let Some(p) = packs.iter_mut().find(|p| p.id() == id) {
-                p.installed = true;
-            } else {
-                installed.installed = true;
-                packs.push(installed);
-            }
-        }
-    }
-    packs.sort_by_key(|p| (!p.installed, p.label()));
-    Ok(Catalog {
-        ready: python(paths).is_file() && paths.runtimes_dir.join("argos/ready").is_file(),
-        packs,
-    })
-}
-
 pub async fn install_pack(
     paths: &AppPaths,
     pack: &Pack,
@@ -176,8 +80,21 @@ pub async fn install_pack_cancellable(
     progress: &Progress<'_>,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        return Err("Cancelled".into());
+    }
     if !valid(&pack.from_code) || !valid(&pack.to_code) {
         return Err("Invalid Argos pair.".into());
+    }
+    let version = runtime::active_version(paths)
+        .await
+        .ok_or("Install Argos before downloading language packs.")?;
+    if !pack.compatible_with(&version) {
+        return Err(format!(
+            "{} targets Argos {}. Update the runtime to use it.",
+            pack.label(),
+            pack.argos_version
+        ));
     }
     let url = pack
         .links
@@ -193,12 +110,14 @@ pub async fn install_pack_cancellable(
     progress("Extracting Argos language pack", 0, None);
     let dest = folder(paths).join(pack.id());
     let pair = pack.id();
-    tokio::task::spawn_blocking(move || extract_pack(data, &dest, &pair))
+    let mut worker = WORKER.lock().await;
+    stop_worker(&mut worker).await;
+    tokio::task::spawn_blocking(move || extract_pack(data, &dest, &pair, &version))
         .await
         .map_err(err)?
 }
 
-fn extract_pack(data: Vec<u8>, dest: &Path, pair: &str) -> Result<(), String> {
+fn extract_pack(data: Vec<u8>, dest: &Path, pair: &str, version: &str) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(err)?;
     let staging = dest.with_extension("partial");
     if staging.exists() {
@@ -241,6 +160,12 @@ fn extract_pack(data: Vec<u8>, dest: &Path, pair: &str) -> Result<(), String> {
     if metadata.id() != pair || !pack_ready(&staging) {
         return Err("Incomplete or mismatched Argos language pack.".into());
     }
+    if !metadata.compatible_with(version) {
+        return Err(format!(
+            "Downloaded pack targets Argos {}. Your installed version is {version}.",
+            metadata.argos_version
+        ));
+    }
     // Keep damaged installs recoverable if the new files cannot be moved.
     if dest.exists() {
         let backup = dest.with_extension(format!("old-{}", std::process::id()));
@@ -264,6 +189,19 @@ struct Worker {
 }
 static WORKER: tokio::sync::Mutex<Option<Worker>> = tokio::sync::Mutex::const_new(None);
 
+async fn stop_worker(worker: &mut Option<Worker>) {
+    if let Some(mut old) = worker.take() {
+        // Close stdin and let the launcher and its Python child exit together.
+        drop(old.child.stdin.take());
+        if tokio::time::timeout(std::time::Duration::from_secs(5), old.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = old.child.kill().await;
+        }
+    }
+}
+
 fn key(lang: &str) -> String {
     match lang {
         "zh-TW" => "zt",
@@ -280,10 +218,10 @@ pub(super) async fn translate(
     to: &str,
 ) -> Result<Vec<String>, String> {
     let root = folder(paths);
-    let python = python(paths);
-    if !python.is_file() || !paths.runtimes_dir.join("argos/ready").is_file() {
-        return Err("Install the runtime in Settings → Translation → Argos Translate.".into());
-    }
+    let mut slot = WORKER.lock().await;
+    let (version, python) = runtime::active(paths)
+        .await
+        .ok_or("Install the runtime in Settings → Translation → Argos Translate.")?;
     let route = if texts.is_empty() && (from.is_empty() || from == "auto") {
         // Start the Python worker now, choose packs once ASR supplies the language.
         Vec::new()
@@ -297,22 +235,23 @@ pub(super) async fn translate(
             return Ok(texts.to_vec());
         }
         let mut route = vec![format!("{from}-{to}")];
-        if !pack_ready(&root.join(&route[0])) {
+        if !packs::usable(&root, &route[0], &version).await {
             if from == "en" || to == "en" {
                 return Err(format!(
-                    "Install the {from} → {to} language pack in Settings → Translation → Argos Translate."
+                    "Install a compatible {from} → {to} language pack for Argos {version} in Settings → Translation → Argos Translate."
                 ));
             }
             route = vec![format!("{from}-en"), format!("en-{to}")];
-            if !route.iter().all(|pair| pack_ready(&root.join(pair))) {
+            if !packs::usable(&root, &route[0], &version).await
+                || !packs::usable(&root, &route[1], &version).await
+            {
                 return Err(format!(
-                    "Install the {from} → {to} pack in Settings → Translation → Argos Translate, or install both directions via English."
+                    "Install a compatible {from} → {to} pack for Argos {version} in Settings → Translation → Argos Translate, or install both directions via English."
                 ));
             }
         }
         route
     };
-    let mut slot = WORKER.lock().await;
     // Take the child out of the cache. Cancelling a provisional translation kills
     // that process, so a final request never receives a stale response.
     let mut worker = if let Some(mut w) = slot.take()
@@ -402,7 +341,7 @@ mod tests {
         for (file, bytes) in [
             (
                 "metadata.json",
-                r#"{"from_code":"en","to_code":"id","from_name":"English","to_name":"Indonesian"}"#,
+                r#"{"from_code":"en","to_code":"id","from_name":"English","to_name":"Indonesian","argos_version":"1.10"}"#,
             ),
             ("model/model.bin", "weights"),
             ("sentencepiece.model", "tokenizer"),
@@ -430,16 +369,20 @@ mod tests {
         let paths = AppPaths::resolve_from_base(root.clone(), None, None);
         let dest = folder(&paths).join("en-id");
         let inspect = || catalog(&paths, false, &|_, _, _| panic!("unexpected download"));
-        assert!(extract_pack(archive(), &dest, "id-en").is_err());
+        assert!(extract_pack(archive(), &dest, "id-en", "1.11.0").is_err());
         assert!(!dest.exists());
-        extract_pack(archive(), &dest, "en-id").unwrap();
+        extract_pack(archive(), &dest, "en-id", "1.11.0").unwrap();
         let list = inspect().await.unwrap();
         assert_eq!(list.packs.len(), 1);
         assert_eq!(list.packs[0].id(), "en-id");
         assert!(list.packs[0].installed);
+        // A stale index must not allow an incompatible archive to replace a working pack.
+        assert!(extract_pack(archive(), &dest, "en-id", "1.9.6").is_err());
+        assert!(!packs::usable(&folder(&paths), "en-id", "1.9.6").await);
+        assert!(packs::usable(&folder(&paths), "en-id", "1.10.0").await);
         std::fs::remove_file(dest.join("sentencepiece.model")).unwrap();
         assert!(inspect().await.unwrap().packs.is_empty());
-        extract_pack(archive(), &dest, "en-id").unwrap();
+        extract_pack(archive(), &dest, "en-id", "1.11.0").unwrap();
         assert!(inspect().await.unwrap().packs[0].installed);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -457,7 +400,7 @@ mod tests {
             from_name: "English".into(),
             to_name: "Indonesian".into(),
             links: vec!["https://example.invalid/test".into()],
-            installed: false,
+            ..Default::default()
         };
         let token = tokio_util::sync::CancellationToken::new();
         token.cancel();

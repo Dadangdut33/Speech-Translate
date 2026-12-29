@@ -29,7 +29,8 @@ fn rows(
             match col {
                 0 => a.from_name.cmp(&b.from_name),
                 1 => a.to_name.cmp(&b.to_name),
-                _ => a.installed.cmp(&b.installed),
+                2 => a.version_key().cmp(&b.version_key()),
+                _ => (a.incompatible, a.installed).cmp(&(b.incompatible, b.installed)),
             },
             asc,
         );
@@ -43,10 +44,16 @@ fn rows(
     let total = sorted.len();
     let last = total.div_ceil(PAGE_SIZE).saturating_sub(1);
     let page = page.min(last);
-    let cols = app
-        .columns
-        .table("argos-packs", 1, [(185., 110.), (0., 110.), (114., 85.)]);
-    let ids = packs.iter().map(Pack::id).collect::<HashSet<_>>();
+    let cols = app.columns.table(
+        "argos-packs",
+        1,
+        [(155., 100.), (0., 95.), (86., 65.), (150., 115.)],
+    );
+    let ids = packs
+        .iter()
+        .filter(|p| !p.incompatible)
+        .map(Pack::id)
+        .collect::<HashSet<_>>();
     let all = !ids.is_empty() && ids.is_subset(selected);
     let check = div()
         .id("argos-all")
@@ -76,7 +83,12 @@ fn rows(
                     "argos-packs",
                     t,
                     sort,
-                    [("From", true), ("To", true), ("Status", true)],
+                    [
+                        ("From", true),
+                        ("To", true),
+                        ("Pack", true),
+                        ("Status", true),
+                    ],
                     |s| s.argos_page = 0,
                     cx,
                 )),
@@ -135,16 +147,40 @@ fn rows(
             continue;
         }
         let key = p.id();
-        let checked = selected.contains(&key);
+        let enabled = !p.incompatible;
+        let checked = enabled && selected.contains(&key);
+        let version = match &p.installed_version {
+            Some(old) if p.downloadable() => format!("{old} → {}", p.package_version),
+            _ if p.package_version.is_empty() => "—".to_string(),
+            _ => p.package_version.clone(),
+        };
+        let status = if p.incompatible {
+            badge(
+                t.warning.opacity(0.14),
+                t.warning,
+                format!("Targets Argos {}", p.argos_version),
+            )
+        } else if p.update_available() {
+            badge(t.bg_control, t.accent, "Update available")
+        } else if p.installed {
+            badge(t.success_bg, t.success, "Installed")
+        } else if p.installed_version.is_some() {
+            badge(t.warning.opacity(0.14), t.warning, "Replace pack")
+        } else {
+            badge(t.bg_control, t.text_secondary, "Available")
+        };
         let id = format!("argos-select-{key}");
         out = out.child(
             table::row(t, false)
                 .id(SharedString::from(id.clone()))
                 .debug_selector(move || id.clone())
-                .cursor_pointer()
+                .when(enabled, |d| d.cursor_pointer())
                 .when(checked, |d| d.bg(t.accent.opacity(0.10)))
                 .hover(move |s| s.bg(t.bg_control_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if !enabled {
+                        return;
+                    }
                     let mut s = this.state.lock();
                     if !s.argos_selected.remove(&key) {
                         s.argos_selected.insert(key.clone());
@@ -152,16 +188,18 @@ fn rows(
                     drop(s);
                     cx.notify();
                 }))
-                .child(div().w(px(24.)).child(fluent_checkbox(t, checked, "")))
+                .child(
+                    div()
+                        .w(px(24.))
+                        .when(enabled, |d| d.child(fluent_checkbox(t, checked, ""))),
+                )
                 .child(
                     cols.cell(0)
                         .child(format!("{} ({})", p.from_name, p.from_code)),
                 )
                 .child(cols.cell(1).child(format!("{} ({})", p.to_name, p.to_code)))
-                .child(
-                    cols.cell(2)
-                        .child(table::status(t, p.installed, "Installed", "Available")),
-                ),
+                .child(cols.cell(2).child(version))
+                .child(cols.cell(3).child(status)),
         );
     }
     let go = |to: usize| {
@@ -187,14 +225,22 @@ fn download(app: &SpeechTranslateApp, items: Vec<Pack>) {
     if items.is_empty() {
         return;
     }
-    if items.len() == 1 {
+    if items.len() == 1 && items[0].installed_version.is_none() {
         run(app, Action::Download(items));
         return;
     }
     let weak = Arc::downgrade(&app.state);
     app.state.lock().request_confirm(
-        format!("Download {} Argos language packs?", items.len()),
-        "Installed packs are skipped. Downloading the full catalog can use several gigabytes. You can cancel the queue without losing completed packs.",
+        if items.len() == 1 {
+            format!("Replace the {} pack?", items[0].label())
+        } else {
+            format!("Download {} Argos language packs?", items.len())
+        },
+        if items.len() == 1 {
+            "This replaces the installed pack with the selected version for the active Argos runtime."
+        } else {
+            "Up-to-date packs are skipped. Updates replace installed versions. The full catalog can use several gigabytes. Cancelling keeps completed downloads."
+        },
         "Download", false,
         move |s| {
             if let Some(state) = weak.upgrade() {
@@ -223,6 +269,7 @@ pub(super) fn render(
     };
     let total = packs.len();
     let installed = packs.iter().filter(|p| p.installed).count();
+    let incompatible = packs.iter().filter(|p| p.incompatible).count();
     let query = app
         .argos_search_input
         .read(cx)
@@ -231,7 +278,8 @@ pub(super) fn render(
         .to_lowercase();
     packs.retain(|p| {
         let text = format!("{} {}", p.id(), p.label()).to_lowercase();
-        (!installed_only || p.installed) && query.split_whitespace().all(|word| text.contains(word))
+        (!installed_only || p.installed || p.installed_version.is_some())
+            && query.split_whitespace().all(|word| text.contains(word))
     });
     let table = rows(app, t, &packs, &selected, cx);
     let pair = packs
@@ -240,16 +288,21 @@ pub(super) fn render(
         .map(Pack::id);
     let items: Vec<_> = packs
         .into_iter()
-        .filter(|p| !p.installed && selected.contains(&p.id()))
+        .filter(|p| p.downloadable() && selected.contains(&p.id()))
         .collect();
     let count = items.len();
+    let verb = if items.iter().any(|p| p.installed_version.is_some()) {
+        "Download / update"
+    } else {
+        "Download selected"
+    };
     let download_btn = guarded_btn(
         t,
         "argos-download-selected",
         true,
         ActionGuard::check(
             ready && !busy && count > 0,
-            "Download the selected missing language packs",
+            "Download or update the selected language packs",
             if busy {
                 "Setup in progress"
             } else if !ready {
@@ -265,7 +318,7 @@ pub(super) fn render(
     )
     .debug_selector(|| "argos-download-selected".into())
     .child(fluent_icon("download", 13., t.accent_text))
-    .child(format!("Download selected ({count})"));
+    .child(format!("{verb} ({count})"));
     let use_btn = guarded_btn(
         t,
         "argos-use-pair",
@@ -333,7 +386,7 @@ pub(super) fn render(
                     div()
                         .text_xs()
                         .text_color(t.text_secondary)
-                        .child(format!("{installed} of {total} installed")),
+                        .child(format!("{installed} of {total} ready")),
                 )
                 .child(div().flex_1())
                 .child(refresh)
@@ -351,7 +404,11 @@ pub(super) fn render(
                 .child(group),
         )
         .child(div().text_xs().text_color(t.text_secondary).child(
-            "The header checkbox selects all matches across pages. Downloads skip installed packs.",
+            if incompatible > 0 {
+                format!("Select all skips packs targeting newer versions ({incompatible}). Switching versions keeps installed files.")
+            } else {
+                "The header checkbox selects all matches across pages. Downloads skip packs that are up to date.".to_string()
+            },
         ))
         .child(table)
 }

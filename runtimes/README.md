@@ -18,7 +18,11 @@ To add a compatible checkpoint, choose **Import model** and match the architectu
 
 ### Argos Translate
 
-Click **Install runtime**. The app manages its own Python environment.
+Open **Settings → Translation → Argos Translate**. **Install runtime** uses the latest stable Argos release by default. To pin a release, choose it in the version list and click **Install runtime** or **Switch version**. The app verifies the new environment before activating it.
+
+**Check versions** refreshes the list of Argos releases and checks for updates to the app’s private copy of uv. Choose **Update uv** to update just that copy. Choose **Update Argos** with **Latest** selected to upgrade Argos. Checking for updates leaves your installation unchanged.
+
+The pack table follows the installed Argos version. For downloads, Speech Translate treats the target version in the [Argos package index](https://github.com/argosopentech/argospm-index) as a minimum. Installed packs use the target recorded in their own metadata, which can differ from the index. Packs without a target remain available. Switching versions keeps existing packs on disk. If a pack needs a newer runtime, switch back to use it again or download a compatible replacement when available. **Download selected** skips up-to-date packs and asks before replacing installed files.
 
 For a pair without a direct pack, install both directions through English and select the desired source and target in Live Transcribe. For example, Japanese to Indonesian uses Japanese to English and English to Indonesian. It might add a slight delay, but it works offline. 
 

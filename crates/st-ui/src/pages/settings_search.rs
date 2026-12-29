@@ -710,7 +710,7 @@ const ITEMS: &[Item] = &[
         Translation,
         "argos-runtime",
         "Argos Translate",
-        "Install the Argos runtime, open its folder and search or download language packs.",
+        "Select the Argos Translate version, update uv, open the runtime folder and download compatible language packs.",
     ),
     Item(
         Translation,

@@ -1,4 +1,5 @@
 mod packs;
+mod runtime;
 use super::*;
 use crate::state::{AppState, InfoSeverity};
 use st_models::{RuntimeInstallPhase, RuntimeInstallProgress};
@@ -9,6 +10,7 @@ const JOB: &str = "Argos Translate";
 enum Action {
     Inspect,
     Install,
+    UpdateUv,
     Refresh,
     Download(Vec<Pack>),
 }
@@ -29,6 +31,7 @@ fn run(app: &SpeechTranslateApp, action: Action) {
 
 fn start(s: &mut AppState, state: Arc<parking_lot::Mutex<AppState>>, action: Action) {
     let inspect = matches!(action, Action::Inspect);
+    let version = s.config.argos_version.clone();
     let token = CancellationToken::new();
     let (rt, dirs) = {
         if s.runtime_cancels.contains_key(JOB) {
@@ -72,6 +75,7 @@ fn start(s: &mut AppState, state: Arc<parking_lot::Mutex<AppState>>, action: Act
         };
         let mut failed = 0;
         let mut completed = 0;
+        let mut refresh_warning = None;
         let result = if let Action::Download(items) = &action {
             // Keep only one archive in memory. Cancelling a download leaves completed
             // packs intact and lets the current atomic extraction finish before rescan.
@@ -95,10 +99,19 @@ fn start(s: &mut AppState, state: Arc<parking_lot::Mutex<AppState>>, action: Act
             Some(argos::catalog(&dirs, false, &progress).await)
         } else {
             let setup = async {
-                if matches!(action, Action::Install) {
-                    argos::install(&dirs, &progress).await?;
+                match action {
+                    Action::Install => argos::install_version(&dirs, &version, &progress).await?,
+                    Action::UpdateUv => argos::update_uv(&dirs, &progress).await?,
+                    _ => {}
                 }
-                argos::catalog(&dirs, !inspect, &progress).await
+                let refresh = matches!(action, Action::Install | Action::Refresh);
+                match argos::catalog(&dirs, refresh, &progress).await {
+                    Err(e) if matches!(action, Action::Install) => {
+                        refresh_warning = Some(e);
+                        argos::catalog(&dirs, false, &progress).await
+                    }
+                    result => result,
+                }
             };
             tokio::select! {
                 _ = token.cancelled() => None,
@@ -116,34 +129,9 @@ fn start(s: &mut AppState, state: Arc<parking_lot::Mutex<AppState>>, action: Act
         }
         match result {
             Some(Ok(catalog)) => {
-                let mut langs = std::collections::BTreeMap::new();
-                for pack in &catalog.packs {
-                    langs.insert(pack.from_code.clone(), pack.from_name.clone());
-                    langs.insert(pack.to_code.clone(), pack.to_name.clone());
-                }
-                s.lang_cache.update_provider(
-                    "argos",
-                    langs
-                        .into_iter()
-                        .map(|(code, name)| st_core::LanguageEntry { code, name })
-                        .collect(),
-                );
-                let current = format!("{}-{}", s.config.source_language, s.config.target_language);
-                if !catalog.packs.iter().any(|p| p.id() == s.argos_pair) {
-                    s.argos_pair = catalog
-                        .packs
-                        .iter()
-                        .find(|p| p.id() == current)
-                        .or_else(|| catalog.packs.iter().find(|p| p.installed))
-                        .or_else(|| {
-                            catalog.packs.iter().find(|p| {
-                                p.from_code == "en" && p.to_code == s.config.target_language
-                            })
-                        })
-                        .or_else(|| catalog.packs.first())
-                        .map(Pack::id)
-                        .unwrap_or_default();
-                }
+                update_languages(&mut s, &catalog);
+                let installed = catalog.argos_version.clone().unwrap_or_else(|| "unknown".into());
+                let uv = catalog.uv_version.clone().unwrap_or_else(|| "unknown".into());
                 s.argos_catalog = catalog;
                 s.argos_selected.clear();
                 s.argos_page = 0;
@@ -176,9 +164,17 @@ fn start(s: &mut AppState, state: Arc<parking_lot::Mutex<AppState>>, action: Act
                         };
                         s.set_runtime_notice(InfoSeverity::Success, message);
                     }
+                    Action::Install if refresh_warning.is_some() => s.set_runtime_notice(
+                        InfoSeverity::Warning,
+                        format!("Installed Argos Translate {installed}. Using cached language packs. {}", refresh_warning.unwrap_or_default()),
+                    ),
                     Action::Install => s.set_runtime_notice(
                         InfoSeverity::Success,
-                        "Argos Translate is ready. Select a language pack.",
+                        format!("Argos Translate {installed} is ready. Installed with uv {uv}."),
+                    ),
+                    Action::UpdateUv => s.set_runtime_notice(
+                        InfoSeverity::Success,
+                        format!("Private uv {uv} is ready."),
                     ),
                     Action::Refresh => s.set_runtime_notice(
                         InfoSeverity::Success,
@@ -200,6 +196,41 @@ fn start(s: &mut AppState, state: Arc<parking_lot::Mutex<AppState>>, action: Act
         }
         s.notify_ui();
     });
+}
+
+fn update_languages(s: &mut AppState, catalog: &argos::Catalog) {
+    let mut langs = std::collections::BTreeMap::new();
+    for pack in catalog.packs.iter().filter(|p| !p.incompatible) {
+        langs.insert(pack.from_code.clone(), pack.from_name.clone());
+        langs.insert(pack.to_code.clone(), pack.to_name.clone());
+    }
+    s.lang_cache.update_provider(
+        "argos",
+        langs
+            .into_iter()
+            .map(|(code, name)| st_core::LanguageEntry { code, name })
+            .collect(),
+    );
+    let current = format!("{}-{}", s.config.source_language, s.config.target_language);
+    if !catalog
+        .packs
+        .iter()
+        .any(|p| !p.incompatible && p.id() == s.argos_pair)
+    {
+        s.argos_pair = catalog
+            .packs
+            .iter()
+            .find(|p| !p.incompatible && p.id() == current)
+            .or_else(|| catalog.packs.iter().find(|p| p.installed))
+            .or_else(|| {
+                catalog.packs.iter().find(|p| {
+                    !p.incompatible && p.from_code == "en" && p.to_code == s.config.target_language
+                })
+            })
+            .or_else(|| catalog.packs.iter().find(|p| !p.incompatible))
+            .map(Pack::id)
+            .unwrap_or_default();
+    }
 }
 
 fn select(s: &mut AppState, id: String, activate: bool) {
@@ -225,52 +256,19 @@ pub(super) fn render(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
-    use super::local_table as table;
-    let (ready, busy, inspect, folder) = {
+    let (ready, busy, inspect) = {
         let s = app.state.lock();
         (
             s.argos_catalog.ready,
             s.runtime_cancels.contains_key(JOB),
             s.argos_loaded.as_ref() != Some(&paths(&s.paths)),
-            s.paths.runtimes_dir.join("argos"),
         )
     };
     if inspect {
         run(app, Action::Inspect);
+        runtime::check(app, false);
     }
-    let open = guarded_btn(
-        t,
-        "argos-folder",
-        false,
-        ActionGuard::check(
-            ready,
-            "Open the installed Argos runtime folder",
-            "Install the runtime first",
-        ),
-        cx.listener(move |this, _, _, _| table::open_folder(this, folder.clone(), false)),
-    )
-    .debug_selector(|| "argos-folder".into())
-    .child(fluent_icon("folder", 13., t.text_primary))
-    .child("Open folder");
-    let install = fluent_btn(t, !ready)
-        .id("argos-install")
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if busy {
-                if let Some(c) = this.state.lock().runtime_cancels.get(JOB) {
-                    c.cancel();
-                }
-            } else {
-                run(this, Action::Install);
-            }
-            cx.notify();
-        }))
-        .child(if busy {
-            "Cancel"
-        } else if ready {
-            "Repair"
-        } else {
-            "Install runtime"
-        });
+    let runtime = runtime::render(app, t, ready, busy, cx);
     let refresh = guarded_btn(
         t,
         "argos-refresh",
@@ -286,19 +284,6 @@ pub(super) fn render(
         }),
     )
     .child("Refresh");
-    let runtime = setting_card(
-        t,
-        "cpu",
-        "Argos Translate runtime",
-        if ready {
-            "Installed · CPU. Language packs work offline."
-        } else {
-            "Install a private Python runtime, Argos Translate and CTranslate2."
-        },
-        div().flex().gap(px(6.0)).child(open).child(install),
-    )
-    .locate(app, t, "argos-runtime");
-
     let card = packs::render(app, t, ready, busy, refresh, cx);
     div()
         .flex()

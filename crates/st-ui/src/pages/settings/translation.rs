@@ -544,7 +544,7 @@ pub(in crate::pages) fn switch_translation_tab(
                 .argos_catalog
                 .packs
                 .iter()
-                .find(|p| p.id() == s.argos_pair)
+                .find(|p| !p.incompatible && p.id() == s.argos_pair)
                 .cloned();
             select_local(
                 &mut s,

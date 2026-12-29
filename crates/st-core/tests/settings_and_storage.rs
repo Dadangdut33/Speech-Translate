@@ -17,14 +17,22 @@ fn app_defaults_and_base_dir_subpaths_follow_base_dir() {
     );
     assert!(cfg.check_updates_on_start);
     assert!(cfg.warm_local_translation);
+    assert!(cfg.argos_version.is_empty());
     let mut old = serde_json::to_value(&cfg).unwrap();
     old.as_object_mut()
         .unwrap()
         .remove("warm_local_translation");
-    assert!(
-        serde_json::from_value::<AppConfig>(old)
+    old.as_object_mut().unwrap().remove("argos_version");
+    let mut migrated = serde_json::from_value::<AppConfig>(old).unwrap();
+    assert!(migrated.warm_local_translation);
+    assert!(migrated.argos_version.is_empty());
+    migrated.argos_version = "1.9.6".into();
+    let saved = serde_json::to_value(&migrated).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AppConfig>(saved)
             .unwrap()
-            .warm_local_translation
+            .argos_version,
+        "1.9.6"
     );
 
     let custom_base = PathBuf::from("D:/SpeechTranslateCustomBase");
