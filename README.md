@@ -14,9 +14,17 @@
     <a href="https://github.com/Dadangdut33/Speech-Translate/network/members"><img alt="GitHub forks" src="https://img.shields.io/github/forks/Dadangdut33/Speech-Translate?style=social"></a>
 </p>
 
-Speech Translate v2 is a native, cross-platform desktop application written in **Rust** and **GPUI** for real-time speech transcription, translation, speaker diarization, live dictation, Speech-to-Speech (TTS), batch media processing, and multi-track subtitle editing. It uses a Windows 11 Fluent Design interface (Dark and Light themes) inspired by PyQt-Fluent-Widgets.
+Speech Translate is a native, cross-platform desktop application written in **Rust** and **GPUI** for real-time speech transcription, translation, speaker diarization, live dictation, Speech-to-Speech (TTS), batch media processing, and multi-track subtitle editing. It uses a Windows 11 Fluent Design interface (Dark and Light themes) using GPUI with looks inspired by PyQt-Fluent-Widgets.
 
-Speech Translate brings together local and cloud speech engines (`whisper.cpp`, Sherpa ONNX, Trit, Kyutai STT, Qwen3-ASR, and OpenAI-compatible APIs) with free web, DeepL, LibreTranslate, LLM, and offline translation backends inside one standalone binary suite—with no Python environment required for end users.
+Speech Translate brings together local and cloud speech engines (`whisper.cpp`, Sherpa ONNX, Trit, Kyutai STT, Qwen3-ASR, and OpenAI-compatible APIs) with free web translation services, DeepL official API, local argos Translate, local NMT ONNX, LibreTranslate, and LLM/API compatible translation services inside one standalone binary suite.
+
+The main vision of the app is to provide these simple things:
+
+1. Live transcription
+2. Live translation
+3. Live dictation
+4. Speech-to-Speech (TTS)
+5. Batch media transcription and or translation with a simple subtitle editor
 
 <p align="center">
   <img src="preview/1.png" width="700" alt="Speech Translate Transcribe Window">
@@ -410,14 +418,14 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
 
 # Attribution
 
-- [GPUI](https://github.com/zed-industries/zed) for the native GPU-accelerated Rust UI framework
-- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) for Fluent Design UI conventions and inspiration
+- [GPUI](https://github.com/zed-industries/gpui) for the native GPU-accelerated Rust UI framework
+- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) for Fluent Design UI inspiration
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for local GGML Whisper inference
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [`csukuangfj`](https://huggingface.co/csukuangfj) for offline ONNX speech recognition models and runtimes
 - [Trit](https://github.com/Hi9841/trit) and [QwenASR](https://github.com/huanglizhuo/QwenASR) for Qwen3-ASR and related CLI runtimes
 - [Kyutai STT](https://github.com/kyutai-labs/delayed-streams-modeling) and [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) for streaming speech and local CPU synthesis
-- [uliontse/translators](https://github.com/uliontse/translators) for web translator parameter schemas and language references
+- [uliontse/translators](https://github.com/uliontse/translators) for web translator methods and API wrappers
 
 # Other
 
-Check out my related project [Screen Translate](https://github.com/Dadangdut33/Screen-Translate/), a Fluent Design screen OCR and translation desktop app.
+Check out my related project [Screen Translate](https://github.com/Dadangdut33/Screen-Translate/), a OCR/translation and mtl reader desktop app with also a Fluent Design UI.
