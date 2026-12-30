@@ -18,6 +18,8 @@ pub struct ReprocessMediaWindow {
     path: PathBuf,
     title: Entity<FluentTextInput>,
     tags: Entity<FluentTextInput>,
+    diar_max_spin: Entity<FluentSpinBox>,
+    diar_sens_spin: Entity<FluentSpinBox>,
     labels: Vec<String>,
     model: Arc<Mutex<String>>,
     translator: Arc<Mutex<String>>,
@@ -75,7 +77,22 @@ impl ReprocessMediaWindow {
                 batch_opts.align = run.align;
                 batch_opts.diarize = run.diarize;
                 if let Some(method) = run.diarization_method {
-                    batch_opts.diarization_method = method;
+                    batch_opts.diarization.method = method;
+                }
+                if let Some(max_sp) = run.diarization_max_speakers {
+                    batch_opts.diarization.max_speakers = max_sp.clamp(
+                        st_core::DiarizationConfig::MIN_MAX_SPEAKERS,
+                        st_core::DiarizationConfig::MAX_MAX_SPEAKERS,
+                    );
+                }
+                if let Some(sens_pct) = run.diarization_sensitivity_pct {
+                    batch_opts.diarization.similarity_threshold = (sens_pct as f32 / 100.0).clamp(
+                        st_core::DiarizationConfig::MIN_SENSITIVITY,
+                        st_core::DiarizationConfig::MAX_SENSITIVITY,
+                    );
+                }
+                if run.diarize {
+                    batch_opts.diarization.include_labels_in_export = run.speaker_labels;
                 }
                 batch_opts.formats = run.formats.clone();
                 batch_opts.max_words_per_line = run.max_words_per_line;
@@ -167,6 +184,37 @@ impl ReprocessMediaWindow {
                     },
                 );
 
+                let diar_max_spin = new_diar_max_spin(&options.diarization, t, cx);
+                let diar_max_sub = cx.subscribe(
+                    &diar_max_spin,
+                    |this: &mut ReprocessMediaWindow, _, ev: &SpinBoxEvent, cx| {
+                        let val = match *ev {
+                            SpinBoxEvent::Changed(v) | SpinBoxEvent::Submitted(v) => v,
+                        };
+                        this.options.diarization.max_speakers = (val.round() as usize).clamp(
+                            st_core::DiarizationConfig::MIN_MAX_SPEAKERS,
+                            st_core::DiarizationConfig::MAX_MAX_SPEAKERS,
+                        );
+                        cx.notify();
+                    },
+                );
+                let diar_sens_spin = new_diar_sens_spin(&options.diarization, t, cx);
+                let diar_sens_sub = cx.subscribe(
+                    &diar_sens_spin,
+                    |this: &mut ReprocessMediaWindow, _, ev: &SpinBoxEvent, cx| {
+                        let val = match *ev {
+                            SpinBoxEvent::Changed(v) | SpinBoxEvent::Submitted(v) => v,
+                        };
+                        this.options.diarization.similarity_threshold = ((val as f32).clamp(
+                            st_core::DiarizationConfig::MIN_SENSITIVITY,
+                            st_core::DiarizationConfig::MAX_SENSITIVITY,
+                        ) * 100.0)
+                            .round()
+                            / 100.0;
+                        cx.notify();
+                    },
+                );
+
                 let dirty = Arc::new(AtomicBool::new(false));
                 cx.spawn(async move |weak, cx| {
                     loop {
@@ -201,6 +249,8 @@ impl ReprocessMediaWindow {
                     path,
                     title,
                     tags,
+                    diar_max_spin,
+                    diar_sens_spin,
                     model: Arc::new(Mutex::new(options.asr_profile.clone())),
                     translator: Arc::new(Mutex::new(options.translator_profile.clone())),
                     source: Arc::new(Mutex::new(options.language.clone())),
@@ -214,7 +264,7 @@ impl ReprocessMediaWindow {
                     dirty,
                     left_scroll: ScrollHandle::new(),
                     right_scroll: ScrollHandle::new(),
-                    _subs: vec![sub],
+                    _subs: vec![sub, diar_max_sub, diar_sens_sub],
                 }
             })
         })
@@ -276,6 +326,9 @@ impl Render for ReprocessMediaWindow {
             self.last_theme_sync = Some(sync_key);
             for input in [&self.title, &self.tags] {
                 input.update(cx, |i, cx| i.set_theme(t, cx));
+            }
+            for spin in [&self.diar_max_spin, &self.diar_sens_spin] {
+                spin.update(cx, |sp, cx| sp.set_theme(t, cx));
             }
         }
 
@@ -581,15 +634,27 @@ impl Render for ReprocessMediaWindow {
                     .child(section_label(t, "TRANSCRIPTION OPTIONS"))
                     .child(tasks)
                     .when(opts.diarize, |box_d| {
-                        let selected_method = opts.diarization_method;
+                        let diar_cfg = opts.diarization.clone();
+                        let max_spin = self.diar_max_spin.clone();
+                        let sens_spin = self.diar_sens_spin.clone();
                         let entity = cx.entity().downgrade();
-                        box_d.child(diarization_method_toggle(
+                        let entity_lbl = entity.clone();
+                        box_d.child(diarization_controls(
                             t,
                             "reproc",
-                            selected_method,
+                            &diar_cfg,
+                            max_spin,
+                            sens_spin,
                             move |method, _, cx| {
                                 let _ = entity.update(cx, |this, cx| {
-                                    this.options.diarization_method = method;
+                                    this.options.diarization.method = method;
+                                    cx.notify();
+                                });
+                            },
+                            move |_, cx| {
+                                let _ = entity_lbl.update(cx, |this, cx| {
+                                    this.options.diarization.include_labels_in_export =
+                                        !this.options.diarization.include_labels_in_export;
                                     cx.notify();
                                 });
                             },

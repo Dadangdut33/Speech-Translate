@@ -6,11 +6,13 @@ pub(crate) struct Review {
     pub(super) path: PathBuf,
     pub(super) title: Entity<FluentTextInput>,
     pub(super) tags: Entity<FluentTextInput>,
+    pub(super) diar_max_spin: Entity<FluentSpinBox>,
+    pub(super) diar_sens_spin: Entity<FluentSpinBox>,
     pub(super) source: Arc<Mutex<String>>,
     pub(super) target: Arc<Mutex<String>>,
     pub(super) output: Arc<Mutex<Option<PathBuf>>>,
     pub(super) labels: Vec<String>,
-    pub(super) _tag_events: Subscription,
+    pub(super) _subs: Vec<Subscription>,
     pub(super) scroll: ScrollHandle,
     pub(super) queue: bool,
     pub(super) copy: bool,
@@ -29,6 +31,15 @@ pub(crate) struct Review {
 }
 
 impl Review {
+    pub(super) fn sync_diarization_spins(&self, cx: &mut App) {
+        let cfg = &self.options.diarization;
+        self.diar_max_spin
+            .update(cx, |sp, cx| sp.set_value(cfg.max_speakers as f64, cx));
+        self.diar_sens_spin.update(cx, |sp, cx| {
+            sp.set_value(cfg.similarity_threshold as f64, cx)
+        });
+    }
+
     pub(super) fn collect_fields(&mut self, cx: &App) -> (PathBuf, String, Vec<String>) {
         let title = self.title.read(cx).value().trim().to_string();
         let mut tags = std::mem::take(&mut self.labels);
@@ -82,7 +93,7 @@ pub(super) fn make_review(
     editing: Option<usize>,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Review {
-    let (options, title, tags) = {
+    let (options, title, tags, init_theme) = {
         let s = app.state.lock();
         let item = editing.and_then(|i| s.batch_queue.get(i));
         (
@@ -91,6 +102,7 @@ pub(super) fn make_review(
             item.map(|j| j.title.clone())
                 .unwrap_or_else(|| file_title(&path)),
             item.map(|j| j.tags.join(", ")).unwrap_or_default(),
+            resolve_app_theme_headless(&s.config),
         )
     };
     let tag_input =
@@ -111,6 +123,34 @@ pub(super) fn make_review(
             cx.notify();
         },
     );
+    let diar_max_spin = new_diar_max_spin(&options.diarization, init_theme, cx);
+    let diar_max_sub = cx.subscribe(&diar_max_spin, |app, _, ev: &SpinBoxEvent, cx| {
+        let val = match *ev {
+            SpinBoxEvent::Changed(v) | SpinBoxEvent::Submitted(v) => v,
+        };
+        if let Some(rv) = app.review.as_mut() {
+            rv.options.diarization.max_speakers = (val.round() as usize).clamp(
+                st_core::DiarizationConfig::MIN_MAX_SPEAKERS,
+                st_core::DiarizationConfig::MAX_MAX_SPEAKERS,
+            );
+        }
+        cx.notify();
+    });
+    let diar_sens_spin = new_diar_sens_spin(&options.diarization, init_theme, cx);
+    let diar_sens_sub = cx.subscribe(&diar_sens_spin, |app, _, ev: &SpinBoxEvent, cx| {
+        let val = match *ev {
+            SpinBoxEvent::Changed(v) | SpinBoxEvent::Submitted(v) => v,
+        };
+        if let Some(rv) = app.review.as_mut() {
+            rv.options.diarization.similarity_threshold = ((val as f32).clamp(
+                st_core::DiarizationConfig::MIN_SENSITIVITY,
+                st_core::DiarizationConfig::MAX_SENSITIVITY,
+            ) * 100.0)
+                .round()
+                / 100.0;
+        }
+        cx.notify();
+    });
     let mut labels = vec![];
     add_tags(&mut labels, &tags);
     Review {
@@ -131,8 +171,10 @@ pub(super) fn make_review(
             .unwrap_or(false),
         title: cx.new(|cx| FluentTextInput::new(title, "Project title", false, cx)),
         tags: tag_input,
+        diar_max_spin,
+        diar_sens_spin,
         labels,
-        _tag_events: events,
+        _subs: vec![events, diar_max_sub, diar_sens_sub],
         scroll: ScrollHandle::new(),
         source: Arc::new(Mutex::new(options.language.clone())),
         target: Arc::new(Mutex::new(options.target.clone())),
@@ -190,8 +232,25 @@ pub(crate) fn review_modal(
                 review.options.align = run.align;
                 review.options.diarize = run.diarize;
                 if let Some(method) = run.diarization_method {
-                    review.options.diarization_method = method;
+                    review.options.diarization.method = method;
                 }
+                if let Some(max_sp) = run.diarization_max_speakers {
+                    review.options.diarization.max_speakers = max_sp.clamp(
+                        st_core::DiarizationConfig::MIN_MAX_SPEAKERS,
+                        st_core::DiarizationConfig::MAX_MAX_SPEAKERS,
+                    );
+                }
+                if let Some(sens_pct) = run.diarization_sensitivity_pct {
+                    review.options.diarization.similarity_threshold = (sens_pct as f32 / 100.0)
+                        .clamp(
+                            st_core::DiarizationConfig::MIN_SENSITIVITY,
+                            st_core::DiarizationConfig::MAX_SENSITIVITY,
+                        );
+                }
+                if run.diarize {
+                    review.options.diarization.include_labels_in_export = run.speaker_labels;
+                }
+                review.sync_diarization_spins(cx);
                 review.options.formats = run.formats.clone();
                 review.options.max_words_per_line = run.max_words_per_line;
                 review.options.output = p
@@ -257,6 +316,9 @@ pub(crate) fn review_modal(
             r.last_theme_sync = Some(sync_key);
             for input in [&r.title, &r.tags] {
                 input.update(cx, |i, cx| i.set_theme(t, cx));
+            }
+            for spin in [&r.diar_max_spin, &r.diar_sens_spin] {
+                spin.update(cx, |sp, cx| sp.set_theme(t, cx));
             }
         }
     }
@@ -485,9 +547,12 @@ pub(crate) fn review_modal(
             )
         })
         .when(!metadata && !sub && !export_only, |d| {
-            let show_method = r.queue && opts.diarize;
-            let selected_method = opts.diarization_method;
+            let show_diar = r.queue && opts.diarize;
+            let diar_cfg = opts.diarization.clone();
+            let max_spin = r.diar_max_spin.clone();
+            let sens_spin = r.diar_sens_spin.clone();
             let entity = cx.entity().downgrade();
+            let entity_lbl = entity.clone();
             d.child(
                 group_box(t)
                     .flex()
@@ -499,15 +564,26 @@ pub(crate) fn review_modal(
                         "Batch tasks"
                     }))
                     .child(tasks)
-                    .when(show_method, |box_d| {
-                        box_d.child(diarization_method_toggle(
+                    .when(show_diar, |box_d| {
+                        box_d.child(diarization_controls(
                             t,
                             "review",
-                            selected_method,
+                            &diar_cfg,
+                            max_spin,
+                            sens_spin,
                             move |method, _, cx| {
                                 let _ = entity.update(cx, |this, cx| {
                                     if let Some(rv) = this.review.as_mut() {
-                                        rv.options.diarization_method = method;
+                                        rv.options.diarization.method = method;
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                            move |_, cx| {
+                                let _ = entity_lbl.update(cx, |this, cx| {
+                                    if let Some(rv) = this.review.as_mut() {
+                                        rv.options.diarization.include_labels_in_export =
+                                            !rv.options.diarization.include_labels_in_export;
                                     }
                                     cx.notify();
                                 });

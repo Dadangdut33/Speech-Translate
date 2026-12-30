@@ -299,17 +299,64 @@ pub fn render_batch_files(
         })
 }
 
-/// Shared 3-way segmented toggle for choosing the speaker diarization method in Batch Import
-/// and Reprocess Media modals.
-pub(super) fn diarization_method_toggle<F>(
+/// Constructs a FluentSpinBox configured for per-job `max_speakers` (`1..=64`).
+pub(super) fn new_diar_max_spin(
+    cfg: &st_core::DiarizationConfig,
+    t: FluentTheme,
+    cx: &mut App,
+) -> Entity<FluentSpinBox> {
+    cx.new(|cx| {
+        FluentSpinBox::new(
+            cfg.max_speakers as f64,
+            st_core::DiarizationConfig::MIN_MAX_SPEAKERS as f64,
+            st_core::DiarizationConfig::MAX_MAX_SPEAKERS as f64,
+            1.0,
+            t,
+            cx,
+        )
+        .with_decimals(0)
+        .with_width(106.0)
+    })
+}
+
+/// Constructs a FluentSpinBox configured for per-job speaker similarity threshold (`0.10..=0.99`).
+pub(super) fn new_diar_sens_spin(
+    cfg: &st_core::DiarizationConfig,
+    t: FluentTheme,
+    cx: &mut App,
+) -> Entity<FluentSpinBox> {
+    cx.new(|cx| {
+        FluentSpinBox::new(
+            cfg.similarity_threshold as f64,
+            st_core::DiarizationConfig::MIN_SENSITIVITY as f64,
+            st_core::DiarizationConfig::MAX_SENSITIVITY as f64,
+            0.01,
+            t,
+            cx,
+        )
+        .with_decimals(2)
+        .with_width(110.0)
+    })
+}
+
+/// Shared inline speaker diarization controls (method toggle, max speakers, sensitivity,
+/// and export speaker labels) for Batch Import and Reprocess Media modals.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn diarization_controls<FM, FL>(
     t: FluentTheme,
     prefix: &'static str,
-    selected: st_core::DiarizationMethod,
-    on_pick: F,
+    cfg: &st_core::DiarizationConfig,
+    max_spin: Entity<FluentSpinBox>,
+    sens_spin: Entity<FluentSpinBox>,
+    on_pick_method: FM,
+    on_toggle_export_labels: FL,
 ) -> Div
 where
-    F: Fn(st_core::DiarizationMethod, &mut Window, &mut App) + Clone + 'static,
+    FM: Fn(st_core::DiarizationMethod, &mut Window, &mut App) + Clone + 'static,
+    FL: Fn(&mut Window, &mut App) + 'static,
 {
+    let selected = cfg.method;
+    let include_labels = cfg.include_labels_in_export;
     div()
         .debug_selector(move || format!("{prefix}-diar-method-toggle"))
         .pt(px(8.0))
@@ -317,76 +364,164 @@ where
         .border_color(t.border_subtle)
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(8.0))
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .flex_wrap()
-                .child(div().text_color(t.text_secondary).child("Speaker method"))
+                .flex_col()
+                .gap(px(5.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .p(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(t.bg_input)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .children(st_core::DiarizationMethod::ALL.into_iter().map(|method| {
-                            let active = selected == method;
-                            let pick = on_pick.clone();
-                            with_fluent_tooltip(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "{prefix}-diar-{}",
-                                        method.short_label().to_lowercase()
-                                    )))
-                                    .px(px(9.0))
-                                    .py(px(3.5))
-                                    .rounded(px(4.5))
-                                    .cursor_pointer()
-                                    .text_size(px(11.0))
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .bg(if active {
-                                        t.accent.opacity(0.16)
-                                    } else {
-                                        rgba(0x00000000)
-                                    })
-                                    .border_1()
-                                    .border_color(if active {
-                                        t.accent.opacity(0.55)
-                                    } else {
-                                        rgba(0x00000000)
-                                    })
-                                    .text_color(if active { t.accent } else { t.text_secondary })
-                                    .hover(move |s| {
-                                        if active {
-                                            s
-                                        } else {
-                                            s.bg(t.bg_control_hover).text_color(t.text_primary)
-                                        }
-                                    })
-                                    .on_click(move |_, w, cx| pick(method, w, cx))
-                                    .child(method.label()),
-                                t,
-                                method.description(),
-                                false,
-                            )
-                        })),
+                        .justify_between()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(div().text_color(t.text_secondary).child("Speaker method"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .p(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(t.bg_input)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .children(st_core::DiarizationMethod::ALL.into_iter().map(
+                                    |method| {
+                                        let active = selected == method;
+                                        let pick = on_pick_method.clone();
+                                        with_fluent_tooltip(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "{prefix}-diar-{}",
+                                                    method.short_label().to_lowercase()
+                                                )))
+                                                .px(px(9.0))
+                                                .py(px(3.5))
+                                                .rounded(px(4.5))
+                                                .cursor_pointer()
+                                                .text_size(px(11.0))
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .bg(if active {
+                                                    t.accent.opacity(0.16)
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .border_1()
+                                                .border_color(if active {
+                                                    t.accent.opacity(0.55)
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .text_color(if active {
+                                                    t.accent
+                                                } else {
+                                                    t.text_secondary
+                                                })
+                                                .hover(move |s| {
+                                                    if active {
+                                                        s
+                                                    } else {
+                                                        s.bg(t.bg_control_hover)
+                                                            .text_color(t.text_primary)
+                                                    }
+                                                })
+                                                .on_click(move |_, w, cx| pick(method, w, cx))
+                                                .child(method.label()),
+                                            t,
+                                            method.description(),
+                                            false,
+                                        )
+                                    },
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(t.text_muted)
+                        .child(selected.description()),
                 ),
         )
         .child(
             div()
-                .text_size(px(10.5))
-                .text_color(t.text_muted)
-                .child(selected.description()),
+                .debug_selector(move || format!("{prefix}-diar-params"))
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_color(t.text_secondary).child("Max speakers"))
+                                .child(div().text_size(px(10.0)).text_color(t.text_muted).child(
+                                    format!(
+                                        "{}–{}",
+                                        st_core::DiarizationConfig::MIN_MAX_SPEAKERS,
+                                        st_core::DiarizationConfig::MAX_MAX_SPEAKERS
+                                    ),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("{prefix}-diar-max-spin"))
+                                .child(max_spin),
+                        ),
+                )
+                .child(
+                    with_fluent_tooltip(
+                        div()
+                            .id(SharedString::from(format!("{prefix}-diar-sens-wrap")))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_color(t.text_secondary).child("Sensitivity"))
+                                    .child(
+                                        div().text_size(px(10.0)).text_color(t.text_muted).child(
+                                            format!(
+                                                "{:.2}–{:.2}",
+                                                st_core::DiarizationConfig::MIN_SENSITIVITY,
+                                                st_core::DiarizationConfig::MAX_SENSITIVITY
+                                            ),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("{prefix}-diar-sens-spin"))
+                                    .child(sens_spin),
+                            ),
+                        t,
+                        "Voice match threshold. Higher separates more speakers; lower merges similar voices.",
+                        false,
+                    ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-diar-export-labels")))
+                        .cursor_pointer()
+                        .on_click(move |_, w, cx| on_toggle_export_labels(w, cx))
+                        .child(fluent_checkbox(
+                            t,
+                            include_labels,
+                            "Speaker labels in exports",
+                        )),
+                ),
         )
 }

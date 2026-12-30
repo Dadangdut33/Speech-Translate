@@ -249,7 +249,12 @@ impl QueueCard<'_> {
             "Transcribe".into()
         }];
         if o.diarize {
-            tasks.push(format!("Speakers · {}", o.diarization_method.short_label()));
+            tasks.push(format!(
+                "Speakers · {} · max {} ({:.2})",
+                o.diarization.method.short_label(),
+                o.diarization.max_speakers,
+                o.diarization.similarity_threshold
+            ));
         }
         if o.vad {
             tasks.push("VAD".into());

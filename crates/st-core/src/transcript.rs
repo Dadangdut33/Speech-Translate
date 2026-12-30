@@ -220,6 +220,10 @@ pub struct BatchRun {
     pub diarize: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diarization_method: Option<crate::DiarizationMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diarization_max_speakers: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diarization_sensitivity_pct: Option<u8>,
     pub speaker_labels: bool,
     pub max_words_per_line: usize,
     pub formats: Vec<crate::ExportFormat>,

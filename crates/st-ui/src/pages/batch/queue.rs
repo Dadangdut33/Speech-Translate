@@ -110,7 +110,7 @@ fn start_batch(app: &mut SpeechTranslateApp) {
             asr_p.enable_forced_alignment = opts.align;
             asr_p.params.word_timestamps = opts.align;
             asr_p.enable_diarization = opts.diarize;
-            asr_p.diarization.method = opts.diarization_method;
+            asr_p.diarization = opts.diarization;
             if cancel.is_cancelled() {
                 break;
             }

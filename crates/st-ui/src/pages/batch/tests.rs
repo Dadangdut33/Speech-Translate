@@ -241,7 +241,7 @@ fn review_modal_word_limit_slider_drags_smoothly(cx: &mut gpui::TestAppContext) 
         "expected slider drag to increase max_words_per_line: {start_words} -> {moved_words}"
     );
 
-    // Enabling Identify speakers reveals the 3-way diarization method toggle.
+    // Enabling Identify speakers reveals the diarization method toggle and parameter controls.
     view.update(vcx, |app, cx| {
         app.review.as_mut().unwrap().options.diarize = true;
         cx.notify();
@@ -251,6 +251,31 @@ fn review_modal_word_limit_slider_drags_smoothly(cx: &mut gpui::TestAppContext) 
         vcx.debug_bounds("review-diar-method-toggle").is_some(),
         "diarization method toggle must appear when Identify speakers is checked"
     );
+    assert!(
+        vcx.debug_bounds("review-diar-params").is_some(),
+        "diarization params row (max speakers, sensitivity, export labels) must appear"
+    );
+    assert!(vcx.debug_bounds("review-diar-max-spin").is_some());
+    assert!(vcx.debug_bounds("review-diar-sens-spin").is_some());
+
+    // Changing the per-job spinboxes updates BatchOptions directly without touching Settings.
+    view.update(vcx, |app, cx| {
+        let rv = app.review.as_ref().unwrap();
+        rv.diar_max_spin.update(cx, |sp, cx| {
+            sp.set_value(4.0, cx);
+            cx.emit(crate::fluent::SpinBoxEvent::Submitted(4.0));
+        });
+        rv.diar_sens_spin.update(cx, |sp, cx| {
+            sp.set_value(0.75, cx);
+            cx.emit(crate::fluent::SpinBoxEvent::Submitted(0.75));
+        });
+    });
+    vcx.run_until_parked();
+    view.read_with(vcx, |app, _| {
+        let d = &app.review.as_ref().unwrap().options.diarization;
+        assert_eq!(d.max_speakers, 4);
+        assert!((d.similarity_threshold - 0.75).abs() < 1e-4);
+    });
 
     st.lock().db.take();
     let _ = std::fs::remove_dir_all(dir);

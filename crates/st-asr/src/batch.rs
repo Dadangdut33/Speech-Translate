@@ -169,23 +169,21 @@ pub async fn process_media_file(
     );
     if asr_profile.enable_diarization {
         let mode_detail = match (diar_method, options.pyannote) {
-            (DiarizationMethod::Auto, true) => {
-                "Speaker identification · Auto (Pyannote turns + Formant & Pitch voiceprint)"
-            }
-            (DiarizationMethod::Auto, false) => {
-                "Speaker identification · Auto (Formant & Pitch voiceprint)"
-            }
-            (DiarizationMethod::Voiceprint, _) => {
-                "Speaker identification · Voiceprint (Formant & Pitch)"
-            }
-            (DiarizationMethod::Classic, true) => {
-                "Speaker identification · Classic (Pyannote turns + fast acoustic)"
-            }
-            (DiarizationMethod::Classic, false) => {
-                "Speaker identification · Classic (Fast acoustic)"
-            }
+            (DiarizationMethod::Auto, true) => "Auto (Pyannote turns + Formant & Pitch voiceprint)",
+            (DiarizationMethod::Auto, false) => "Auto (Formant & Pitch voiceprint)",
+            (DiarizationMethod::Voiceprint, _) => "Voiceprint (Formant & Pitch)",
+            (DiarizationMethod::Classic, true) => "Classic (Pyannote turns + fast acoustic)",
+            (DiarizationMethod::Classic, false) => "Classic (Fast acoustic)",
         };
-        report("Preparing", 0, 0, mode_detail.into());
+        report(
+            "Preparing",
+            0,
+            0,
+            format!(
+                "Speaker identification · {mode_detail} · max {} · sens {:.2}",
+                asr_profile.diarization.max_speakers, asr_profile.diarization.similarity_threshold
+            ),
+        );
     }
     let method = if !asr_profile.enable_vad {
         "Splitting audio without voice detection"
@@ -245,6 +243,14 @@ pub async fn process_media_file(
         vad: asr_profile.enable_vad,
         diarize: asr_profile.enable_diarization,
         diarization_method: asr_profile.enable_diarization.then_some(diar_method),
+        diarization_max_speakers: asr_profile
+            .enable_diarization
+            .then_some(asr_profile.diarization.max_speakers),
+        diarization_sensitivity_pct: asr_profile.enable_diarization.then_some(
+            (asr_profile.diarization.similarity_threshold * 100.0)
+                .round()
+                .clamp(10.0, 99.0) as u8,
+        ),
         align: asr_profile.params.word_timestamps,
         speaker_labels: asr_profile.enable_diarization
             && asr_profile.diarization.include_labels_in_export,

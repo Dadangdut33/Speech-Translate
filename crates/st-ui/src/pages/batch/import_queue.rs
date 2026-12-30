@@ -465,6 +465,7 @@ fn edit_file(app: &mut SpeechTranslateApp, index: usize, cx: &mut Context<Speech
     r.labels = d.tags.clone();
     r.copy = d.copy;
     r.options = d.options.clone();
+    r.sync_diarization_spins(cx);
     r.allow_duplicate = d.allow_duplicate;
     *r.source.lock() = d.options.language.clone();
     *r.target.lock() = d.options.target.clone();

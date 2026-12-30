@@ -236,7 +236,7 @@ pub struct BatchOptions {
     pub output: Option<PathBuf>,
     pub translate: bool,
     pub diarize: bool,
-    pub diarization_method: st_core::DiarizationMethod,
+    pub diarization: st_core::DiarizationConfig,
     pub vad: bool,
     pub align: bool,
     pub formats: Vec<st_core::ExportFormat>,
@@ -245,10 +245,10 @@ pub struct BatchOptions {
 
 impl BatchOptions {
     pub fn from_state(s: &AppState) -> Self {
-        let diarization_method = s
+        let diarization = s
             .profiles
             .active_asr()
-            .map(|p| p.diarization.method)
+            .map(|p| p.diarization.clone())
             .unwrap_or_default();
         Self {
             asr_profile: s.profiles.active_asr_profile_id.clone(),
@@ -258,7 +258,7 @@ impl BatchOptions {
             output: None,
             translate: s.config.enable_translate,
             diarize: s.effective_diarization(),
-            diarization_method,
+            diarization,
             vad: s.effective_vad(),
             align: s.effective_word_alignment(),
             formats: s.config.export_formats.clone(),
