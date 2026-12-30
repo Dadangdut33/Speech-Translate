@@ -637,6 +637,15 @@ pub(crate) fn review_modal(
                     })
                     .on_drop(cx.listener(import_queue::append_drop))
             })
+            .on_mouse_move(|ev, window, cx| {
+                if !handle_scrollbar_drag_move(ev, window) {
+                    handle_slider_drag_move(ev, window, cx);
+                }
+            })
+            .on_mouse_up(MouseButton::Left, |_, _, _| {
+                end_slider_drag();
+                end_scrollbar_drag();
+            })
             .absolute()
             .inset_0()
             .occlude()
@@ -822,6 +831,8 @@ pub(crate) fn review_modal(
                                                 item.tags = tags;
                                                 item.options = r.options;
                                                 item.status = "Queued".into();
+                                                item.progress = 0.0;
+                                                item.progress_detail.clear();
                                             }
                                         } else if let Some(p) = r.rerun {
                                             if export_only {

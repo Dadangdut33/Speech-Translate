@@ -33,6 +33,10 @@ fn session(env: &Environment, model: &Path) -> Result<Session, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn has_helper_model(registry: &ModelRegistry, id: &str) -> bool {
+    path(registry, id).is_ok()
+}
+
 fn path(registry: &ModelRegistry, id: &str) -> Result<PathBuf, String> {
     registry
         .spec(id)

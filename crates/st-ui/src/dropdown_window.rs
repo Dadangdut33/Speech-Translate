@@ -76,6 +76,8 @@ pub struct DropdownOption {
     pub icon: Option<&'static str>,
     pub flag_code: Option<String>,
     pub selected: bool,
+    pub danger: bool,
+    pub separator_before: bool,
 }
 
 impl DropdownOption {
@@ -95,6 +97,8 @@ impl DropdownOption {
             icon: None,
             flag_code: None,
             selected,
+            danger: false,
+            separator_before: false,
         }
     }
 
@@ -112,7 +116,19 @@ impl DropdownOption {
             icon: Some(icon),
             flag_code: None,
             selected,
+            danger: false,
+            separator_before: false,
         }
+    }
+
+    pub fn with_danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub fn with_separator(mut self) -> Self {
+        self.separator_before = true;
+        self
     }
 
     pub fn with_sub(
@@ -129,6 +145,8 @@ impl DropdownOption {
             icon: None,
             flag_code: None,
             selected,
+            danger: false,
+            separator_before: false,
         }
     }
 
@@ -154,6 +172,8 @@ impl DropdownOption {
             subtitle: None,
             icon: None,
             selected,
+            danger: false,
+            separator_before: false,
         }
     }
 }
@@ -473,14 +493,15 @@ impl DropdownPopupWindow {
         let raw_h = if panel.is_some() || results.is_some() {
             req.max_height
         } else if anchor.is_some_and(|a| a.trig_width_logical == 0.0) {
-            // Rows are 16px high with 6px vertical padding, separated by 2px.
+            // Rows are 16px high with 7px vertical padding, separated by 2px + optional dividers.
             // Win32 popup bounds include the lower non-client frame.
             let frame = if cfg!(target_os = "windows") {
                 10.0
             } else {
                 0.0
             };
-            (req.options.len() as f32 * 30.0 + 10.0 + frame).min(req.max_height)
+            let sep_h = req.options.iter().filter(|o| o.separator_before).count() as f32 * 10.0;
+            (req.options.len() as f32 * 32.0 + 16.0 + sep_h + frame).min(req.max_height)
         } else {
             compute_ideal_popup_height(
                 &req.options,
@@ -713,7 +734,12 @@ impl Render for DropdownPopupWindow {
                 .map(|o| o.label.chars().count() > 44)
                 .unwrap_or(false);
 
-        let mut list = div().flex().flex_col().gap(px(2.0)).pr(px(10.0));
+        let needs_scroll_pad = self.searchable || filtered.len() > 10;
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .pr(px(if needs_scroll_pad { 10.0 } else { 0.0 }));
         if filtered.is_empty() {
             list = list.child(
                 div()
@@ -727,24 +753,33 @@ impl Render for DropdownPopupWindow {
             for (idx, opt) in filtered.iter().enumerate() {
                 let id_val = opt.id.clone();
                 let is_sel = opt.selected;
+                let is_danger = opt.danger;
                 let is_hi = self.hovered_idx == Some(idx)
                     || (self.hovered_idx.is_none() && self.highlighted_idx == idx);
+                if opt.separator_before && idx > 0 {
+                    list = list.child(div().my(px(3.0)).mx(px(6.0)).h(px(1.0)).bg(t.border_subtle));
+                }
+                let hover_bg = if is_danger {
+                    t.danger.opacity(0.14)
+                } else {
+                    t.bg_control_hover
+                };
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("ddwin-opt-{idx}")))
                         .debug_selector(move || format!("ddwin-opt-{idx}"))
                         .relative()
                         .px(px(10.0))
-                        .py(px(6.0))
+                        .py(px(7.0))
                         .rounded(px(5.0))
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(px(10.0))
                         .cursor_pointer()
-                        .when(is_hi, |d| d.bg(t.bg_control_hover))
+                        .when(is_hi, |d| d.bg(hover_bg))
                         .when(!is_hi && is_sel, |d| d.bg(t.bg_control))
-                        .hover(move |s| s.bg(t.bg_control_hover))
+                        .hover(move |s| s.bg(hover_bg))
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             if *hovered {
                                 this.hovered_idx = Some(idx);
@@ -780,7 +815,7 @@ impl Render for DropdownPopupWindow {
                                 .min_w(px(0.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(px(9.0))
                                 .when_some(opt.flag_code.as_deref(), |d, fc| {
                                     d.child(language_flag_badge(fc, t))
                                 })
@@ -788,7 +823,13 @@ impl Render for DropdownPopupWindow {
                                     d.child(div().flex_shrink_0().child(fluent_icon(
                                         icon_name,
                                         14.0,
-                                        if is_sel { t.accent } else { t.text_secondary },
+                                        if is_danger {
+                                            t.danger
+                                        } else if is_sel {
+                                            t.accent
+                                        } else {
+                                            t.text_secondary
+                                        },
                                     )))
                                 })
                                 .child(
@@ -797,7 +838,9 @@ impl Render for DropdownPopupWindow {
                                         .min_w(px(0.0))
                                         .text_xs()
                                         .line_height(px(16.0))
-                                        .text_color(if is_sel || is_hi {
+                                        .text_color(if is_danger {
+                                            t.danger
+                                        } else if is_sel || is_hi {
                                             t.text_primary
                                         } else {
                                             t.text_secondary

@@ -7,7 +7,6 @@ use st_core::transcript::CueStyle;
 
 #[derive(Clone, Debug)]
 pub(super) struct PreviewCaptionLayer {
-    pub track_label: String,
     pub text: String,
     pub style: CueStyle,
     pub accent: Rgba,
@@ -50,7 +49,7 @@ pub(super) fn collect_preview_layers(
             continue;
         }
         let other_idx = pos.saturating_sub(usize::from(pos > active_pos));
-        let (sub_lane, tl_lane, track_name, tl_name, seg_opt) = if is_active {
+        let (sub_lane, tl_lane, seg_opt) = if is_active {
             let cue = selected_cue
                 .filter(|s| {
                     !is_playing
@@ -62,13 +61,7 @@ pub(super) fn collect_preview_layers(
                         .find(|seg| playhead_ms >= seg.start_ms && playhead_ms < seg.end_ms)
                 })
                 .or_else(|| selected_cue.filter(|_| !is_playing && !has_video));
-            (
-                Lane::Subtitle,
-                Lane::Translation,
-                tr.track_name.clone(),
-                tr.translation_name.clone(),
-                cue,
-            )
+            (Lane::Subtitle, Lane::Translation, cue)
         } else {
             let track = &tr.other_tracks[other_idx];
             let cue = track
@@ -78,8 +71,6 @@ pub(super) fn collect_preview_layers(
             (
                 Lane::Other(other_idx),
                 Lane::OtherTranslation(other_idx),
-                track.name.clone(),
-                format!("{} · {}", track.name, track.translation_name),
                 cue,
             )
         };
@@ -88,7 +79,6 @@ pub(super) fn collect_preview_layers(
         let style = seg.style.clone().unwrap_or_default();
         if show_sub && !seg.text.trim().is_empty() {
             layers.push(PreviewCaptionLayer {
-                track_label: track_name,
                 text: seg.text.clone(),
                 style: style.clone(),
                 accent: tracks::track_accent(t, sub_lane, tr),
@@ -103,7 +93,6 @@ pub(super) fn collect_preview_layers(
                 .filter(|text| !text.trim().is_empty())
         {
             layers.push(PreviewCaptionLayer {
-                track_label: tl_name,
                 text: tl.to_owned(),
                 style,
                 accent: tracks::track_accent(t, tl_lane, tr),
@@ -263,30 +252,6 @@ fn render_single_layer(
     }
     let styled_text = caption.child(make_text(rgb(primary_rgb)));
 
-    let track_pill = || {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .when(col == 1, |d| d.justify_center())
-            .when(col == 2, |d| d.justify_end())
-            .child(
-                div()
-                    .size(px(5.5))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(layer.accent),
-            )
-            .child(
-                div()
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(layer.accent)
-                    .whitespace_nowrap()
-                    .child(layer.track_label.clone()),
-            )
-    };
-
     if backdrop {
         let plate_bg = if layer.is_translation {
             rgba(0x07151ad8)
@@ -318,14 +283,12 @@ fn render_single_layer(
                 div()
                     .min_w(px(0.0))
                     .px(px(11.0))
-                    .py(px(if show_track_chrome { 5.5 } else { 5.0 }))
+                    .py(px(5.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.5))
                     .when(col == 0, |d| d.items_start())
                     .when(col == 1, |d| d.items_center())
                     .when(col == 2, |d| d.items_end())
-                    .when(show_track_chrome, |d| d.child(track_pill()))
                     .child(styled_text),
             )
     } else {
@@ -333,23 +296,27 @@ fn render_single_layer(
             .debug_selector(move || format!("preview-track-layer-{idx}"))
             .max_w_full()
             .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .when(col == 0, |d| d.items_start())
-            .when(col == 1, |d| d.items_center())
-            .when(col == 2, |d| d.items_end())
+            .items_stretch()
+            .gap(px(7.0))
             .when(show_track_chrome, |d| {
                 d.child(
                     div()
-                        .px(px(7.0))
-                        .py(px(1.5))
-                        .rounded(px(999.0))
-                        .bg(rgba(0x000000a8))
-                        .border_1()
-                        .border_color(layer.accent.opacity(0.45))
-                        .child(track_pill()),
+                        .w(px(3.0))
+                        .my(px(2.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(layer.accent),
                 )
             })
-            .child(styled_text)
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .when(col == 0, |d| d.items_start())
+                    .when(col == 1, |d| d.items_center())
+                    .when(col == 2, |d| d.items_end())
+                    .child(styled_text),
+            )
     }
 }

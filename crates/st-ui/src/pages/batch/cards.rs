@@ -9,6 +9,8 @@ pub(super) struct QueueCard<'a> {
     pub options: BatchOptions,
     pub default_dir: &'a Path,
     pub status: String,
+    pub progress: f32,
+    pub progress_detail: String,
     pub project_id: Option<String>,
     pub done: bool,
     pub in_place: bool,
@@ -107,6 +109,28 @@ impl QueueCard<'_> {
             .child(self.outputs(t))
             .child(self.actions(t, cx));
 
+        let show_progress = active || self.done || failed || self.progress > 0.0;
+        let bar_frac = if self.done {
+            1.0
+        } else if active {
+            self.progress.clamp(0.02, 1.0)
+        } else {
+            self.progress.clamp(0.0, 1.0)
+        };
+        let bar_pct = (if self.done {
+            100.0
+        } else {
+            self.progress.clamp(0.0, 1.0) * 100.0
+        })
+        .round() as u32;
+        let progress_caption = if !self.progress_detail.is_empty() && !self.done {
+            self.progress_detail.clone()
+        } else if self.done {
+            "Saved to Hub & History".into()
+        } else {
+            label.to_owned()
+        };
+
         div()
             .flex()
             .flex_col()
@@ -122,6 +146,58 @@ impl QueueCard<'_> {
             .bg(t.bg_card)
             .debug_selector(move || format!("batch-card-{idx}"))
             .child(body)
+            .when(show_progress, |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("batch-card-progress-{idx}"))
+                        .px(px(12.))
+                        .pb(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(11.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_color(if failed {
+                                            t.danger
+                                        } else {
+                                            t.text_secondary
+                                        })
+                                        .child(progress_caption),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(color)
+                                        .child(format!("{bar_pct}%")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(t.bg_input)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(bar_frac))
+                                        .rounded_full()
+                                        .bg(color),
+                                ),
+                        ),
+                )
+            })
             .when(failed, |d| {
                 d.child(
                     div()

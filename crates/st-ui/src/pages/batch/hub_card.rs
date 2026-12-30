@@ -121,10 +121,14 @@ fn short_model_label(p: &MediaProject) -> String {
     }
 }
 
-fn short_date(iso: &str) -> String {
+fn detailed_date(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
         .ok()
-        .map(|d| d.with_timezone(&chrono::Local).format("%d %b").to_string())
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%d %b %Y, %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -608,7 +612,7 @@ pub(super) fn project_card(
         .as_ref()
         .filter(|r| r.size_bytes > 0)
         .map(|r| format!("{:.1} MB", r.size_bytes as f64 / 1_000_000.0));
-    let date_text = short_date(p.last_opened_at.as_deref().unwrap_or(&p.updated_at));
+    let date_text = detailed_date(p.last_opened_at.as_deref().unwrap_or(&p.updated_at));
 
     let meta_summary = {
         let mut parts = vec![cue_text, model_text];
@@ -846,7 +850,19 @@ pub(super) fn project_card(
                         .child(meta_summary),
                 ),
         )
-        .when_some(tags_row, |d, row| d.child(row));
+        .when_some(tags_row, |d, row| d.child(row))
+        .when(grid && !date_text.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(10.5))
+                    .text_color(t.text_muted)
+                    .child(fluent_icon("history", 11.0, t.text_muted))
+                    .child(date_text.clone()),
+            )
+        });
 
     let hover_area = div()
         .id(SharedString::from(format!("hub-hover-{}", p.id)))

@@ -139,7 +139,15 @@ pub async fn process_media_file(
     vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.max(25);
     let mut options = asr_profile.helpers;
     options.silero &= asr_profile.enable_vad;
-    options.pyannote &= asr_profile.enable_diarization;
+    let pyannote_available = asr_profile.enable_diarization
+        && crate::helpers::has_helper_model(registry, crate::helpers::PYANNOTE)
+        && st_models::find_managed_onnx_dylib(
+            &config.paths().runtimes_dir,
+            config.runtime_resolution_mode,
+            false,
+        )
+        .is_some();
+    options.pyannote = (options.pyannote && asr_profile.enable_diarization) || pyannote_available;
     options.wav2vec2 &= asr_profile.enable_forced_alignment;
     options.mms &= asr_profile.enable_forced_alignment;
     if options != Default::default() {
@@ -152,6 +160,18 @@ pub async fn process_media_file(
         config.runtime_resolution_mode,
         false,
     );
+    if asr_profile.enable_diarization {
+        report(
+            "Preparing",
+            0,
+            0,
+            if options.pyannote {
+                "Speaker identification · Pyannote turns + acoustic voiceprint".into()
+            } else {
+                "Speaker identification · Acoustic voiceprint".into()
+            },
+        );
+    }
     let method = if !asr_profile.enable_vad {
         "Splitting audio without voice detection"
     } else if helpers.detectors[0].is_some() {
@@ -232,11 +252,16 @@ pub async fn process_media_file(
         asr_profile.diarization.similarity_threshold,
         asr_profile.diarization.max_speakers,
     );
+    let mut turn_change_starts_ms: std::collections::HashSet<u64> =
+        std::collections::HashSet::new();
     let params = asr_profile.params.clone();
 
     for (i, (start_ms, changed, pcm_chunk)) in chunks.into_iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(AsrError::Inference("Cancelled".into()));
+        }
+        if changed {
+            turn_change_starts_ms.insert(start_ms);
         }
         let req = AsrRequest {
             source_language: config.source_language.clone(),
@@ -273,14 +298,6 @@ pub async fn process_media_file(
             run.detected_language = out.detected_language.clone();
         }
         run.accelerator = format!("{:?}", out.accelerator);
-        let sp_id = if asr_profile.enable_diarization {
-            let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&pcm_chunk);
-            let id = diarizer.assign_turn(&sig, changed);
-            transcript.ensure_speaker(&id);
-            Some(id)
-        } else {
-            None
-        };
 
         let language = out
             .detected_language
@@ -301,9 +318,6 @@ pub async fn process_media_file(
                 continue;
             }
             seg.text = cleaned;
-            if let Some(ref sid) = sp_id {
-                seg.speaker_id = Some(sid.clone());
-            }
             transcript.segments.push(seg);
         }
         if (options.wav2vec2 || options.mms)
@@ -329,13 +343,12 @@ pub async fn process_media_file(
         );
         let cues = &transcript.segments[first..];
         let timed: usize = cues.iter().map(|seg| seg.words.len()).sum();
-        let speaker = sp_id.map(|id| format!(" · {id}")).unwrap_or_default();
         report(
             "Transcribing",
             i + 1,
             total_chunks,
             format!(
-                "Chunk {} complete · Cues {} · Timed words {timed} · {language}{speaker} · {} · {:.2} s",
+                "Chunk {} complete · Cues {} · Timed words {timed} · {language} · {} · {:.2} s",
                 i + 1,
                 cues.len(),
                 run.accelerator,
@@ -354,6 +367,50 @@ pub async fn process_media_file(
             format!(
                 "Repetition filter · Cues {before} → {}",
                 transcript.segments.len()
+            ),
+        );
+    }
+
+    // Apply max_words_per_line directly to transcript cues BEFORE diarization & translation
+    // so both the Subtitle Editor and translators receive properly sized cues instead of
+    // multi-sentence walls of text.
+    if max_words_per_line > 0 && !transcript.segments.is_empty() {
+        let before = transcript.segments.len();
+        transcript.segments = apply_batch_word_limit(transcript.segments, max_words_per_line);
+        if transcript.segments.len() != before {
+            report(
+                "Transcribing",
+                total_chunks,
+                total_chunks,
+                format!(
+                    "Split cues to max {max_words_per_line} words · Cues {before} → {}",
+                    transcript.segments.len()
+                ),
+            );
+        }
+    }
+
+    // Assign speakers per finalized cue using each cue's actual PCM slice so back-and-forth
+    // speakers inside long VAD chunks are separated accurately.
+    if asr_profile.enable_diarization && !transcript.segments.is_empty() {
+        assign_batch_speakers(
+            &mut transcript,
+            &processed_pcm,
+            &mut diarizer,
+            &turn_change_starts_ms,
+        );
+        report(
+            "Transcribing",
+            total_chunks,
+            total_chunks,
+            format!(
+                "Speaker identification complete · {} speaker{}",
+                transcript.speakers.len(),
+                if transcript.speakers.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
             ),
         );
     }
@@ -475,6 +532,57 @@ pub async fn process_media_file(
     })
 }
 
+/// Split overly long ASR segments to respect `max_words_per_line` inside the saved
+/// transcript itself (preserving word timings and punctuation breaks).
+fn apply_batch_word_limit(
+    segments: Vec<st_core::Segment>,
+    max_words_per_line: usize,
+) -> Vec<st_core::Segment> {
+    if max_words_per_line == 0 || segments.is_empty() {
+        return segments;
+    }
+    let limits = st_core::regroup::Limits {
+        words: max_words_per_line,
+        duration_ms: u64::MAX / 2,
+        join_gap_ms: None,
+    };
+    limits.preview(&segments).cues
+}
+
+/// Assigns speaker IDs per finalized cue from each cue's corresponding 16 kHz PCM window.
+fn assign_batch_speakers(
+    transcript: &mut Transcript,
+    pcm_16khz: &[f32],
+    diarizer: &mut OnlineSpeakerClusterer,
+    turn_change_starts_ms: &std::collections::HashSet<u64>,
+) {
+    let total_samples = pcm_16khz.len();
+    for i in 0..transcript.segments.len() {
+        let (start_ms, end_ms) = (
+            transcript.segments[i].start_ms,
+            transcript.segments[i].end_ms,
+        );
+        let s_idx = ((start_ms as usize) * 16).min(total_samples);
+        let e_idx = ((end_ms as usize) * 16).min(total_samples);
+        let (slice_start, slice_end) = if e_idx.saturating_sub(s_idx) >= 6_400 {
+            (s_idx, e_idx)
+        } else {
+            let mid = (s_idx + e_idx) / 2;
+            let a = mid.saturating_sub(4_000);
+            let b = (a + 8_000).min(total_samples);
+            (a, b)
+        };
+        let audio_slice = &pcm_16khz[slice_start..slice_end];
+        let changed = turn_change_starts_ms
+            .iter()
+            .any(|&ts| start_ms.abs_diff(ts) <= 350);
+        let sig = OnlineSpeakerClusterer::quick_acoustic_signature(audio_slice);
+        let sp_id = diarizer.assign_turn(&sig, changed);
+        transcript.ensure_speaker(&sp_id);
+        transcript.segments[i].speaker_id = Some(sp_id);
+    }
+}
+
 /// Overlay a specific `TranslatorProfile` onto `TranslatorConfig` so each profile uses its own
 /// API key, base URL, model, and prompt template transparently.
 pub fn config_with_translator_profile(
@@ -574,5 +682,54 @@ mod tests {
         assert!(!ready.detail.contains("private"));
         assert!(ready.elapsed >= start.elapsed);
         assert!(rx.is_closed() && rx.is_empty());
+    }
+
+    #[test]
+    fn batch_word_limit_and_per_cue_diarization_split_and_identify_speakers() {
+        let long = st_core::Segment::new(
+            0,
+            4000,
+            "one two three four five six seven eight nine ten eleven twelve",
+        );
+        let split = apply_batch_word_limit(vec![long], 5);
+        assert!(split.len() >= 3, "expected >=3 cues for 12 words at max 5");
+        assert!(
+            split
+                .iter()
+                .all(|seg| seg.text.split_whitespace().count() <= 5),
+            "every cue must respect max_words_per_line=5: {split:?}"
+        );
+
+        // Two distinct synthetic voices across a 4-second PCM buffer (first 2s low, last 2s high).
+        let mut pcm = Vec::with_capacity(16_000 * 4);
+        for i in 0..(16_000 * 2) {
+            let t = i as f32 / 16_000.0;
+            pcm.push(
+                ((2.0 * std::f32::consts::PI * 110.0 * t).sin()
+                    + 0.7 * (2.0 * std::f32::consts::PI * 520.0 * t).sin())
+                    * 0.25,
+            );
+        }
+        for i in 0..(16_000 * 2) {
+            let t = i as f32 / 16_000.0;
+            pcm.push(
+                ((2.0 * std::f32::consts::PI * 235.0 * t).sin()
+                    + 0.7 * (2.0 * std::f32::consts::PI * 1950.0 * t).sin())
+                    * 0.25,
+            );
+        }
+        let mut tr = Transcript::new("Two Speakers", "en");
+        tr.segments = split;
+        let mut diarizer = OnlineSpeakerClusterer::new(0.82, 6);
+        assign_batch_speakers(&mut tr, &pcm, &mut diarizer, &Default::default());
+        assert!(
+            tr.speakers.len() >= 2,
+            "expected at least 2 speakers detected, got {:?}",
+            tr.speakers
+        );
+        assert_ne!(
+            tr.segments.first().unwrap().speaker_id,
+            tr.segments.last().unwrap().speaker_id
+        );
     }
 }

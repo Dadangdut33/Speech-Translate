@@ -172,7 +172,7 @@ impl SubtitleEditorWindow {
                     .ok()
                     .map(|d| {
                         d.with_timezone(&chrono::Local)
-                            .format("%d %b %Y")
+                            .format("%d %b %Y, %H:%M")
                             .to_string()
                     })
                     .unwrap_or_default();

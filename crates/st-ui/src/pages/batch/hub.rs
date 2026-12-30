@@ -632,7 +632,7 @@ pub(super) fn confirm_edit(st: &Arc<Mutex<AppState>>, id: String) {
         return;
     };
     let body = format!(
-        "Open â€œ{}â€ in the Subtitle Editor? This will switch away from the current project.",
+        "Open “{}” in the Subtitle Editor? This will switch away from the current project.",
         project.title
     );
     let state = Arc::downgrade(st);
@@ -665,21 +665,16 @@ pub(super) fn project_menu(
     cx: &mut App,
 ) {
     let mut options = vec![
-        DropdownOption::with_icon("edit", "Open in editor", "editor", false),
-        DropdownOption::with_icon(
-            "details",
-            "Details and processing settingsâ€¦",
-            "edit",
-            false,
-        ),
+        DropdownOption::with_icon("edit", "Open in Editor", "editor", false),
+        DropdownOption::with_icon("details", "Project details…", "edit", false),
     ];
     if p.media_path.is_some() {
         options.push(DropdownOption::with_icon(
             "batch",
             if p.batch_run.is_some() || p.cue_count > 0 {
-                "Reprocessâ€¦"
+                "Reprocess media…"
             } else {
-                "Add to Batch Processâ€¦"
+                "Add to Batch Process…"
             },
             "batch",
             false,
@@ -688,17 +683,15 @@ pub(super) fn project_menu(
     if p.subtitle_json_path.is_some() && (p.batch_run.is_some() || p.cue_count > 0) {
         options.push(DropdownOption::with_icon(
             "reexport",
-            "Export againâ€¦",
+            "Export subtitles…",
             "download",
             false,
         ));
     }
-    options.push(DropdownOption::with_icon(
-        "folder",
-        "Show file in folder",
-        "folder",
-        false,
-    ));
+    options.push(
+        DropdownOption::with_icon("folder", "Show file in folder", "folder", false)
+            .with_separator(),
+    );
     options.push(DropdownOption::submenu(
         "status",
         "Mark as",
@@ -710,12 +703,11 @@ pub(super) fn project_menu(
             })
             .collect(),
     ));
-    options.push(DropdownOption::with_icon(
-        "remove",
-        "Remove from Hub",
-        "trash",
-        false,
-    ));
+    options.push(
+        DropdownOption::with_icon("remove", "Remove from Hub", "trash", false)
+            .with_separator()
+            .with_danger(),
+    );
     DropdownPopupWindow::open(
         st.clone(),
         DropdownRequest {

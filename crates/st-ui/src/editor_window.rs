@@ -748,6 +748,17 @@ impl Render for SubtitleEditorWindow {
                 .as_deref()
                 .map(|id| transcript.speaker_display_name(id))
                 .unwrap_or_else(|| "—".into());
+            let sp_color = seg
+                .speaker_id
+                .as_deref()
+                .and_then(|id| transcript.speakers.iter().find(|s| s.id == id))
+                .and_then(|sp| u32::from_str_radix(sp.color_hex.trim_start_matches('#'), 16).ok())
+                .map(rgb)
+                .unwrap_or(if seg.speaker_id.is_some() {
+                    t.accent
+                } else {
+                    t.text_muted
+                });
 
             table_rows = table_rows.child(
                 div()
@@ -820,7 +831,7 @@ impl Render for SubtitleEditorWindow {
                             .w(cues_cols.width(3))
                             .flex_shrink_0()
                             .text_size(px(11.0))
-                            .text_color(t.accent)
+                            .text_color(sp_color)
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(sp_name),

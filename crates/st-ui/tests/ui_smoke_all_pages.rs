@@ -801,13 +801,16 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         });
         vcx.refresh()
             .expect("alternate layout and batch import review");
+        assert!(vcx.debug_bounds("slider-job-wrap").is_some());
         vcx.simulate_keystrokes("escape");
         app_view.update(vcx, |app, cx| {
             let mut s = app.state.lock();
             s.batch_queue = vec![st_ui::state::BatchQueueItem {
                 path: "sample.mkv".into(),
                 options: st_ui::state::BatchOptions::from_state(&s),
-                status: "Queued".into(),
+                status: "Transcribing 2/4".into(),
+                progress: 0.45,
+                progress_detail: "Recognizing chunk 2 of 4".into(),
                 ..Default::default()
             }];
             s.media_hub_tab = MediaHubTab::BatchProcess;
@@ -816,6 +819,8 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         });
         vcx.refresh().expect("render Subtitle Hub Batch Process");
         assert!(vcx.debug_bounds("batch-card-0").is_some());
+        assert!(vcx.debug_bounds("batch-overall-progress").is_some());
+        assert!(vcx.debug_bounds("batch-card-progress-0").is_some());
         for open in [true, false] {
             let toggle = vcx.debug_bounds("batch-terminal-toggle").unwrap();
             vcx.simulate_click(toggle.center(), gpui::Modifiers::default());

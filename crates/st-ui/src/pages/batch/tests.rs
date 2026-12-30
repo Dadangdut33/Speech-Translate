@@ -181,3 +181,55 @@ fn queued_import_stays_out_of_hub_and_keeps_its_options() {
     drop(st);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn review_modal_word_limit_slider_drags_smoothly(cx: &mut gpui::TestAppContext) {
+    use gpui::{MouseButton::Left, px};
+
+    let dir = std::env::temp_dir().join(format!("st-slider-drag-{}", uuid::Uuid::new_v4()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let st = AppState::init_in_dir(rt.handle().clone(), Some(dir.clone()));
+    let (view, vcx) =
+        cx.add_window_view(|_, cx| crate::SpeechTranslateApp::new_headless(st.clone(), cx));
+
+    view.update(vcx, |app, cx| {
+        {
+            let mut s = app.state.lock();
+            s.media_hub_tab = super::MediaHubTab::BatchProcess;
+            s.imports.push_back((dir.join("clip.mp4"), true));
+        }
+        app.navigate_to_page(crate::NavPage::BatchFiles, cx);
+    });
+    vcx.refresh().unwrap();
+
+    let slider = vcx
+        .debug_bounds("slider-job-wrap")
+        .expect("word limit slider in review modal");
+    let mut ptr = gpui::point(slider.origin.x + px(14.0), slider.center().y);
+    vcx.simulate_mouse_down(ptr, Left, Default::default());
+    vcx.refresh().unwrap();
+    let start_words = view.read_with(vcx, |app, _| {
+        app.review.as_ref().unwrap().options.max_words_per_line
+    });
+
+    ptr.x = slider.origin.x + slider.size.width * 0.85;
+    vcx.simulate_mouse_move(ptr, Left, Default::default());
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    let moved_words = view.read_with(vcx, |app, _| {
+        app.review.as_ref().unwrap().options.max_words_per_line
+    });
+
+    vcx.simulate_mouse_up(ptr, Left, Default::default());
+    assert!(!crate::fluent::end_slider_drag());
+    assert!(
+        moved_words > start_words,
+        "expected slider drag to increase max_words_per_line: {start_words} -> {moved_words}"
+    );
+
+    st.lock().db.take();
+    let _ = std::fs::remove_dir_all(dir);
+}

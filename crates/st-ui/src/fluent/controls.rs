@@ -501,9 +501,12 @@ pub(crate) fn word_limit(
                 .text_color(t.text_secondary)
                 .child("Max words per line"),
         )
-        .child(fluent_slider(id, t, words as f32 / 30., move |v, w, cx| {
-            change(&((*v * 30.).round() as usize), w, cx)
-        }))
+        .child(
+            fluent_slider(id, t, words as f32 / 30., move |v, w, cx| {
+                change(&((*v * 30.).round() as usize), w, cx)
+            })
+            .debug_selector(move || format!("slider-{id}")),
+        )
         .child(div().w(px(58.)).text_right().child(if words == 0 {
             "No limit".into()
         } else {

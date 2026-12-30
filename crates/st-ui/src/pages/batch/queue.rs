@@ -118,6 +118,10 @@ fn start_batch(app: &mut SpeechTranslateApp) {
             let path = PathBuf::from(&file_path);
             let offset = {
                 let mut s = state.lock();
+                if let Some(job) = s.batch_queue.get_mut(idx) {
+                    job.progress = 0.01;
+                    job.progress_detail = "Starting…".into();
+                }
                 let title = if item.title.is_empty() {
                     file_title(&path)
                 } else {
@@ -158,7 +162,11 @@ fn start_batch(app: &mut SpeechTranslateApp) {
                             let mut s = state.lock();
                             s.batch_log
                                 .push("Copying", "Adding media to the project library");
-                            s.batch_queue[idx].status = "Copying".into();
+                            if let Some(job) = s.batch_queue.get_mut(idx) {
+                                job.status = "Copying".into();
+                                job.progress = job.progress.max(0.98);
+                                job.progress_detail = "Adding media to the project library".into();
+                            }
                             s.notify_ui();
                         }
                         match copy_media(&state, &path) {
@@ -188,6 +196,10 @@ fn start_batch(app: &mut SpeechTranslateApp) {
                     }
                     s.batch_log
                         .push("Saving", "Writing the subtitle project and history");
+                    if let Some(job) = s.batch_queue.get_mut(idx) {
+                        job.progress = job.progress.max(0.98);
+                        job.progress_detail = "Saving subtitle project and history".into();
+                    }
                     let cue_count = res.transcript.segments.len();
                     let fname = item.title.clone();
                     let exp_strs: Vec<String> = res
@@ -330,6 +342,8 @@ fn start_batch(app: &mut SpeechTranslateApp) {
                         } else {
                             format!("Done ({cue_count} cues)")
                         };
+                        item.progress = 1.0;
+                        item.progress_detail.clear();
                         item.segments_count = cue_count;
                         item.transcript = Some(merged_transcript.clone());
                         item.project_id = Some(proj.id.clone());
@@ -390,7 +404,20 @@ pub(super) fn render_batch_queue_tab(
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
     const PAGE: usize = 12;
-    let (rows, running, reason, total, profile, ready, dir) = {
+    let (
+        rows,
+        running,
+        reason,
+        total,
+        completed,
+        failed_count,
+        overall_progress,
+        active_label,
+        elapsed,
+        profile,
+        ready,
+        dir,
+    ) = {
         let s = app.state.lock();
         let total = s.batch_queue.len();
         app.queue_page = app.queue_page.min(total.saturating_sub(1) / PAGE);
@@ -412,6 +439,12 @@ pub(super) fn render_batch_queue_tab(
                     j.path.clone(),
                     j.options.clone(),
                     j.status.clone(),
+                    if j.transcript.is_some() {
+                        1.0
+                    } else {
+                        j.progress.clamp(0.0, 1.0)
+                    },
+                    j.progress_detail.clone(),
                     j.project_id.clone(),
                     j.transcript.is_some(),
                     j.update_in_place,
@@ -423,6 +456,46 @@ pub(super) fn render_batch_queue_tab(
             .iter()
             .filter(|j| j.transcript.is_none())
             .count();
+        let completed = total - pending;
+        let failed_count = s
+            .batch_queue
+            .iter()
+            .filter(|j| j.status.starts_with("Error") || j.status.starts_with("Copy failed"))
+            .count();
+        let sum_progress: f32 = s
+            .batch_queue
+            .iter()
+            .map(|j| {
+                if j.transcript.is_some() {
+                    1.0
+                } else {
+                    j.progress.clamp(0.0, 1.0)
+                }
+            })
+            .sum();
+        let overall_progress = if total == 0 {
+            0.0
+        } else {
+            (sum_progress / total as f32).clamp(0.0, 1.0)
+        };
+        let active_label = s
+            .batch_queue
+            .iter()
+            .enumerate()
+            .find(|(_, j)| {
+                j.transcript.is_none()
+                    && !j.status.starts_with("Error")
+                    && !j.status.starts_with("Copy failed")
+                    && !matches!(j.status.as_str(), "Queued" | "Cancelled" | "")
+            })
+            .map(|(i, j)| {
+                let name = if j.title.is_empty() {
+                    file_title(std::path::Path::new(&j.path))
+                } else {
+                    j.title.clone()
+                };
+                format!("File {} of {total} · {name} · {}", i + 1, j.status)
+            });
         let reason = if s.batch_running || pending == 0 {
             None
         } else {
@@ -449,7 +522,12 @@ pub(super) fn render_batch_queue_tab(
             s.batch_running,
             reason,
             total,
-            format!("{pending} pending  ·  {} completed", total - pending),
+            completed,
+            failed_count,
+            overall_progress,
+            active_label,
+            s.batch_log.elapsed(),
+            format!("{pending} pending  ·  {completed} completed"),
             pending > 0,
             s.batch_output
                 .clone()
@@ -460,7 +538,19 @@ pub(super) fn render_batch_queue_tab(
     if total == 0 {
         list=list.child(div().p(px(30.0)).text_color(t.text_secondary).child("Drop audio or video here. Choose tasks and formats for each file before you run the queue."));
     }
-    for (idx, title, path, options, status, project_id, done, in_place) in rows {
+    for (
+        idx,
+        title,
+        path,
+        options,
+        status,
+        progress,
+        progress_detail,
+        project_id,
+        done,
+        in_place,
+    ) in rows
+    {
         let card = super::cards::QueueCard {
             idx,
             title,
@@ -468,6 +558,8 @@ pub(super) fn render_batch_queue_tab(
             options,
             default_dir: &dir,
             status,
+            progress,
+            progress_detail,
             project_id,
             done,
             in_place,
@@ -475,6 +567,32 @@ pub(super) fn render_batch_queue_tab(
         };
         list = list.child(card.render(app, t, cx));
     }
+    let show_overall_bar = total > 0 && (running || completed > 0 || overall_progress > 0.0);
+    let overall_pct = (overall_progress * 100.0).round() as u32;
+    let all_done = !running && total > 0 && completed == total && failed_count == 0;
+    let overall_color = if running {
+        t.accent
+    } else if failed_count > 0 {
+        t.danger
+    } else if all_done {
+        t.success
+    } else {
+        t.warning
+    };
+    let overall_summary = if let Some(label) = active_label {
+        label
+    } else if running {
+        format!("Processing queue · {completed}/{total} completed")
+    } else if all_done {
+        format!(
+            "Batch complete · {total} file{} processed",
+            if total == 1 { "" } else { "s" }
+        )
+    } else if failed_count > 0 {
+        format!("{completed} of {total} completed · {failed_count} failed")
+    } else {
+        format!("{completed} of {total} completed")
+    };
     let guard = if !ready {
         ActionGuard::disabled("Add a media file first")
     } else if let Some(msg) = reason {
@@ -538,6 +656,84 @@ pub(super) fn render_batch_queue_tab(
                     )
                 }),
         )
+        .when(show_overall_bar, |d| {
+            let fill_frac = if running {
+                overall_progress.max(0.02)
+            } else {
+                overall_progress
+            };
+            d.child(
+                div()
+                    .debug_selector(|| "batch-overall-progress".into())
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .rounded(px(8.0))
+                    .bg(t.bg_card)
+                    .border_1()
+                    .border_color(if running || all_done || failed_count > 0 {
+                        overall_color.opacity(0.45)
+                    } else {
+                        t.border_subtle
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(all_done, |r| {
+                                r.child(fluent_icon("check", 13.0, overall_color))
+                            })
+                            .when(!all_done, |r| {
+                                r.child(div().size(px(7.0)).rounded_full().bg(overall_color))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(overall_summary),
+                            )
+                            .when(running, |r| {
+                                r.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_secondary)
+                                        .child(fmt_duration_mmss(elapsed.as_millis() as u64)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(overall_color)
+                                    .child(format!("{overall_pct}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(t.bg_input)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fill_frac))
+                                    .rounded_full()
+                                    .bg(overall_color),
+                            ),
+                    ),
+            )
+        })
         .child(
             div()
                 .relative()

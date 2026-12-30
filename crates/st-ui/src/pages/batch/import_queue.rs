@@ -932,6 +932,15 @@ pub(super) fn render(
         div()
             .id("import-queue")
             .debug_selector(|| "import-queue".into())
+            .on_mouse_move(|ev, window, cx| {
+                if !handle_scrollbar_drag_move(ev, window) {
+                    handle_slider_drag_move(ev, window, cx);
+                }
+            })
+            .on_mouse_up(MouseButton::Left, |_, _, _| {
+                end_slider_drag();
+                end_scrollbar_drag();
+            })
             .absolute()
             .inset_0()
             .p(px(14.))

@@ -269,6 +269,10 @@ pub struct BatchQueueItem {
     pub options: BatchOptions,
     pub path: String,
     pub status: String,
+    /// Measured per-file completion fraction in `0.0..=1.0` for Batch Process progress bars.
+    pub progress: f32,
+    /// Latest fine-grained stage message shown alongside the card progress bar while running.
+    pub progress_detail: String,
     pub segments_count: usize,
     pub transcript: Option<Transcript>,
     pub project_id: Option<String>,
