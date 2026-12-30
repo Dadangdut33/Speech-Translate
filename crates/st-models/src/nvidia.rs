@@ -30,9 +30,10 @@ pub(crate) fn extract(
     for &name in package.libraries {
         let entry = zip
             .file_names()
+            .filter_map(Result::ok)
             .find(|path| path.rsplit('/').next() == Some(name))
             .ok_or_else(|| io::Error::other(format!("Missing {name} in NVIDIA package")))?
-            .to_owned();
+            .into_owned();
         total = total
             .checked_add(zip.by_name(&entry)?.size())
             .ok_or_else(|| io::Error::other("Invalid library size"))?;

@@ -70,13 +70,45 @@ def private_cuda(cache: Path, platform: str) -> Path:
     return root
 
 
+def _normalize_windows_path_key(env: dict[str, str]) -> str:
+    """Collapse any case variants of PATH (e.g. 'Path' + 'PATH') into a single 'PATH' key."""
+    path_keys = [k for k in env if k.upper() == "PATH"]
+    value = ""
+    for k in path_keys:
+        if env[k] and not value:
+            value = env[k]
+        if k != "PATH":
+            del env[k]
+    env["PATH"] = value
+    return value
+
+
+def ensure_msvc_linker(env: dict[str, str]) -> dict[str, str]:
+    """Ensure MSVC's bin dir precedes Git Bash / MSYS2 /usr/bin so GNU link.exe never shadows MSVC link.exe."""
+    path_val = _normalize_windows_path_key(env)
+    cl = shutil.which("cl", path=path_val)
+    if not cl:
+        return env
+    vc_bin = str(Path(cl).resolve().parent)
+    vc_bin_norm = os.path.normcase(os.path.normpath(vc_bin))
+    entries = [p for p in path_val.split(os.pathsep) if p]
+    filtered = [p for p in entries if os.path.normcase(os.path.normpath(p)) != vc_bin_norm]
+    env["PATH"] = os.pathsep.join([vc_bin, *filtered])
+    msvc_link = Path(vc_bin) / "link.exe"
+    if msvc_link.is_file():
+        env.setdefault("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", str(msvc_link))
+        env.setdefault("CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER", str(msvc_link))
+    return env
+
+
 def build_env() -> dict[str, str]:
     env = os.environ.copy()
     env.setdefault("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
     if sys.platform != "win32":
         return env
     env.setdefault("CMAKE_GENERATOR", "Ninja")
-    if not all(shutil.which(tool) for tool in ("cl", "ninja", "cmake")):
+    path_val = _normalize_windows_path_key(env)
+    if not all(shutil.which(tool, path=path_val) for tool in ("cl", "ninja", "cmake")):
         vswhere = Path(env["PROGRAMFILES(X86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
         if not vswhere.is_file():
             raise SystemExit("Install Visual Studio C++ Build Tools with CMake and Ninja.")
@@ -91,7 +123,7 @@ def build_env() -> dict[str, str]:
             env=env, encoding="utf-16-le")
         env.update({k.upper(): v for line in output.splitlines()
                     for k, sep, v in [line.partition("=")] if k and sep})
-    return env
+    return ensure_msvc_linker(env)
 
 
 def cuda_env(env: dict[str, str], cache: Path) -> dict[str, str]:

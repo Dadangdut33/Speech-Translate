@@ -89,10 +89,18 @@ type Fingerprint = Arc<std::sync::OnceLock<Option<String>>>;
 
 fn fingerprint(path: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
+    use std::io::Read as _;
     let mut file = std::fs::File::open(path)?;
     let mut digest = Sha256::new();
-    std::io::copy(&mut file, &mut digest)?;
-    Ok(format!("{:x}", digest.finalize()))
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    Ok(hex::encode(digest.finalize()))
 }
 
 // Older projects have no stored digest. Only read plausible candidates, off the UI thread.

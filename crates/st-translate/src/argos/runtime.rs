@@ -27,7 +27,7 @@ pub(super) fn release() -> Result<(&'static str, &'static str), String> {
 }
 
 fn extract(bytes: Vec<u8>, checksum: &str, path: &Path) -> Result<(), String> {
-    if format!("{:x}", Sha256::digest(&bytes)) != checksum {
+    if hex::encode(Sha256::digest(&bytes)) != checksum {
         return Err("Argos installer checksum mismatch.".into());
     }
     let mut exe = vec![];

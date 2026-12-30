@@ -22,18 +22,18 @@ license = "MIT"
 
 [workspace.dependencies]
 # Async & concurrency
-tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
 tokio-util = "0.7"
 async-trait = "0.1"
 futures = "0.3"
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 # Serialization & data
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rusqlite = { version = "0.37", features = ["bundled"] }
-regex = "1.11"
-uuid = { version = "1.18", features = ["v4", "serde"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+regex = "1.13"
+uuid = { version = "1.30", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 
 # Error & logging
@@ -45,12 +45,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 # Filesystem & OS
 directories = "6.0"
 sysinfo = "0.40"
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
-open = "5.3"
-flate2 = "1.1"
+open = "5.4"
+flate2 = "1.2"
 tar = "0.4"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 
 # Networking & HTTP
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
@@ -60,7 +60,7 @@ urlencoding = "2.1"
 cpal = "0.18"
 rtrb = "0.4"
 hound = "3.5"
-symphonia = { version = "0.5", features = ["all"] }
+symphonia = { version = "0.6", features = ["all"] }
 
 # Native AI runtimes (optional features for fast dev iteration & flexible packaging)
 whisper-rs = { version = "0.16", default-features = false }
@@ -69,7 +69,7 @@ ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dyn
 # IPC, Hotkeys, Dialogs, Tray & CLI
 interprocess = { version = "2.4", features = ["tokio"] }
 global-hotkey = "0.11"
-tray-icon = "0.21"
+tray-icon = "0.29"
 rfd = "0.18"
 raw-window-handle = "0.6"
 clap = { version = "4.6", features = ["derive"] }

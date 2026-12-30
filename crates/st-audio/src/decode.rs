@@ -15,13 +15,13 @@ pub fn media_command(tool: &str) -> Command {
         None => Command::new(tool),
     }
 }
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -140,49 +140,58 @@ fn decode_via_symphonia(path: &Path) -> Result<Vec<f32>, DecodeError> {
         hint.with_extension(ext);
     }
 
-    let probed = symphonia::default::get_probe()
-        .format(
+    let mut format = symphonia::default::get_probe()
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|e| DecodeError::Failed(e.to_string()))?;
 
-    let mut format = probed.format;
     let track = format
-        .default_track()
+        .default_track(TrackType::Audio)
         .ok_or_else(|| DecodeError::NoAudioTrack(path.display().to_string()))?;
     let track_id = track.id;
-    let in_sr = track.codec_params.sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
-    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(1);
+    let audio_params = match track.codec_params.as_ref() {
+        Some(CodecParameters::Audio(params)) => params.clone(),
+        _ => return Err(DecodeError::NoAudioTrack(path.display().to_string())),
+    };
+    let in_sr = audio_params.sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
+    let channels = audio_params
+        .channels
+        .as_ref()
+        .map(|c| c.count())
+        .unwrap_or(1);
 
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .map_err(|e| DecodeError::Failed(e.to_string()))?;
 
     let mut mono = Vec::new();
+    let mut interleaved = Vec::new();
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
+            Ok(Some(p)) => p,
+            Ok(None) => break,
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 break;
             }
             Err(SymphoniaError::ResetRequired) => break,
             Err(_) => break,
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         if let Ok(decoded) = decoder.decode(&packet) {
-            let mut buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-            buf.copy_interleaved_ref(decoded);
-            let samples = buf.samples();
-            if channels <= 1 {
-                mono.extend_from_slice(samples);
+            interleaved.clear();
+            decoded.copy_to_vec_interleaved::<f32>(&mut interleaved);
+            let pkt_channels = decoded.spec().channels().count().max(channels).max(1);
+            if pkt_channels <= 1 {
+                mono.extend_from_slice(&interleaved);
             } else {
-                let inv = 1.0 / channels as f32;
-                for frame in samples.chunks_exact(channels) {
+                let inv = 1.0 / pkt_channels as f32;
+                for frame in interleaved.chunks_exact(pkt_channels) {
                     mono.push(frame.iter().sum::<f32>() * inv);
                 }
             }
