@@ -466,9 +466,61 @@ impl Default for S2sConfig {
     }
 }
 
+/// Speaker diarization method used to separate and group speakers in Live Capture and Batch Process.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum DiarizationMethod {
+    /// Best available: Pyannote neural turn segmentation (when installed) paired with the
+    /// voiced-frame Formant & Pitch voiceprint (per-cue in Batch). Falls back cleanly to
+    /// Formant & Pitch voiceprint when Pyannote is not installed.
+    #[default]
+    Auto,
+    /// Pure-Rust voiced-frame 8-band spectral formants + F0 pitch voiceprint (per-cue in Batch,
+    /// volume-invariant, no extra neural model required).
+    Voiceprint,
+    /// Previous lightweight ZCR / RMS / high-frequency ratio acoustic matcher (per-chunk in Batch).
+    Classic,
+}
+
+impl DiarizationMethod {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Voiceprint, Self::Classic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Best)",
+            Self::Voiceprint => "Voiceprint",
+            Self::Classic => "Classic",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Voiceprint => "Voiceprint",
+            Self::Classic => "Classic",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Auto => {
+                "Uses Pyannote neural turn detection when installed, paired with the Formant & Pitch voiceprint."
+            }
+            Self::Voiceprint => {
+                "Pure-Rust voiced-frame formant & pitch voiceprint (volume-invariant, per-cue in Batch, no extra model)."
+            }
+            Self::Classic => {
+                "Lightweight acoustic matcher (ZCR / RMS / high-frequency ratio, per-chunk in Batch)."
+            }
+        }
+    }
+}
+
 /// Per-ASR-profile speaker diarization tuning shared by Live Capture and Batch Process.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiarizationConfig {
+    #[serde(default)]
+    pub method: DiarizationMethod,
     #[serde(default = "default_diar_max_speakers")]
     pub max_speakers: usize,
     #[serde(default = "default_diar_threshold")]
@@ -494,6 +546,7 @@ fn default_diar_threshold() -> f32 {
 impl Default for DiarizationConfig {
     fn default() -> Self {
         Self {
+            method: DiarizationMethod::default(),
             max_speakers: default_diar_max_speakers(),
             similarity_threshold: default_diar_threshold(),
             include_labels_in_export: true,

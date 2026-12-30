@@ -586,7 +586,7 @@ impl Render for HistorySessionWindow {
                                                         cur += dur + 250;
                                                     }
                                                     let mut s = st_cb.lock();
-                                                    let dir = s.paths.exports_dir.clone();
+                                                    let dir = st_core::export_run_dir(&s.paths.exports_dir, &title_c);
                                                     let stem = title_c.replace([' ', ':', '/', '\\', '|', '*', '?', '"', '<', '>'], "_");
                                                     let eopts = ExportOptions {
                                                         use_translated: false,

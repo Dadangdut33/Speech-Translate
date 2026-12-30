@@ -15,6 +15,7 @@ pub(super) struct Job {
     pub(super) audio_index: usize,
     pub(super) duration_ms: u64,
     pub(super) dir: PathBuf,
+    pub(super) output_dir: Option<PathBuf>,
     pub(super) status: String,
     pub(super) progress: usize,
     pub(super) video_progress: f32,
@@ -113,13 +114,21 @@ impl Delivery {
                     ['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\n', '\r'],
                     "_",
                 );
+                let run_dir = st_core::export_run_dir(&dir, &tr.title);
+                {
+                    let mut q = queue.lock();
+                    if let Some(j) = q.jobs.get_mut(idx) {
+                        j.output_dir = Some(run_dir.clone());
+                    }
+                    q.dirty = true;
+                }
                 let mut error = None;
                 for fmt in formats {
                     if cancel.load(Ordering::Relaxed) {
                         error = Some("Cancelled".into());
                         break;
                     }
-                    match export_transcript_to_file(&tr, &dir, &stem, fmt, &opts) {
+                    match export_transcript_to_file(&tr, &run_dir, &stem, fmt, &opts) {
                         Ok(_) => {
                             let mut q = queue.lock();
                             if let Some(j) = q.jobs.get_mut(idx) {
@@ -161,7 +170,7 @@ impl Delivery {
                         &burn,
                         audio_index,
                         duration_ms,
-                        &dir,
+                        &run_dir,
                         &stem,
                         &cancel,
                         move |frac| {
@@ -317,7 +326,7 @@ impl SubtitleEditorWindow {
                                 }
                             )
                         }),
-                        j.dir.clone(),
+                        j.output_dir.clone().unwrap_or_else(|| j.dir.clone()),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -669,6 +678,13 @@ impl SubtitleEditorWindow {
                         .child(dir.display().to_string()),
                 )
                 .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(t.text_muted)
+                        .whitespace_normal()
+                        .child("Each export is grouped into a {name}_{timestamp} subfolder."),
+                )
+                .child(
                     fluent_btn(t, false)
                         .id("choose-dir")
                         .child("Choose folder...")
@@ -703,6 +719,7 @@ impl SubtitleEditorWindow {
                                 audio_index,
                                 duration_ms,
                                 dir: dir.clone(),
+                                output_dir: None,
                                 status: "Queued".into(),
                                 progress: 0,
                                 video_progress: 0.0,

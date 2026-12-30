@@ -582,7 +582,26 @@ impl SpeechTranslateApp {
                 }
                 let (registry, options) = {
                     let s = st_cap.lock();
-                    let options = s.profiles.active_asr().map(|p| p.helpers).unwrap_or_default();
+                    let mut options = s.profiles.active_asr().map(|p| p.helpers).unwrap_or_default();
+                    let diar_on = s.effective_diarization();
+                    let diar_method = s
+                        .profiles
+                        .active_asr()
+                        .map(|p| p.diarization.method)
+                        .unwrap_or_default();
+                    let pyannote_available = diar_on
+                        && st_asr::helpers::has_helper_model(
+                            &s.registry,
+                            st_asr::helpers::PYANNOTE,
+                        )
+                        && s.onnx_runtime_ready();
+                    options.pyannote = match diar_method {
+                        st_core::DiarizationMethod::Auto => {
+                            diar_on && (options.pyannote || pyannote_available)
+                        }
+                        st_core::DiarizationMethod::Voiceprint => false,
+                        st_core::DiarizationMethod::Classic => options.pyannote && diar_on,
+                    };
                     (s.registry.clone(), options)
                 };
                 let mut helpers = st_asr::helpers::SpeechHelpers::load(

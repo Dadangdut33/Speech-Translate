@@ -1559,6 +1559,7 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
             enable_forced_alignment: false,
             enable_diarization: true,
             diarization: DiarizationConfig {
+                method: st_core::DiarizationMethod::Auto,
                 max_speakers: 17,
                 similarity_threshold: 0.73,
                 include_labels_in_export: true,
@@ -1582,6 +1583,7 @@ fn per_profile_diarization_spinboxes_and_overhauled_onboarding_work(cx: &mut Tes
             enable_forced_alignment: false,
             enable_diarization: true,
             diarization: DiarizationConfig {
+                method: st_core::DiarizationMethod::Classic,
                 max_speakers: 3,
                 similarity_threshold: 0.92,
                 include_labels_in_export: false,

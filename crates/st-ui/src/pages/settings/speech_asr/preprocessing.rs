@@ -430,8 +430,23 @@ pub(super) fn render_preprocessing_and_diarization(
             let diar_cfg = selected_prof.diarization.clone();
             let diar_enabled = selected_prof.enable_diarization;
             let diar_prof_id_en = selected_prof.id.clone();
+            let diar_prof_id_method = selected_prof.id.clone();
             let diar_prof_id_exp = selected_prof.id.clone();
             let diar_prof_name = selected_prof.name.clone();
+            let pyannote_ready = {
+                let s = app.state.lock();
+                s.onnx_runtime_ready()
+                    && st_asr::helpers::has_helper_model(&s.registry, st_asr::helpers::PYANNOTE)
+            };
+            let method_hint = match diar_cfg.method {
+                st_core::DiarizationMethod::Auto if pyannote_ready => {
+                    "Pyannote neural turn detection + Formant & Pitch voiceprint (Pyannote ready)."
+                }
+                st_core::DiarizationMethod::Auto => {
+                    "Formant & Pitch voiceprint active now. Automatically adds Pyannote turns if installed above."
+                }
+                other => other.description(),
+            };
             group_box(t).locate(app,t,"speaker-diarization")
                 .flex()
                 .flex_col()
@@ -493,6 +508,107 @@ pub(super) fn render_preprocessing_and_diarization(
                         .text_size(px(11.0))
                         .text_color(t.text_muted)
                         .child("Tags each transcription segment by voice signature for this ASR profile."),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "asr-diar-method-toggle".into())
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child("Method:"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .p(px(2.0))
+                                        .rounded(px(6.0))
+                                        .bg(t.bg_input)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .children(st_core::DiarizationMethod::ALL.into_iter().map(
+                                            |method| {
+                                                let active = diar_cfg.method == method;
+                                                let pid = diar_prof_id_method.clone();
+                                                with_fluent_tooltip(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "asr-diar-method-{}",
+                                                            method.short_label().to_lowercase()
+                                                        )))
+                                                        .px(px(10.0))
+                                                        .py(px(4.0))
+                                                        .rounded(px(4.5))
+                                                        .cursor_pointer()
+                                                        .text_xs()
+                                                        .font_weight(if active {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
+                                                        .bg(if active {
+                                                            t.accent.opacity(0.16)
+                                                        } else {
+                                                            rgba(0x00000000)
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if active {
+                                                            t.accent.opacity(0.55)
+                                                        } else {
+                                                            rgba(0x00000000)
+                                                        })
+                                                        .text_color(if active {
+                                                            t.accent
+                                                        } else {
+                                                            t.text_secondary
+                                                        })
+                                                        .hover(move |s| {
+                                                            if active {
+                                                                s
+                                                            } else {
+                                                                s.bg(t.bg_control_hover)
+                                                                    .text_color(t.text_primary)
+                                                            }
+                                                        })
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut s = this.state.lock();
+                                                            if let Some(p) = s
+                                                                .profiles
+                                                                .asr_profiles
+                                                                .iter_mut()
+                                                                .find(|x| x.id == pid)
+                                                            {
+                                                                p.diarization.method = method;
+                                                            }
+                                                            s.save_all();
+                                                            cx.notify();
+                                                        }))
+                                                        .child(method.label()),
+                                                    t,
+                                                    method.description(),
+                                                    false,
+                                                )
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(t.text_muted)
+                                .child(method_hint),
+                        ),
                 )
                 .child(
                     div()

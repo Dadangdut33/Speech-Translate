@@ -167,13 +167,24 @@ fn queued_import_stays_out_of_hub_and_keeps_its_options() {
         ..Default::default()
     };
     let out = dir.join("new output");
-    let files = export_saved(&project, &options, &out).unwrap();
+    let (run_dir, files) = export_saved(&project, &options, &out).unwrap();
+    assert_eq!(run_dir.parent(), Some(out.as_path()));
+    let folder_name = run_dir.file_name().unwrap().to_str().unwrap();
+    assert!(
+        folder_name.starts_with("Custom_title_") && st_core::is_export_run_folder_name(folder_name),
+        "expected folderized export directory, got {folder_name}"
+    );
+    assert_eq!(
+        st_core::export_base_dir_for_file(std::path::Path::new(&files[0])).as_deref(),
+        Some(out.as_path())
+    );
     let text = std::fs::read_to_string(&files[0])
         .unwrap()
         .replace("\r\n", "\n");
     assert!(text.contains("satu dua\ntiga"));
     assert!(text.contains("one two\nthree"));
-    let next = export_saved(&project, &options, &out).unwrap();
+    let (next_dir, next) = export_saved(&project, &options, &out).unwrap();
+    assert_ne!(next_dir, run_dir);
     assert_ne!(next, files);
     let raw = std::fs::read_to_string(project.subtitle_json_path.unwrap()).unwrap();
     assert!(raw.contains("satu dua tiga"));
@@ -228,6 +239,17 @@ fn review_modal_word_limit_slider_drags_smoothly(cx: &mut gpui::TestAppContext) 
     assert!(
         moved_words > start_words,
         "expected slider drag to increase max_words_per_line: {start_words} -> {moved_words}"
+    );
+
+    // Enabling Identify speakers reveals the 3-way diarization method toggle.
+    view.update(vcx, |app, cx| {
+        app.review.as_mut().unwrap().options.diarize = true;
+        cx.notify();
+    });
+    vcx.refresh().unwrap();
+    assert!(
+        vcx.debug_bounds("review-diar-method-toggle").is_some(),
+        "diarization method toggle must appear when Identify speakers is checked"
     );
 
     st.lock().db.take();

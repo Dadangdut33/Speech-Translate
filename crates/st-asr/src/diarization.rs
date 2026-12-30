@@ -71,11 +71,49 @@ impl OnlineSpeakerClusterer {
         id
     }
 
+    /// Compute a speaker embedding vector for the selected diarization method.
+    pub fn signature_for_method(method: st_core::DiarizationMethod, pcm_16khz: &[f32]) -> Vec<f32> {
+        match method {
+            st_core::DiarizationMethod::Classic => Self::classic_acoustic_signature(pcm_16khz),
+            st_core::DiarizationMethod::Auto | st_core::DiarizationMethod::Voiceprint => {
+                Self::voiceprint_signature(pcm_16khz)
+            }
+        }
+    }
+
+    /// Previous fast spectral-centroid / zero-crossing / RMS acoustic proxy vector — lightweight
+    /// 4-feature matcher preserved for users who prefer the original diarization behavior.
+    pub fn classic_acoustic_signature(pcm_16khz: &[f32]) -> Vec<f32> {
+        if pcm_16khz.len() < 256 {
+            return vec![1.0, 0.0, 0.0, 0.0];
+        }
+        let mut zcr = 0.0f32;
+        let mut energy = 0.0f32;
+        let mut diff_energy = 0.0f32;
+        for w in pcm_16khz.windows(2) {
+            if (w[0] >= 0.0) != (w[1] >= 0.0) {
+                zcr += 1.0;
+            }
+            energy += w[0] * w[0];
+            let d = w[1] - w[0];
+            diff_energy += d * d;
+        }
+        let n = pcm_16khz.len() as f32;
+        let rms = (energy / n).sqrt();
+        let hf_ratio = (diff_energy / (energy + 1e-6)).sqrt();
+        l2_normalize(&[zcr / n, rms, hf_ratio, 0.25])
+    }
+
+    /// Alias for `voiceprint_signature` (default built-in speaker signature).
+    pub fn quick_acoustic_signature(pcm_16khz: &[f32]) -> Vec<f32> {
+        Self::voiceprint_signature(pcm_16khz)
+    }
+
     /// Pure-Rust voiced-frame formant + pitch (F0) acoustic voiceprint at 16 kHz.
     /// Mean-centers log-band energies across 8 logarithmic vocal bands so volume changes
     /// cancel out while distinct vocal tracts and pitches cleanly separate below the default
     /// `0.82` cosine threshold without requiring external ONNX speaker weights.
-    pub fn quick_acoustic_signature(pcm_16khz: &[f32]) -> Vec<f32> {
+    pub fn voiceprint_signature(pcm_16khz: &[f32]) -> Vec<f32> {
         const SR: f32 = 16_000.0;
         const FRAME: usize = 512;
         const HOP: usize = 256;
@@ -274,6 +312,21 @@ mod tests {
         assert_eq!(
             b1, "SPEAKER_01",
             "different voice must create a new speaker"
+        );
+
+        let classic_low = OnlineSpeakerClusterer::signature_for_method(
+            st_core::DiarizationMethod::Classic,
+            &low_loud,
+        );
+        let classic_high = OnlineSpeakerClusterer::signature_for_method(
+            st_core::DiarizationMethod::Classic,
+            &high_voice,
+        );
+        assert_eq!(classic_low.len(), 4);
+        assert_eq!(classic_high.len(), 4);
+        assert!(
+            (classic_low.iter().map(|x| x * x).sum::<f32>().sqrt() - 1.0).abs() < 1e-4,
+            "classic signature must be L2-normalized"
         );
     }
 }

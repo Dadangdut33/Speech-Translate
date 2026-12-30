@@ -119,6 +119,149 @@ pub fn export_transcript(
     }
 }
 
+/// Maximum characters kept for the shortened video/project name prefix in folderized exports.
+pub const DEFAULT_EXPORT_SLUG_LEN: usize = 32;
+
+/// Turns a video or project title into a compact, cross-platform filesystem-safe folder prefix.
+pub fn short_export_slug(name: &str, max_chars: usize) -> String {
+    let limit = max_chars.max(8);
+    let mut cleaned = String::with_capacity(name.len().min(limit + 8));
+    let mut prev_sep = true;
+    for ch in name.chars() {
+        if ch.is_alphanumeric() {
+            cleaned.push(ch);
+            prev_sep = false;
+        } else if ch == '-' && !prev_sep {
+            cleaned.push('-');
+            prev_sep = true;
+        } else if !prev_sep {
+            cleaned.push('_');
+            prev_sep = true;
+        }
+    }
+    let mut slug = cleaned.trim_matches(['_', '-']).to_string();
+    if slug.chars().count() > limit {
+        let mut chars = slug.chars();
+        let truncated: String = chars.by_ref().take(limit).collect();
+        let next_is_sep = matches!(chars.next(), Some('_' | '-'));
+        // Prefer cutting at a separator boundary when the limit lands mid-word and keeps >= half.
+        let min_keep = (limit / 2).max(8);
+        if !next_is_sep
+            && let Some(byte_pos) = truncated.rfind(['_', '-'])
+            && truncated[..byte_pos].chars().count() >= min_keep
+        {
+            slug = truncated[..byte_pos].to_string();
+        } else {
+            slug = truncated;
+        }
+        slug = slug.trim_matches(['_', '-']).to_string();
+    }
+    if slug.is_empty() {
+        return "export".into();
+    }
+    let upper = slug.to_ascii_uppercase();
+    let is_windows_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_windows_reserved {
+        format!("export_{slug}")
+    } else {
+        slug
+    }
+}
+
+/// Returns `true` when `folder_name` matches the `{slug}_{YYYYMMDD_HHMMSS}[_{N}]` export bundle pattern.
+pub fn is_export_run_folder_name(folder_name: &str) -> bool {
+    let mut core = folder_name;
+    // Strip optional deduplication suffix (`_2`, `_3`, ...).
+    if let Some((head, tail)) = core.rsplit_once('_')
+        && !tail.is_empty()
+        && tail.len() <= 4
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        // Only strip if the remaining head still ends with `_YYYYMMDD_HHMMSS`.
+        if has_timestamp_suffix(head) {
+            core = head;
+        }
+    }
+    has_timestamp_suffix(core)
+}
+
+fn has_timestamp_suffix(s: &str) -> bool {
+    let Some((prefix, hms)) = s.rsplit_once('_') else {
+        return false;
+    };
+    if hms.len() != 6 || !hms.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some((slug, ymd)) = prefix.rsplit_once('_') else {
+        return false;
+    };
+    !slug.is_empty() && ymd.len() == 8 && ymd.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Builds a unique folderized export destination `{base_dir}/{shorter_name}_{exported_at}/`
+/// using an explicit timestamp string (format `YYYYMMDD_HHMMSS`).
+pub fn export_run_dir_at(base_dir: &Path, name: &str, exported_at: &str) -> PathBuf {
+    let slug = short_export_slug(name, DEFAULT_EXPORT_SLUG_LEN);
+    let base_name = format!("{slug}_{exported_at}");
+    let mut candidate = base_dir.join(&base_name);
+    let mut counter = 2usize;
+    while candidate.exists() {
+        candidate = base_dir.join(format!("{base_name}_{counter}"));
+        counter += 1;
+    }
+    candidate
+}
+
+/// Builds a unique folderized export destination `{base_dir}/{shorter_name}_{YYYYMMDD_HHMMSS}/`
+/// using the current local timestamp so every export run stays neatly grouped in its own folder.
+pub fn export_run_dir(base_dir: &Path, name: &str) -> PathBuf {
+    let exported_at = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    export_run_dir_at(base_dir, name, &exported_at)
+}
+
+/// Resolves the root exports folder for an already-exported file path.
+/// If the file lives inside a folderized `{slug}_{YYYYMMDD_HHMMSS}` run directory, returns its
+/// parent so subsequent re-exports or reprocessing never nest timestamp folders inside one another.
+pub fn export_base_dir_for_file(file_path: &Path) -> Option<PathBuf> {
+    let parent = file_path.parent()?;
+    if parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_export_run_folder_name)
+    {
+        return parent
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| Some(parent.to_path_buf()));
+    }
+    Some(parent.to_path_buf())
+}
+
 /// Atomic file writer — prevents partial files and handles duplicate naming cleanly.
 pub fn export_transcript_to_file(
     transcript: &Transcript,
@@ -776,5 +919,54 @@ mod tests {
         assert!(multi.contains("Style: Track1,"));
         assert!(multi.contains("Primary line\\NBaris utama"));
         assert!(multi.contains("Side note"));
+    }
+
+    #[test]
+    fn export_run_dir_shortens_names_deduplicates_and_unwraps_root() {
+        assert_eq!(
+            short_export_slug(
+                "These two men claim to have been scammed after buying a vehicle (1080p)",
+                DEFAULT_EXPORT_SLUG_LEN
+            ),
+            "These_two_men_claim_to_have_been"
+        );
+        assert_eq!(short_export_slug("   :::   ", 32), "export");
+        assert_eq!(short_export_slug("CON", 32), "export_CON");
+        assert_eq!(
+            short_export_slug("日本語 テスト 動画", 32),
+            "日本語_テスト_動画"
+        );
+
+        let root = std::env::temp_dir().join(format!("st-export-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let first = export_run_dir_at(&root, "My Demo Video: Part 1", "20261230_094512");
+        assert_eq!(
+            first.file_name().unwrap().to_str().unwrap(),
+            "My_Demo_Video_Part_1_20261230_094512"
+        );
+        std::fs::create_dir_all(&first).unwrap();
+        let second = export_run_dir_at(&root, "My Demo Video: Part 1", "20261230_094512");
+        assert_eq!(
+            second.file_name().unwrap().to_str().unwrap(),
+            "My_Demo_Video_Part_1_20261230_094512_2"
+        );
+
+        assert!(is_export_run_folder_name("My_Demo_20261230_094512"));
+        assert!(is_export_run_folder_name("My_Demo_20261230_094512_2"));
+        assert!(!is_export_run_folder_name("exports"));
+        assert_eq!(
+            export_base_dir_for_file(&first.join("My Demo Video.srt")).as_deref(),
+            Some(root.as_path())
+        );
+        assert_eq!(
+            export_base_dir_for_file(&second.join("My Demo Video.srt")).as_deref(),
+            Some(root.as_path())
+        );
+        assert_eq!(
+            export_base_dir_for_file(&root.join("flat_export.srt")).as_deref(),
+            Some(root.as_path())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -470,6 +470,7 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
         enable_forced_alignment: false,
         enable_diarization: true,
         diarization: DiarizationConfig {
+            method: st_core::DiarizationMethod::Voiceprint,
             max_speakers: 14,
             similarity_threshold: 0.74,
             include_labels_in_export: true,
@@ -493,6 +494,7 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
         enable_forced_alignment: false,
         enable_diarization: true,
         diarization: DiarizationConfig {
+            method: st_core::DiarizationMethod::Classic,
             max_speakers: 2,
             similarity_threshold: 0.91,
             include_labels_in_export: false,
@@ -528,13 +530,28 @@ fn speaker_diarization_settings_are_independent_per_asr_profile() {
         .unwrap();
 
     assert!(meeting.helpers.silero && !interview.helpers.silero);
+    assert_eq!(
+        meeting.diarization.method,
+        st_core::DiarizationMethod::Voiceprint
+    );
     assert_eq!(meeting.diarization.max_speakers, 14);
     assert!((meeting.diarization.similarity_threshold - 0.74).abs() < 1e-6);
     assert!(meeting.diarization.include_labels_in_export);
 
+    assert_eq!(
+        interview.diarization.method,
+        st_core::DiarizationMethod::Classic
+    );
     assert_eq!(interview.diarization.max_speakers, 2);
     assert!((interview.diarization.similarity_threshold - 0.91).abs() < 1e-6);
     assert!(!interview.diarization.include_labels_in_export);
+
+    // Existing saved profiles lacking `method` migrate cleanly to `DiarizationMethod::Auto`.
+    let legacy_diar: DiarizationConfig = serde_json::from_str(
+        r#"{"max_speakers":4,"similarity_threshold":0.8,"include_labels_in_export":true}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_diar.method, st_core::DiarizationMethod::Auto);
 }
 
 #[test]

@@ -74,12 +74,15 @@ impl ReprocessMediaWindow {
                 batch_opts.vad = run.vad;
                 batch_opts.align = run.align;
                 batch_opts.diarize = run.diarize;
+                if let Some(method) = run.diarization_method {
+                    batch_opts.diarization_method = method;
+                }
                 batch_opts.formats = run.formats.clone();
                 batch_opts.max_words_per_line = run.max_words_per_line;
                 batch_opts.output = p
                     .exported_paths
                     .last()
-                    .and_then(|path| PathBuf::from(path).parent().map(|d| d.to_owned()));
+                    .and_then(|path| st_core::export_base_dir_for_file(std::path::Path::new(path)));
             }
             let tr_opt = if s.active_editor_project_id.as_deref() == Some(p.id.as_str()) {
                 Some(s.editor.transcript.clone())
@@ -576,7 +579,22 @@ impl Render for ReprocessMediaWindow {
                     .flex_col()
                     .gap(px(10.0))
                     .child(section_label(t, "TRANSCRIPTION OPTIONS"))
-                    .child(tasks),
+                    .child(tasks)
+                    .when(opts.diarize, |box_d| {
+                        let selected_method = opts.diarization_method;
+                        let entity = cx.entity().downgrade();
+                        box_d.child(diarization_method_toggle(
+                            t,
+                            "reproc",
+                            selected_method,
+                            move |method, _, cx| {
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.options.diarization_method = method;
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                    }),
             )
             .child(
                 group_box(t)

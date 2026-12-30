@@ -300,6 +300,7 @@ fn editor_panels_and_delivery(cx: &mut TestAppContext) {
         audio_index: 0,
         duration_ms: 0,
         dir: dir.clone(),
+        output_dir: None,
         status: "Queued".into(),
         progress: 0,
         video_progress: 0.0,
@@ -311,13 +312,26 @@ fn editor_panels_and_delivery(cx: &mut TestAppContext) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(delivery.queue.lock().jobs[0].progress, 2);
+    let out_dir = {
+        let q = delivery.queue.lock();
+        assert_eq!(q.jobs[0].progress, 2);
+        q.jobs[0]
+            .output_dir
+            .clone()
+            .expect("folderized export directory recorded on job")
+    };
+    assert_eq!(out_dir.parent(), Some(dir.as_path()));
+    assert!(st_core::is_export_run_folder_name(
+        out_dir.file_name().unwrap().to_str().unwrap()
+    ));
     assert!(
-        dir.join("Untitled Subtitle Project - Dialogue.srt")
+        out_dir
+            .join("Untitled Subtitle Project - Dialogue.srt")
             .is_file()
     );
     assert!(
-        dir.join("Untitled Subtitle Project - Dialogue.json")
+        out_dir
+            .join("Untitled Subtitle Project - Dialogue.json")
             .is_file()
     );
     st.lock().db.take();

@@ -220,7 +220,11 @@ impl Render for ProjectHoverCard {
                 feature_chips.push("Word timing".to_string());
             }
             if r.diarize || p.diarized {
-                feature_chips.push("Diarization".to_string());
+                if let Some(m) = r.diarization_method {
+                    feature_chips.push(format!("Diarization · {}", m.short_label()));
+                } else {
+                    feature_chips.push("Diarization".to_string());
+                }
             }
             if r.max_words_per_line > 0 {
                 feature_chips.push(format!("{} words/line", r.max_words_per_line));

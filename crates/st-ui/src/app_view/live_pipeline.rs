@@ -336,7 +336,10 @@ pub(super) async fn process_live_segment(
     };
 
     let speaker_id = if asr_profile.enable_diarization {
-        let sig = OnlineSpeakerClusterer::quick_acoustic_signature(&captured.pcm_16khz);
+        let sig = OnlineSpeakerClusterer::signature_for_method(
+            asr_profile.diarization.method,
+            &captured.pcm_16khz,
+        );
         let id = diarizer.assign_turn(&sig, changed);
         Some(match captured.input_source {
             Some(AudioCaptureMode::Microphone) => format!("mic-{id}"),

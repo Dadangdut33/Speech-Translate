@@ -563,7 +563,7 @@ pub(super) fn export_saved(
     p: &MediaProject,
     options: &BatchOptions,
     dir: &std::path::Path,
-) -> Result<Vec<String>, String> {
+) -> Result<(PathBuf, Vec<String>), String> {
     let json = p.subtitle_json_path.as_ref().ok_or("No saved subtitles")?;
     let data = std::fs::read_to_string(json).map_err(|e| e.to_string())?;
     let mut transcript = Transcript::from_json_compat(&data).map_err(|e| e.to_string())?;
@@ -583,15 +583,17 @@ pub(super) fn export_saved(
         .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
     let stem = stem.trim_matches([' ', '.']);
     let stem = if stem.is_empty() { "Subtitles" } else { stem };
-    options
+    let run_dir = st_core::export_run_dir(dir, stem);
+    let paths = options
         .formats
         .iter()
         .map(|&format| {
-            st_core::export_transcript_to_file(&transcript, dir, stem, format, &export)
+            st_core::export_transcript_to_file(&transcript, &run_dir, stem, format, &export)
                 .map(|path| path.display().to_string())
                 .map_err(|e| e.to_string())
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((run_dir, paths))
 }
 
 pub(super) fn reexport(st: Arc<Mutex<AppState>>, p: MediaProject, options: BatchOptions) {
@@ -607,7 +609,7 @@ pub(super) fn reexport(st: Arc<Mutex<AppState>>, p: MediaProject, options: Batch
         let result = export_saved(&p, &options, &dir);
         let mut s = st.lock();
         match result {
-            Ok(paths) => {
+            Ok((run_dir, paths)) => {
                 let count = paths.len();
                 if let Some(mut current) = s.media_projects.iter().find(|x| x.id == p.id).cloned() {
                     current.exported_paths.extend(paths);
@@ -617,7 +619,7 @@ pub(super) fn reexport(st: Arc<Mutex<AppState>>, p: MediaProject, options: Batch
                 let noun = if count == 1 { "file" } else { "files" };
                 s.set_notice(
                     InfoSeverity::Success,
-                    format!("Exported {count} {noun} to {}", dir.display()),
+                    format!("Exported {count} {noun} to {}", run_dir.display()),
                 );
             }
             Err(e) => s.set_notice(InfoSeverity::Error, format!("Export failed: {e}")),

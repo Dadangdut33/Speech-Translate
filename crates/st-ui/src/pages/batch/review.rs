@@ -189,12 +189,15 @@ pub(crate) fn review_modal(
                 review.options.vad = run.vad;
                 review.options.align = run.align;
                 review.options.diarize = run.diarize;
+                if let Some(method) = run.diarization_method {
+                    review.options.diarization_method = method;
+                }
                 review.options.formats = run.formats.clone();
                 review.options.max_words_per_line = run.max_words_per_line;
                 review.options.output = p
                     .exported_paths
                     .last()
-                    .and_then(|path| PathBuf::from(path).parent().map(|p| p.to_owned()));
+                    .and_then(|path| st_core::export_base_dir_for_file(std::path::Path::new(path)));
             }
             if export && review.options.formats.is_empty() {
                 review.options.formats.push(ExportFormat::Srt);
@@ -482,6 +485,9 @@ pub(crate) fn review_modal(
             )
         })
         .when(!metadata && !sub && !export_only, |d| {
+            let show_method = r.queue && opts.diarize;
+            let selected_method = opts.diarization_method;
+            let entity = cx.entity().downgrade();
             d.child(
                 group_box(t)
                     .flex()
@@ -492,7 +498,22 @@ pub(crate) fn review_modal(
                     } else {
                         "Batch tasks"
                     }))
-                    .child(tasks),
+                    .child(tasks)
+                    .when(show_method, |box_d| {
+                        box_d.child(diarization_method_toggle(
+                            t,
+                            "review",
+                            selected_method,
+                            move |method, _, cx| {
+                                let _ = entity.update(cx, |this, cx| {
+                                    if let Some(rv) = this.review.as_mut() {
+                                        rv.options.diarization_method = method;
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                    }),
             )
         })
         .when((!sub && r.queue) || export_only, |d| {

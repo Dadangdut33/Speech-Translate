@@ -12,13 +12,14 @@ pub mod transcript;
 
 pub use config::{
     AdminConfig, AnimationConfig, AnimationPreset, AppConfig, AppPaths, AudioCaptureMode,
-    AudioConfig, BootstrapConfig, DiarizationConfig, FUNDING_YML, IpcConfig, LlmProviderConfig,
-    LoggingConfig, MaxFpsPolicy, NmtOfflineSettings, OverlayAppearance, OverlayConfig, OverlayMode,
-    OverlayStyleKey, PerformancePolicy, PreviewCaptionSource, ProxyCollection, ProxySettings,
-    RuntimeResolutionMode, S2sConfig, S2sSpeakSource, ShortcutConfig, SmoothScrollCurve,
-    SoundActionConfig, SoundFeedbackConfig, SubtitleTextAlign, SystemIntegrationConfig,
-    TextProcessingConfig, ThemeMode, TranslatorConfig, TranslatorKind, TtsStudioSettings,
-    VadConfig, WebTranslatorsParams, WindowBackdrop, apply_text_processing, default_sound_actions,
+    AudioConfig, BootstrapConfig, DiarizationConfig, DiarizationMethod, FUNDING_YML, IpcConfig,
+    LlmProviderConfig, LoggingConfig, MaxFpsPolicy, NmtOfflineSettings, OverlayAppearance,
+    OverlayConfig, OverlayMode, OverlayStyleKey, PerformancePolicy, PreviewCaptionSource,
+    ProxyCollection, ProxySettings, RuntimeResolutionMode, S2sConfig, S2sSpeakSource,
+    ShortcutConfig, SmoothScrollCurve, SoundActionConfig, SoundFeedbackConfig, SubtitleTextAlign,
+    SystemIntegrationConfig, TextProcessingConfig, ThemeMode, TranslatorConfig, TranslatorKind,
+    TtsStudioSettings, VadConfig, WebTranslatorsParams, WindowBackdrop, apply_text_processing,
+    default_sound_actions,
 };
 pub use custom_tasks::{
     AfterCaptureWorkflow, CustomTask, CustomTaskStep, HotkeyTaskEntry, OverlayToolbarAction,
@@ -48,7 +49,9 @@ pub use profile::{
     TtsBackendTab, TtsProfile, VoicePreprocessingConfig, VoicePreprocessingPreset,
 };
 pub use subtitle::{
-    ExportFormat, ExportOptions, export_burn_in_ass, export_transcript, export_transcript_to_file,
-    import_srt, import_vtt, split_long_segments, wrap_words,
+    DEFAULT_EXPORT_SLUG_LEN, ExportFormat, ExportOptions, export_base_dir_for_file,
+    export_burn_in_ass, export_run_dir, export_run_dir_at, export_transcript,
+    export_transcript_to_file, import_srt, import_vtt, is_export_run_folder_name,
+    short_export_slug, split_long_segments, wrap_words,
 };
 pub use transcript::{BatchRun, Segment, Speaker, Transcript, Word};

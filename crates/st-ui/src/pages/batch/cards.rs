@@ -243,19 +243,19 @@ impl QueueCard<'_> {
         } else {
             o.language.clone()
         };
-        let mut tasks = vec![if o.translate {
-            "Transcribe + translate"
+        let mut tasks: Vec<String> = vec![if o.translate {
+            "Transcribe + translate".into()
         } else {
-            "Transcribe"
+            "Transcribe".into()
         }];
         if o.diarize {
-            tasks.push("Speakers");
+            tasks.push(format!("Speakers · {}", o.diarization_method.short_label()));
         }
         if o.vad {
-            tasks.push("VAD");
+            tasks.push("VAD".into());
         }
         if o.align {
-            tasks.push("Word timing");
+            tasks.push("Word timing".into());
         }
         let mut detail = tasks.join("  ·  ");
         if o.max_words_per_line > 0 {

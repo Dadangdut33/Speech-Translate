@@ -28,6 +28,9 @@ fn toggle(app: &mut SpeechTranslateApp, selected: &str, id: &str) {
         *enabled = !*enabled;
         if *enabled {
             *stage = true;
+            if id == PYANNOTE && p.diarization.method == st_core::DiarizationMethod::Voiceprint {
+                p.diarization.method = st_core::DiarizationMethod::Auto;
+            }
         }
         s.save_all();
     }

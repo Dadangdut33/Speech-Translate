@@ -3,9 +3,9 @@ use crate::{AsrError, AsrRequest, transcribe_with_spec};
 use st_audio::{DecodedAudio, decode_file_to_16khz_mono, vad::segment_with_detector};
 use st_core::subtitle::fmt_srt_ts;
 use st_core::{
-    AppConfig, AsrEngineProfile, ExportOptions, HallucinationFilterPack, ModelSource, Transcript,
-    TranslatorKind, TranslatorProfile, export_transcript_to_file, is_hallucination_in_packs,
-    remove_repetitions,
+    AppConfig, AsrEngineProfile, DiarizationMethod, ExportOptions, HallucinationFilterPack,
+    ModelSource, Transcript, TranslatorKind, TranslatorProfile, export_run_dir,
+    export_transcript_to_file, is_hallucination_in_packs, remove_repetitions,
 };
 use st_models::ModelRegistry;
 use st_translate::translate_texts_with_progress;
@@ -139,6 +139,7 @@ pub async fn process_media_file(
     vad_cfg.max_segment_secs = vad_cfg.max_segment_secs.max(25);
     let mut options = asr_profile.helpers;
     options.silero &= asr_profile.enable_vad;
+    let diar_method = asr_profile.diarization.method;
     let pyannote_available = asr_profile.enable_diarization
         && crate::helpers::has_helper_model(registry, crate::helpers::PYANNOTE)
         && st_models::find_managed_onnx_dylib(
@@ -147,7 +148,13 @@ pub async fn process_media_file(
             false,
         )
         .is_some();
-    options.pyannote = (options.pyannote && asr_profile.enable_diarization) || pyannote_available;
+    options.pyannote = match diar_method {
+        DiarizationMethod::Auto => {
+            asr_profile.enable_diarization && (options.pyannote || pyannote_available)
+        }
+        DiarizationMethod::Voiceprint => false,
+        DiarizationMethod::Classic => options.pyannote && asr_profile.enable_diarization,
+    };
     options.wav2vec2 &= asr_profile.enable_forced_alignment;
     options.mms &= asr_profile.enable_forced_alignment;
     if options != Default::default() {
@@ -161,16 +168,24 @@ pub async fn process_media_file(
         false,
     );
     if asr_profile.enable_diarization {
-        report(
-            "Preparing",
-            0,
-            0,
-            if options.pyannote {
-                "Speaker identification · Pyannote turns + acoustic voiceprint".into()
-            } else {
-                "Speaker identification · Acoustic voiceprint".into()
-            },
-        );
+        let mode_detail = match (diar_method, options.pyannote) {
+            (DiarizationMethod::Auto, true) => {
+                "Speaker identification · Auto (Pyannote turns + Formant & Pitch voiceprint)"
+            }
+            (DiarizationMethod::Auto, false) => {
+                "Speaker identification · Auto (Formant & Pitch voiceprint)"
+            }
+            (DiarizationMethod::Voiceprint, _) => {
+                "Speaker identification · Voiceprint (Formant & Pitch)"
+            }
+            (DiarizationMethod::Classic, true) => {
+                "Speaker identification · Classic (Pyannote turns + fast acoustic)"
+            }
+            (DiarizationMethod::Classic, false) => {
+                "Speaker identification · Classic (Fast acoustic)"
+            }
+        };
+        report("Preparing", 0, 0, mode_detail.into());
     }
     let method = if !asr_profile.enable_vad {
         "Splitting audio without voice detection"
@@ -229,6 +244,7 @@ pub async fn process_media_file(
             .then(|| config.target_language.clone()),
         vad: asr_profile.enable_vad,
         diarize: asr_profile.enable_diarization,
+        diarization_method: asr_profile.enable_diarization.then_some(diar_method),
         align: asr_profile.params.word_timestamps,
         speaker_labels: asr_profile.enable_diarization
             && asr_profile.diarization.include_labels_in_export,
@@ -263,6 +279,15 @@ pub async fn process_media_file(
         if changed {
             turn_change_starts_ms.insert(start_ms);
         }
+        let chunk_speaker =
+            if asr_profile.enable_diarization && diar_method == DiarizationMethod::Classic {
+                let sig = OnlineSpeakerClusterer::classic_acoustic_signature(&pcm_chunk);
+                let sp_id = diarizer.assign_turn(&sig, changed);
+                transcript.ensure_speaker(&sp_id);
+                Some(sp_id)
+            } else {
+                None
+            };
         let req = AsrRequest {
             source_language: config.source_language.clone(),
             translate_to_english: config.enable_translate
@@ -318,6 +343,9 @@ pub async fn process_media_file(
                 continue;
             }
             seg.text = cleaned;
+            if let Some(ref sp) = chunk_speaker {
+                seg.speaker_id = Some(sp.clone());
+            }
             transcript.segments.push(seg);
         }
         if (options.wav2vec2 || options.mms)
@@ -390,21 +418,25 @@ pub async fn process_media_file(
         }
     }
 
-    // Assign speakers per finalized cue using each cue's actual PCM slice so back-and-forth
-    // speakers inside long VAD chunks are separated accurately.
+    // Assign speakers per finalized cue for Voiceprint/Auto modes using each cue's actual
+    // PCM slice so back-and-forth speakers inside long VAD chunks separate cleanly.
+    // Classic mode already tagged each chunk during recognition.
     if asr_profile.enable_diarization && !transcript.segments.is_empty() {
-        assign_batch_speakers(
-            &mut transcript,
-            &processed_pcm,
-            &mut diarizer,
-            &turn_change_starts_ms,
-        );
+        if diar_method != DiarizationMethod::Classic {
+            assign_batch_speakers(
+                &mut transcript,
+                &processed_pcm,
+                &mut diarizer,
+                &turn_change_starts_ms,
+            );
+        }
         report(
             "Transcribing",
             total_chunks,
             total_chunks,
             format!(
-                "Speaker identification complete · {} speaker{}",
+                "Speaker identification complete ({}) · {} speaker{}",
+                diar_method.short_label(),
                 transcript.speakers.len(),
                 if transcript.speakers.len() == 1 {
                     ""
@@ -487,7 +519,8 @@ pub async fn process_media_file(
 
     run.elapsed_ms = started.elapsed().as_millis() as u64;
     transcript.record_batch_run(run);
-    let export_dir = config.paths().exports_dir;
+    let export_root = config.paths().exports_dir;
+    let run_export_dir = export_run_dir(&export_root, &title);
     let opts = ExportOptions {
         use_translated: false,
         bilingual: config.enable_translate,
@@ -499,12 +532,16 @@ pub async fn process_media_file(
     let mut exported_paths = Vec::new();
     let formats = config.export_formats.len();
     if formats > 0 {
+        let folder_name = run_export_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("exports");
         report(
             "Exporting",
             0,
             formats,
             format!(
-                "Writing subtitles · Cues {} · Formats {formats}",
+                "Writing subtitles → {folder_name} · Cues {} · Formats {formats}",
                 transcript.segments.len()
             ),
         );
@@ -513,7 +550,7 @@ pub async fn process_media_file(
         if cancel.is_cancelled() {
             return Err(AsrError::Inference("Cancelled".into()));
         }
-        let p = export_transcript_to_file(&transcript, &export_dir, &title, *fmt, &opts)
+        let p = export_transcript_to_file(&transcript, &run_export_dir, &title, *fmt, &opts)
             .map_err(|e| AsrError::Inference(format!("Export failed: {e}")))?;
         exported_paths.push(p);
         report(

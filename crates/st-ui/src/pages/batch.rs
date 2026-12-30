@@ -298,3 +298,95 @@ pub fn render_batch_files(
             )
         })
 }
+
+/// Shared 3-way segmented toggle for choosing the speaker diarization method in Batch Import
+/// and Reprocess Media modals.
+pub(super) fn diarization_method_toggle<F>(
+    t: FluentTheme,
+    prefix: &'static str,
+    selected: st_core::DiarizationMethod,
+    on_pick: F,
+) -> Div
+where
+    F: Fn(st_core::DiarizationMethod, &mut Window, &mut App) + Clone + 'static,
+{
+    div()
+        .debug_selector(move || format!("{prefix}-diar-method-toggle"))
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(t.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .flex_wrap()
+                .child(div().text_color(t.text_secondary).child("Speaker method"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .p(px(2.0))
+                        .rounded(px(6.0))
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .children(st_core::DiarizationMethod::ALL.into_iter().map(|method| {
+                            let active = selected == method;
+                            let pick = on_pick.clone();
+                            with_fluent_tooltip(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "{prefix}-diar-{}",
+                                        method.short_label().to_lowercase()
+                                    )))
+                                    .px(px(9.0))
+                                    .py(px(3.5))
+                                    .rounded(px(4.5))
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .bg(if active {
+                                        t.accent.opacity(0.16)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .border_1()
+                                    .border_color(if active {
+                                        t.accent.opacity(0.55)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .text_color(if active { t.accent } else { t.text_secondary })
+                                    .hover(move |s| {
+                                        if active {
+                                            s
+                                        } else {
+                                            s.bg(t.bg_control_hover).text_color(t.text_primary)
+                                        }
+                                    })
+                                    .on_click(move |_, w, cx| pick(method, w, cx))
+                                    .child(method.label()),
+                                t,
+                                method.description(),
+                                false,
+                            )
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(t.text_muted)
+                .child(selected.description()),
+        )
+}
