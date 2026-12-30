@@ -1,0 +1,195 @@
+name: Release (Windows / Linux / macOS)
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-release:
+    name: Package ${{ matrix.target_name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target_name: windows-x64
+            wheel_platform: win_amd64
+            bin_ext: ".exe"
+            archive_ext: "zip"
+          - os: ubuntu-24.04
+            target_name: linux-x64
+            wheel_platform: linux_x86_64
+            bin_ext: ""
+            archive_ext: "tar.gz"
+          - os: macos-latest
+            target_name: macos-arm64
+            wheel_platform: macosx_14_0_arm64
+            bin_ext: ""
+            archive_ext: "tar.gz"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set application version from release tag
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]]; then
+              echo "Expected a semantic version tag such as v2.0.0 or v2.0.0-beta.1" >&2
+              exit 1
+            fi
+          else
+            VERSION=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          fi
+          echo "ST_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config cmake nasm build-essential libclang-dev \
+            libasound2-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev \
+            libvulkan-dev glslc libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: >-
+            make tar xz curl diffutils
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm
+
+      - name: Build portable media tools (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/bundle-media-tools.sh "dist/speech-translate-${{ matrix.target_name }}"
+
+      - name: Build portable media tools (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/bundle-media-tools.sh "dist/speech-translate-${{ matrix.target_name }}"
+
+      - name: Build release binaries
+        run: |
+          cargo build --locked --release -p st-app -p st-cli -p st-worker
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: Install CUDA build tools
+        if: runner.os != 'macOS'
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
+        with:
+          cuda: "12.6.3"
+          method: network
+          sub-packages: >-
+            ${{ runner.os == 'Windows'
+              && '["nvcc", "cudart", "nvrtc", "nvrtc_dev", "cublas", "cublas_dev", "curand", "curand_dev"]'
+              || '["nvcc", "cudart-dev", "driver-dev", "nvrtc-dev"]' }}
+          non-cuda-sub-packages: '["libcublas-dev", "libcurand-dev"]'
+
+      - name: Build and stage Kyutai workers
+        shell: bash
+        run: |
+          STAGE="dist/speech-translate-${{ matrix.target_name }}"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python scripts/build_kyutai.py "$STAGE"
+          else
+            python scripts/build_kyutai.py "$STAGE" --cuda
+          fi
+
+      - name: Stage portable bundle
+        shell: bash
+        run: |
+          STAGE="dist/speech-translate-${{ matrix.target_name }}"
+          mkdir -p "$STAGE/assets"
+          cp "target/release/speech-translate${{ matrix.bin_ext }}" "$STAGE/"
+          cp "target/release/stctl${{ matrix.bin_ext }}" "$STAGE/"
+          cp "target/release/st-worker${{ matrix.bin_ext }}" "$STAGE/"
+          cp -r assets/. "$STAGE/assets/"
+          test -s "$STAGE/assets/changelog.txt"
+          cp LICENSE "$STAGE/"
+          if [ "${{ matrix.archive_ext }}" = "zip" ]; then
+            (cd dist && 7z a "speech-translate-${{ matrix.target_name }}.zip" "speech-translate-${{ matrix.target_name }}")
+          else
+            tar -C dist -czf "dist/speech-translate-${{ matrix.target_name }}.tar.gz" "speech-translate-${{ matrix.target_name }}"
+          fi
+
+      - name: Package and smoke-test the native Python wheel
+        shell: bash
+        run: |
+          python -m pip install "wheel==0.48.0" "packaging>=24"
+          python scripts/build_wheel.py "dist/speech-translate-${{ matrix.target_name }}" "$ST_RELEASE_VERSION" "${{ matrix.wheel_platform }}" dist
+          python -m pip install --no-deps dist/*.whl
+          stctl --help
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:ST_RELEASE_VERSION
+          if (!(Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup --yes --no-progress
+            $env:Path += ";$env:ProgramFiles\Inno Setup 7;${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          iscc "/DAppVersion=$version" packaging/windows/speech_translate.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speech-translate-${{ matrix.target_name }}
+          if-no-files-found: error
+          path: |
+            dist/*.whl
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*-setup.exe
+
+  draft:
+    permissions:
+      contents: write
+    needs: build-release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate draft notes, installation commands and checksums
+        run: python scripts/generate_release_notes.py "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" dist release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: release-assets/assets/*
+          body_path: release-assets/release-notes.md

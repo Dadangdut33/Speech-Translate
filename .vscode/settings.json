@@ -15,4 +15,5 @@
 	"pylint.args": ["--disable=E1101,W0718,W0603,W0719,C0114,C0116,C0302", "--max-line-length=125"],
 	"isort.args": ["--multi-line", "3", "--trailing-comma", "--line-width", "125"],
 	"python.analysis.autoImportCompletions": false,
+	"rust-analyzer.cargo.targetDir": true
 }

@@ -1,0 +1,116 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/st-core",
+    "crates/st-models",
+    "crates/st-audio",
+    "crates/st-asr",
+    "crates/st-translate",
+    "crates/st-tts",
+    "crates/st-ipc",
+    "crates/st-hotkeys",
+    "crates/st-ui",
+    "crates/st-app",
+    "crates/st-cli",
+    "crates/st-worker",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Async & concurrency
+tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
+tokio-util = "0.7"
+async-trait = "0.1"
+futures = "0.3"
+parking_lot = "0.12"
+
+# Serialization & data
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rusqlite = { version = "0.37", features = ["bundled"] }
+regex = "1.11"
+uuid = { version = "1.18", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Error & logging
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+# Filesystem & OS
+directories = "6.0"
+sysinfo = "0.40"
+sha2 = "0.10"
+hex = "0.4"
+open = "5.3"
+flate2 = "1.1"
+tar = "0.4"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+# Networking & HTTP
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+urlencoding = "2.1"
+
+# Audio & Media
+cpal = "0.18"
+rtrb = "0.4"
+hound = "3.5"
+symphonia = { version = "0.5", features = ["all"] }
+
+# Native AI runtimes (optional features for fast dev iteration & flexible packaging)
+whisper-rs = { version = "0.16", default-features = false }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "cuda", "coreml"] }
+
+# IPC, Hotkeys, Dialogs, Tray & CLI
+interprocess = { version = "2.4", features = ["tokio"] }
+global-hotkey = "0.11"
+tray-icon = "0.21"
+rfd = "0.18"
+raw-window-handle = "0.6"
+clap = { version = "4.6", features = ["derive"] }
+
+# UI (GPUI 0.3 + Platform + extracted Fluent widget library)
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui-fluent-widgets = { git = "https://github.com/Dadangdut33/gpui-fluent-widgets.git", branch = "master" }
+
+# Workspace crates
+st-core = { path = "crates/st-core" }
+st-models = { path = "crates/st-models" }
+st-audio = { path = "crates/st-audio" }
+st-asr = { path = "crates/st-asr" }
+st-translate = { path = "crates/st-translate" }
+st-tts = { path = "crates/st-tts" }
+st-ipc = { path = "crates/st-ipc" }
+st-hotkeys = { path = "crates/st-hotkeys" }
+st-ui = { path = "crates/st-ui" }
+
+# GPUI probes the optional Windows Graphics Tools SDK under debug_assertions.
+# Use the normal D3D11 device in dev builds even on machines without that SDK.
+# To debug DirectX, enable this override with --config 'profile.dev.package.gpui_renderer_d3d11.debug-assertions=true'.
+[profile.dev.package.gpui_renderer_d3d11]
+debug-assertions = false
+
+# Large CUDA packs use bzip2. Keep extraction responsive in desktop dev builds.
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
+
+[profile.dev]
+# Keeps file names and line numbers for stack traces, drops heavy variable inspection data.
+# Use `debug = true` instead if you actively use GDB/LLDB/CodeLLDB to inspect variables.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Disable debug symbols for all external dependencies (cuts size dramatically & speeds up linking)
+debug = false

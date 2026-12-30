@@ -1,0 +1,40 @@
+[package]
+name = "st-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+uuid.workspace = true
+unicode-segmentation = "1"
+st-core.workspace = true
+st-models.workspace = true
+st-audio.workspace = true
+st-asr.workspace = true
+st-translate.workspace = true
+st-tts.workspace = true
+st-ipc.workspace = true
+st-hotkeys.workspace = true
+gpui.workspace = true
+gpui-fluent-widgets.workspace = true
+image = { version = "0.25", default-features = false }
+rfd.workspace = true
+raw-window-handle.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+semver = "1"
+sha2.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+open.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_Registry", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+http = "1"
+gpui = { version = "0.3.0", features = ["test-support"] }

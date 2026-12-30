@@ -1,0 +1,26 @@
+[package]
+name = "st-translate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+st-core.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+urlencoding.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+st-models.workspace = true
+ort.workspace = true
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+whatlang = "0.18"
+sha2.workspace = true
+zip.workspace = true
+flate2.workspace = true
+tar.workspace = true
+tokio-util.workspace = true

@@ -1,0 +1,43 @@
+[package]
+name = "st-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "speech-translate"
+path = "src/main.rs"
+
+[features]
+default = []
+whisper-cpp = ["st-asr/whisper-cpp"]
+whisper-vulkan = ["st-asr/whisper-vulkan"]
+whisper-cuda = ["st-asr/whisper-cuda"]
+whisper-metal = ["st-asr/whisper-metal"]
+onnx-runtime = ["st-asr/onnx-runtime"]
+
+[build-dependencies]
+embed-resource = "3"
+
+[dependencies]
+st-core.workspace = true
+st-models.workspace = true
+st-audio.workspace = true
+st-asr.workspace = true
+st-translate.workspace = true
+st-ipc.workspace = true
+st-hotkeys.workspace = true
+st-ui.workspace = true
+tray-icon.workspace = true
+gpui.workspace = true
+rfd.workspace = true
+gpui_platform.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }

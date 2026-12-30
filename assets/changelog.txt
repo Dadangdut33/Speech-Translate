@@ -1,0 +1,22 @@
+# Changelog
+
+[V2.0.0 Native Rust rewrite, live dictation, media hub, and subtitle editor]
+- Now a lot faster with a native Rust backend and prebuilt binaries for Windows, macOS and Linux x64. 
+- A LOT smaller download size. Runtime files are now downloaded on demand through the app!
+- A LOT of new features and improvement. Mainly focused on modern looks, improved usability, and better performance. The app is now more responsive and stable than ever before!!!
+- You can now capture from both microphone and system audio at the same time, and even dictate transcripts or translations into another app.
+- A new and improved better separate floating result window!
+- NEW: speaker diarization during live transcription
+- NEW: TTS / speech synthesis support with multiple engines and voices options!
+- NEW: More runtimes! not just whisper.cpp now. We now support Sherpa ONNX, Trit, Kyutai, Qwen3-ASR and OpenAI-compatible APIs.
+- NEW: More translate engines! local translation is now more accurate and faster than ever before, with support for NMT ONNX runtime and Argos Transalate directly. Tested on Windows it can have response of less than 100ms for result!
+- NEW: The runtimes now support adding imports of models directly from Hugging Face! With default of some curated recommended models.
+- NEW: backup and restore settings, with selective export of JSON backups (API keys excluded by default) and SQLite database integrity verification.
+- NEW: Batch file processing Hub with search, filtering, sorting and pagination.
+- NEW: Subtitle editor with fullscreen video preview, multiple subtitle tracks editing, translation sync, and timing tools.
+- NEW: performance indicator for the app and now the app detects the device being used properly
+- NEW: in app updater for windows!
+- Recommendation: For a better live transcription experience, try the new WHisper.cpp, ONNX runtime, and or trit runtime! And combine it with argos translate or offline NMT ONNX for local and fast translation!
+
+[V1.3.10 or later]
+Check [releases page](https://github.com/Dadangdut33/Speech-Translate/releases) for the old version changelog.

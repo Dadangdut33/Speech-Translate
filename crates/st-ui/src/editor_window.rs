@@ -1,0 +1,1717 @@
+use crate::dropdown_window::{
+    DropdownOption, DropdownPopupWindow, DropdownRequest, popup_anchor_below_click,
+};
+use crate::fluent::*;
+use crate::platform::apply_app_window_backdrop;
+use crate::state::{AppState, InfoSeverity};
+use crate::text_input::{FluentTextInput, TextInputEvent};
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use parking_lot::Mutex;
+mod confirm;
+mod cue_input;
+use confirm::Confirm;
+use cue_input::CueInput;
+mod preview_captions;
+mod regroup;
+mod studio;
+mod style;
+mod timecode;
+mod timeline;
+mod timing;
+mod tracks;
+mod transport;
+mod video;
+use st_core::{
+    ExportFormat, ExportOptions, Segment, Transcript, export_transcript_to_file, import_srt,
+    import_vtt, subtitle::fmt_srt_ts,
+};
+use std::sync::Arc;
+use std::time::Duration;
+use studio::{Delivery, Panel};
+use timeline::{hit_test, nudge_selected, ruler_step, timeline_labels};
+use tracks::Lane;
+
+#[derive(Debug, Clone, Copy)]
+enum TimelineDrag {
+    ScrubPlayhead,
+    MoveCue {
+        idx: usize,
+        grab_offset_ms: i64,
+        cue_len_ms: u64,
+    },
+    TrimStart {
+        idx: usize,
+    },
+    TrimEnd {
+        idx: usize,
+    },
+}
+
+/// Dedicated video-editor-style Subtitle Editor Window (`SubtitleEditorWindow`).
+/// Strictly focused on pairing imported audio/video media with imported subtitle files or
+/// batch outputs, previewing subtitles over a cinema stage, editing cues, and realigning on a
+/// multi-track GPU `canvas()` NLE timeline.
+pub struct SubtitleEditorWindow {
+    state: Arc<Mutex<AppState>>,
+    text_input: Entity<CueInput>,
+    tl_input: Entity<CueInput>,
+    hub_search: Entity<FluentTextInput>,
+    hub_filter: crate::state::MediaHubFilter,
+    hub_sort: crate::state::MediaHubSort,
+    hub_page: usize,
+    hub_filter_req: Arc<Mutex<Option<crate::state::MediaHubFilter>>>,
+    hub_sort_req: Arc<Mutex<Option<crate::state::MediaHubSort>>>,
+    recent_scroll: ScrollHandle,
+    recent_images: crate::pages::batch::Thumbnails,
+    recent_ready: usize,
+    cue_scroll: ScrollHandle,
+    panel_scroll: ScrollHandle,
+    drag_pending: bool,
+    lane_scroll: ScrollHandle,
+    timeline_scroll: ScrollHandle,
+    timeline_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    columns: crate::columns::Columns,
+    drag_mode: Option<TimelineDrag>,
+    snap_enabled: bool,
+    snap_guide_ms: Option<u64>,
+    focus: FocusHandle,
+    confirm: Option<Confirm>,
+    typing: Option<(usize, bool, u64)>,
+    lane: Lane,
+    track_request: Arc<Mutex<Option<(Lane, String)>>>,
+    panel: Panel,
+    previous_panel: Panel,
+    preview_width: f32,
+    timeline_height: f32,
+    resizing: Option<bool>,
+    revision: u64,
+    cue_page: usize,
+    track_input: Entity<FluentTextInput>,
+    editing_duration: bool,
+    duration_scrub: Option<timecode::Scrub>,
+    duration_input: Entity<FluentTextInput>,
+    shift_input: Entity<FluentTextInput>,
+    regroup: regroup::Controls,
+    video: video::Preview,
+    delivery: Delivery,
+    frameless: bool,
+    last_theme_sync: Option<ThemeSyncKey>,
+    _subs: Vec<Subscription>,
+}
+
+impl SubtitleEditorWindow {
+    /// Enforces strictly 1 Subtitle Editor window: focuses the existing window if already open.
+    pub fn open(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        cx.defer(move |cx| {
+            Self::open_now(state, cx);
+        });
+    }
+
+    fn open_now(state: Arc<Mutex<AppState>>, cx: &mut App) {
+        let handle = state.lock().editor_win;
+        if let Some(existing) = handle {
+            if existing
+                .update(cx, |_, win, _| crate::platform::focus_window_async(win))
+                .is_ok()
+            {
+                return;
+            }
+            state.lock().editor_win = None;
+        }
+
+        let bounds = Bounds::centered(None, size(px(1380.0), px(840.0)), cx);
+        let (opts, frameless) = {
+            let s = state.lock();
+            (
+                app_window_options(
+                    &s.config,
+                    "Speech Translate — Subtitle Editor",
+                    WindowBounds::Windowed(bounds),
+                    Some(size(px(900.0), px(580.0))),
+                    true,
+                    true,
+                ),
+                s.config.custom_window_frame,
+            )
+        };
+        let state_clone = Arc::clone(&state);
+
+        cx.open_window(opts, move |window, cx| {
+            {
+                let mut s = state_clone.lock();
+                s.editor_win = Some(window.window_handle());
+                s.notify_ui();
+            }
+            let t = {
+                let s = state_clone.lock();
+                resolve_app_theme(&s.config, window)
+            };
+            apply_app_window_backdrop(window, t);
+            AppState::check_editor_freshness(&state_clone);
+
+            cx.new(|cx| {
+                crate::platform::guard_window_input(window, cx);
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let close = state_clone.clone();
+                window.on_window_should_close(cx, move |_, _| {
+                    let mut s = close.lock();
+                    if s.editor.saving {
+                        return false;
+                    }
+                    if !s.editor.dirty() {
+                        return true;
+                    }
+                    s.editor.close_requested = true;
+                    false
+                });
+                let st_close = Arc::clone(&state_clone);
+                cx.on_release(move |_, _| {
+                    let mut s = st_close.lock();
+                    s.editor_win = None;
+                    s.notify_ui();
+                    s.editor.opening_project = None;
+                    s.editor.home = true;
+                    s.editor.clock = None;
+                    s.editor.player.pause();
+                })
+                .detach();
+                let (t0, tl0) = {
+                    let s = state_clone.lock();
+                    let idx = s.editor.selected_index.unwrap_or(0);
+                    let seg = s.editor.transcript.segments.get(idx);
+                    (
+                        seg.map(|x| x.text.clone()).unwrap_or_default(),
+                        seg.and_then(|x| x.translated_text.clone())
+                            .unwrap_or_default(),
+                    )
+                };
+
+                let text_input = cx.new(|cx| CueInput::new(t0, "Subtitle text...", cx));
+                let tl_input = cx.new(|cx| CueInput::new(tl0, "Translated subtitle text...", cx));
+
+                let duration_input =
+                    cx.new(|cx| FluentTextInput::new("", "00:00:00.000", false, cx));
+                let hub_search = cx.new(|cx| {
+                    FluentTextInput::new(
+                        "",
+                        "Search projects by title, tag, language, or engine...",
+                        false,
+                        cx,
+                    )
+                });
+                let mut subs = Vec::new();
+                subs.push(cx.subscribe(
+                    &hub_search,
+                    |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                        if matches!(ev, TextInputEvent::Changed(_)) {
+                            a.hub_page = 0;
+                            cx.notify();
+                        }
+                    },
+                ));
+                subs.push(cx.subscribe_in(
+                    &duration_input,
+                    window,
+                    |a: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, w, cx| {
+                        if let TextInputEvent::Submit(value) = ev {
+                            a.set_duration(value, cx);
+                            w.focus(&a.focus, cx);
+                        }
+                    },
+                ));
+                subs.push(cx.on_blur(
+                    &duration_input.read(cx).focus_handle(cx),
+                    window,
+                    |a: &mut SubtitleEditorWindow, _, cx| {
+                        if a.editing_duration {
+                            let value = a.duration_input.read(cx).value().to_owned();
+                            a.set_duration(&value, cx);
+                        }
+                    },
+                ));
+                for (input, translated) in [(&text_input, false), (&tl_input, true)] {
+                    subs.push(cx.subscribe(
+                        input,
+                        move |this: &mut SubtitleEditorWindow, _, ev: &TextInputEvent, cx| {
+                            let TextInputEvent::Changed(v) = ev else {
+                                return;
+                            };
+                            if this.confirm.is_some() {
+                                return;
+                            }
+                            let mut s = this.state.lock();
+                            let ed = &mut s.editor;
+                            let Some(i) = ed
+                                .selected_index
+                                .filter(|&i| i < ed.transcript.segments.len())
+                            else {
+                                return;
+                            };
+                            let key = (i, translated, ed.revision);
+                            let locked = {
+                                let seg = &ed.transcript.segments[i];
+                                if translated {
+                                    seg.translation_locked
+                                } else {
+                                    seg.text_locked
+                                }
+                            };
+                            if locked {
+                                let restore = {
+                                    let seg = &ed.transcript.segments[i];
+                                    if translated {
+                                        seg.translated_text.clone().unwrap_or_default()
+                                    } else {
+                                        seg.text.clone()
+                                    }
+                                };
+                                ed.message = if translated {
+                                    "Translation is locked. Click the lock icon to edit.".into()
+                                } else {
+                                    "Transcribed text is locked. Click the lock icon to edit."
+                                        .into()
+                                };
+                                ed.changed();
+                                drop(s);
+                                let target = if translated {
+                                    this.tl_input.clone()
+                                } else {
+                                    this.text_input.clone()
+                                };
+                                target.update(cx, |inp, cx| inp.set_value(restore, cx));
+                                cx.notify();
+                                return;
+                            }
+                            if this.typing != Some(key) {
+                                ed.push_undo();
+                                this.typing = Some(key);
+                            }
+                            let seg = &mut ed.transcript.segments[i];
+                            if translated {
+                                seg.translated_text = (!v.trim().is_empty()).then(|| v.clone());
+                            } else {
+                                seg.text = v.clone();
+                            }
+                            drop(s);
+                            cx.notify();
+                        },
+                    ));
+                }
+
+                // Poll more frequently only for active original-rate playback.
+                cx.spawn(async move |weak, cx| {
+                    let mut interval = 50;
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(interval))
+                            .await;
+                        let ok = weak
+                            .update(cx, |this, cx| {
+                                this.poll_prompts(cx);
+                                let request = this.track_request.lock().take();
+                                if let Some((lane, action)) = request {
+                                    this.track_action(lane, &action, cx);
+                                }
+                                let mut hub_changed = false;
+                                if let Some(next_filter) = this.hub_filter_req.lock().take() {
+                                    this.hub_filter = next_filter;
+                                    this.hub_page = 0;
+                                    hub_changed = true;
+                                }
+                                if let Some(next_sort) = this.hub_sort_req.lock().take() {
+                                    this.hub_sort = next_sort;
+                                    this.hub_page = 0;
+                                    hub_changed = true;
+                                }
+                                let (running, changed, repaint) = {
+                                    let mut s = this.state.lock();
+                                    let ed = &mut s.editor;
+                                    let playing = ed.clock.is_some();
+                                    ed.tick(std::time::Instant::now());
+                                    let busy = ed.opening_project.is_some()
+                                        || ed.audio_request.is_some()
+                                        || ed.importing
+                                        || this.video.loading_label().is_some();
+                                    (
+                                        playing,
+                                        ed.revision != this.revision,
+                                        (busy && s.config.animations.enabled)
+                                            || s.config.video_preview != this.video.settings,
+                                    )
+                                };
+                                interval = if running
+                                    && this.video.settings.rate
+                                        == st_core::config::PreviewRate::Original
+                                {
+                                    8
+                                } else {
+                                    50
+                                };
+                                if running && this.drag_mode.is_none() {
+                                    this.follow_playhead();
+                                }
+                                if changed {
+                                    this.refresh_inputs(cx);
+                                }
+                                let loaded = this.recent_images.ready_count();
+                                let previews_changed = this.recent_ready != loaded;
+                                this.recent_ready = loaded;
+                                if running
+                                    || hub_changed
+                                    || previews_changed
+                                    || changed
+                                    || repaint
+                                    || this.video.pending()
+                                    || this.delivery.needs_refresh()
+                                {
+                                    cx.notify();
+                                }
+                            })
+                            .is_ok();
+                        if !ok {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+
+                SubtitleEditorWindow {
+                    state: state_clone,
+                    text_input,
+                    tl_input,
+                    hub_search,
+                    hub_filter: crate::state::MediaHubFilter::All,
+                    hub_sort: crate::state::MediaHubSort::LastOpened,
+                    hub_page: 0,
+                    hub_filter_req: Default::default(),
+                    hub_sort_req: Default::default(),
+                    recent_scroll: ScrollHandle::new(),
+                    recent_images: Default::default(),
+                    recent_ready: 0,
+                    cue_scroll: ScrollHandle::new(),
+                    panel_scroll: ScrollHandle::new(),
+                    drag_pending: false,
+                    lane_scroll: ScrollHandle::new(),
+                    timeline_scroll: ScrollHandle::new(),
+                    timeline_bounds: Arc::new(Mutex::new(None)),
+                    columns: Default::default(),
+                    drag_mode: None,
+                    snap_enabled: true,
+                    snap_guide_ms: None,
+                    focus,
+                    confirm: None,
+                    typing: None,
+                    lane: Lane::Subtitle,
+                    track_request: Default::default(),
+                    panel: Panel::Edit,
+                    previous_panel: Panel::Edit,
+                    preview_width: 520.0,
+                    timeline_height: 238.0,
+                    resizing: None,
+                    revision: u64::MAX,
+                    cue_page: 0,
+                    track_input: cx.new(|cx| FluentTextInput::new("", "Track name", false, cx)),
+                    editing_duration: false,
+                    duration_scrub: None,
+                    duration_input,
+                    regroup: regroup::Controls::new(cx),
+                    shift_input: cx
+                        .new(|cx| FluentTextInput::new("250", "Offset in ms", false, cx)),
+                    video: video::Preview::default(),
+                    delivery: Delivery::default(),
+                    frameless,
+                    last_theme_sync: None,
+                    _subs: subs,
+                }
+            })
+        })
+        .detach();
+    }
+}
+
+impl crate::columns::ColumnOwner for SubtitleEditorWindow {
+    fn table_columns(&mut self) -> &mut crate::columns::Columns {
+        &mut self.columns
+    }
+}
+
+impl Render for SubtitleEditorWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (
+            transcript,
+            media_name,
+            peaks,
+            duration_ms,
+            playhead_ms,
+            selected_idx,
+            can_undo,
+            can_redo,
+            is_playing,
+            audio_loaded,
+            zoom,
+            has_live_segs,
+        ) = {
+            let s = self.state.lock();
+            let pos = s.editor.playhead_ms;
+            (
+                s.editor.transcript.clone(),
+                s.editor.media_filename.clone(),
+                s.editor.waveform_peaks.clone(),
+                s.editor.duration_ms.max(1000),
+                pos,
+                s.editor.selected_index,
+                !s.editor.undo_stack.is_empty(),
+                !s.editor.redo_stack.is_empty(),
+                s.editor.clock.is_some(),
+                s.editor.audio_loaded && !s.editor.muted,
+                s.editor.timeline_zoom,
+                !s.live_transcript.segments.is_empty(),
+            )
+        };
+
+        if self.tl_input.read(cx).focus_handle(cx).is_focused(window) {
+            self.lane = Lane::Translation;
+        }
+        if self.text_input.read(cx).focus_handle(cx).is_focused(window) {
+            self.lane = Lane::Subtitle;
+        }
+        let (t, sync_key) = {
+            let s = self.state.lock();
+            let t = resolve_app_theme(&s.config, window);
+            let k = ThemeSyncKey::from_config(&s.config, t.is_dark);
+            (t, k)
+        };
+        apply_app_window_backdrop(window, t);
+        if self.last_theme_sync.as_ref() != Some(&sync_key) {
+            self.last_theme_sync = Some(sync_key);
+            for input in [&self.text_input, &self.tl_input] {
+                input.update(cx, |i, cx| i.set_theme(t, cx));
+            }
+            for input in [
+                &self.duration_input,
+                &self.track_input,
+                &self.shift_input,
+                &self.regroup.words,
+                &self.regroup.seconds,
+                &self.regroup.gap,
+                &self.hub_search,
+            ] {
+                input.update(cx, |i, cx| i.set_theme(t, cx));
+            }
+        }
+        let (home, opening, preview, busy, animated) = {
+            let s = self.state.lock();
+            let busy = if s.editor.importing {
+                Some("Reading subtitles…")
+            } else if s.editor.audio_request.is_some() {
+                Some("Preparing audio and waveform…")
+            } else {
+                None
+            };
+            (
+                s.editor.home,
+                s.editor.opening_project.is_some(),
+                s.config.video_preview,
+                busy,
+                s.config.animations.enabled,
+            )
+        };
+        if opening {
+            let body = div()
+                .size_full()
+                .font_family(crate::fluent::interface_font(cx))
+                .bg(secondary_body_bg(t, self.frameless, window))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(video::loading(t, "Opening subtitle project…", animated));
+            return wrap_secondary_window(
+                t,
+                window,
+                self.frameless,
+                "editor",
+                "Speech Translate — Subtitle Editor",
+                body,
+            );
+        }
+        let source = transcript
+            .media_path
+            .as_deref()
+            .filter(|_| !home && self.panel != Panel::Deliver);
+        if let Some(ms) = self.video.update(preview, source, playhead_ms, window) {
+            let mut s = self.state.lock();
+            s.editor.video_duration_ms = ms;
+            s.editor.duration_ms = s.editor.duration_ms.max(ms);
+            drop(s);
+            cx.notify();
+        }
+        if home {
+            let body = self
+                .home_page(t, cx)
+                .font_family(crate::fluent::interface_font(cx));
+            return wrap_secondary_window(
+                t,
+                window,
+                self.frameless,
+                "editor",
+                "Speech Translate — Subtitle Editor",
+                body,
+            );
+        }
+        if self.confirm.is_some() && !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        let vw = f32::from(window.viewport_size().width);
+        let vh = f32::from(window.viewport_size().height);
+        let preview_width = self.preview_width.clamp(365.0, (vw - 425.0).max(365.0));
+        let timeline_height = self.timeline_height.clamp(184.0, (vh - 466.0).max(184.0));
+        let audio_label = {
+            let s = self.state.lock();
+            let ed = &s.editor;
+            if ed.muted {
+                format!("A{} · Muted", ed.audio_index + 1)
+            } else if !ed.audio_loaded && ed.waveform_peaks.is_empty() && ed.streams.is_empty() {
+                "Audio · Empty".into()
+            } else {
+                ed.streams
+                    .get(ed.audio_index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("A{} · Waveform", ed.audio_index + 1))
+            }
+        };
+        let rows = tracks::rows(&transcript, false);
+        let lanes_height = (timeline_height - 40.).max(82. + rows.len() as f32 * tracks::HEIGHT);
+        let menu_rows = rows.clone();
+        let click_rows = rows.clone();
+        let selected_cue = selected_idx.and_then(|i| transcript.segments.get(i));
+        let preview_layers = preview_captions::collect_preview_layers(
+            t,
+            &transcript,
+            preview,
+            playhead_ms,
+            selected_idx,
+            is_playing,
+            self.panel == Panel::Style,
+            source.is_some(),
+        );
+        let other_tracks_count = transcript.other_tracks.len();
+
+        if window.is_fullscreen() && self.panel != Panel::Deliver {
+            return div()
+                .size_full()
+                .font_family(crate::fluent::interface_font(cx))
+                .relative()
+                .flex()
+                .flex_col()
+                .bg(rgb(0x101010))
+                .track_focus(&self.focus)
+                .on_mouse_move(|ev, w, cx| {
+                    if !handle_scrollbar_drag_move(ev, w) {
+                        handle_slider_drag_move(ev, w, cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, |_, _, _| {
+                    end_slider_drag();
+                    end_scrollbar_drag();
+                })
+                .on_key_down(cx.listener(|a, ev: &KeyDownEvent, w, cx| {
+                    if a.confirm.is_some() || ev.is_held {
+                        return;
+                    }
+                    if ev.keystroke.key == "escape" && a.video.menu.take().is_some() {
+                        cx.notify();
+                        return;
+                    }
+                    match ev.keystroke.key.as_str() {
+                        "f11" | "escape" => a.toggle_preview(w, cx),
+                        "space" => a.transport("play", cx),
+                        "s" => a.transport("stop", cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(
+                    self.video
+                        .stage(
+                            t,
+                            video::Stage {
+                                fullscreen: Some(window.viewport_size()),
+                                name: media_name,
+                                pos: playhead_ms,
+                                duration: duration_ms,
+                                layers: preview_layers,
+                                other_tracks_count,
+                                width: vw,
+                                busy,
+                                animated,
+                            },
+                            cx,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|a, e: &MouseDownEvent, w, cx| {
+                                a.preview_menu(e.position, w, cx)
+                            }),
+                        ),
+                )
+                .when_some(self.video.menu, |el, pos| {
+                    el.child(self.preview_controls(t, pos, window.viewport_size(), true, cx))
+                })
+                .when_some(self.confirm.clone(), |d, c| {
+                    d.child(self.confirm_sheet(t, c, cx))
+                })
+                .into_any_element();
+        }
+        // Dense Fluent Cue Table (Right pane)
+        let mut table_rows = div().flex().flex_col();
+        if transcript.segments.is_empty() {
+            table_rows = table_rows.child(
+                div()
+                    .p(px(28.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(fluent_icon("editor", 24.0, t.text_muted))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child("No subtitle cues loaded"),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(380.0))
+                            .text_xs()
+                            .text_color(t.text_muted)
+                            .child("Import an audio/video file, open a subtitle file (.srt, .vtt, .json), or add a cue at the playhead."),
+                    )
+                    .when(has_live_segs, |d| {
+                        d.child(
+                            fluent_btn(t, false)
+                                .id("nle-empty-load-live")
+                                .h(px(28.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut s = this.state.lock();
+                                    let live = s.live_transcript.clone();
+                                    let max_end = live
+                                        .segments
+                                        .iter()
+                                        .map(|x| x.end_ms)
+                                        .max()
+                                        .unwrap_or(0);
+                                    s.editor.push_undo();
+                                    s.editor.duration_ms = max_end + 1000;
+                                    s.editor.selected_index = if live.segments.is_empty() {
+                                        None
+                                    } else {
+                                        Some(0)
+                                    };
+                                    s.editor.transcript = live;s.editor.changed();drop(s);
+                                    cx.notify();
+                                }))
+                                .child("Load Current Live Session"),
+                        )
+                    }),
+            );
+        }
+        let cues_cols = self.columns.table(
+            "cues",
+            4,
+            [(28., 22.), (155., 90.), (52., 35.), (72., 45.), (0., 100.)],
+        );
+        let total = transcript.segments.len();
+        self.cue_page = self.cue_page.min(total.saturating_sub(1) / 100);
+        for (idx, seg) in transcript
+            .segments
+            .iter()
+            .enumerate()
+            .skip(self.cue_page * 100)
+            .take(100)
+        {
+            let selected = selected_idx == Some(idx);
+            let cps = seg.chars_per_second();
+            let cps_color = if cps > 22.0 {
+                t.danger
+            } else if cps > 17.0 {
+                t.warning
+            } else {
+                t.success
+            };
+            let sp_name = seg
+                .speaker_id
+                .as_deref()
+                .map(|id| transcript.speaker_display_name(id))
+                .unwrap_or_else(|| "—".into());
+            let sp_color = seg
+                .speaker_id
+                .as_deref()
+                .and_then(|id| transcript.speakers.iter().find(|s| s.id == id))
+                .and_then(|sp| u32::from_str_radix(sp.color_hex.trim_start_matches('#'), 16).ok())
+                .map(rgb)
+                .unwrap_or(if seg.speaker_id.is_some() {
+                    t.accent
+                } else {
+                    t.text_muted
+                });
+
+            table_rows = table_rows.child(
+                div()
+                    .id(SharedString::from(format!("nle-row-{idx}")))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                            this.lane = Lane::Subtitle;
+                            this.select_cue_opt_seek(idx, false, cx);
+                            this.context_menu(Some(idx), e.position, w, cx);
+                        }),
+                    )
+                    .flex_shrink_0()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .border_b_1()
+                    .border_color(t.border_subtle)
+                    .bg(if selected {
+                        rgba(0x22d3ee18)
+                    } else {
+                        t.bg_input
+                    })
+                    .hover(move |s| s.bg(t.bg_control))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.select_cue(idx, cx);
+                        this.follow_playhead();
+                    }))
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .h(px(22.0))
+                            .rounded(px(999.0))
+                            .bg(if selected { t.accent } else { rgba(0x00000000) }),
+                    )
+                    .child(
+                        div()
+                            .w(cues_cols.width(0))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(t.text_muted)
+                            .child(format!("{}", idx + 1)),
+                    )
+                    .child(
+                        div()
+                            .w(cues_cols.width(1))
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(t.text_secondary)
+                            .child(format!(
+                                "{} → {}",
+                                fmt_srt_ts(seg.start_ms),
+                                fmt_srt_ts(seg.end_ms)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(cues_cols.width(2))
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(cps_color)
+                            .child(format!("{cps:.1}")),
+                    )
+                    .child(
+                        div()
+                            .w(cues_cols.width(3))
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(sp_color)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(sp_name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .when(seg.text_locked, |d| {
+                                        d.child(fluent_icon("lock", 11.0, t.warning))
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_xs()
+                                            .text_color(t.text_primary)
+                                            .whitespace_normal()
+                                            .child(seg.text.clone()),
+                                    ),
+                            )
+                            .when_some(seg.translated_text.clone(), |d, tl| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .when(seg.translation_locked, |r| {
+                                            r.child(fluent_icon("lock", 10.0, t.warning))
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .text_size(px(11.0))
+                                                .text_color(t.text_muted)
+                                                .whitespace_normal()
+                                                .child(tl),
+                                        ),
+                                )
+                            }),
+                    ),
+            );
+        }
+
+        // Multi-Track NLE Timeline: GPU canvas() drawing Audio Waveform + Subtitle Blocks + Grips + Snap + Playhead!
+        let peaks_paint = peaks.clone();
+        let painted = rows
+            .iter()
+            .map(|&lane| {
+                let blocks = lane
+                    .segments(&transcript)
+                    .iter()
+                    .filter(|seg| {
+                        !lane.linked()
+                            || seg
+                                .translated_text
+                                .as_ref()
+                                .is_some_and(|t| !t.trim().is_empty())
+                    })
+                    .map(|seg| {
+                        (
+                            seg.start_ms,
+                            seg.end_ms,
+                            if lane.linked() {
+                                seg.translation_locked
+                            } else {
+                                seg.text_locked
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (lane, tracks::track_accent(t, lane, &transcript), blocks)
+            })
+            .collect::<Vec<_>>();
+        let focus_lane = self.lane;
+        let dur_paint = duration_ms.max(1);
+        let ph_paint = playhead_ms;
+        let sel_paint = selected_cue.map(|seg| (seg.start_ms, seg.end_ms));
+        let snap_paint = self.snap_guide_ms;
+        let bounds_slot = Arc::clone(&self.timeline_bounds);
+        let viewport = (vw - 186.0).max(1.0);
+        let track_min_w = viewport * zoom;
+        let visible_start = -f32::from(self.timeline_scroll.offset().x);
+        let labels = timeline_labels(
+            t,
+            &transcript,
+            track_min_w,
+            duration_ms,
+            visible_start,
+            viewport,
+        );
+
+        let timeline_canvas = canvas(
+            move |bounds, _window, _cx| {
+                *bounds_slot.lock() = Some(bounds);
+                bounds
+            },
+            move |bounds, _, window, _cx| {
+                let origin = bounds.origin;
+                let w = f32::from(bounds.size.width).max(1.0);
+                let h = f32::from(bounds.size.height).max(1.0);
+                let ox = f32::from(origin.x);
+                let ms_to_x =
+                    |ms: u64| -> f32 { ox + ((ms as f32 / dur_paint as f32).clamp(0.0, 1.0) * w) };
+
+                let ruler_h = tracks::RULER;
+                let wf_y = ruler_h + painted.len() as f32 * tracks::HEIGHT;
+                let wf_h = (h - wf_y - 6.0).max(24.0);
+                for (row, (lane, color, blocks)) in painted.iter().enumerate() {
+                    let y = origin.y + px(ruler_h + row as f32 * tracks::HEIGHT);
+                    let focus = *lane == focus_lane;
+                    let color = *color;
+                    if focus {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(origin.x, y),
+                                size(bounds.size.width, px(tracks::HEIGHT)),
+                            ),
+                            color.opacity(0.055),
+                        ));
+                    }
+                    window.paint_quad(fill(
+                        Bounds::new(point(origin.x, y), size(bounds.size.width, px(1.))),
+                        t.border_subtle,
+                    ));
+                    for &(start, end, locked) in blocks {
+                        let x = ms_to_x(start);
+                        let bw = (ms_to_x(end) - x).max(6.);
+                        if x + bw < ox + visible_start || x > ox + visible_start + viewport {
+                            continue;
+                        }
+                        let selected = lane.other().is_none()
+                            && sel_paint.is_some_and(|pair| pair == (start, end));
+                        let emphasized = selected && focus;
+                        window.paint_quad(quad(
+                            Bounds::new(point(px(x), y + px(3.)), size(px(bw), px(33.))),
+                            px(4.),
+                            color.opacity(if emphasized {
+                                0.34
+                            } else if selected {
+                                0.23
+                            } else {
+                                0.12
+                            }),
+                            px(if emphasized { 1.5 } else { 1. }),
+                            if locked {
+                                rgb(0xf59e0b).opacity(0.95)
+                            } else {
+                                color.opacity(if emphasized { 1. } else { 0.58 })
+                            },
+                            BorderStyle::Solid,
+                        ));
+                        if locked {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(px(x + 1.), y + px(3.)),
+                                    size(px((bw - 2.).max(2.)), px(2.5)),
+                                ),
+                                rgb(0xf59e0b),
+                            ));
+                        }
+                        if bw >= 14. && focus && !lane.linked() {
+                            for grip in [x + 2., x + bw - 5.] {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(px(grip), y + px(10.)),
+                                        size(px(3.), px(19.)),
+                                    ),
+                                    t.text_primary.opacity(if emphasized { 0.95 } else { 0.45 }),
+                                ));
+                            }
+                        }
+                    }
+                }
+
+                // Ruler ticks (scaled cleanly with zoom so ticks stay crisp)
+                let minor = ruler_step(w / dur_paint as f32) / 4;
+                let first = (visible_start / w * dur_paint as f32) as u64 / minor;
+                let last = (((visible_start + viewport) / w * dur_paint as f32) as u64 / minor)
+                    .min(dur_paint / minor);
+                for i in first..=last {
+                    let x = ms_to_x(i * minor);
+                    let is_major = i % 4 == 0;
+                    let tick_h = if is_major { 11.0 } else { 3.0 };
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(px(x), px(f32::from(origin.y) + ruler_h - tick_h)),
+                            size(px(1.0), px(tick_h)),
+                        ),
+                        if is_major {
+                            rgb(0x707070)
+                        } else {
+                            rgb(0x4a4a4a)
+                        },
+                    ));
+                }
+
+                // Track 3: GPU Audio Waveform peaks
+                let n = peaks_paint.len().max(1);
+                let bar_w = (w / n as f32).max(1.5);
+                let wf_mid = f32::from(origin.y) + wf_y + wf_h * 0.5;
+                for (i, &amp) in peaks_paint.iter().enumerate() {
+                    let bx = ox + (i as f32 / n as f32) * w;
+                    let bh = (amp * wf_h * 0.9).max(2.0);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(px(bx), px(wf_mid - bh * 0.5)),
+                            size(px((bar_w - 0.6).max(1.0)), px(bh)),
+                        ),
+                        rgba(0x22d3ee88),
+                    ));
+                }
+
+                // Amber Snap Guide Line when snapping to playhead or neighbor cue edge
+                if let Some(s_ms) = snap_paint {
+                    let sx = ms_to_x(s_ms);
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(sx), origin.y), size(px(1.5), bounds.size.height)),
+                        rgb(0xf59e0b),
+                    ));
+                }
+
+                // Cyan Playhead Needle + small cap on ruler
+                let ph_x = ms_to_x(ph_paint);
+                window.paint_quad(fill(
+                    Bounds::new(point(px(ph_x - 4.0), origin.y), size(px(10.0), px(7.0))),
+                    rgb(0x22d3ee),
+                ));
+                window.paint_quad(fill(
+                    Bounds::new(point(px(ph_x), origin.y), size(px(2.0), bounds.size.height)),
+                    rgb(0x22d3ee),
+                ));
+            },
+        )
+        .w(px(track_min_w))
+        .h_full();
+
+        let body = div()
+            .id("nle-root")
+            .relative()
+            .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|a, _, w, cx| w.focus(&a.focus, cx)),
+            )
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key=="escape" && this.video.menu.take().is_some(){cx.notify();return;}
+                if this.editing_duration && e.keystroke.key=="escape" {
+                    this.editing_duration=false;
+                    this.refresh_inputs(cx);
+                    w.focus(&this.focus,cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if this.confirm.is_some() {
+                    if e.keystroke.key == "escape" && !matches!(this.confirm, Some(Confirm::Saving))
+                    {
+                        this.confirm = None;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if (e.keystroke.modifiers.control || e.keystroke.modifiers.platform)
+                    && e.keystroke.key == "s"
+                {
+                    this.prompt(Confirm::Save, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.panel == Panel::Deliver || !this.focus.is_focused(w) {
+                    return;
+                }
+                let k = &e.keystroke;
+                if k.modifiers.control || k.modifiers.platform {
+                    let zoom = this.state.lock().editor.timeline_zoom;
+                    match k.key.as_str() {
+                        "+" | "=" | "add" => this.zoom_to(zoom + 0.2, None),
+                        "-" | "subtract" => this.zoom_to(zoom - 0.2, None),
+                        "0" => this.zoom_to(1., None),
+                        "b" | "m" if !e.is_held => {
+                            studio::apply(
+                                &mut this.state.lock().editor,
+                                if k.key == "b" { "split" } else { "merge" },
+                                None,
+                            );
+                            this.refresh_inputs(cx);
+                        }
+                        "z" | "y" => {
+                            if k.modifiers.shift || k.key == "y" {
+                                this.state.lock().editor.redo();
+                            } else {
+                                this.state.lock().editor.undo();
+                            }
+                            this.refresh_inputs(cx);
+                        }
+                        _ => return,
+                    }
+                } else if !k.modifiers.alt {
+                    match k.key.as_str() {
+                        "f11" if !e.is_held && this.panel != Panel::Deliver => this.toggle_preview(w,cx),
+                        "space" if !e.is_held => this.transport("play", cx),
+                        "s" | "escape" => this.transport("stop", cx),
+                        "home" => this.transport("home", cx),
+                        "end" => this.transport("end", cx),
+                        "left" => {
+                            this.transport(if k.modifiers.shift { "prev" } else { "back" }, cx)
+                        }
+                        "right" => {
+                            this.transport(if k.modifiers.shift { "next" } else { "forward" }, cx)
+                        }
+                        "i" | "o" => studio::apply(
+                            &mut this.state.lock().editor,
+                            if k.key == "i" { "in" } else { "out" },
+                            None,
+                        ),
+                        "[" => nudge_selected(this, if k.modifiers.shift { 100 } else { -100 }, 0),
+                        "]" => nudge_selected(this, 0, if k.modifiers.shift { -100 } else { 100 }),
+                        _ => return,
+                    }
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .size_full().font_family(crate::fluent::interface_font(cx))
+            .bg(t.bg_window)
+            .text_color(t.text_primary)
+            .flex()
+            .flex_col()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.columns.move_to(ev) { cx.notify(); return; }
+                if handle_slider_drag_move(ev, window, cx) {
+                    return;
+                }
+                if this.duration_scrub.is_some(){
+                    this.scrub_duration(ev,cx);
+                    return;
+                }
+                if let Some(vertical) = this.resizing {
+                    if !ev.dragging() {
+                        this.resizing = None;
+                        return;
+                    }
+                    if vertical {
+                        this.preview_width = f32::from(ev.position.x) - 12.0;
+                    } else {
+                        this.timeline_height =
+                            f32::from(window.viewport_size().height - ev.position.y) - 52.0;
+                    }
+                    cx.notify();
+                } else if this.drag_mode.is_some() {
+                    if ev.dragging() {
+                        this.apply_timeline_drag(f32::from(ev.position.x), cx);
+                    } else {
+                        this.drag_mode = None;
+                        this.snap_guide_ms = None;
+                        this.drag_pending = false;
+                        cx.notify();
+                    }
+                } else {
+                    handle_scrollbar_drag_move(ev, window);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    this.columns.release();
+                    this.finish_duration(w,cx);
+                    this.resizing = None;
+                    this.drag_pending = false;
+                    end_slider_drag();
+                    end_scrollbar_drag();
+                    if this.drag_mode.take().is_some() {
+                        this.refresh_inputs(cx);
+                        this.snap_guide_ms = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(self.commands(t, can_undo, can_redo, cx))
+            .when(self.panel == Panel::Deliver, |d| {
+                d.child(self.delivery_page(t, cx))
+            })
+            .when(self.panel != Panel::Deliver, |d| {
+                d
+                    // Upper Split Workspace: Left Cinema Preview & Inspector | Right Cue Table
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex()
+                            .gap(px(10.0))
+                            .p(px(10.0))
+                            // Left: Cinema Stage + Transport + Selected Cue Inspector
+                            .child(
+                                div()
+                                    .w(px(preview_width))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.0))
+                                    .child(self.video.stage(t, video::Stage {
+                                        fullscreen: None,
+                                        name: media_name,
+                                        pos: playhead_ms,
+                                        duration: duration_ms,
+                                        layers: preview_layers,
+                                        other_tracks_count,
+                                        width: preview_width,
+                                        busy,
+                                        animated,
+                                    }, cx)
+                                        .on_mouse_down(MouseButton::Right,cx.listener(|this, ev: &MouseDownEvent, w, cx| {
+                                            this.preview_menu(ev.position, w, cx);
+                                        })))
+                                    .child(self.transport_bar(t, is_playing, audio_loaded, cx))
+                                    // Selected Cue Inspector
+                                    .child(
+                                        group_box(t)
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(8.0))
+                                            .child(
+                                                self.trim_controls(
+                                                    t,
+                                                    selected_idx
+                                                        .and_then(|i| transcript.segments.get(i)),
+                                                    cx,
+                                                ),
+                                            )
+                                            .children([(Lane::Subtitle,"editor",self.text_input.clone(),selected_cue.is_some_and(|s| s.text_locked),"lock-text"),(Lane::Translation,"translate",self.tl_input.clone(),selected_cue.is_some_and(|s| s.translation_locked),"lock-tl")]
+                                                .into_iter().map(|(lane, icon, input, is_locked, lock_action)| div().flex().items_center().gap(px(7.))
+                                                .child(fluent_icon(icon,15.,if self.lane==lane {t.accent}else{t.text_secondary}))
+                                                .child(div().flex_1().min_w(px(0.)).when(is_locked, |d| d.opacity(0.8)).child(input))
+                                                .child(
+                                                    guarded_icon_btn(
+                                                        t,
+                                                        SharedString::from(format!("inspector-{lock_action}")),
+                                                        if is_locked { "lock" } else { "unlock" },
+                                                        is_locked,
+                                                        ActionGuard::check(
+                                                            selected_cue.is_some(),
+                                                            if is_locked {
+                                                                "Unlock this field to allow editing and reprocessing"
+                                                            } else {
+                                                                "Lock this field to protect your edit during batch reprocess"
+                                                            },
+                                                            "Select a cue first",
+                                                        ),
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            studio::apply(&mut this.state.lock().editor, lock_action, None);
+                                                            this.refresh_inputs(cx);
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    .debug_selector(move || format!("editor-{lock_action}"))
+                                                    .w(px(28.))
+                                                    .h(px(28.)),
+                                                ))),
+
+                                    ),
+                            )
+                            .child(self.splitter(t, true, cx))
+                            // Right: Dense Fluent Cue Table
+                            .child(
+                                group_box(t)
+                                    .flex_1()
+                                    .h_full()
+                                    .p(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .overflow_hidden()
+                                    .child(self.workspace_tabs(t, cx))
+                                    .when(self.panel != Panel::Edit, |d| {
+                                        d.child(self.workspace_panel(t, &transcript, cx))
+                                    })
+                                    .when(self.panel == Panel::Edit, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(8.0))
+                                                .bg(t.bg_control)
+                                                .border_b_1()
+                                                .border_color(t.border_subtle)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(10.0))
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(t.text_secondary)
+                                                        .children(cues_cols.header(t,cx,["#".into(), "Timecode".into(), "CPS".into(), "Speaker".into(), "Subtitle / Translation".into()])),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .when(!transcript.segments.is_empty(), |d| {
+                                                            let lock_cnt = transcript
+                                                                .segments
+                                                                .iter()
+                                                                .filter(|seg| seg.text_locked || seg.translation_locked)
+                                                                .count();
+                                                            let any_locked = lock_cnt > 0;
+                                                            d.when(any_locked, |r| {
+                                                                r.child(badge(
+                                                                    rgba(0xf59e0b1f),
+                                                                    t.warning,
+                                                                    format!("{lock_cnt} locked"),
+                                                                ))
+                                                            })
+                                                            .child(
+                                                                guarded_btn(
+                                                                    t,
+                                                                    "nle-toggle-lock-all",
+                                                                    false,
+                                                                    ActionGuard::ready(if any_locked {
+                                                                        "Unlock all cues (text and translations)"
+                                                                    } else {
+                                                                        "Lock all existing translations to preserve them during reprocess"
+                                                                    }),
+                                                                    cx.listener(move |this, _, _, cx| {
+                                                                        let mut s = this.state.lock();
+                                                                        let ed = &mut s.editor;
+                                                                        ed.push_undo();
+                                                                        if any_locked {
+                                                                            for seg in &mut ed.transcript.segments {
+                                                                                seg.text_locked = false;
+                                                                                seg.translation_locked = false;
+                                                                            }
+                                                                            ed.message = "Unlocked all cues.".into();
+                                                                        } else {
+                                                                            let mut count = 0usize;
+                                                                            for seg in &mut ed.transcript.segments {
+                                                                                if seg.translated_text.as_deref().is_some_and(|x| !x.trim().is_empty()) {
+                                                                                    seg.translation_locked = true;
+                                                                                    count += 1;
+                                                                                }
+                                                                            }
+                                                                            ed.message = format!("Locked {count} translation(s).");
+                                                                        }
+                                                                        ed.changed();
+                                                                        drop(s);
+                                                                        this.refresh_inputs(cx);
+                                                                        cx.notify();
+                                                                    }),
+                                                                )
+                                                                .h(px(24.0))
+                                                                .px(px(8.0))
+                                                                .child(fluent_icon(
+                                                                    if any_locked { "unlock" } else { "lock" },
+                                                                    11.0,
+                                                                    if any_locked { t.warning } else { t.text_secondary },
+                                                                ))
+                                                                .child(if any_locked { "Unlock all" } else { "Lock TL" }),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            fluent_btn(t, false)
+                                                                .id("nle-add-cue")
+                                                                .h(px(24.0))
+                                                                .px(px(8.0))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    studio::apply(
+                                                                        &mut this.state.lock().editor,
+                                                                        "insert",
+                                                                        None,
+                                                                    );
+                                                                    this.lane = Lane::Subtitle;
+                                                                    this.refresh_inputs(cx);
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(fluent_icon(
+                                                                    "plus",
+                                                                    12.0,
+                                                                    t.text_primary,
+                                                                ))
+                                                                .child("Add Cue"),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .flex_1()
+                                                .min_h(px(0.0))
+                                                .child(
+                                                    div()
+                                                        .id("nle-cue-scroll")
+                                                        .size_full()
+                                                        .overflow_y_scroll()
+                                                        .track_scroll(&self.cue_scroll)
+                                                        .child(table_rows),
+                                                )
+                                                .child(fluent_v_scrollbar(t, &self.cue_scroll)),
+                                        )
+                                        .when(
+                                            total > 100,
+                                            |d| {
+                                                d.child(fluent_pagination_bar(
+                                                    t,
+                                                    "cues",
+                                                    self.cue_page,
+                                                    100,
+                                                    total,
+                                                    cx.listener(|a, _, _, cx| {
+                                                        a.cue_page = 0;
+                                                        cx.notify();
+                                                    }),
+                                                    cx.listener(|a, _, _, cx| {
+                                                        a.cue_page = a.cue_page.saturating_sub(1);
+                                                        cx.notify();
+                                                    }),
+                                                    cx.listener(|a, _, _, cx| {
+                                                        a.cue_page += 1;
+                                                        cx.notify();
+                                                    }),
+                                                    cx.listener(move |a, _, _, cx| {
+                                                        a.cue_page = total.saturating_sub(1) / 100;
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                            },
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(self.splitter(t, false, cx))
+                    .child(self.timeline_bar(t, zoom, playhead_ms, cx))
+                    // Bottom Full-Width Multi-Track NLE Timeline (GPU canvas())
+                    .child(
+                        div()
+                            .h(px(timeline_height - 38.0))
+                            .flex_shrink_0()
+                            .mx(px(10.0))
+                            .mb(px(10.0))
+                            .rounded(px(6.0))
+                            .bg(t.bg_canvas)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .overflow_hidden()
+                            .relative()
+                            .child(div().id("timeline-lanes").size_full().overflow_y_scroll().track_scroll(&self.lane_scroll)
+                            .child(div().w_full().h(px(lanes_height)).flex()
+                            // Headers and canvas scroll together vertically.
+                            .child(
+                                div()
+                                    .w(px(164.0))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .bg(t.bg_card)
+                                    .border_r_1()
+                                    .border_color(t.border_subtle)
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .h(px(23.0))
+                                            .px(px(6.0))
+                                            .border_b_1()
+                                            .border_color(t.border_subtle)
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_secondary)
+                                            .child("Tracks"),
+                                    )
+                                    .children(rows.iter().map(|&lane| {
+                                        self.track_header(t,&transcript,lane,lane.name(&transcript),tracks::HEIGHT,cx)
+                                    }))
+                                    .child(self.track_header(t, &transcript, Lane::Audio, audio_label, 0., cx)),
+                            )
+                            // Interactive Zoomable/Scrollable GPU Canvas Track Area
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .h_full()
+                                    .bg(t.bg_input)
+                                    .child(
+                                        div()
+                                            .id("nle-timeline-area")
+                                            .on_scroll(cx.listener(
+                                                |this, e: &ScrollEvent, _, cx| {
+                                                    if e.modifiers.control || e.modifiers.platform {
+                                                        let delta = f32::from(
+                                                            e.delta.pixel_delta(px(16.)).y,
+                                                        );
+                                                        if delta == 0. {
+                                                            return;
+                                                        }
+                                                        let zoom =
+                                                            this.state.lock().editor.timeline_zoom;
+                                                        this.zoom_to(
+                                                            zoom + delta.signum() * 0.2,
+                                                            Some(e.position.x),
+                                                        );
+                                                        cx.stop_propagation();
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
+                                            .on_mouse_down(
+                                                MouseButton::Right,
+                                                cx.listener(
+                                                    move |this, e: &MouseDownEvent, w, cx| {
+                                                        this.timeline_menu(
+                                                            e.position,
+                                                            &menu_rows,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ),
+                                            )
+                                            .size_full()
+                                            .overflow_x_scroll()
+                                            .track_scroll(&self.timeline_scroll)
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, window, cx| {
+                                                        window.focus(&this.focus, cx);
+                                                        let Some(bounds) =
+                                                            *this.timeline_bounds.lock()
+                                                        else {
+                                                            return;
+                                                        };
+                                                        let ox = f32::from(bounds.origin.x);
+                                                        let oy = f32::from(bounds.origin.y);
+                                                        let w =
+                                                            f32::from(bounds.size.width).max(1.0);
+                                                        let local_x = f32::from(ev.position.x) - ox;
+                                                        let local_y = f32::from(ev.position.y) - oy;
+                                                        let rel = (local_x / w).clamp(0.0, 1.0);
+                                                        let dur = this
+                                                            .state
+                                                            .lock()
+                                                            .editor
+                                                            .duration_ms
+                                                            .max(1000);
+                                                        let target_ms =
+                                                            (rel * dur as f32).round() as u64;
+
+                                                        let hit_lane = tracks::at(local_y,&click_rows);
+                                                        if let Some(lane) = hit_lane {
+                                                            if lane.other().is_some() {
+                                                                this.track_action(lane,"focus",cx);
+                                                            }
+                                                            this.lane = lane.active();
+                                                        }
+                                                        // Translations share the parent timing. A click selects
+                                                        // the paired line, without accidentally trimming its source.
+                                                        if hit_lane.is_some_and(Lane::linked) {
+                                                            let idx = this.state.lock().editor.transcript.segments.iter()
+                                                                .position(|seg|seg.start_ms<=target_ms && target_ms<seg.end_ms);
+                                                            if let Some(idx)=idx {
+                                                                this.select_cue_opt_seek(idx,true,cx);
+                                                                window.focus(&this.tl_input.read(cx).focus_handle(cx),cx);
+                                                                return;
+                                                            }
+                                                        }
+                                                        let drag = {
+                                                            let s = this.state.lock();
+                                                            hit_test(
+                                                                &s.editor.transcript.segments,
+                                                                local_x,
+                                                                if hit_lane.is_some_and(|l|l.active()==Lane::Subtitle) {40.} else {0.},
+                                                                w,
+                                                                dur,
+                                                                target_ms,
+                                                                s.editor.selected_index,
+                                                            )
+                                                        };
+                                                        if let Some((i, mode)) = drag {
+                                                            {
+                                                                let mut s = this.state.lock();
+                                                                if s.editor.clock.is_some() {
+                                                                    s.editor.toggle_playback();
+                                                                }
+                                                            }
+                                                            this.drag_pending = true;
+                                                            this.drag_mode = Some(mode);
+                                                            this.select_cue_opt_seek(i, false, cx);
+                                                        } else {
+                                                            this.drag_pending = false;
+                                                            this.drag_mode =
+                                                                Some(TimelineDrag::ScrubPlayhead);
+                                                            this.apply_timeline_drag(
+                                                                f32::from(ev.position.x),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .w(px(track_min_w))
+                                                    .h_full()
+                                                    .flex_shrink_0()
+                                                    .child(timeline_canvas)
+                                                    .children(labels),
+                                            ),
+                                    )
+                                    .child(fluent_h_scrollbar(t, &self.timeline_scroll)),
+                            )))
+                            .child(fluent_v_scrollbar(t,&self.lane_scroll)),
+                    )
+            })
+            .child(self.workspace_switch(t, cx))
+            .when_some(self.video.menu, |el,pos|el.child(self.preview_controls(t,pos,window.viewport_size(),false,cx)))
+            .when_some(self.confirm.clone(), |d, c| {
+                d.child(self.confirm_sheet(t, c, cx))
+            });
+        wrap_secondary_window(
+            t,
+            window,
+            self.frameless,
+            "editor",
+            "Speech Translate — Subtitle Editor",
+            body,
+        )
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::timeline::zoom_offset;
+    use super::{Segment, TimelineDrag, hit_test};
+
+    #[test]
+    fn short_cues_and_shared_edges_are_resizable() {
+        let cues = [Segment::new(100, 200, "A"), Segment::new(200, 500, "B")];
+        let hit = |x, y, i| hit_test(&cues, x, y, 100., 1000, 0, Some(i));
+        assert!(matches!(
+            hit(10., 40., 0),
+            Some((0, TimelineDrag::TrimStart { .. }))
+        ));
+        assert!(matches!(
+            hit(15., 40., 0),
+            Some((0, TimelineDrag::MoveCue { .. }))
+        ));
+        assert!(matches!(
+            hit(20., 40., 0),
+            Some((0, TimelineDrag::TrimEnd { .. }))
+        ));
+        assert!(matches!(
+            hit(20., 40., 1),
+            Some((1, TimelineDrag::TrimStart { .. }))
+        ));
+        assert!(hit(15., 75., 0).is_none());
+    }
+
+    #[test]
+    fn zoom_keeps_the_time_under_the_pointer() {
+        let offset = zoom_offset(2., 4., -250., 300., 1000.);
+        assert_eq!((300. - offset) / 4., (300. + 250.) / 2.);
+        assert_eq!(zoom_offset(4., 1., offset, 300., 1000.), 0.);
+    }
+}
