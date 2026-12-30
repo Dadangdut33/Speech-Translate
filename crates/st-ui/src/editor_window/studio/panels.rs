@@ -255,12 +255,13 @@ impl SubtitleEditorWindow {
                                 if needs_save {
                                     a.prompt(Confirm::Reprocess, cx);
                                 } else {
-                                    let mut s = a.state.lock();
-                                    if let Some(pid) = s.active_editor_project_id.clone() {
-                                        s.reprocess_project = Some(pid);
-                                        s.media_hub_tab = crate::state::MediaHubTab::LibraryHub;
-                                        let _ = s.ui_tx.send(crate::state::UiEvent::ShowMainWindow);
-                                        s.notify_ui();
+                                    let pid = a.state.lock().active_editor_project_id.clone();
+                                    if let Some(pid) = pid {
+                                        crate::pages::batch::ReprocessMediaWindow::open(
+                                            a.state.clone(),
+                                            pid,
+                                            cx,
+                                        );
                                     }
                                 }
                             }),
@@ -405,7 +406,8 @@ impl SubtitleEditorWindow {
                     (Panel::Edit, "Cues"),
                     (Panel::Style, "Style"),
                     (Panel::Tracks, "Tracks"),
-                    (Panel::Tools, "Timing tools"),
+                    (Panel::Tools, "Timing"),
+                    (Panel::Regroup, "Regroup"),
                 ]
                 .into_iter()
                 .map(|(panel, label)| {
@@ -625,127 +627,10 @@ impl SubtitleEditorWindow {
                 .when(self.lane!=Lane::Audio,|d|d.child(controls))
                 .child(div().text_color(t.text_secondary).child("Each translation follows its parent’s cue timing. Copy it to an independent track to trim or style it separately."))
                 .child(self.audio_rows(t, cx))
+        } else if self.panel == Panel::Regroup {
+            self.regroup_panel(content, t, tr, cx)
         } else {
-            let (selected, pos) = {
-                let s = self.state.lock();
-                (s.editor.selected_index, s.editor.playhead_ms)
-            };
-            let current = selected.and_then(|i| tr.segments.get(i));
-            let overlaps = tr
-                .segments
-                .windows(2)
-                .filter(|p| p[0].end_ms > p[1].start_ms)
-                .count();
-            let button =
-                |id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>| {
-                    guarded_btn(
-                        t,
-                        id,
-                        false,
-                        ActionGuard::check(enabled, label, "Select a suitable cue first"),
-                        cx.listener(move |a, _, w, cx| {
-                            let offset = a.shift_input.read(cx).value().trim().parse::<u32>().ok();
-                            apply(&mut a.state.lock().editor, id, offset);
-                            a.refresh_inputs(cx);
-                            w.focus(&a.focus, cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child(label)
-                };
-            content
-                .child(section_label(t, "SELECTED CUE"))
-                .child(
-                    group_box(t)
-                        .bg(t.bg_input)
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .whitespace_normal()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(
-                                    current
-                                        .map(|s| s.text.clone())
-                                        .unwrap_or_else(|| "Select a block in the timeline".into()),
-                                ),
-                        )
-                        .when_some(current, |d, s| {
-                            d.child(div().text_color(t.accent).child(format!(
-                                "{}   →   {}      {:.2} s",
-                                fmt_srt_ts(s.start_ms),
-                                fmt_srt_ts(s.end_ms),
-                                s.duration_ms() as f32 / 1000.0
-                            )))
-                        })
-                        .child(
-                            row.child(button(
-                                "in",
-                                "Set in   I",
-                                current.is_some_and(|s| pos.saturating_add(100) <= s.end_ms),
-                                cx,
-                            ))
-                            .child(button(
-                                "out",
-                                "Set out   O",
-                                current.is_some_and(|s| pos >= s.start_ms.saturating_add(100)),
-                                cx,
-                            ))
-                            .child(button("align", "Move to playhead", current.is_some(), cx))
-                            .child(button(
-                                "split",
-                                if current.is_some_and(|s| s.start_ms < pos && pos < s.end_ms) {
-                                    "Split at playhead"
-                                } else {
-                                    "Split in half"
-                                },
-                                current.is_some(),
-                                cx,
-                            ))
-                            .child(button(
-                                "merge",
-                                "Merge next",
-                                selected.is_some_and(|i| i + 1 < tr.segments.len()),
-                                cx,
-                            )),
-                        ),
-                )
-                .child(self.regroup_panel(t, tr, selected, cx))
-                .child(section_label(
-                    t,
-                    format!("ENTIRE TRACK   ·   {}", tr.track_name),
-                ))
-                .child(
-                    group_box(t)
-                        .bg(t.bg_input)
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child("Offset")
-                                .child(div().w(px(92.0)).child(self.shift_input.clone()))
-                                .child("ms")
-                                .child(button("earlier", "Earlier", !tr.segments.is_empty(), cx))
-                                .child(button("later", "Later", !tr.segments.is_empty(), cx)),
-                        )
-                        .child(div().h(px(1.0)).bg(t.border_subtle))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(format!("{overlaps} overlapping pairs"))
-                                .child(button("sort", "Sort by time", tr.segments.len() > 1, cx))
-                                .child(button("overlap", "Trim overlaps", overlaps > 0, cx)),
-                        ),
-                )
+            self.timing_panel(content, t, tr, cx)
         };
         div()
             .relative()

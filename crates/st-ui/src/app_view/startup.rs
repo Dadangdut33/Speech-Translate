@@ -828,10 +828,20 @@ impl SpeechTranslateApp {
                                             this.navigate_to_page(NavPage::Transcribe, cx);
                                             deferred_app_events.push(UiEvent::ShowMainWindow);
                                         }
+                                        UiEvent::ShowBatchProcessPage => {
+                                            {
+                                                let mut s = this.state.lock();
+                                                s.media_hub_tab = crate::state::MediaHubTab::BatchProcess;
+                                                this.queue_page = s.batch_queue.len().saturating_sub(1) / 12;
+                                            }
+                                            this.navigate_to_page(NavPage::BatchFiles, cx);
+                                            deferred_app_events.push(UiEvent::ShowMainWindow);
+                                        }
                                         // Window & app lifecycle actions run AFTER `weak.update` releases `SpeechTranslateApp`
                                         UiEvent::ToggleOverlay
                                         | UiEvent::ToggleQuickControl
                                         | UiEvent::OpenSubtitleEditor
+                                        | UiEvent::OpenReprocessWindow(_)
                                         | UiEvent::ShowMainWindow
                                         | UiEvent::ToggleMainWindow
                                         | UiEvent::QuitApp => {
@@ -967,6 +977,13 @@ impl SpeechTranslateApp {
                                         }
                                         UiEvent::OpenSubtitleEditor => {
                                             SubtitleEditorWindow::open(st_ev.clone(), app);
+                                        }
+                                        UiEvent::OpenReprocessWindow(project_id) => {
+                                            pages::batch::ReprocessMediaWindow::open(
+                                                st_ev.clone(),
+                                                project_id,
+                                                app,
+                                            );
                                         }
                                         UiEvent::ShowMainWindow => {
                                             let h = st_ev.lock().main_window_handle;

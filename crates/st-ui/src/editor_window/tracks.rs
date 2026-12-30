@@ -52,6 +52,32 @@ impl Lane {
     }
 }
 
+/// Distinct NLE track color shared across the timeline blocks, track headers, and cinema preview.
+pub(super) fn track_accent(t: FluentTheme, lane: Lane, tr: &Transcript) -> Rgba {
+    if lane == Lane::Audio {
+        return t.accent;
+    }
+    if lane.linked() {
+        return match lane {
+            Lane::Translation => rgb(0x34d399),
+            _ => rgb(0x2dd4bf),
+        };
+    }
+    let active = tr.track_index();
+    let pos = match lane.other() {
+        None => active,
+        Some(i) => i + usize::from(i >= active),
+    };
+    match pos {
+        0 => t.accent,
+        1 => rgb(0xa78bfa),
+        2 => rgb(0xf59e0b),
+        3 => rgb(0xf472b6),
+        4 => rgb(0x38bdf8),
+        _ => rgb(0xfb923c),
+    }
+}
+
 pub(super) fn rows(tr: &Transcript, include_empty: bool) -> Vec<Lane> {
     let mut rows = Vec::new();
     let active = tr.track_index();
@@ -219,12 +245,14 @@ impl SubtitleEditorWindow {
     pub(super) fn track_header(
         &self,
         t: FluentTheme,
+        tr: &Transcript,
         lane: Lane,
         label: String,
         height: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let selected = self.lane == lane;
+        let accent = track_accent(t, lane, tr);
         div()
             .id(SharedString::from(format!("lane-{lane:?}")))
             .debug_selector(move || format!("lane-{lane:?}"))
@@ -235,21 +263,23 @@ impl SubtitleEditorWindow {
             .gap(px(6.))
             .px(px(8.))
             .when(lane.linked(), |d| {
-                d.pl(px(20.))
-                    .child(fluent_icon("translate", 13., t.text_secondary))
+                d.pl(px(20.)).child(fluent_icon("translate", 13., accent))
+            })
+            .when(!lane.linked() && lane != Lane::Audio, |d| {
+                d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(accent))
             })
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |d| d.bg(t.bg_control_hover))
             .border_b_1()
             .border_color(t.border_subtle)
-            .when(selected, |d| d.bg(t.accent.opacity(0.12)))
+            .when(selected, |d| d.bg(accent.opacity(0.12)))
             .child(
                 div()
                     .w(px(3.))
                     .h(relative(0.64))
                     .rounded_full()
-                    .when(selected, |d| d.bg(t.accent)),
+                    .when(selected, |d| d.bg(accent)),
             )
             .child(
                 div()
@@ -257,10 +287,10 @@ impl SubtitleEditorWindow {
                     .min_w(px(0.))
                     .truncate()
                     .text_xs()
-                    .text_color(if selected { t.accent } else { t.text_secondary })
+                    .text_color(if selected { accent } else { t.text_secondary })
                     .child(label),
             )
-            .when(selected, |d| d.child(fluent_icon("check", 12., t.accent)))
+            .when(selected, |d| d.child(fluent_icon("check", 12., accent)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |a, e: &MouseDownEvent, w, cx| {

@@ -1,3 +1,4 @@
+mod burn_in;
 mod delivery;
 mod edits;
 mod home;
@@ -16,5 +17,6 @@ pub(in crate::editor_window) enum Panel {
     Tracks,
     Style,
     Tools,
+    Regroup,
     Deliver,
 }

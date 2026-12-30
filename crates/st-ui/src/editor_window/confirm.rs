@@ -69,14 +69,12 @@ impl SubtitleEditorWindow {
                 self.panel = Panel::Edit;
             }
             Confirm::Reprocess => {
-                let mut s = self.state.lock();
-                if let Some(pid) = s.active_editor_project_id.clone() {
-                    s.reprocess_project = Some(pid);
-                    s.media_hub_tab = crate::state::MediaHubTab::LibraryHub;
-                    let _ = s.ui_tx.send(crate::state::UiEvent::ShowMainWindow);
-                    s.notify_ui();
+                let pid = self.state.lock().active_editor_project_id.clone();
+                if let Some(pid) = pid {
+                    crate::pages::batch::ReprocessMediaWindow::open(self.state.clone(), pid, cx);
                 } else {
-                    s.editor.message = "Attach media and save project before reprocessing.".into();
+                    self.state.lock().editor.message =
+                        "Attach media and save project before reprocessing.".into();
                 }
             }
             Confirm::Switch(source) => {

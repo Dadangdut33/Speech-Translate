@@ -581,6 +581,14 @@ pub(super) fn render_batch_queue_tab(
 
 type OutputChoice = Arc<Mutex<Option<PathBuf>>>;
 pub(super) fn pick_output(st: Arc<Mutex<AppState>>, job: Option<OutputChoice>) {
+    pick_output_with_dirty(st, job, None);
+}
+
+pub(super) fn pick_output_with_dirty(
+    st: Arc<Mutex<AppState>>,
+    job: Option<OutputChoice>,
+    dirty: Option<Arc<std::sync::atomic::AtomicBool>>,
+) {
     let base = {
         let s = st.lock();
         s.batch_output
@@ -598,6 +606,9 @@ pub(super) fn pick_output(st: Arc<Mutex<AppState>>, job: Option<OutputChoice>) {
             } else {
                 st.lock().batch_output = Some(path);
             }
+            if let Some(flag) = dirty {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             st.lock().notify_ui();
         }
     });
@@ -610,9 +621,26 @@ pub(super) fn profile_picker(
     translate: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
+    let languages = app
+        .review
+        .as_ref()
+        .filter(|_| translate)
+        .map(|r| (r.source.clone(), r.target.clone()));
+    render_profile_picker_in(&app.state, t, selected, translate, languages, None, cx)
+}
+
+pub(super) fn render_profile_picker_in<V: 'static>(
+    state: &Arc<Mutex<AppState>>,
+    t: FluentTheme,
+    selected: Arc<Mutex<String>>,
+    translate: bool,
+    languages: Option<(Arc<Mutex<String>>, Arc<Mutex<String>>)>,
+    dirty: Option<Arc<std::sync::atomic::AtomicBool>>,
+    cx: &mut Context<V>,
+) -> Div {
     let current = selected.lock().clone();
     let entries: Vec<(String, String)> = {
-        let s = app.state.lock();
+        let s = state.lock();
         if translate {
             let mut entries = s.translator_combobox_entries();
             if !entries.iter().any(|(id, _)| id == &current)
@@ -655,6 +683,7 @@ pub(super) fn profile_picker(
             DropdownOption::simple(id, label, active)
         })
         .collect::<Vec<_>>();
+    let st_click = Arc::clone(state);
     div()
         .flex_1()
         .min_w(px(0.))
@@ -677,9 +706,9 @@ pub(super) fn profile_picker(
                 .h(px(32.))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |app, e: &MouseDownEvent, w, cx| {
+                    cx.listener(move |_, e: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
-                        let state = app.state.clone();
+                        let state = st_click.clone();
                         if options.is_empty() {
                             state.lock().set_notice(
                                 InfoSeverity::Warning,
@@ -687,12 +716,9 @@ pub(super) fn profile_picker(
                             );
                             return;
                         }
-                        let languages = app
-                            .review
-                            .as_ref()
-                            .filter(|_| translate)
-                            .map(|r| (r.source.clone(), r.target.clone()));
+                        let languages = languages.clone();
                         let selection = selected.clone();
+                        let dirty = dirty.clone();
                         DropdownPopupWindow::open(
                             state.clone(),
                             DropdownRequest {
@@ -710,6 +736,9 @@ pub(super) fn profile_picker(
                                         *target.lock() = b;
                                     }
                                     *selection.lock() = id;
+                                    if let Some(flag) = &dirty {
+                                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    }
                                     state.lock().notify_ui();
                                 }),
                             },
@@ -727,15 +756,40 @@ pub(super) fn language_picker(
     target: bool,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Div {
+    let profile_id = app.review.as_ref().map(|r| {
+        if target {
+            r.translator.lock().clone()
+        } else {
+            r.model.lock().clone()
+        }
+    });
+    render_language_picker_in(
+        &app.state,
+        t,
+        selection,
+        profile_id.as_deref(),
+        target,
+        None,
+        cx,
+    )
+}
+
+pub(super) fn render_language_picker_in<V: 'static>(
+    state: &Arc<Mutex<AppState>>,
+    t: FluentTheme,
+    selection: Arc<Mutex<String>>,
+    profile_id: Option<&str>,
+    target: bool,
+    dirty: Option<Arc<std::sync::atomic::AtomicBool>>,
+    cx: &mut Context<V>,
+) -> Div {
     let (langs, flags, codes) = {
-        let s = app.state.lock();
+        let s = state.lock();
         (
-            if let Some(r) = &app.review {
+            if let Some(id) = profile_id {
                 if target {
-                    let id = r.translator.lock().clone();
-                    s.translator_targets(&id)
+                    s.translator_targets(id)
                 } else {
-                    let id = r.model.lock().clone();
                     s.profiles
                         .asr_profiles
                         .iter()
@@ -758,7 +812,7 @@ pub(super) fn language_picker(
             *selection.lock() = code.clone();
         }
     }
-    let label = app.state.lock().language_display(&code);
+    let label = state.lock().language_display(&code);
     let opts = langs
         .iter()
         .map(|l| {
@@ -771,6 +825,7 @@ pub(super) fn language_picker(
             )
         })
         .collect::<Vec<_>>();
+    let st_click = Arc::clone(state);
     div()
         .flex_1()
         .min_w(px(0.0))
@@ -793,10 +848,11 @@ pub(super) fn language_picker(
                 .h(px(32.0))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |a, e: &MouseDownEvent, w, cx| {
+                    cx.listener(move |_, e: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
                         let selected = selection.clone();
-                        let state = a.state.clone();
+                        let state = st_click.clone();
+                        let dirty = dirty.clone();
                         DropdownPopupWindow::open(
                             state.clone(),
                             DropdownRequest {
@@ -807,6 +863,9 @@ pub(super) fn language_picker(
                                 options: opts.clone(),
                                 on_select: Arc::new(move |val| {
                                     *selected.lock() = val;
+                                    if let Some(flag) = &dirty {
+                                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    }
                                     state.lock().notify_ui();
                                 }),
                             },

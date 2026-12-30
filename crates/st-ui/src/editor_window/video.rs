@@ -8,7 +8,9 @@ use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
 };
 
-use st_core::config::{PreviewQuality, PreviewRate, VideoPreviewConfig as Settings};
+use st_core::config::{
+    PreviewCaptionSource, PreviewQuality, PreviewRate, VideoPreviewConfig as Settings,
+};
 
 fn rate_fps(rate: PreviewRate, original: f64) -> f64 {
     match rate {
@@ -309,12 +311,13 @@ impl Worker {
     }
 }
 
-pub(super) struct Stage<'a> {
+pub(super) struct Stage {
     pub name: Option<String>,
     pub fullscreen: Option<Size<Pixels>>,
     pub pos: u64,
     pub duration: u64,
-    pub cue: Option<&'a Segment>,
+    pub layers: Vec<preview_captions::PreviewCaptionLayer>,
+    pub other_tracks_count: usize,
     pub width: f32,
     pub busy: Option<&'static str>,
     pub animated: bool,
@@ -411,7 +414,7 @@ impl Preview {
     pub(super) fn stage(
         &self,
         t: FluentTheme,
-        stage: Stage<'_>,
+        stage: Stage,
         cx: &mut Context<SubtitleEditorWindow>,
     ) -> Div {
         let Stage {
@@ -419,7 +422,8 @@ impl Preview {
             fullscreen,
             pos,
             duration,
-            cue,
+            layers,
+            other_tracks_count,
             width,
             busy,
             animated,
@@ -473,9 +477,9 @@ impl Preview {
         } else {
             layer = layer.size_full();
         }
-        if let Some(seg) = cue.filter(|_| !self.settings.hide_captions) {
-            layer = layer.child(SubtitleEditorWindow::caption_preview(
-                seg,
+        if !self.settings.hide_captions && !layers.is_empty() {
+            layer = layer.child(preview_captions::render_preview_layers(
+                &layers,
                 caption_width,
                 self.settings.caption_backdrop,
             ));
@@ -518,6 +522,48 @@ impl Preview {
         if let Some(size) = fullscreen {
             return viewer.flex_none().w(size.width).h(size.height).bg(rgb(0));
         }
+        let src_mode = self.settings.caption_source;
+        let captions_on = !self.settings.hide_captions;
+        let show_other = self.settings.show_other_tracks;
+        let src_btn = |id: &'static str,
+                       sel: &'static str,
+                       label: &'static str,
+                       target: PreviewCaptionSource,
+                       cx: &mut Context<SubtitleEditorWindow>| {
+            let active = captions_on && src_mode == target;
+            div()
+                .id(id)
+                .debug_selector(move || sel.into())
+                .px(px(6.))
+                .h(px(19.))
+                .rounded(px(3.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(10.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .bg(if active {
+                    t.accent.opacity(0.24)
+                } else {
+                    rgba(0x00000000)
+                })
+                .text_color(if active { rgb(0xffffff) } else { rgb(0xaaaaaa) })
+                .hover(|s| s.bg(rgba(0xffffff20)))
+                .child(label)
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    {
+                        let mut s = a.state.lock();
+                        s.config.video_preview.caption_source = target;
+                        s.config.video_preview.hide_captions = false;
+                        s.mark_save_dirty();
+                    }
+                    cx.notify();
+                }))
+        };
         div()
             .flex_1()
             .min_h(px(68.))
@@ -531,13 +577,78 @@ impl Preview {
             .child(
                 div()
                     .flex()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .h(px(25.))
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .h(px(27.))
                     .items_center()
                     .text_size(px(11.))
                     .text_color(rgb(0xcccccc))
                     .child(div().flex_1().min_w(px(0.)).truncate().child(title))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .p(px(1.5))
+                            .rounded(px(4.))
+                            .bg(rgba(0xffffff12))
+                            .child(src_btn(
+                                "pv-src-sub",
+                                "preview-src-sub",
+                                "Sub",
+                                PreviewCaptionSource::SubtitleOnly,
+                                cx,
+                            ))
+                            .child(src_btn(
+                                "pv-src-tl",
+                                "preview-src-tl",
+                                "TL",
+                                PreviewCaptionSource::TranslationOnly,
+                                cx,
+                            ))
+                            .child(src_btn(
+                                "pv-src-both",
+                                "preview-src-both",
+                                "Both",
+                                PreviewCaptionSource::Both,
+                                cx,
+                            )),
+                    )
+                    .when(other_tracks_count > 0, |d| {
+                        d.child(
+                            div()
+                                .id("pv-other-tracks")
+                                .debug_selector(|| "preview-other-tracks".into())
+                                .px(px(6.))
+                                .h(px(20.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(10.5))
+                                .bg(if show_other && captions_on {
+                                    rgba(0xa78bfa38)
+                                } else {
+                                    rgba(0xffffff10)
+                                })
+                                .text_color(if show_other && captions_on {
+                                    rgb(0xddd6fe)
+                                } else {
+                                    rgb(0x999999)
+                                })
+                                .hover(|s| s.bg(rgba(0xffffff22)))
+                                .child(format!("+{other_tracks_count}"))
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    {
+                                        let mut s = a.state.lock();
+                                        s.config.video_preview.show_other_tracks =
+                                            !s.config.video_preview.show_other_tracks;
+                                        s.mark_save_dirty();
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(format!("{} / {}", fmt_srt_ts(pos), fmt_srt_ts(duration)))
                     .child(
                         div()
@@ -600,7 +711,7 @@ impl SubtitleEditorWindow {
     ) -> impl IntoElement + use<> {
         let cfg = self.video.settings;
         let width = (f32::from(size.width) - 16.).clamp(1., 354.);
-        let height = (f32::from(size.height) - 16.).clamp(1., 428.);
+        let height = (f32::from(size.height) - 16.).clamp(1., 496.);
         let left = f32::from(pos.x)
             .min(f32::from(size.width) - width - 8.)
             .max(0.);
@@ -631,9 +742,22 @@ impl SubtitleEditorWindow {
                         "Source" => p.rate = PreviewRate::Original,
                         "Video" => p.hide_video = !p.hide_video,
                         "Subtitles" => p.hide_captions = !p.hide_captions,
+                        "Other tracks" => p.show_other_tracks = !p.show_other_tracks,
                         "Caption background" => p.caption_backdrop = !p.caption_backdrop,
                         "Statistics" => p.show_stats = !p.show_stats,
                         "Reset opacity" => p.dimming = 0,
+                        "Subtitle only" => {
+                            p.caption_source = PreviewCaptionSource::SubtitleOnly;
+                            p.hide_captions = false;
+                        }
+                        "Translation only" => {
+                            p.caption_source = PreviewCaptionSource::TranslationOnly;
+                            p.hide_captions = false;
+                        }
+                        "Both tracks" => {
+                            p.caption_source = PreviewCaptionSource::Both;
+                            p.hide_captions = false;
+                        }
                         _ => return,
                     }
                     s.mark_save_dirty();
@@ -759,6 +883,41 @@ impl SubtitleEditorWindow {
                 ),
             )
             .child(rule())
+            .child(heading("Caption tracks"))
+            .child(
+                row().children(
+                    [
+                        (
+                            "Subtitle only",
+                            "Subtitle",
+                            PreviewCaptionSource::SubtitleOnly,
+                        ),
+                        (
+                            "Translation only",
+                            "Translation",
+                            PreviewCaptionSource::TranslationOnly,
+                        ),
+                        ("Both tracks", "Both", PreviewCaptionSource::Both),
+                    ]
+                    .into_iter()
+                    .map(|(action_id, label, value)| {
+                        let on = !cfg.hide_captions && cfg.caption_source == value;
+                        fluent_btn(t, false)
+                            .id(action_id)
+                            .flex_1()
+                            .px(px(4.))
+                            .h(px(28.))
+                            .when(on, |el| {
+                                el.bg(t.accent.opacity(0.12))
+                                    .border_color(t.accent)
+                                    .text_color(t.accent)
+                            })
+                            .child(label)
+                            .on_click(change(action_id))
+                    }),
+                ),
+            )
+            .child(rule())
             .child(heading("Show in preview"))
             .child(
                 row()
@@ -767,9 +926,10 @@ impl SubtitleEditorWindow {
             )
             .child(
                 row()
-                    .child(check("Caption background", cfg.caption_backdrop))
-                    .child(check("Statistics", cfg.show_stats)),
+                    .child(check("Other tracks", cfg.show_other_tracks))
+                    .child(check("Caption background", cfg.caption_backdrop)),
             )
+            .child(row().child(check("Statistics", cfg.show_stats)))
             .child(
                 div()
                     .text_color(t.text_muted)

@@ -1,20 +1,26 @@
 mod cards;
 mod hub;
+mod hub_card;
 mod import_queue;
 mod queue;
+mod reprocess_window;
 mod terminal;
+pub(crate) use reprocess_window::ReprocessMediaWindow;
 pub(crate) use terminal::{BatchLog, BatchTerminal};
 mod review;
 #[cfg(test)]
 mod tests;
 mod thumbnails;
 
-pub(crate) use hub::project_facts;
+pub(crate) use hub_card::{
+    ProjectHoverCard, language_pill, project_facts, status_pill, styled_tag_chip,
+};
 pub(crate) use import_queue::{ImportQueue, cancel_review, enqueue_linked};
 pub(crate) use review::{Review, review_modal};
 pub(crate) use thumbnails::{Thumbnails, media_preview};
 
-use hub::{open_project, reexport, render_library_hub, run_summary};
+use hub::{open_project, reexport, render_library_hub};
+use hub_card::run_summary;
 use queue::{language_picker, pick_output, profile_picker, render_batch_queue_tab};
 use review::{
     copy_media, file_title, import_file, import_project_dialog, make_review, queue_linked,

@@ -711,17 +711,20 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
                 tr.ensure_speaker("SPEAKER_00");
                 tr.segments
                     .push(st_core::Segment::new(0, 2500, "Welcome everyone."));
-                s.create_and_save_media_project_from_transcript(
-                    "Demo Lecture".into(),
-                    Some("C:/missing/demo.mp4".into()),
-                    Vec::new(),
-                    &tr,
-                    2500,
-                    true,
-                    "whisper".into(),
-                    Some("Google".into()),
-                )
-                .expect("save demo project");
+                let mut proj = s
+                    .create_and_save_media_project_from_transcript(
+                        "Demo Lecture".into(),
+                        Some("C:/missing/demo.mp4".into()),
+                        Vec::new(),
+                        &tr,
+                        2500,
+                        true,
+                        "whisper".into(),
+                        Some("Google".into()),
+                    )
+                    .expect("save demo project");
+                proj.tags = vec!["test".into(), "lecture".into()];
+                s.save_media_project(proj);
             }
             s.media_hub_tab = MediaHubTab::LibraryHub;
             drop(s);
@@ -755,13 +758,24 @@ fn render_all_pages_and_settings_sections_dark_and_light(cx: &mut TestAppContext
         };
         app_view.update(vcx, |_, cx| cx.notify());
         vcx.refresh()
-            .expect("review saved project with new options");
+            .expect("trigger dedicated reprocess modal window");
+        vcx.run_until_parked();
         assert!(state.lock().reprocess_project.is_none());
-        let apply = vcx
-            .debug_bounds("apply-import")
-            .expect("visible apply button")
-            .center();
-        vcx.simulate_click(apply, Default::default());
+        let reproc_win = state
+            .lock()
+            .reprocess_win
+            .expect("dedicated ReprocessMediaWindow should open");
+        {
+            let mut rvcx = gpui::VisualTestContext::from_window(reproc_win, vcx);
+            rvcx.refresh().expect("render ReprocessMediaWindow");
+            let apply = rvcx
+                .debug_bounds("apply-import")
+                .expect("visible apply button in ReprocessMediaWindow")
+                .center();
+            rvcx.simulate_click(apply, Default::default());
+            rvcx.run_until_parked();
+        }
+        assert!(state.lock().reprocess_win.is_none());
         {
             let mut s = state.lock();
             assert_eq!(s.media_hub_tab, MediaHubTab::BatchProcess);

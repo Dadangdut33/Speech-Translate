@@ -147,17 +147,19 @@ pub(crate) fn review_modal(
     t: FluentTheme,
     cx: &mut Context<SpeechTranslateApp>,
 ) -> Option<Stateful<Div>> {
+    let pending_reprocess = app.state.lock().reprocess_project.take();
+    if let Some(pid) = pending_reprocess {
+        ReprocessMediaWindow::open(app.state.clone(), pid, cx);
+    }
     if app.review.is_none() {
         let project = {
             let mut s = app.state.lock();
             let export = s.reexport_project.is_some();
-            let repeat = s.reprocess_project.is_some();
             s.reexport_project
                 .take()
-                .or_else(|| s.reprocess_project.take())
                 .or_else(|| s.edit_hub_project.take())
                 .and_then(|id| s.media_projects.iter().find(|p| p.id == id).cloned())
-                .map(|project| (project, repeat, export))
+                .map(|project| (project, false, export))
         };
         if let Some((p, repeat, export)) = project {
             let path = p
@@ -985,7 +987,7 @@ pub(super) fn copy_media(
     Ok(dest)
 }
 
-fn enqueue(s: &mut AppState, mut job: BatchQueueItem) {
+pub(super) fn enqueue(s: &mut AppState, mut job: BatchQueueItem) {
     job.status = "Queued".into();
     s.batch_queue.push(job);
     s.media_hub_tab = MediaHubTab::BatchProcess;

@@ -61,6 +61,18 @@ fn default_win_height() -> f32 {
     760.0
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewCaptionSource {
+    /// Show both subtitle and translation tracks in separate non-merged layers.
+    #[default]
+    Both,
+    /// Show original subtitle track(s) only.
+    SubtitleOnly,
+    /// Show translation track(s) only.
+    TranslationOnly,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoPreviewConfig {
@@ -71,6 +83,8 @@ pub struct VideoPreviewConfig {
     pub dimming: u8,
     pub caption_backdrop: bool,
     pub show_stats: bool,
+    pub caption_source: PreviewCaptionSource,
+    pub show_other_tracks: bool,
 }
 
 impl Default for VideoPreviewConfig {
@@ -83,6 +97,8 @@ impl Default for VideoPreviewConfig {
             dimming: 0,
             caption_backdrop: true,
             show_stats: false,
+            caption_source: PreviewCaptionSource::Both,
+            show_other_tracks: true,
         }
     }
 }

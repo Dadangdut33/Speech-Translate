@@ -373,6 +373,8 @@ pub enum UiEvent {
     ToggleOverlay,
     ToggleQuickControl,
     OpenSubtitleEditor,
+    OpenReprocessWindow(String),
+    ShowBatchProcessPage,
     OpenSettingsSection(SettingsSection),
     RunCustomTask(String),
     ShowMainWindow,

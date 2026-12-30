@@ -78,6 +78,7 @@ fn editor_panels_and_delivery(cx: &mut TestAppContext) {
             Panel::Style,
             Panel::Tracks,
             Panel::Tools,
+            Panel::Regroup,
             Panel::Deliver,
         ] {
             handle
@@ -294,9 +295,14 @@ fn editor_panels_and_delivery(cx: &mut TestAppContext) {
         transcript: st.lock().editor.transcript.clone(),
         options: Default::default(),
         formats: vec![ExportFormat::Srt, ExportFormat::Json],
+        burn_in: None,
+        video_path: None,
+        audio_index: 0,
+        duration_ms: 0,
         dir: dir.clone(),
         status: "Queued".into(),
         progress: 0,
+        video_progress: 0.0,
     });
     delivery.start();
     for _ in 0..200 {
@@ -314,6 +320,120 @@ fn editor_panels_and_delivery(cx: &mut TestAppContext) {
         dir.join("Untitled Subtitle Project - Dialogue.json")
             .is_file()
     );
+    st.lock().db.take();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn preview_tracks_are_separate_and_deliver_burn_in_toggles(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use st_core::PreviewCaptionSource;
+
+    let dir = std::env::temp_dir().join(format!("st-preview-tracks-{}", uuid::Uuid::new_v4()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let st = AppState::init_in_dir(rt.handle().clone(), Some(dir.clone()));
+    let (_view, _vcx) =
+        cx.add_window_view(|_, cx| crate::SpeechTranslateApp::new_headless(st.clone(), cx));
+    cx.update(|app| SubtitleEditorWindow::open(st.clone(), app));
+    cx.run_until_parked();
+
+    let handle = st
+        .lock()
+        .editor_win
+        .unwrap()
+        .downcast::<SubtitleEditorWindow>()
+        .unwrap();
+    {
+        let mut s = st.lock();
+        s.config.video_preview.caption_source = PreviewCaptionSource::Both;
+        s.config.video_preview.show_other_tracks = true;
+        s.config.video_preview.hide_captions = false;
+        let ed = &mut s.editor;
+        ed.home = false;
+        ed.transcript = Transcript::new("MultiTrack Demo", "en");
+        let mut main_cue = Segment::new(0, 3000, "Original line");
+        main_cue.translated_text = Some("Translated line".into());
+        ed.transcript.segments.push(main_cue);
+        ed.transcript.add_track(
+            "Commentary".into(),
+            vec![Segment::new(0, 3000, "Director note")],
+        );
+        ed.transcript.activate_track(0);
+        ed.selected_index = Some(0);
+        ed.playhead_ms = 500;
+        ed.changed();
+    }
+
+    let window = st.lock().editor_win.unwrap();
+    let mut view = VisualTestContext::from_window(window, cx);
+    handle.update(&mut view, |_, _, cx| cx.notify()).unwrap();
+    view.refresh().unwrap();
+
+    // Both + Other tracks: 3 distinct non-merged preview track layers (Original, Translation, Commentary)
+    let b0 = view
+        .debug_bounds("preview-track-layer-0")
+        .expect("Original layer");
+    let b1 = view
+        .debug_bounds("preview-track-layer-1")
+        .expect("Translation layer");
+    let b2 = view
+        .debug_bounds("preview-track-layer-2")
+        .expect("Commentary layer");
+    assert!(view.debug_bounds("preview-track-layer-3").is_none());
+    // Layers must stack vertically without overlapping each other!
+    assert!(b0.bottom() <= b1.top());
+    assert!(b1.bottom() <= b2.top());
+
+    // Switch to Subtitle only: Original + Commentary (2 layers, no Translation)
+    let sub_btn = view.debug_bounds("preview-src-sub").unwrap().center();
+    view.simulate_click(sub_btn, Default::default());
+    view.refresh().unwrap();
+    assert_eq!(
+        st.lock().config.video_preview.caption_source,
+        PreviewCaptionSource::SubtitleOnly
+    );
+    assert!(view.debug_bounds("preview-track-layer-0").is_some());
+    assert!(view.debug_bounds("preview-track-layer-1").is_some());
+    assert!(view.debug_bounds("preview-track-layer-2").is_none());
+
+    // Hide other tracks: only Original remains (1 layer)
+    let other_btn = view.debug_bounds("preview-other-tracks").unwrap().center();
+    view.simulate_click(other_btn, Default::default());
+    view.refresh().unwrap();
+    assert!(!st.lock().config.video_preview.show_other_tracks);
+    assert!(view.debug_bounds("preview-track-layer-0").is_some());
+    assert!(view.debug_bounds("preview-track-layer-1").is_none());
+
+    // Switch to Translation only: Translation renders in its own layer (1 layer)
+    let tl_btn = view.debug_bounds("preview-src-tl").unwrap().center();
+    view.simulate_click(tl_btn, Default::default());
+    view.refresh().unwrap();
+    assert_eq!(
+        st.lock().config.video_preview.caption_source,
+        PreviewCaptionSource::TranslationOnly
+    );
+    assert!(view.debug_bounds("preview-track-layer-0").is_some());
+    assert!(view.debug_bounds("preview-track-layer-1").is_none());
+
+    // Deliver page has dedicated burn-in video section that toggles cleanly
+    handle
+        .update(&mut view, |a, _, cx| {
+            a.panel = Panel::Deliver;
+            cx.notify();
+        })
+        .unwrap();
+    view.refresh().unwrap();
+    assert!(view.debug_bounds("deliver-burn-in-card").is_some());
+    let toggle = view
+        .debug_bounds("deliver-burn-in-toggle")
+        .unwrap()
+        .center();
+    view.simulate_click(toggle, Default::default());
+    view.refresh().unwrap();
+
     st.lock().db.take();
     let _ = std::fs::remove_dir_all(dir);
 }

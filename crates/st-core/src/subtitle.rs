@@ -259,6 +259,80 @@ fn render_lrc(transcript: &Transcript, opts: &ExportOptions) -> String {
 }
 
 fn render_ass(transcript: &Transcript, opts: &ExportOptions) -> String {
+    render_ass_inner(transcript, opts, false)
+}
+
+/// Render an ASS script tuned for burning subtitles directly into a video with FFmpeg.
+/// When `include_other_tracks` is true, every track in `transcript` (in canonical track order)
+/// is emitted as its own ASS layer/style so simultaneous cues stack cleanly instead of overwriting.
+pub fn export_burn_in_ass(
+    transcript: &Transcript,
+    opts: &ExportOptions,
+    include_other_tracks: bool,
+) -> String {
+    let mut working = if let Some(max_c) = opts.max_chars_per_cue {
+        let mut cloned = transcript.clone();
+        cloned.segments = split_long_segments(&cloned.segments, max_c);
+        if include_other_tracks {
+            for track in &mut cloned.other_tracks {
+                track.segments = split_long_segments(&track.segments, max_c);
+            }
+        }
+        cloned
+    } else {
+        transcript.clone()
+    };
+
+    if opts.max_words_per_line > 0 {
+        for seg in &mut working.segments {
+            seg.text = wrap_words(&seg.text, opts.max_words_per_line);
+            if let Some(tl) = &mut seg.translated_text {
+                *tl = wrap_words(tl, opts.max_words_per_line);
+            }
+        }
+        if include_other_tracks {
+            for track in &mut working.other_tracks {
+                for seg in &mut track.segments {
+                    seg.text = wrap_words(&seg.text, opts.max_words_per_line);
+                    if let Some(tl) = &mut seg.translated_text {
+                        *tl = wrap_words(tl, opts.max_words_per_line);
+                    }
+                }
+            }
+        }
+    }
+
+    render_ass_inner(&working, opts, include_other_tracks)
+}
+
+fn ass_override_tags(c: &crate::transcript::CueStyle) -> String {
+    let font: String = c
+        .font
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, '{' | '}' | '\\'))
+        .take(100)
+        .collect();
+    let bgr = (c.color & 0xffffff).swap_bytes() >> 8;
+    let outline = (c.outline_color & 0xffffff).swap_bytes() >> 8;
+    let shadow = (c.shadow_color & 0xffffff).swap_bytes() >> 8;
+    format!(
+        r"{{\fn{}\fs{}\an{}\1c&H{bgr:06X}&\3c&H{outline:06X}&\4c&H{shadow:06X}&\b{}\i{}\u{}\bord{}\shad{}}}",
+        font.trim(),
+        c.size.clamp(8, 240),
+        c.alignment.clamp(1, 9),
+        c.bold as u8,
+        c.italic as u8,
+        c.underline as u8,
+        c.outline.min(16),
+        c.shadow.min(16)
+    )
+}
+
+fn render_ass_inner(
+    transcript: &Transcript,
+    opts: &ExportOptions,
+    include_other_tracks: bool,
+) -> String {
     let mut out = String::from(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nScaledBorderAndShadow: yes\n\n\
          [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
@@ -272,47 +346,65 @@ fn render_ass(transcript: &Transcript, opts: &ExportOptions) -> String {
             sp.id
         );
     }
-    out.push_str("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
-    for seg in &transcript.segments {
-        let style = seg.speaker_id.as_deref().unwrap_or("Default");
-        let name = seg
-            .speaker_id
-            .as_deref()
-            .map(|id| transcript.speaker_display_name(id))
-            .unwrap_or_default();
-        let mut text = segment_display_text(transcript, seg, opts).replace('\n', "\\N");
-        if let Some(c) = &seg.style {
-            let font: String = c
-                .font
-                .chars()
-                .filter(|ch| !ch.is_control() && !matches!(ch, '{' | '}' | '\\'))
-                .take(100)
-                .collect();
-            let bgr = (c.color & 0xffffff).swap_bytes() >> 8;
-            let outline = (c.outline_color & 0xffffff).swap_bytes() >> 8;
-            let shadow = (c.shadow_color & 0xffffff).swap_bytes() >> 8;
-            let tags = format!(
-                r"{{\fn{}\fs{}\an{}\1c&H{bgr:06X}&\3c&H{outline:06X}&\4c&H{shadow:06X}&\b{}\i{}\u{}\bord{}\shad{}}}",
-                font.trim(),
-                c.size.clamp(8, 240),
-                c.alignment.clamp(1, 9),
-                c.bold as u8,
-                c.italic as u8,
-                c.underline as u8,
-                c.outline.min(16),
-                c.shadow.min(16)
+    if include_other_tracks {
+        // Distinct neutral/accent styles so additional tracks stay visually distinguishable when burned in.
+        const TRACK_COLORS_BGR: &[&str] = &["FFFFFF", "FAD5A7", "59BDF5", "B68EF4", "F8BD38"];
+        for idx in 0..=transcript.other_tracks.len() {
+            let bgr = TRACK_COLORS_BGR[idx % TRACK_COLORS_BGR.len()];
+            let margin_v = 40 + (idx as u32) * 14;
+            let _ = writeln!(
+                out,
+                "Style: Track{idx},Segoe UI,46,&H00{bgr},&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,1,2,30,30,{margin_v},1",
             );
-            text.insert_str(0, &tags);
         }
-        let _ = writeln!(
-            out,
-            "Dialogue: 0,{},{},{},{},0,0,0,,{}",
-            fmt_ass_ts(seg.start_ms),
-            fmt_ass_ts(seg.end_ms),
-            style,
-            name,
-            text
-        );
+    }
+    out.push_str("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+
+    let mut write_segments = |segments: &[Segment], track_style: Option<&str>| {
+        for seg in segments {
+            let style = seg
+                .speaker_id
+                .as_deref()
+                .or(track_style)
+                .unwrap_or("Default");
+            let name = seg
+                .speaker_id
+                .as_deref()
+                .map(|id| transcript.speaker_display_name(id))
+                .unwrap_or_default();
+            let mut text = segment_display_text(transcript, seg, opts).replace('\n', "\\N");
+            if text.trim().is_empty() {
+                continue;
+            }
+            if let Some(c) = &seg.style {
+                text.insert_str(0, &ass_override_tags(c));
+            }
+            let _ = writeln!(
+                out,
+                "Dialogue: 0,{},{},{},{},0,0,0,,{}",
+                fmt_ass_ts(seg.start_ms),
+                fmt_ass_ts(seg.end_ms),
+                style,
+                name,
+                text
+            );
+        }
+    };
+
+    if !include_other_tracks || transcript.other_tracks.is_empty() {
+        write_segments(&transcript.segments, None);
+    } else {
+        let active = transcript.track_index();
+        for pos in 0..=transcript.other_tracks.len() {
+            let style_name = format!("Track{pos}");
+            let segs = if pos == active {
+                &transcript.segments
+            } else {
+                let i = pos.saturating_sub(usize::from(pos > active));
+                &transcript.other_tracks[i].segments
+            };
+            write_segments(segs, Some(&style_name));
+        }
     }
     out
 }
@@ -656,5 +748,33 @@ mod tests {
         let parsed = import_srt(&srt, "Parsed");
         assert_eq!(parsed.segments.len(), 1);
         assert_eq!(parsed.segments[0].start_ms, 1_250);
+    }
+
+    #[test]
+    fn burn_in_ass_includes_other_tracks_with_distinct_styles() {
+        let mut t = Transcript::new("Multi", "en");
+        let mut seg = Segment::new(0, 2000, "Primary line");
+        seg.translated_text = Some("Baris utama".into());
+        t.segments.push(seg);
+        t.add_track(
+            "Commentary".into(),
+            vec![Segment::new(500, 2500, "Side note")],
+        );
+        t.activate_track(0);
+
+        let opts = ExportOptions {
+            bilingual: true,
+            include_speaker_labels: false,
+            ..Default::default()
+        };
+        let single = export_burn_in_ass(&t, &opts, false);
+        assert!(single.contains("Primary line\\NBaris utama"));
+        assert!(!single.contains("Side note"));
+
+        let multi = export_burn_in_ass(&t, &opts, true);
+        assert!(multi.contains("Style: Track0,"));
+        assert!(multi.contains("Style: Track1,"));
+        assert!(multi.contains("Primary line\\NBaris utama"));
+        assert!(multi.contains("Side note"));
     }
 }

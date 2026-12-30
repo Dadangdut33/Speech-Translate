@@ -151,7 +151,10 @@ impl SubtitleEditorWindow {
         .collect();
         let has_active_filter = !query.is_empty() || !matches!(filter, MediaHubFilter::All);
 
-        use crate::pages::batch::{media_preview, project_facts};
+        use crate::pages::batch::{
+            ProjectHoverCard, language_pill, media_preview, project_facts, status_pill,
+            styled_tag_chip,
+        };
         let scroll = &self.recent_scroll;
         let cards: Vec<_> = filtered[start..end]
             .iter()
@@ -162,13 +165,8 @@ impl SubtitleEditorWindow {
                     .as_ref()
                     .and_then(|path| self.recent_images.get(path.into(), &self.state));
                 let facts = project_facts(&p);
-                let status = p.status.label();
-                let extra = facts
-                    .iter()
-                    .skip(1)
-                    .map(|(_, text)| text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("    ·    ");
+                let hover_proj = p.clone();
+                let missing = p.has_missing_files();
                 let updated = p.last_opened_at.as_ref().unwrap_or(&p.updated_at);
                 let date = chrono::DateTime::parse_from_rfc3339(updated)
                     .ok()
@@ -179,7 +177,8 @@ impl SubtitleEditorWindow {
                     })
                     .unwrap_or_default();
                 let id = p.id.clone();
-                let card = div()
+                let tags = p.tags.clone();
+                div()
                     .id(SharedString::from(id))
                     .debug_selector(|| "editor-recent".into())
                     .flex()
@@ -193,10 +192,11 @@ impl SubtitleEditorWindow {
                     .text_xs()
                     .cursor_pointer()
                     .hover(move |d| d.bg(t.bg_control_hover).border_color(t.accent.opacity(0.6)))
+                    .tooltip(move |_, cx| ProjectHoverCard::view(hover_proj.clone(), t, cx))
                     .child(
                         media_preview(t, cover, p.media_path.is_none())
-                            .w(px(132.))
-                            .h(px(76.)),
+                            .w(px(116.))
+                            .h(px(66.)),
                     )
                     .child(
                         div()
@@ -214,25 +214,46 @@ impl SubtitleEditorWindow {
                             )
                             .child(
                                 div()
-                                    .text_color(t.text_secondary)
-                                    .truncate()
-                                    .child(facts[0].1.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .min_w(px(0.))
+                                    .child(language_pill(t, &p))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_color(t.text_secondary)
+                                            .truncate()
+                                            .child(facts[0].1.clone()),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_color(t.text_secondary)
-                                    .truncate()
-                                    .child(extra.clone()),
-                            ),
+                            .when(!tags.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .overflow_hidden()
+                                        .children(
+                                            tags.iter().take(4).map(|tg| styled_tag_chip(t, tg)),
+                                        ),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .items_end()
-                            .gap(px(6.))
-                            .child(div().text_color(t.accent).child(status))
-                            .child(div().text_color(t.text_muted).child(date)),
+                            .gap(px(5.))
+                            .child(status_pill(t, p.status, missing))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(t.text_muted)
+                                    .child(date),
+                            ),
                     )
                     .child(fluent_icon("chevron-right", 15., t.text_secondary))
                     .on_click(cx.listener(move |a, _, _, cx| {
@@ -242,8 +263,7 @@ impl SubtitleEditorWindow {
                             a.refresh_inputs(cx);
                             cx.notify();
                         }
-                    }));
-                with_fluent_tooltip(card, t, extra, false)
+                    }))
             })
             .collect();
         div()

@@ -12,11 +12,13 @@ mod confirm;
 mod cue_input;
 use confirm::Confirm;
 use cue_input::CueInput;
+mod preview_captions;
 mod regroup;
 mod studio;
 mod style;
 mod timecode;
 mod timeline;
+mod timing;
 mod tracks;
 mod transport;
 mod video;
@@ -585,21 +587,18 @@ impl Render for SubtitleEditorWindow {
         let lanes_height = (timeline_height - 40.).max(82. + rows.len() as f32 * tracks::HEIGHT);
         let menu_rows = rows.clone();
         let click_rows = rows.clone();
-        // Find active subtitle at current playhead for the Cinema Preview Stage
         let selected_cue = selected_idx.and_then(|i| transcript.segments.get(i));
-        let active_cue = selected_cue
-            .filter(|s| {
-                !is_playing
-                    && (self.panel == Panel::Style
-                        || (s.start_ms <= playhead_ms && playhead_ms < s.end_ms))
-            })
-            .or_else(|| {
-                transcript
-                    .segments
-                    .iter()
-                    .find(|seg| playhead_ms >= seg.start_ms && playhead_ms < seg.end_ms)
-            })
-            .or_else(|| selected_cue.filter(|_| !is_playing && source.is_none()));
+        let preview_layers = preview_captions::collect_preview_layers(
+            t,
+            &transcript,
+            preview,
+            playhead_ms,
+            selected_idx,
+            is_playing,
+            self.panel == Panel::Style,
+            source.is_some(),
+        );
+        let other_tracks_count = transcript.other_tracks.len();
 
         if window.is_fullscreen() && self.panel != Panel::Deliver {
             return div()
@@ -644,7 +643,8 @@ impl Render for SubtitleEditorWindow {
                                 name: media_name,
                                 pos: playhead_ms,
                                 duration: duration_ms,
-                                cue: active_cue,
+                                layers: preview_layers,
+                                other_tracks_count,
                                 width: vw,
                                 busy,
                                 animated,
@@ -901,7 +901,7 @@ impl Render for SubtitleEditorWindow {
                         )
                     })
                     .collect::<Vec<_>>();
-                (lane, blocks)
+                (lane, tracks::track_accent(t, lane, &transcript), blocks)
             })
             .collect::<Vec<_>>();
         let focus_lane = self.lane;
@@ -938,10 +938,10 @@ impl Render for SubtitleEditorWindow {
                 let ruler_h = tracks::RULER;
                 let wf_y = ruler_h + painted.len() as f32 * tracks::HEIGHT;
                 let wf_h = (h - wf_y - 6.0).max(24.0);
-                for (row, (lane, blocks)) in painted.iter().enumerate() {
+                for (row, (lane, color, blocks)) in painted.iter().enumerate() {
                     let y = origin.y + px(ruler_h + row as f32 * tracks::HEIGHT);
                     let focus = *lane == focus_lane;
-                    let color = if lane.linked() { t.success } else { t.accent };
+                    let color = *color;
                     if focus {
                         window.paint_quad(fill(
                             Bounds::new(
@@ -1240,7 +1240,8 @@ impl Render for SubtitleEditorWindow {
                                         name: media_name,
                                         pos: playhead_ms,
                                         duration: duration_ms,
-                                        cue: active_cue,
+                                        layers: preview_layers,
+                                        other_tracks_count,
                                         width: preview_width,
                                         busy,
                                         animated,
@@ -1507,9 +1508,9 @@ impl Render for SubtitleEditorWindow {
                                             .child("Tracks"),
                                     )
                                     .children(rows.iter().map(|&lane| {
-                                        self.track_header(t,lane,lane.name(&transcript),tracks::HEIGHT,cx)
+                                        self.track_header(t,&transcript,lane,lane.name(&transcript),tracks::HEIGHT,cx)
                                     }))
-                                    .child(self.track_header(t, Lane::Audio, audio_label, 0., cx)),
+                                    .child(self.track_header(t, &transcript, Lane::Audio, audio_label, 0., cx)),
                             )
                             // Interactive Zoomable/Scrollable GPU Canvas Track Area
                             .child(
