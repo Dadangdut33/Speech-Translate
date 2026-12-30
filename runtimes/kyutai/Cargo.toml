@@ -9,12 +9,13 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-# Keep Candle 0.9.1 for PTX-only CUDA builds: candle-kernels 0.9.2 adds libmoe.a, which
-# hard-links libcudart (absent from our managed cublas+curand pack) and triggers /MT vs /MD
-# runtime mismatches against sentencepiece-sys on Windows MSVC.
+# Keep the entire Candle 0.9.1 family pinned together:
+# - candle-kernels 0.9.2 adds libmoe.a (links libcudart and uses /MT on Windows MSVC).
+# - candle-metal-kernels 0.9.2 breaks candle-core 0.9.1 by switching from `metal` to `objc2-metal`.
 candle = { package = "candle-core", version = "=0.9.1" }
 candle-nn = "=0.9.1"
 candle-kernels = { version = "=0.9.1", optional = true }
+candle-metal-kernels = { version = "=0.9.1", optional = true }
 moshi = "=0.6.4"
 sentencepiece = { version = "0.14.0", features = ["static"] }
 serde = { version = "1", features = ["derive"] }
@@ -22,7 +23,7 @@ serde_json = "1"
 
 [features]
 cuda = ["moshi/cuda", "dep:candle-kernels"]
-metal = ["moshi/metal"]
+metal = ["moshi/metal", "dep:candle-metal-kernels"]
 
 [profile.release]
 strip = "symbols"
